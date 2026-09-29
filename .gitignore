@@ -1,3 +1,7 @@
 .probe-runs/
 __pycache__/
 .DS_Store
+node_modules/
+dist/
+target/
+apps/desktop/src-tauri/gen/

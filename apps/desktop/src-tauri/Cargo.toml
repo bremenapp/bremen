@@ -1,0 +1,27 @@
+[package]
+name = "sitta"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98"
+publish = false
+
+[lib]
+name = "sitta_runtime"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.38", features = ["bundled"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "rt-multi-thread", "macros"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

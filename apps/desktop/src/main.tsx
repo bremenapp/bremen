@@ -1,0 +1,303 @@
+import { StrictMode, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import "./style.css";
+
+type Task = {
+  id: number;
+  prompt: string;
+  workspace: string;
+  status: string;
+  provider: string;
+  reason: string;
+  unsafe_owner: boolean;
+  run_id: number;
+};
+type Event = { id: number; run_id: number; kind: string; message: string };
+type Scenario = "complete" | "quota" | "unknown_stop" | "stale" | "api";
+const statuses: Record<string, string> = {
+  queued: "대기",
+  running: "실행 중",
+  stopping: "종료 확인 중",
+  paused: "일시정지",
+  completed: "완료",
+  failed: "실패",
+  interrupted: "중단됨",
+};
+const scenarios: [Scenario, string][] = [
+  ["complete", "정상 완료"],
+  ["quota", "한도 도달 → 폴백"],
+  ["unknown_stop", "종료 불명확 → 쓰기 차단"],
+  ["stale", "오래된 사용량 → 배정 차단"],
+  ["api", "유료 API → 배정 차단"],
+];
+function App() {
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [events, setEvents] = useState<Event[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [prompt, setPrompt] = useState("중단 후 인계 확인");
+  const [workspace, setWorkspace] = useState("demo");
+  const [scenario, setScenario] = useState<Scenario>("quota");
+  const [fallback, setFallback] = useState(true);
+  const request = useRef(0);
+  const native = isTauri();
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const refresh = async () => {
+      const token = ++request.current;
+      try {
+        const values = await invoke<Task[]>("list_tasks");
+        if (!disposed && token === request.current) {
+          setTasks(values);
+          setSelected((previous) => previous ?? values[0]?.id ?? null);
+          setRevision((value) => value + 1);
+        }
+      } catch (e) {
+        if (!disposed) setError(String(e));
+      }
+    };
+    const registrations = Promise.all([
+      listen("tasks-changed", () => {
+        void refresh();
+      }),
+      listen<string>("shutdown-error", (event) => {
+        if (!disposed) setError(event.payload);
+      }),
+    ]);
+    void registrations
+      .then(() => {
+        if (!disposed) void refresh();
+      })
+      .catch((e) => {
+        if (!disposed) setError(String(e));
+      });
+    return () => {
+      disposed = true;
+      void registrations.then((stops) => stops.forEach((stop) => stop()));
+    };
+  }, [native]);
+  useEffect(() => {
+    let disposed = false;
+    setEvents([]);
+    if (selected !== null && native) {
+      void invoke<Event[]>("task_events", { id: selected })
+        .then((values) => {
+          if (!disposed) setEvents(values);
+        })
+        .catch((e) => {
+          if (!disposed) setError(String(e));
+        });
+    }
+    return () => {
+      disposed = true;
+    };
+  }, [selected, revision, native]);
+  const task = tasks.find((value) => value.id === selected);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      setSelected(
+        await invoke<number>("submit_task", {
+          request: { prompt, workspace, scenario, fallback },
+        }),
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function cancel() {
+    if (!task) return;
+    try {
+      await invoke("cancel_task", { id: task.id });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+  return (
+    <div className="shell">
+      <header>
+        <strong>
+          Sitta <span>실행 기반</span>
+        </strong>
+        <div>
+          <span className="tag">모의 제공사 · 구독 사용 없음</span>
+          <button
+            onClick={() => {
+              void invoke("reset_fixture_usage")
+                .then(() => setError(""))
+                .catch((e) => setError(String(e)));
+            }}
+            disabled={!native}
+          >
+            모의 한도 초기화
+          </button>
+          <button
+            onClick={() => {
+              void invoke("quit_app").catch((e) => setError(String(e)));
+            }}
+            disabled={!native}
+          >
+            앱 종료
+          </button>
+        </div>
+      </header>
+      <main>
+        <aside>
+          <form
+            onSubmit={(event) => {
+              void submit(event);
+            }}
+          >
+            <label>
+              작업 이름
+              <input
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                maxLength={1000}
+                required
+              />
+            </label>
+            <label>
+              작업 공간
+              <input
+                value={workspace}
+                onChange={(e) => setWorkspace(e.target.value)}
+                pattern="[A-Za-z0-9_-]+"
+                maxLength={40}
+                required
+              />
+            </label>
+            <label>
+              확인할 동작
+              <select
+                value={scenario}
+                onChange={(e) => setScenario(e.target.value as Scenario)}
+              >
+                {scenarios.map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={fallback}
+                onChange={(e) => setFallback(e.target.checked)}
+              />{" "}
+              모의 폴백 허용
+            </label>
+            <button
+              className="primary"
+              disabled={!native || busy}
+              type="submit"
+            >
+              {busy ? "등록 중…" : "모의 작업 시작"}
+            </button>
+          </form>
+          <div className="list-title">
+            최근 작업 <span>{tasks.length}</span>
+          </div>
+          <nav aria-label="작업 목록">
+            {tasks.map((value) => (
+              <button
+                className={value.id === selected ? "task selected" : "task"}
+                onClick={() => setSelected(value.id)}
+                key={value.id}
+                aria-current={value.id === selected ? "true" : undefined}
+              >
+                <span>{value.prompt}</span>
+                <small>
+                  {statuses[value.status] ?? value.status} · {value.workspace}
+                </small>
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <section className="detail">
+          {error && (
+            <div className="error" role="alert">
+              {error}
+              <button aria-label="오류 닫기" onClick={() => setError("")}>
+                ×
+              </button>
+            </div>
+          )}
+          {!native && (
+            <p className="notice">
+              작업 실행과 저장은 데스크톱 앱에서 확인할 수 있습니다.
+            </p>
+          )}
+          {task ? (
+            <>
+              <div className="task-heading">
+                <div>
+                  <h1>{task.prompt}</h1>
+                  <p>
+                    {statuses[task.status] ?? task.status}
+                    {task.provider && ` · ${task.provider}`} · {task.workspace}
+                  </p>
+                </div>
+                {["queued", "running"].includes(task.status) && (
+                  <button
+                    onClick={() => {
+                      void cancel();
+                    }}
+                  >
+                    중단
+                  </button>
+                )}
+              </div>
+              {task.reason && (
+                <p
+                  className={task.status === "paused" ? "notice" : "reason"}
+                  aria-live="polite"
+                >
+                  {task.reason}
+                </p>
+              )}
+              <ol className="events" aria-label="실행 기록">
+                {events.map((event) => (
+                  <li
+                    key={event.id}
+                    className={event.kind === "fallback" ? "fallback" : ""}
+                  >
+                    <span className="dot" />
+                    <div>{event.message}</div>
+                    <small>#{event.run_id}</small>
+                  </li>
+                ))}
+              </ol>
+            </>
+          ) : (
+            <div className="empty">
+              <h1>실행 흐름을 확인하세요</h1>
+              <p>
+                왼쪽에서 모의 작업을 시작하면 진행과 종료 근거가 표시됩니다.
+              </p>
+            </div>
+          )}
+        </section>
+      </main>
+      <footer>
+        임시 검증 화면 · 실제 모델과 프로젝트 편집은 다음 단계에서 연결합니다.
+      </footer>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

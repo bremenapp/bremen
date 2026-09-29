@@ -1,0 +1,32 @@
+name: Foundation checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/desktop
+      - name: Build and check frontend
+        run: |
+          npm run build --prefix apps/desktop
+          npm run format:check --prefix apps/desktop
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Check Rust
+        run: |
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+          cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml -- --test-threads=2
+      - name: Check subscription probe locally
+        run: python3 -m unittest discover -s tools/probes -p 'test_*.py' -v

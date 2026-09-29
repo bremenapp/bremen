@@ -6,9 +6,11 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development, with documented product requirements and an implementation plan. A small test of handing work from Codex to Gemini through existing subscriptions passed. Claude account validation is pending. The desktop app and production adapters are not yet implemented.
+Sitta has a macOS desktop foundation with persistent tasks and a local mock provider for testing cancellation, quota policy, and fallback. The current UI is temporary. Production provider adapters and project editing are not yet connected; Claude account validation is pending. A separate small Codex-to-Gemini subscription experiment passed.
 
 ## Development documents
+
+- [Run and test the desktop foundation](apps/desktop/README.md)
 
 - [Product agreements](docs/product-contract.md)
 - [Implementation plan](docs/implementation-plan.md)
