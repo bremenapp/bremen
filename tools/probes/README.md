@@ -12,7 +12,7 @@ The probe creates a fresh Git test repository under `.probe-runs/`. Codex writes
 
 Gemini may add another function only after cleanup and write-stop checks pass. Nine deterministic cases then validate the resulting file.
 
-The harness records metadata and bounded redacted error diagnostics locally. It never exports auth tokens, account identifiers, raw model conversations, or complete tool output. Review any new diagnostics manually before sharing. `.probe-runs/` is gitignored; committed measurements are curated separately.
+The harness records selected metadata locally. Error records retain the exception type and stderr byte count, plus the probe stage or process exit code where available. Stderr contents are drained and discarded; they are not saved in the report or a debug log. Review new reports before sharing. `.probe-runs/` is gitignored; committed measurements are curated separately.
 
 ## Limits
 
@@ -27,10 +27,10 @@ The harness records metadata and bounded redacted error diagnostics locally. It 
 
 The first live run demonstrated surviving writes after `turn/interrupt`; this motivated the background-terminal cleanup step. See [validation](../../docs/validation/2026-09-29-live.md) for failures as well as successful trials.
 
-## Local event tests
+## Local tests
 
 ```sh
 python3 -m unittest discover -s tools/probes -p 'test_*.py' -v
 ```
 
-These tests feed events in memory without starting CLIs or consuming quota. The reader retains event counts and completion states, and wakes waiters on completion or disconnect. Tests cover completion before the start reply, unrelated turns, timeout and cancellation, disconnect, and a burst of 5,000 output events. They do not revalidate provider integration or measure whole-app performance.
+These tests use local Python fixtures and in-memory streams without starting provider CLIs or consuming quota. They check that correct and incorrect code is distinguished with Python optimization enabled or disabled, and that stderr contents are discarded. Event tests cover completion before the start reply, unrelated turns, timeout and cancellation, disconnect, and a burst of 5,000 output events. They do not revalidate provider integration or measure whole-app performance.

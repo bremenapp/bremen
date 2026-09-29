@@ -1,10 +1,48 @@
-"""Exercise the event reader in memory; never launch a CLI or spend quota."""
+"""Test with local fixtures and streams; never launch a provider CLI or spend quota."""
 import asyncio
 import json
+import os
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from live import Codex
+from live import Codex, diagnostics, verify
+
+
+class VerificationTests(unittest.TestCase):
+    def test_checks_survive_python_optimization(self):
+        correct_usage = 'def used_percent(remaining): return max(0, min(100, 100-remaining))\n'
+        correct_limit = 'def at_limit(remaining, limit): return used_percent(remaining) >= limit\n'
+        fixtures = [
+            (correct_usage + correct_limit, True, True),
+            ('def used_percent(remaining): return -999\n' + correct_limit, False, False),
+            (correct_usage + 'def at_limit(remaining, limit): return False\n', True, False),
+            (correct_usage + 'def at_limit(remaining, limit): return int(used_percent(remaining) >= limit)\n', True, False),
+        ]
+        for source, base_passes, fallback_passes in fixtures:
+            with tempfile.TemporaryDirectory() as tmp:
+                cwd = Path(tmp)
+                (cwd / 'usage.py').write_text(source)
+                for optimization in ['0', '1', '2']:
+                    for fallback, expected in [(False, base_passes), (True, fallback_passes)]:
+                        with self.subTest(source=source, optimization=optimization, fallback=fallback):
+                            with patch.dict(os.environ, {'PYTHONOPTIMIZE': optimization}):
+                                result = verify(cwd, fallback)
+                            self.assertEqual(result, {'passed': expected, 'cases': 9 if fallback else 6})
+
+
+class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stderr_contents_are_not_reported(self):
+        secret = b'{"access_token":"FAKE_REVIEW_TOKEN","account_id":"FAKE_ACCOUNT_ID"}\n'
+        payload = secret + b'x' * 131072 + b'\xff' + secret
+        for data in [b'', payload]:
+            with self.subTest(size=len(data)):
+                stream = asyncio.StreamReader()
+                stream.feed_data(data)
+                stream.feed_eof()
+                self.assertEqual(await diagnostics(stream), {'stderr_bytes': len(data)})
 
 
 class Writer:

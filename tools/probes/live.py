@@ -10,7 +10,6 @@ import collections
 import datetime as dt
 import json
 import os
-import re
 from pathlib import Path
 import signal
 import subprocess
@@ -48,15 +47,11 @@ async def stop(p):
 
 
 async def diagnostics(stream):
-    # Keep bounded diagnostics in memory; redact paths/credentials before output.
-    tail = b''
+    # Drain stderr without retaining its contents in the report or a debug log.
+    byte_count = 0
     while chunk := await stream.read(65536):
-        tail = (tail + chunk)[-4000:]
-    text = tail.decode(errors='replace')
-    text = re.sub(r'/Users/[^\s\"\']+', '<LOCAL_PATH>', text)
-    text = re.sub(r'[\w.+-]+@[\w.-]+', '<EMAIL>', text)
-    text = re.sub(r'(?i)(bearer\s+|sk-)[A-Za-z0-9_.-]+', '<REDACTED>', text)
-    return text
+        byte_count += len(chunk)
+    return {'stderr_bytes': byte_count}
 
 
 def quota_summary(result):
@@ -169,12 +164,12 @@ class Codex:
 
 def verify(cwd, fallback=False):
     code = ('from usage import used_percent\n'
-            'assert [used_percent(x) for x in [100,84,20,0,-5,105]] == [0,16,80,100,100,0]\n')
+            'if [used_percent(x) for x in [100,84,20,0,-5,105]] != [0,16,80,100,100,0]:\n'
+            ' raise SystemExit(1)\n')
     if fallback:
         code += ('from usage import at_limit\n'
-                 'assert at_limit(20,80) is True\n'
-                 'assert at_limit(21,80) is False\n'
-                 'assert at_limit(0,80) is True\n')
+                 'if at_limit(20,80) is not True or at_limit(21,80) is not False or at_limit(0,80) is not True:\n'
+                 ' raise SystemExit(1)\n')
     result = subprocess.run([sys.executable, '-c', code], cwd=cwd,
                             env=clean_env(), capture_output=True, timeout=5)
     return {'passed': result.returncode == 0, 'cases': 9 if fallback else 6}
