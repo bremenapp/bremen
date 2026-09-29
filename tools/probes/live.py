@@ -47,12 +47,6 @@ async def stop(p):
     return not group_members(p.pid)
 
 
-async def drain(stream):
-    # Diagnostics may contain personal paths; consume without storing/printing.
-    while await stream.read(65536):
-        pass
-
-
 async def diagnostics(stream):
     # Keep bounded diagnostics in memory; redact paths/credentials before output.
     tail = b''
@@ -78,6 +72,14 @@ def quota_summary(result):
 
 
 class Codex:
+    def __init__(self):
+        self.pending = {}
+        self.seq = 0
+        self.event_counts = collections.Counter()
+        self.completed_turns = {}
+        self.completion_changed = asyncio.Condition()
+        self.closed = False
+
     async def open(self, cwd):
         cfg = tomllib.loads((Path.home() / '.codex/config.toml').read_text())
         args = ['codex', 'app-server', '--listen', 'stdio://',
@@ -89,7 +91,6 @@ class Codex:
             *args, cwd=cwd, env=clean_env(), start_new_session=True,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=4*1024*1024)
-        self.pending, self.events, self.seq = {}, [], 0
         self.reader = asyncio.create_task(self.read())
         self.stderr = asyncio.create_task(diagnostics(self.p.stderr))
         await self.rpc('initialize', {'clientInfo': {'name': 'sitta_probe', 'version': '0.1'},
@@ -98,24 +99,40 @@ class Codex:
         await self.p.stdin.drain()
 
     async def read(self):
-        while line := await self.p.stdout.readline():
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if 'id' in msg and ('result' in msg or 'error' in msg):
-                f = self.pending.get(msg['id'])
-                if f and not f.done():
-                    f.set_result(msg)
-            elif 'id' in msg:
-                # The probe grants no dynamic approvals or tools.
-                reply = {'id': msg['id'], 'error': {'code': -32601, 'message': 'Probe denies client request'}}
-                self.p.stdin.write((json.dumps(reply) + '\n').encode())
-                await self.p.stdin.drain()
-            else:
-                self.events.append(msg)
+        try:
+            while line := await self.p.stdout.readline():
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if 'id' in msg and ('result' in msg or 'error' in msg):
+                    f = self.pending.get(msg['id'])
+                    if f and not f.done():
+                        f.set_result(msg)
+                elif 'id' in msg:
+                    # The probe grants no dynamic approvals or tools.
+                    reply = {'id': msg['id'], 'error': {'code': -32601, 'message': 'Probe denies client request'}}
+                    self.p.stdin.write((json.dumps(reply) + '\n').encode())
+                    await self.p.stdin.drain()
+                else:
+                    method = msg.get('method')
+                    self.event_counts[method] += 1
+                    if method == 'turn/completed':
+                        turn = msg['params']['turn']
+                        async with self.completion_changed:
+                            self.completed_turns[turn['id']] = turn['status']
+                            self.completion_changed.notify_all()
+        finally:
+            self.closed = True
+            for f in self.pending.values():
+                if not f.done():
+                    f.set_exception(ConnectionError('Codex event stream closed'))
+            async with self.completion_changed:
+                self.completion_changed.notify_all()
 
     async def rpc(self, method, params, timeout=30):
+        if self.closed:
+            raise ConnectionError('Codex event stream closed')
         self.seq += 1
         ident = self.seq
         f = asyncio.get_running_loop().create_future()
@@ -132,12 +149,12 @@ class Codex:
 
     async def completed(self, turn_id, timeout=80):
         async with asyncio.timeout(timeout):
-            while True:
-                for e in self.events:
-                    if (e.get('method') == 'turn/completed'
-                            and e['params']['turn']['id'] == turn_id):
-                        return e['params']['turn']['status']
-                await asyncio.sleep(.05)
+            async with self.completion_changed:
+                await self.completion_changed.wait_for(
+                    lambda: turn_id in self.completed_turns or self.closed)
+                if turn_id not in self.completed_turns:
+                    raise ConnectionError('Codex event stream closed before turn completion')
+                return self.completed_turns[turn_id]
 
     async def turn(self, thread, prompt):
         result = await self.rpc('turn/start', {'threadId': thread,
@@ -198,7 +215,7 @@ async def codex_probe(cwd, report):
         marker = cwd / 'heartbeat.txt'
         async with asyncio.timeout(45):
             while not marker.exists():
-                if any(e.get('method') == 'turn/completed' and e['params']['turn']['id'] == turn for e in c.events):
+                if turn in c.completed_turns:
                     break
                 await asyncio.sleep(.1)
         r['interrupt_worker_started'] = marker.exists()
@@ -217,7 +234,7 @@ async def codex_probe(cwd, report):
             await asyncio.sleep(1)
             r['writes_stopped_after_terminal_cleanup'] = before is not None and marker.read_bytes() == before
         r['quota_after'] = quota_summary(await c.rpc('account/rateLimits/read', {}))
-        r['event_counts'] = dict(collections.Counter(e.get('method') for e in c.events))
+        r['event_counts'] = dict(c.event_counts)
         r['stage'] = 'complete'
     except Exception as e:
         r['error_type'] = type(e).__name__

@@ -26,3 +26,11 @@ The harness records metadata and bounded redacted error diagnostics locally. It 
 - Claude is deliberately not invoked: the current developer has no Claude subscription. Its adapter remains part of the implementation plan and release validation requirements.
 
 The first live run demonstrated surviving writes after `turn/interrupt`; this motivated the background-terminal cleanup step. See [validation](../../docs/validation/2026-09-29-live.md) for failures as well as successful trials.
+
+## Local event tests
+
+```sh
+python3 -m unittest discover -s tools/probes -p 'test_*.py' -v
+```
+
+These tests feed events in memory without starting CLIs or consuming quota. The reader retains event counts and completion states, and wakes waiters on completion or disconnect. Tests cover completion before the start reply, unrelated turns, timeout and cancellation, disconnect, and a burst of 5,000 output events. They do not revalidate provider integration or measure whole-app performance.
