@@ -2,11 +2,11 @@
 
 A local-first agentic development environment for working with GPT, Claude, and Gemini.
 
-Sitta is being designed so you can focus on the work while your configured models handle planning, implementation, and verification.
+Sitta is being designed to let you focus on the task while your chosen models plan, implement, and verify the work.
 
 ## Status
 
-Early development. Product requirements and an implementation plan are documented. A small Codex-to-Gemini subscription handoff fixture passed; Claude account validation is pending. The desktop application and production adapters are not yet implemented.
+Sitta is in early development, with documented product requirements and an implementation plan. A small test of handing work from Codex to Gemini through existing subscriptions passed. Claude account validation is pending. The desktop app and production adapters are not yet implemented.
 
 ## Development documents
 
