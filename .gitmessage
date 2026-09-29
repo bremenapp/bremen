@@ -1,0 +1,9 @@
+# type(scope): specific change
+# Use an English verb; aim for about 50 characters, without losing meaning.
+# Examples of types: feat, fix, docs, refactor, perf, test, build, ci, chore.
+# Scope is optional. Leave a blank line after the subject.
+#
+# Explain the problem and why this change solves it when that is not obvious.
+# Include relevant tradeoffs, limits or validation; do not repeat the diff.
+# Add real references or BREAKING CHANGE details only when applicable.
+# Follow CONTRIBUTING.md and apply Hope Write. Remove all placeholder text.

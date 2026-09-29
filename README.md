@@ -14,6 +14,7 @@ Sitta is in early development, with documented product requirements and an imple
 - [Implementation plan](docs/implementation-plan.md)
 - [Live integration validation](docs/validation/2026-09-29-live.md)
 - [Reproducible subscription probe](tools/probes/README.md)
+- [Contributing and writing changes](CONTRIBUTING.md)
 
 ## Planned direction
 
