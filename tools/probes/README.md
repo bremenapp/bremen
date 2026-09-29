@@ -25,7 +25,7 @@ The harness records selected metadata locally. Error records retain the exceptio
 - Error outcomes remain in the JSON. A harness process exiting normally does **not** mean all checks passed.
 - Claude is deliberately not invoked: the current developer has no Claude subscription. Its adapter remains part of the implementation plan and release validation requirements.
 
-The first live run demonstrated surviving writes after `turn/interrupt`; this motivated the background-terminal cleanup step. See [validation](../../docs/validation/2026-09-29-live.md) for failures as well as successful trials.
+The first live run demonstrated surviving writes after `turn/interrupt`; this motivated the background-terminal cleanup step. See [integration findings](../../docs/integration-notes.md) for the evidence and remaining limits.
 
 ## Local tests
 
