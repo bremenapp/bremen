@@ -6,7 +6,14 @@ Sitta is being designed so you can focus on the work while your configured model
 
 ## Status
 
-Early development. Product requirements are being defined; provider integrations and the application are not yet implemented.
+Early development. Product requirements and an implementation plan are documented. A small Codex-to-Gemini subscription handoff fixture passed; Claude account validation is pending. The desktop application and production adapters are not yet implemented.
+
+## Development documents
+
+- [Product agreements](docs/product-contract.md)
+- [Implementation plan](docs/implementation-plan.md)
+- [Live integration validation](docs/validation/2026-09-29-live.md)
+- [Reproducible subscription probe](tools/probes/README.md)
 
 ## Planned direction
 
