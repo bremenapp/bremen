@@ -327,3 +327,33 @@ footer {
     transition: background-color 0.12s;
   }
 }
+
+.task-report {
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
+  margin-block: 16px;
+  overflow-x: auto;
+}
+.task-report h2 {
+  font-size: 14px;
+  margin: 0;
+}
+.task-report p {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.task-report table {
+  width: 100%;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+.task-report th,
+.task-report td {
+  padding: 6px;
+  text-align: left;
+  vertical-align: top;
+}
+.task-report small {
+  display: block;
+  font-weight: normal;
+}

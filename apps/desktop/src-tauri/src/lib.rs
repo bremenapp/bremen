@@ -25,6 +25,13 @@ async fn task_events(
     runtime.events(id).await.map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn task_report(
+    runtime: tauri::State<'_, Runtime>,
+    id: i64,
+) -> Result<Vec<store::RunReport>, String> {
+    runtime.report(id).await.map_err(|e| e.to_string())
+}
+#[tauri::command]
 async fn submit_task(runtime: tauri::State<'_, Runtime>, request: Request) -> Result<i64, String> {
     runtime.submit(request).await.map_err(|e| e.to_string())
 }
@@ -67,6 +74,7 @@ pub fn run() {
             list_tasks,
             fixture_usage,
             task_events,
+            task_report,
             submit_task,
             cancel_task,
             reset_fixture_usage,

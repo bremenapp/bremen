@@ -23,6 +23,19 @@ type Usage = {
   observed_ms: number;
   resets_ms: number;
 };
+type RunReport = {
+  id: number;
+  provider: string;
+  source: string;
+  started_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_usd_micros: number | null;
+  switch_from: string;
+  switch_reason: string;
+  previous_run: number;
+  previous_seq: number;
+};
 type Scenario =
   "complete" | "quota" | "quota_five_hour" | "unknown_stop" | "stale" | "api";
 const statuses: Record<string, string> = {
@@ -47,6 +60,10 @@ function App() {
   const [usage, setUsage] = useState<Usage[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
+  const [report, setReport] = useState<{
+    id: number;
+    runs: RunReport[];
+  } | null>(null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -100,9 +117,15 @@ function App() {
     let disposed = false;
     setEvents([]);
     if (selected !== null && native) {
-      void invoke<Event[]>("task_events", { id: selected })
-        .then((values) => {
-          if (!disposed) setEvents(values);
+      void Promise.all([
+        invoke<Event[]>("task_events", { id: selected }),
+        invoke<RunReport[]>("task_report", { id: selected }),
+      ])
+        .then(([values, runs]) => {
+          if (!disposed) {
+            setEvents(values);
+            setReport({ id: selected, runs });
+          }
         })
         .catch((e) => {
           if (!disposed) setError(String(e));
@@ -356,6 +379,90 @@ function App() {
                   {task.reason}
                 </p>
               )}
+              <section className="task-report" aria-label="작업 사용량과 전환">
+                <h2>작업 사용량과 전환</h2>
+                {report?.id !== task.id ? (
+                  <p>사용량 기록을 불러오는 중입니다.</p>
+                ) : (
+                  <>
+                    <p>
+                      모의 실행은 실제 AI 호출이 없어 토큰·추가 API 비용이
+                      0입니다. 이전 버전의 누락된 기록은 확인 불가로 표시합니다.
+                    </p>
+                    {report.runs.length === 0 ? (
+                      <p>
+                        아직 시작한 실행이 없습니다. AI 사용 모델 없음 · 토큰 0
+                        · 추가 API 비용 $0.00
+                      </p>
+                    ) : (
+                      <>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>실행 / 모델</th>
+                              <th>입력 토큰</th>
+                              <th>출력 토큰</th>
+                              <th>추가 API 비용</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {report.runs.map((run) => (
+                              <tr key={run.id}>
+                                <th>
+                                  #{run.id} · {run.provider || "확인 불가"}
+                                  <small>
+                                    {run.source === "fixture"
+                                      ? "모의 실행 · 실제 모델 없음"
+                                      : "이전 기록 · 확인 불가"}
+                                  </small>
+                                </th>
+                                <td>
+                                  {run.input_tokens?.toLocaleString() ??
+                                    "확인 불가"}
+                                </td>
+                                <td>
+                                  {run.output_tokens?.toLocaleString() ??
+                                    "확인 불가"}
+                                </td>
+                                <td>
+                                  {run.cost_usd_micros === null
+                                    ? "확인 불가"
+                                    : `$${(run.cost_usd_micros / 1_000_000).toFixed(2)}`}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {report.runs.some(
+                          (run) => run.source === "unknown",
+                        ) && (
+                          <p>
+                            이전 실행의 사용량·전환 지점이 누락돼 전체 합계를
+                            확인할 수 없습니다.
+                          </p>
+                        )}
+                        {report.runs
+                          .filter((run) => run.switch_from)
+                          .map((run) => (
+                            <p key={run.id} className="fallback">
+                              <strong>
+                                {run.switch_from} → {run.provider}
+                              </strong>
+                              <br />
+                              {run.previous_run === 0
+                                ? "기본 실행 시작 전"
+                                : `실행 #${run.previous_run}의 진행 이벤트 ${run.previous_seq} 이후`}{" "}
+                              → 실행 #{run.id} 시작 (
+                              {new Date(run.started_ms).toLocaleString("ko-KR")}
+                              )<br />
+                              {run.switch_reason}
+                            </p>
+                          ))}
+                      </>
+                    )}
+                  </>
+                )}
+              </section>
               <ol className="events" aria-label="실행 기록">
                 {events.map((event) => (
                   <li

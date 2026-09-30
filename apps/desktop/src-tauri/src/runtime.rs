@@ -1,7 +1,7 @@
 use crate::{
     policy::{self, Billing, Bucket, Limits, QuotaRule, Usage},
     process::OwnedProcess,
-    store::{Event, Store, Task},
+    store::{Event, RunReport, Store, Task},
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,9 @@ impl Runtime {
     pub async fn events(&self, id: i64) -> Result<Vec<Event>> {
         self.inner.lock().await.store.events(id)
     }
+    pub async fn report(&self, id: i64) -> Result<Vec<RunReport>> {
+        self.inner.lock().await.store.report(id)
+    }
     pub async fn usage(&self) -> Vec<UsageView> {
         let engine = self.inner.lock().await;
         FIXTURE_PROVIDERS
@@ -297,6 +300,7 @@ impl Runtime {
         req: &Request,
         mut cancel: watch::Receiver<Option<Stop>>,
     ) -> Result<()> {
+        let mut fallback_reason = None;
         for attempt in 0..=1 {
             if cancel.borrow().is_some() {
                 self.transition(id, "interrupted", "작업을 중단했습니다.", false)
@@ -332,13 +336,21 @@ impl Runtime {
                         "fallback",
                         &format!("{reason} 모의 기본 → 모의 폴백. 추가 API 비용 없음."),
                     )?;
+                    fallback_reason = Some(reason);
                     (self.changed)();
                     continue;
                 }
                 self.transition(id, "paused", &reason, false).await?;
                 return Ok(());
             }
-            let run = engine.store.begin(id, provider)?;
+            let run = engine.store.begin_fixture(
+                id,
+                provider,
+                now(),
+                fallback_reason
+                    .as_deref()
+                    .map(|reason| (FIXTURE_PROVIDERS[0], reason)),
+            )?;
             drop(engine);
             (self.changed)();
             let cwd = self
@@ -443,6 +455,7 @@ impl Runtime {
                         "fallback",
                         &format!("{quota_reason} 모의 기본 → 모의 폴백. 추가 API 비용 없음."),
                     )?;
+                    fallback_reason = Some(quota_reason);
                     (self.changed)();
                     continue;
                 }

@@ -62,6 +62,17 @@ async fn quota_stops_stubborn_parent_and_child_before_fallback() -> Result<()> {
     assert_eq!(task.status, "completed");
     assert_eq!(task.provider, "모의 폴백");
     assert!(!task.unsafe_owner);
+    let report = runtime.report(id).await?;
+    assert_eq!(report.len(), 2);
+    assert_eq!(report[0].provider, "모의 기본");
+    assert_eq!(report[1].provider, "모의 폴백");
+    assert_eq!(report[1].previous_run, report[0].id);
+    assert_eq!(report[1].previous_seq, 3);
+    assert!(report[1].switch_reason.contains("weekly:"));
+    assert!(report[1].started_ms >= report[0].started_ms);
+    assert!(report.iter().all(|r| r.source == "fixture"
+        && r.input_tokens == Some(0)
+        && r.cost_usd_micros == Some(0)));
     let events = runtime.events(id).await?;
     let fallback = events
         .iter()
@@ -90,6 +101,9 @@ async fn no_fallback_and_uncertain_stop_do_not_start_a_second_writer() -> Result
         assert_eq!(task.status, "paused");
         assert_eq!(task.run_id, 1);
         assert_eq!(task.unsafe_owner, uncertain);
+        let report = runtime.report(id).await?;
+        assert_eq!(report.len(), 1);
+        assert!(report[0].switch_from.is_empty());
         assert!(!runtime
             .events(id)
             .await?
@@ -114,6 +128,7 @@ async fn stale_usage_and_paid_api_do_not_spawn() -> Result<()> {
         let task = terminal(&runtime, id).await?;
         assert_eq!(task.status, "paused");
         assert_eq!(task.run_id, 0);
+        assert!(runtime.report(id).await?.is_empty());
         assert!(!task.unsafe_owner);
         assert!(!tmp.path().join("workspaces").exists());
     }
@@ -301,6 +316,24 @@ async fn five_hour_limit_blocks_even_with_weekly_capacity_and_is_visible() -> Re
     assert_eq!(task.status, "paused");
     runtime.reset_fixture_usage().await?;
     assert!(runtime.usage().await.iter().all(|u| u.used_percent == 10.0));
+    runtime.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn preflight_fallback_reports_no_primary_call() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let runtime = open(tmp.path())?;
+    let id = runtime
+        .submit(request("project", Scenario::Stale, true))
+        .await?;
+    assert_eq!(terminal(&runtime, id).await?.status, "completed");
+    let report = runtime.report(id).await?;
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0].provider, "모의 폴백");
+    assert_eq!((report[0].previous_run, report[0].previous_seq), (0, 0));
+    assert_eq!(report[0].switch_from, "모의 기본");
+    assert!(!report[0].switch_reason.is_empty());
     runtime.shutdown().await?;
     Ok(())
 }
