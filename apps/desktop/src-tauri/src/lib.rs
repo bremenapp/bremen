@@ -12,6 +12,12 @@ async fn list_tasks(runtime: tauri::State<'_, Runtime>) -> Result<Vec<store::Tas
     runtime.tasks().await.map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn fixture_usage(
+    runtime: tauri::State<'_, Runtime>,
+) -> Result<Vec<runtime::UsageView>, String> {
+    Ok(runtime.usage().await)
+}
+#[tauri::command]
 async fn task_events(
     runtime: tauri::State<'_, Runtime>,
     id: i64,
@@ -59,6 +65,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_tasks,
+            fixture_usage,
             task_events,
             submit_task,
             cancel_task,

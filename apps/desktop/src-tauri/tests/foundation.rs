@@ -262,3 +262,45 @@ async fn quit_stops_writers_that_are_already_running() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn five_hour_limit_blocks_even_with_weekly_capacity_and_is_visible() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let runtime = open(tmp.path())?;
+    let before = runtime.usage().await;
+    assert_eq!(before.len(), 4);
+    assert!(before
+        .iter()
+        .all(|u| u.used_percent == 10.0 && u.observed_ms > 0));
+    let id = runtime
+        .submit(request("short_window", Scenario::QuotaFiveHour, true))
+        .await?;
+    assert_eq!(terminal(&runtime, id).await?.provider, "모의 폴백");
+    let usage = runtime.usage().await;
+    let short = usage
+        .iter()
+        .find(|u| u.provider == "모의 기본" && u.window == "5h")
+        .context("5h missing")?;
+    let weekly = usage
+        .iter()
+        .find(|u| u.provider == "모의 기본" && u.window == "weekly")
+        .context("weekly missing")?;
+    assert_eq!((short.used_percent, short.max_percent), (90.0, 90.0));
+    assert_eq!((weekly.used_percent, weekly.max_percent), (10.0, 80.0));
+    assert!(short.resets_ms < weekly.resets_ms);
+    assert!(runtime
+        .events(id)
+        .await?
+        .iter()
+        .any(|e| e.kind == "fallback" && e.message.contains("5h:")));
+    let blocked = runtime
+        .submit(request("next", Scenario::Complete, false))
+        .await?;
+    let task = terminal(&runtime, blocked).await?;
+    assert_eq!(task.run_id, 0);
+    assert_eq!(task.status, "paused");
+    runtime.reset_fixture_usage().await?;
+    assert!(runtime.usage().await.iter().all(|u| u.used_percent == 10.0));
+    runtime.shutdown().await?;
+    Ok(())
+}

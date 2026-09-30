@@ -1,10 +1,10 @@
 use crate::{
-    policy::{self, Billing, Bucket, Limits, Usage},
+    policy::{self, Billing, Bucket, Limits, QuotaRule, Usage},
     process::OwnedProcess,
     store::{Event, Store, Task},
 };
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::os::fd::AsRawFd;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +19,7 @@ use tokio::sync::{watch, Mutex, Notify};
 pub enum Scenario {
     Complete,
     Quota,
+    QuotaFiveHour,
     UnknownStop,
     Stale,
     Api,
@@ -41,7 +42,7 @@ struct Engine {
     leases: HashSet<String>,
     active: HashMap<i64, watch::Sender<Option<Stop>>>,
     closing: bool,
-    fixture_usage: HashMap<String, f64>,
+    fixture_usage: HashMap<String, Vec<Usage>>,
 }
 #[derive(Clone)]
 pub struct Runtime {
@@ -58,24 +59,69 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn limits() -> Limits {
-    Limits {
-        max_percent: 80.0,
-        max_age_ms: 30_000,
-        api_allowed: false,
-        api_remaining_micros: 0,
-    }
+// Fixture bounds keep local tests finite; these are not product task settings.
+const FIXTURE_RUN_TIMEOUT: Duration = Duration::from_secs(8);
+const FIXTURE_CONCURRENCY: usize = 2;
+const FIXTURE_PROVIDERS: [&str; 2] = ["모의 기본", "모의 폴백"];
+const FIXTURE_WINDOWS: [(&str, u64, f64); 2] = [
+    ("5h", 5 * 60 * 60 * 1000, 90.0),
+    ("weekly", 7 * 24 * 60 * 60 * 1000, 80.0),
+];
+#[derive(Serialize)]
+pub struct UsageView {
+    pub provider: String,
+    pub window: String,
+    pub used_percent: f64,
+    pub max_percent: f64,
+    pub observed_ms: u64,
+    pub resets_ms: u64,
 }
-fn usage(provider: &str, percent: f64) -> Usage {
-    Usage {
-        bucket: Bucket {
-            account: "fixture-account".into(),
-            product: "fixture".into(),
-            name: provider.into(),
-        },
-        used_percent: percent,
-        observed_ms: now(),
-        resets_ms: now() + 600_000,
+fn rules(provider: &str) -> Vec<QuotaRule> {
+    FIXTURE_WINDOWS
+        .iter()
+        .map(|(name, _, cap)| QuotaRule {
+            bucket: Bucket {
+                account: "fixture-account".into(),
+                product: provider.into(),
+                name: (*name).into(),
+            },
+            limits: Limits {
+                max_percent: *cap,
+                max_age_ms: 30_000,
+                api_allowed: false,
+                api_remaining_micros: 0,
+            },
+        })
+        .collect()
+}
+fn initial_usage(provider: &str, at: u64) -> Vec<Usage> {
+    rules(provider)
+        .into_iter()
+        .zip(FIXTURE_WINDOWS)
+        .map(|(rule, (_, duration, _))| Usage {
+            bucket: rule.bucket,
+            used_percent: 10.0,
+            observed_ms: at,
+            resets_ms: at + duration,
+        })
+        .collect()
+}
+fn initial_fixture_usage() -> HashMap<String, Vec<Usage>> {
+    let at = now();
+    FIXTURE_PROVIDERS
+        .into_iter()
+        .map(|provider| (provider.into(), initial_usage(provider, at)))
+        .collect()
+}
+// The local fixture can answer immediately. Real adapters must obtain a new
+// provider observation after reset; elapsed time alone never establishes 0% use.
+fn refresh_fixture_usage(snapshots: &mut [Usage], at: u64) {
+    for (snapshot, (_, duration, _)) in snapshots.iter_mut().zip(FIXTURE_WINDOWS) {
+        if at >= snapshot.resets_ms {
+            snapshot.used_percent = 10.0;
+            snapshot.resets_ms = at + duration;
+        }
+        snapshot.observed_ms = at;
     }
 }
 impl Runtime {
@@ -102,7 +148,7 @@ impl Runtime {
                 leases,
                 active: HashMap::new(),
                 closing: false,
-                fixture_usage: HashMap::new(),
+                fixture_usage: initial_fixture_usage(),
             })),
             root,
             executable,
@@ -116,6 +162,25 @@ impl Runtime {
     }
     pub async fn events(&self, id: i64) -> Result<Vec<Event>> {
         self.inner.lock().await.store.events(id)
+    }
+    pub async fn usage(&self) -> Vec<UsageView> {
+        let engine = self.inner.lock().await;
+        FIXTURE_PROVIDERS
+            .iter()
+            .flat_map(|provider| {
+                engine.fixture_usage[*provider]
+                    .iter()
+                    .zip(FIXTURE_WINDOWS)
+                    .map(|(snapshot, (_, _, cap))| UsageView {
+                        provider: (*provider).into(),
+                        window: snapshot.bucket.name.clone(),
+                        used_percent: snapshot.used_percent,
+                        max_percent: cap,
+                        observed_ms: snapshot.observed_ms,
+                        resets_ms: snapshot.resets_ms,
+                    })
+            })
+            .collect()
     }
     pub async fn submit(&self, req: Request) -> Result<i64> {
         if req.prompt.trim().is_empty() || req.prompt.len() > 4000 {
@@ -137,7 +202,7 @@ impl Runtime {
         if e.leases.contains(&req.workspace) {
             bail!("이 작업 공간은 사용 중이거나 이전 실행의 종료 확인이 필요합니다.");
         }
-        if e.active.len() >= 2 {
+        if e.active.len() >= FIXTURE_CONCURRENCY {
             bail!("동시에 실행할 수 있는 모의 작업은 2개입니다.");
         }
         let id = e.store.create(req.prompt.trim(), &req.workspace)?;
@@ -183,7 +248,9 @@ impl Runtime {
         if engine.closing || !engine.active.is_empty() {
             bail!("모의 작업이 모두 끝난 뒤 한도를 초기화해 주세요.");
         }
-        engine.fixture_usage.clear();
+        engine.fixture_usage = initial_fixture_usage();
+        drop(engine);
+        (self.changed)();
         Ok(())
     }
     pub async fn shutdown(&self) -> Result<()> {
@@ -241,23 +308,22 @@ impl Runtime {
             } else {
                 "모의 폴백"
             };
-            // A fixture query is immediate; the bucket value is shared by all tasks.
             let mut engine = self.inner.lock().await;
-            let mut snapshot = usage(
-                provider,
-                *engine.fixture_usage.get(provider).unwrap_or(&10.0),
-            );
+            let snapshots = engine
+                .fixture_usage
+                .get_mut(provider)
+                .context("모의 사용량이 없습니다.")?;
+            refresh_fixture_usage(snapshots, now());
             if req.scenario == Scenario::Stale && attempt == 0 {
-                snapshot.observed_ms = 0;
+                snapshots[0].observed_ms = 0;
             }
+            let quota_rules = rules(provider);
             let billing = if req.scenario == Scenario::Api {
                 Billing::Api { reserved_micros: 1 }
             } else {
                 Billing::Subscription
             };
-            if let Err(reason) =
-                policy::authorize(&snapshot.bucket, Some(&snapshot), &limits(), billing, now())
-            {
+            if let Err(reason) = policy::authorize_all(&quota_rules, snapshots, billing, now()) {
                 drop(engine);
                 // No real billing path is implemented. API attempts are always blocked.
                 if req.fallback && attempt == 0 && req.scenario != Scenario::Api {
@@ -269,7 +335,7 @@ impl Runtime {
                     (self.changed)();
                     continue;
                 }
-                self.transition(id, "paused", reason, false).await?;
+                self.transition(id, "paused", &reason, false).await?;
                 return Ok(());
             }
             let run = engine.store.begin(id, provider)?;
@@ -286,13 +352,15 @@ impl Runtime {
             } else {
                 match req.scenario {
                     Scenario::Quota => "quota",
+                    Scenario::QuotaFiveHour => "quota_five_hour",
                     Scenario::UnknownStop => "unknown_stop",
                     _ => "complete",
                 }
             };
             let mut process = OwnedProcess::spawn(&self.executable, &cwd, mode)?;
-            let deadline = tokio::time::sleep(Duration::from_secs(8));
+            let deadline = tokio::time::sleep(FIXTURE_RUN_TIMEOUT);
             tokio::pin!(deadline);
+            let mut quota_reason = String::new();
             let outcome: Result<&str> = loop {
                 if cancel.borrow().is_some() {
                     break Ok("cancelled");
@@ -311,14 +379,24 @@ impl Runtime {
                                     Ok(value)=>value,Err(error)=>break Err(error),
                                 };
                                 if !accepted { continue; }
-                                let shared = engine.fixture_usage.entry(provider.to_owned()).or_insert(10.0);
-                                // Fixture quota only rises until explicitly reset; a later event must not erase another task's limit.
-                                *shared = shared.max(frame.used_percent);
-                                snapshot.used_percent = *shared;
+                                let values = [frame.five_hour_percent, frame.weekly_percent];
+                                if values.iter().any(|v| !v.is_finite() || !(0.0..=100.0).contains(v)) {
+                                    break Err(anyhow::anyhow!("모의 사용량 값이 올바르지 않습니다."));
+                                }
+                                let shared = engine.fixture_usage.get_mut(provider).context("모의 사용량이 없습니다.")?;
+                                let at = now();
+                                refresh_fixture_usage(shared, at);
+                                // Each fixture window rises independently until its own reset.
+                                for (snapshot, value) in shared.iter_mut().zip(values) {
+                                    snapshot.used_percent = snapshot.used_percent.max(value);
+                                }
+                                let admission = policy::authorize_all(&quota_rules, shared, billing, at);
                                 drop(engine);
                                 (self.changed)();
-                                snapshot.observed_ms=now();
-                                if policy::authorize(&snapshot.bucket,Some(&snapshot),&limits(),billing,now()).is_err() { break Ok("quota"); }
+                                if let Err(reason) = admission {
+                                    quota_reason = reason;
+                                    break Ok("quota");
+                                }
                                 if frame.complete { break Ok("complete"); }
                             }
                         }
@@ -363,7 +441,7 @@ impl Runtime {
                     self.inner.lock().await.store.notice(
                         id,
                         "fallback",
-                        "사용량 80% 도달: 모의 기본 → 모의 폴백. 추가 API 비용 없음.",
+                        &format!("{quota_reason} 모의 기본 → 모의 폴백. 추가 API 비용 없음."),
                     )?;
                     (self.changed)();
                     continue;
@@ -371,7 +449,7 @@ impl Runtime {
                 self.transition(
                     id,
                     "paused",
-                    "사용량 한도에 도달했습니다. 실행할 폴백이 없습니다.",
+                    &format!("{quota_reason} 실행할 폴백이 없습니다."),
                     false,
                 )
                 .await?;
@@ -402,5 +480,40 @@ impl Runtime {
             return Ok(());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_reset_only_refreshes_the_elapsed_window() {
+        let at = 100;
+        let mut values = initial_usage("모의 기본", at);
+        values[0].used_percent = 90.0;
+        values[1].used_percent = 80.0;
+        let weekly_reset = values[1].resets_ms;
+        let short_reset = values[0].resets_ms;
+        refresh_fixture_usage(&mut values, short_reset);
+        assert_eq!(values[0].used_percent, 10.0);
+        assert_eq!(values[1].used_percent, 80.0);
+        assert_eq!(values[1].resets_ms, weekly_reset);
+        assert!(policy::authorize_all(
+            &rules("모의 기본"),
+            &values,
+            Billing::Subscription,
+            short_reset
+        )
+        .unwrap_err()
+        .starts_with("weekly:"));
+        refresh_fixture_usage(&mut values, weekly_reset);
+        assert!(policy::authorize_all(
+            &rules("모의 기본"),
+            &values,
+            Billing::Subscription,
+            weekly_reset
+        )
+        .is_ok());
     }
 }

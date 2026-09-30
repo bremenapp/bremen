@@ -15,7 +15,16 @@ type Task = {
   run_id: number;
 };
 type Event = { id: number; run_id: number; kind: string; message: string };
-type Scenario = "complete" | "quota" | "unknown_stop" | "stale" | "api";
+type Usage = {
+  provider: string;
+  window: string;
+  used_percent: number;
+  max_percent: number;
+  observed_ms: number;
+  resets_ms: number;
+};
+type Scenario =
+  "complete" | "quota" | "quota_five_hour" | "unknown_stop" | "stale" | "api";
 const statuses: Record<string, string> = {
   queued: "대기",
   running: "실행 중",
@@ -27,13 +36,15 @@ const statuses: Record<string, string> = {
 };
 const scenarios: [Scenario, string][] = [
   ["complete", "정상 완료"],
-  ["quota", "한도 도달 → 폴백"],
+  ["quota", "주간 한도 도달 → 폴백"],
+  ["quota_five_hour", "5시간 한도 도달 → 폴백"],
   ["unknown_stop", "종료 불명확 → 쓰기 차단"],
   ["stale", "오래된 사용량 → 배정 차단"],
   ["api", "유료 API → 배정 차단"],
 ];
 function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [usage, setUsage] = useState<Usage[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const [revision, setRevision] = useState(0);
@@ -51,9 +62,13 @@ function App() {
     const refresh = async () => {
       const token = ++request.current;
       try {
-        const values = await invoke<Task[]>("list_tasks");
+        const [values, quotas] = await Promise.all([
+          invoke<Task[]>("list_tasks"),
+          invoke<Usage[]>("fixture_usage"),
+        ]);
         if (!disposed && token === request.current) {
           setTasks(values);
+          setUsage(quotas);
           setSelected((previous) => previous ?? values[0]?.id ?? null);
           setRevision((value) => value + 1);
         }
@@ -237,6 +252,81 @@ function App() {
             <p className="notice">
               작업 실행과 저장은 데스크톱 앱에서 확인할 수 있습니다.
             </p>
+          )}
+          {native && (
+            <section className="usage" aria-label="모의 계정 사용량">
+              <div className="usage-heading">
+                <strong>모의 계정 사용량</strong>
+                <small>사용률 / 상한</small>
+              </div>
+              {usage.length === 0 ? (
+                <p>사용량 확인 중</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">공급자</th>
+                      <th scope="col">5시간</th>
+                      <th scope="col">주간</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...new Set(usage.map((value) => value.provider))].map(
+                      (provider) => (
+                        <tr key={provider}>
+                          <th scope="row">{provider}</th>
+                          {["5h", "weekly"].map((window) => {
+                            const value = usage.find(
+                              (item) =>
+                                item.provider === provider &&
+                                item.window === window,
+                            );
+                            if (!value || value.observed_ms === 0)
+                              return <td key={window}>확인 불가</td>;
+                            const reached =
+                              value.used_percent >= value.max_percent;
+                            return (
+                              <td
+                                key={window}
+                                className={reached ? "quota-reached" : ""}
+                              >
+                                <div
+                                  className="usage-value"
+                                  title={`관측 ${new Date(value.observed_ms).toLocaleString("ko-KR")}`}
+                                >
+                                  <strong>{value.used_percent}%</strong> /{" "}
+                                  {value.max_percent}%
+                                  {reached && <span> · 한도 도달</span>}
+                                </div>
+                                <meter
+                                  min={0}
+                                  max={100}
+                                  value={value.used_percent}
+                                  aria-label={`${provider} ${window === "5h" ? "5시간" : "주간"} 사용률`}
+                                />
+                                <small>
+                                  리셋{" "}
+                                  {new Date(value.resets_ms).toLocaleString(
+                                    "ko-KR",
+                                    {
+                                      month: "numeric",
+                                      day: "numeric",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                      hour12: false,
+                                    },
+                                  )}
+                                </small>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </section>
           )}
           {task ? (
             <>

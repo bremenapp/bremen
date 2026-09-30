@@ -171,6 +171,50 @@ nav {
   overflow: auto;
   min-width: 0;
 }
+.usage {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 18px;
+  padding-bottom: 10px;
+  font-size: 12px;
+}
+.usage-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.usage small,
+.usage thead {
+  color: var(--muted);
+  font-size: 11px;
+}
+.usage table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+}
+.usage th,
+.usage td {
+  padding: 6px 8px 6px 0;
+  vertical-align: top;
+}
+.usage th:first-child {
+  width: 20%;
+}
+.usage meter {
+  display: block;
+  width: 100%;
+  height: 9px;
+  margin: 3px 0;
+  accent-color: var(--accent);
+}
+.usage-value {
+  font-variant-numeric: tabular-nums;
+}
+.quota-reached .usage-value {
+  color: var(--error);
+}
 h1 {
   font-size: 19px;
   margin: 0;

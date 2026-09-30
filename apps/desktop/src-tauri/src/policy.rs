@@ -29,6 +29,33 @@ pub enum Billing {
     Api { reserved_micros: u64 },
 }
 
+pub struct QuotaRule {
+    pub bucket: Bucket,
+    pub limits: Limits,
+}
+
+/// Every applicable window must be present and pass its own policy.
+pub fn authorize_all(
+    rules: &[QuotaRule],
+    usage: &[Usage],
+    billing: Billing,
+    now: u64,
+) -> Result<(), String> {
+    if rules.is_empty() {
+        return Err("적용할 사용량 구간을 확인할 수 없습니다.".into());
+    }
+    for rule in rules {
+        let mut matches = usage.iter().filter(|value| value.bucket == rule.bucket);
+        let snapshot = matches.next();
+        if matches.next().is_some() {
+            return Err(format!("{} 사용량이 중복됐습니다.", rule.bucket.name));
+        }
+        authorize(&rule.bucket, snapshot, &rule.limits, billing, now)
+            .map_err(|reason| format!("{}: {reason}", rule.bucket.name))?;
+    }
+    Ok(())
+}
+
 pub fn authorize(
     bucket: &Bucket,
     usage: Option<&Usage>,
@@ -152,5 +179,56 @@ mod tests {
             100
         )
         .is_ok());
+    }
+
+    #[test]
+    fn all_windows_must_pass_and_one_reset_does_not_clear_the_other() {
+        let (weekly, weekly_usage, weekly_limits) = fixture();
+        let mut short = weekly.clone();
+        short.name = "5h".into();
+        let mut short_usage = weekly_usage.clone();
+        short_usage.bucket = short.clone();
+        let mut short_limits = weekly_limits.clone();
+        short_limits.max_percent = 90.0;
+        let rules = [
+            QuotaRule {
+                bucket: short,
+                limits: short_limits,
+            },
+            QuotaRule {
+                bucket: weekly,
+                limits: weekly_limits,
+            },
+        ];
+        let mut snapshots = [short_usage, weekly_usage];
+        assert!(authorize_all(&rules, &snapshots, Billing::Subscription, 100).is_ok());
+        snapshots[0].used_percent = 90.0;
+        assert!(
+            authorize_all(&rules, &snapshots, Billing::Subscription, 100)
+                .unwrap_err()
+                .starts_with("5h:")
+        );
+        snapshots[0].used_percent = 10.0;
+        snapshots[1].used_percent = 80.0;
+        assert!(
+            authorize_all(&rules, &snapshots, Billing::Subscription, 100)
+                .unwrap_err()
+                .starts_with("weekly:")
+        );
+        // A fresh short-window observation cannot override a blocked weekly window.
+        snapshots[0].resets_ms = 2000;
+        assert!(authorize_all(&rules, &snapshots, Billing::Subscription, 100).is_err());
+        snapshots[1].used_percent = 10.0;
+        assert!(authorize_all(&rules, &snapshots, Billing::Subscription, 100).is_ok());
+        assert!(authorize_all(&rules, &snapshots[..1], Billing::Subscription, 100).is_err());
+        snapshots[1].observed_ms = 0;
+        assert!(authorize_all(&rules, &snapshots, Billing::Subscription, 100).is_err());
+        snapshots[1].observed_ms = 100;
+        snapshots[0].resets_ms = 100;
+        assert!(authorize_all(&rules, &snapshots, Billing::Subscription, 100).is_err());
+        assert!(authorize_all(&[], &[], Billing::Subscription, 100).is_err());
+        assert!(
+            authorize_all(&rules, &snapshots, Billing::Api { reserved_micros: 1 }, 100).is_err()
+        );
     }
 }

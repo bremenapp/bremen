@@ -10,7 +10,8 @@ use tokio::{
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkerEvent {
     pub seq: u32,
-    pub used_percent: f64,
+    pub five_hour_percent: f64,
+    pub weekly_percent: f64,
     pub complete: bool,
 }
 
@@ -45,7 +46,7 @@ impl OwnedProcess {
     pub async fn next(&mut self) -> Result<Option<WorkerEvent>> {
         let mut bytes = Vec::new();
         // An unfinished frame is discarded only when the caller stops this run.
-        // Every fixture frame is under 128 bytes; cap reads for protocol failures too.
+        // Cap reads for protocol failures as well as normal fixture frames.
         loop {
             let buf = self.output.fill_buf().await?;
             if buf.is_empty() {
@@ -127,7 +128,7 @@ pub fn fixture_worker(mode: &str) -> Result<()> {
         }
         return Ok(());
     }
-    let mut child = if mode == "quota" || mode == "unknown_stop" {
+    let mut child = if matches!(mode, "quota" | "quota_five_hour" | "unknown_stop") {
         unsafe {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
@@ -155,7 +156,12 @@ pub fn fixture_worker(mode: &str) -> Result<()> {
         }
         let event = WorkerEvent {
             seq,
-            used_percent: if seq >= 3 && mode != "complete" {
+            five_hour_percent: if seq >= 3 && mode == "quota_five_hour" {
+                90.0
+            } else {
+                10.0
+            },
+            weekly_percent: if seq >= 3 && matches!(mode, "quota" | "unknown_stop") {
                 80.0
             } else {
                 10.0
