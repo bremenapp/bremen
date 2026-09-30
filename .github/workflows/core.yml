@@ -12,7 +12,7 @@ jobs:
   core:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Check formatting
