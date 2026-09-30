@@ -6,14 +6,13 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development, with documented product requirements and an implementation plan. A small test of handing work from Codex to Gemini through existing subscriptions passed. Claude account validation is pending. The desktop app and production adapters are not yet implemented.
+Sitta is in early development, with documented product requirements and an implementation plan. Small subscription tests passed for Codex-to-Gemini handoff, including resumption from saved task state in a new process. Claude account validation is pending. The desktop app and production adapters are not yet implemented.
 
 ## Development documents
 
 - [Product agreements](docs/product-contract.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [Provider integration findings](docs/integration-notes.md)
-- [Reproducible subscription probe](tools/probes/README.md)
 - [Contributing and writing changes](CONTRIBUTING.md)
 
 ## Planned direction
