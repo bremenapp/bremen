@@ -13,7 +13,6 @@ Sitta is in early development, with documented product requirements and an imple
 - [Product agreements](docs/product-contract.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [Provider integration findings](docs/integration-notes.md)
-- [Reproducible subscription probe](tools/probes/README.md)
 - [Contributing and writing changes](CONTRIBUTING.md)
 
 ## Planned direction
