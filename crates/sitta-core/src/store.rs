@@ -1,0 +1,734 @@
+use crate::*;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const APPLICATION_ID: i64 = 0x53495454;
+fn encode(value: &impl Serialize) -> Result<String> {
+    Ok(serde_json::to_string(value)?)
+}
+fn decode<T: DeserializeOwned>(value: String) -> Result<T> {
+    Ok(serde_json::from_str(&value)?)
+}
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+fn task(db: &Connection, id: i64) -> Result<Task> {
+    let (request, workspace, state): (String, String, String) = db.query_row(
+        "SELECT request,workspace,state FROM tasks WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(Task {
+        id,
+        request,
+        workspace: workspace.into(),
+        state: decode(state)?,
+    })
+}
+fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
+    decode(db.query_row("SELECT data FROM attempts WHERE id=?1", [id], |r| r.get(0))?)
+}
+fn last_attempt(db: &Connection, task: i64) -> Result<Option<Attempt>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM attempts WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+            [task],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(decode).transpose()
+}
+fn latest_checkpoint(db: &Connection, task: i64) -> Result<Option<Checkpoint>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+            [task],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(decode).transpose()
+}
+fn save_attempt(db: &Connection, value: &Attempt) -> Result<()> {
+    db.execute(
+        "UPDATE attempts SET data=?2 WHERE id=?1",
+        params![value.id, encode(value)?],
+    )?;
+    Ok(())
+}
+fn state(db: &Connection, id: i64, value: TaskState) -> Result<()> {
+    db.execute(
+        "UPDATE tasks SET state=?2 WHERE id=?1",
+        params![id, encode(&value)?],
+    )?;
+    Ok(())
+}
+fn audit(
+    db: &Connection,
+    task: i64,
+    run: Option<i64>,
+    kind: &str,
+    data: &impl Serialize,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO events(task_id,attempt_id,at_ms,kind,data) VALUES(?1,?2,?3,?4,?5)",
+        params![task, run, now()?, kind, encode(data)?],
+    )?;
+    Ok(())
+}
+fn checkpoint(
+    db: &Connection,
+    task: &Task,
+    run: Option<&Attempt>,
+    progress: Progress,
+) -> Result<Checkpoint> {
+    ensure!(
+        task.workspace.canonicalize()? == task.workspace,
+        "workspace identity changed"
+    );
+    let revision = workspace_revision(&task.workspace)?;
+    db.execute(
+        "INSERT INTO checkpoints(task_id,data) VALUES(?1,'{}')",
+        [task.id],
+    )?;
+    let value = Checkpoint {
+        id: db.last_insert_rowid(),
+        task_id: task.id,
+        attempt_id: run.map(|a| a.id),
+        seq: run.map(|a| a.last_seq),
+        created_ms: now()?,
+        workspace_revision: revision,
+        progress,
+    };
+    db.execute(
+        "UPDATE checkpoints SET data=?2 WHERE id=?1",
+        params![value.id, encode(&value)?],
+    )?;
+    Ok(value)
+}
+fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
+    ensure!(
+        workspace.canonicalize()? == workspace,
+        "workspace identity changed"
+    );
+    let mut query = db.prepare("SELECT workspace FROM leases")?;
+    let paths = query.query_map([], |r| r.get::<_, String>(0))?;
+    for path in paths {
+        let path = PathBuf::from(path?);
+        ensure!(
+            !path.starts_with(workspace) && !workspace.starts_with(&path),
+            "workspace overlaps an active or unconfirmed writer"
+        );
+    }
+    Ok(())
+}
+fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
+    let owner: Option<i64> = db
+        .query_row(
+            "SELECT attempt_id FROM leases WHERE task_id=?1",
+            [value.task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    ensure!(
+        owner == Some(value.id),
+        "attempt does not own this workspace"
+    );
+    Ok(())
+}
+fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
+    owns_lease(db, value)?;
+    let progress = latest_checkpoint(db, task.id)?
+        .context("missing task checkpoint")?
+        .progress;
+    // Record the actual final artifacts, even if the model could not summarize before stopping.
+    checkpoint(db, task, Some(value), progress)?;
+    db.execute("DELETE FROM leases WHERE attempt_id=?1", [value.id])?;
+    state(
+        db,
+        task.id,
+        if value.outcome == Some(Outcome::Cancelled) {
+            TaskState::Interrupted
+        } else {
+            TaskState::Waiting
+        },
+    )
+}
+
+pub struct Store {
+    db: Connection,
+    path: PathBuf,
+}
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(3))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        ensure!(version <= 1, "database requires a newer Sitta version");
+        if version == 0 {
+            let tables: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(tables == 0 && app_id == 0, "not an empty Sitta database");
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch("CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL);
+                CREATE TABLE attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+                CREATE INDEX attempts_task ON attempts(task_id,id);
+                CREATE TABLE leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),attempt_id INTEGER NOT NULL UNIQUE REFERENCES attempts(id));
+                CREATE TABLE checkpoints(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+                CREATE INDEX checkpoints_task ON checkpoints(task_id,id);
+                CREATE TABLE usage(attempt_id INTEGER NOT NULL REFERENCES attempts(id),meter TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,meter));
+                CREATE TABLE verifications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+                CREATE TABLE events(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER REFERENCES attempts(id),at_ms INTEGER NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
+                CREATE INDEX events_task ON events(task_id,id);
+                PRAGMA user_version=1;")?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.commit()?;
+        } else {
+            ensure!(
+                app_id == APPLICATION_ID,
+                "database is not a Sitta task store"
+            );
+        }
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        // Opening another connection is not proof that another runtime died.
+        // Leases survive restart until explicit stop reconciliation.
+        Ok(Self {
+            db,
+            path: path.canonicalize()?,
+        })
+    }
+
+    pub fn create_task(&mut self, request: &str, workspace: &Path) -> Result<Task> {
+        ensure!(!request.trim().is_empty(), "request is required");
+        let workspace = workspace.canonicalize()?;
+        ensure!(workspace.is_dir(), "workspace is not a directory");
+        ensure!(
+            !self.path.starts_with(&workspace),
+            "task database must be outside the workspace"
+        );
+        let path = workspace.to_str().context("workspace path is not UTF-8")?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO tasks(request,workspace,state) VALUES(?1,?2,?3)",
+            params![request, path, encode(&TaskState::Ready)?],
+        )?;
+        let value = task(&tx, tx.last_insert_rowid())?;
+        audit(&tx, value.id, None, "created", &value)?;
+        tx.commit()?;
+        Ok(value)
+    }
+    pub fn task(&self, id: i64) -> Result<Task> {
+        task(&self.db, id)
+    }
+    pub fn attempt(&self, id: i64) -> Result<Attempt> {
+        attempt(&self.db, id)
+    }
+    pub fn handoff(&self, id: i64) -> Result<Handoff> {
+        let tx = self.db.unchecked_transaction()?;
+        Ok(Handoff {
+            task: task(&tx, id)?,
+            checkpoint: latest_checkpoint(&tx, id)?,
+            previous_attempt: last_attempt(&tx, id)?,
+        })
+    }
+    pub fn checkpoint(&self, id: i64) -> Result<Checkpoint> {
+        decode(
+            self.db
+                .query_row("SELECT data FROM checkpoints WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })?,
+        )
+    }
+
+    pub fn start_attempt(
+        &mut self,
+        task_id: i64,
+        assignment: Assignment,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        reason: &str,
+    ) -> Result<Attempt> {
+        ensure!(!reason.trim().is_empty(), "assignment reason is required");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        authorize(policy, &assignment, observations, now()?)?;
+        let task = task(&tx, task_id)?;
+        ensure!(
+            matches!(task.state, TaskState::Ready | TaskState::Waiting),
+            "task cannot be assigned in this state"
+        );
+        workspace_free(&tx, &task.workspace)?;
+        let previous = last_attempt(&tx, task_id)?;
+        if let Some(ref prior) = previous {
+            ensure!(
+                prior.ended_ms.is_some()
+                    && prior.stop.as_ref().is_some_and(StopEvidence::confirmed),
+                "previous execution has no confirmed stop evidence"
+            );
+        }
+        let input = match latest_checkpoint(&tx, task_id)? {
+            Some(value) => value,
+            None => checkpoint(&tx, &task, None, Progress::default())?,
+        };
+        ensure!(
+            workspace_revision(&task.workspace)? == input.workspace_revision,
+            "workspace changed after checkpoint; explicit reconciliation required"
+        );
+        // A large workspace scan may outlive a previously fresh quota observation.
+        authorize(policy, &assignment, observations, now()?)?;
+        tx.execute(
+            "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
+            [task_id],
+        )?;
+        let value = Attempt {
+            id: tx.last_insert_rowid(),
+            task_id,
+            assignment,
+            started_ms: now()?,
+            ended_ms: None,
+            last_seq: 0,
+            outcome: None,
+            stop_requested: None,
+            stop: None,
+            reason: reason.into(),
+            previous_attempt: previous.as_ref().map(|a| a.id),
+            previous_seq: previous.as_ref().map(|a| a.last_seq),
+            input_checkpoint: Some(input.id),
+        };
+        save_attempt(&tx, &value)?;
+        tx.execute(
+            "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
+            params![task.workspace.to_str(), task_id, value.id],
+        )?;
+        state(&tx, task_id, TaskState::Running)?;
+        audit(
+            &tx,
+            task_id,
+            Some(value.id),
+            "admitted",
+            &(policy, observations),
+        )?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// A duplicate/late event is ignored, including after an attempt has ended.
+    pub fn save_checkpoint(
+        &mut self,
+        id: i64,
+        seq: i64,
+        progress: Progress,
+    ) -> Result<Option<Checkpoint>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        if value.ended_ms.is_some() || seq <= value.last_seq {
+            return Ok(None);
+        }
+        owns_lease(&tx, &value)?;
+        let task = task(&tx, value.task_id)?;
+        value.last_seq = seq;
+        let saved = checkpoint(&tx, &task, Some(&value), progress)?;
+        save_attempt(&tx, &value)?;
+        tx.commit()?;
+        Ok(Some(saved))
+    }
+
+    pub fn record_usage(&mut self, id: i64, seq: i64, usage: Usage) -> Result<bool> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        if value.ended_ms.is_some() || seq <= value.last_seq {
+            return Ok(false);
+        }
+        owns_lease(&tx, &value)?;
+        ensure!(
+            !usage.meter.trim().is_empty() && !usage.model.trim().is_empty(),
+            "usage identity is missing"
+        );
+        ensure!(
+            [
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_input_tokens,
+                usage.reasoning_output_tokens
+            ]
+            .into_iter()
+            .flatten()
+            .all(|n| n >= 0),
+            "negative token count"
+        );
+        if let Some(cost) = &usage.cost {
+            ensure!(
+                cost.micros >= 0 && !cost.currency.trim().is_empty(),
+                "invalid cost observation"
+            );
+        }
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT data FROM usage WHERE attempt_id=?1 AND meter=?2",
+                params![id, usage.meter],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(old) = old {
+            let old: Usage = decode(old)?;
+            ensure!(
+                old.model == usage.model,
+                "meter model changed; a new meter is required"
+            );
+            ensure!(
+                !old.is_final || old == usage,
+                "final usage cannot be changed"
+            );
+            // Incomplete observations cannot erase already known cumulative totals.
+            for (before, after) in [
+                (old.input_tokens, usage.input_tokens),
+                (old.output_tokens, usage.output_tokens),
+                (old.cached_input_tokens, usage.cached_input_tokens),
+                (old.reasoning_output_tokens, usage.reasoning_output_tokens),
+            ] {
+                ensure!(
+                    before.is_none() || after.is_some_and(|n| n >= before.unwrap()),
+                    "cumulative usage regressed"
+                );
+            }
+            if let Some(before) = old.cost {
+                ensure!(
+                    usage
+                        .cost
+                        .as_ref()
+                        .is_some_and(|after| after.currency == before.currency
+                            && after.basis == before.basis
+                            && after.micros >= before.micros),
+                    "cumulative cost regressed or changed basis"
+                );
+            }
+        }
+        tx.execute(
+            "INSERT INTO usage(attempt_id,meter,data) VALUES(?1,?2,?3)
+            ON CONFLICT(attempt_id,meter) DO UPDATE SET data=excluded.data",
+            params![id, usage.meter, encode(&usage)?],
+        )?;
+        value.last_seq = seq;
+        save_attempt(&tx, &value)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Persist the reason before requesting external process cancellation.
+    /// A user cancellation cannot later be downgraded to automatic fallback.
+    pub fn request_stop(&mut self, id: i64, outcome: Outcome) -> Result<()> {
+        ensure!(
+            outcome != Outcome::Succeeded,
+            "success is not a stop request"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        ensure!(
+            value.ended_ms.is_none() || outcome == Outcome::Cancelled,
+            "attempt already ended"
+        );
+        owns_lease(&tx, &value)?;
+        if value.stop_requested != Some(Outcome::Cancelled) {
+            value.stop_requested = Some(outcome);
+        }
+        if value.ended_ms.is_some() && outcome == Outcome::Cancelled {
+            value.outcome = Some(Outcome::Cancelled);
+        }
+        save_attempt(&tx, &value)?;
+        state(
+            &tx,
+            value.task_id,
+            if value.ended_ms.is_some() {
+                TaskState::Blocked
+            } else {
+                TaskState::Stopping
+            },
+        )?;
+        audit(
+            &tx,
+            value.task_id,
+            Some(id),
+            "stop_requested",
+            &value.stop_requested,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn finish_attempt(
+        &mut self,
+        id: i64,
+        outcome: Outcome,
+        evidence: StopEvidence,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        ensure!(value.ended_ms.is_none(), "attempt already ended");
+        owns_lease(&tx, &value)?;
+        let task = task(&tx, value.task_id)?;
+        value.ended_ms = Some(now()?);
+        let outcome = value.stop_requested.unwrap_or(outcome);
+        value.outcome = Some(outcome);
+        value.stop = Some(evidence.clone());
+        save_attempt(&tx, &value)?;
+        audit(&tx, task.id, Some(id), "ended", &(outcome, &evidence))?;
+        if evidence.confirmed() {
+            release(&tx, &value, &task)?;
+        } else {
+            state(&tx, task.id, TaskState::Blocked)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reconcile a lost/ended execution only after the supervisor obtained NEW evidence.
+    /// Also handles restart while an attempt was still active; opening the DB never does.
+    pub fn reconcile_stop(&mut self, id: i64, evidence: StopEvidence) -> Result<()> {
+        ensure!(
+            evidence.confirmed(),
+            "writer termination remains unconfirmed"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        let task = task(&tx, value.task_id)?;
+        value.ended_ms.get_or_insert(now()?);
+        value
+            .outcome
+            .get_or_insert(value.stop_requested.unwrap_or(Outcome::Failed));
+        value.stop = Some(evidence.clone());
+        save_attempt(&tx, &value)?;
+        audit(&tx, task.id, Some(id), "stop_reconciled", &evidence)?;
+        release(&tx, &value, &task)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Explicitly accept external file changes. Never called as an automatic retry.
+    pub fn reconcile_workspace(&mut self, id: i64, progress: Progress) -> Result<Checkpoint> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, id)?;
+        workspace_free(&tx, &task.workspace)?;
+        ensure!(
+            matches!(
+                task.state,
+                TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
+            ),
+            "task cannot reconcile workspace in this state"
+        );
+        let saved = checkpoint(&tx, &task, None, progress)?;
+        audit(&tx, id, None, "workspace_reconciled", &saved.id)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    /// User cancellation is sticky; only a new explicit resume request clears it.
+    pub fn resume_task(&mut self, id: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, id)?;
+        ensure!(
+            task.state == TaskState::Interrupted,
+            "task is not user-interrupted"
+        );
+        workspace_free(&tx, &task.workspace)?;
+        state(&tx, id, TaskState::Waiting)?;
+        audit(&tx, id, None, "user_resumed", &())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_verification(&mut self, id: i64, verification: Verification) -> Result<i64> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, id)?;
+        ensure!(
+            task.state == TaskState::Waiting,
+            "task is not awaiting independent verification"
+        );
+        workspace_free(&tx, &task.workspace)?;
+        let saved = latest_checkpoint(&tx, id)?.context("missing checkpoint")?;
+        ensure!(
+            saved.id == verification.checkpoint_id
+                && saved.workspace_revision == verification.workspace_revision
+                && workspace_revision(&task.workspace)? == saved.workspace_revision,
+            "verification does not match the current artifacts"
+        );
+        ensure!(
+            !verification.verifier.trim().is_empty()
+                && !verification.checks.is_empty()
+                && verification
+                    .checks
+                    .iter()
+                    .all(|c| c.command.first().is_some_and(|s| !s.trim().is_empty())),
+            "independent verification evidence is missing"
+        );
+        tx.execute(
+            "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
+            params![id, encode(&verification)?],
+        )?;
+        let result = tx.last_insert_rowid();
+        audit(&tx, id, None, "verified", &result)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn complete_task(&mut self, id: i64, verification_id: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, id)?;
+        ensure!(
+            task.state == TaskState::Waiting,
+            "task cannot complete in this state"
+        );
+        workspace_free(&tx, &task.workspace)?;
+        let verification: Verification = decode(tx.query_row(
+            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2",
+            params![verification_id, id],
+            |r| r.get(0),
+        )?)?;
+        let latest: i64 = tx.query_row(
+            "SELECT max(id) FROM verifications WHERE task_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            latest == verification_id,
+            "a newer verification supersedes this result"
+        );
+        let saved = latest_checkpoint(&tx, id)?.context("missing checkpoint")?;
+        ensure!(
+            saved.id == verification.checkpoint_id
+                && saved.workspace_revision == verification.workspace_revision
+                && workspace_revision(&task.workspace)? == saved.workspace_revision,
+            "verified artifacts changed"
+        );
+        ensure!(
+            !verification.checks.is_empty() && verification.checks.iter().all(|c| c.exit_code == 0),
+            "verification failed"
+        );
+        state(&tx, id, TaskState::Completed)?;
+        audit(&tx, id, None, "completed", &verification_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn report(&self, id: i64) -> Result<TaskReport> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut query = tx.prepare("SELECT data FROM attempts WHERE task_id=?1 ORDER BY id")?;
+        let raw = query
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut attempts = Vec::new();
+        let mut tokens = TokenSubtotal {
+            input_tokens: None,
+            output_tokens: None,
+            incomplete: false,
+        };
+        for data in raw {
+            let attempt: Attempt = decode(data)?;
+            if attempt.ended_ms.is_none()
+                || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
+            {
+                tokens.incomplete = true;
+            }
+            let mut query =
+                tx.prepare("SELECT data FROM usage WHERE attempt_id=?1 ORDER BY meter")?;
+            let raw = query
+                .query_map([attempt.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let usage: Vec<Usage> = raw.into_iter().map(decode).collect::<Result<_>>()?;
+            if usage.is_empty() {
+                tokens.incomplete = true;
+            }
+            for item in &usage {
+                if !item.is_final {
+                    tokens.incomplete = true;
+                }
+                for (total, value) in [
+                    (&mut tokens.input_tokens, item.input_tokens),
+                    (&mut tokens.output_tokens, item.output_tokens),
+                ] {
+                    if let Some(n) = value {
+                        *total = Some(
+                            total
+                                .unwrap_or(0)
+                                .checked_add(n)
+                                .context("token total overflow")?,
+                        );
+                    } else {
+                        tokens.incomplete = true;
+                    }
+                }
+            }
+            attempts.push(AttemptReport { attempt, usage });
+        }
+        Ok(TaskReport {
+            task: task(&tx, id)?,
+            attempts,
+            tokens,
+        })
+    }
+
+    pub fn events(&self, id: i64) -> Result<Vec<Event>> {
+        let mut query = self.db.prepare(
+            "SELECT id,attempt_id,at_ms,kind,data FROM events WHERE task_id=?1 ORDER BY id",
+        )?;
+        let rows = query
+            .query_map([id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(id, attempt_id, at_ms, kind, data)| {
+                Ok(Event {
+                    id,
+                    attempt_id,
+                    at_ms,
+                    kind,
+                    data: decode(data)?,
+                })
+            })
+            .collect()
+    }
+}

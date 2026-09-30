@@ -1,0 +1,23 @@
+name: Core checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Check warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test product core
+        run: cargo test --workspace --locked
