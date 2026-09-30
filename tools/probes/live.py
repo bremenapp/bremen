@@ -67,7 +67,9 @@ def quota_summary(result):
 
 
 class Codex:
-    def __init__(self):
+    def __init__(self, binary='codex', observer=None):
+        self.binary = binary
+        self.observer = observer
         self.pending = {}
         self.seq = 0
         self.event_counts = collections.Counter()
@@ -77,7 +79,7 @@ class Codex:
 
     async def open(self, cwd):
         cfg = tomllib.loads((Path.home() / '.codex/config.toml').read_text())
-        args = ['codex', 'app-server', '--listen', 'stdio://',
+        args = [self.binary, 'app-server', '--listen', 'stdio://',
                 '-c', 'forced_login_method="chatgpt"',
                 '-c', 'model_provider="openai"']
         for name in cfg.get('mcp_servers', {}):
@@ -112,6 +114,8 @@ class Codex:
                 else:
                     method = msg.get('method')
                     self.event_counts[method] += 1
+                    if self.observer:
+                        self.observer(method, msg.get('params', {}))
                     if method == 'turn/completed':
                         turn = msg['params']['turn']
                         async with self.completion_changed:
