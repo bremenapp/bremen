@@ -4,112 +4,34 @@ use tempfile::TempDir;
 
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
-const SERVER: &str = r#"#!/usr/bin/python3
-import json, os, sys, time, sqlite3, hashlib
-from pathlib import Path
-root = Path(__file__).parent
-thread_id = 'fixture-thread'
-turn = None
-count = 0
-status = 'idle'
-def mode():
-    p = root / 'mode'
-    return p.read_text() if p.exists() else ''
-def send(v): print(json.dumps(v), flush=True)
-def reply(i, v): send({'id':i, 'result':v})
-def notify(method, params): send({'method':method, 'params':params})
-def usage(n, tid=None):
-    notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
-      'tokenUsage':{'total':{'inputTokens':n,'outputTokens':n//10,'cachedInputTokens':n//5,'reasoningOutputTokens':n//20,'totalTokens':n+n//10},'last':{}}})
-def complete(state):
-    global status
-    status = 'idle'
-    notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
-features = {}
-for i, arg in enumerate(sys.argv[:-1]):
-    if arg == '--disable': features[sys.argv[i+1]] = False
-    if arg == '--enable': features[sys.argv[i+1]] = True
-mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
-for line in sys.stdin:
-    message = json.loads(line)
-    if 'method' not in message:
-        if message.get('id') == 'file-request':
-            (root/'file-result').write_text(json.dumps(message['result']))
-            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
-            if mode() != 'no-usage':
-                usage(count*100)
-                usage(count*100)
-            usage(900000, 'stale-turn')
-            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':'done','phase':'final_answer'}})
-            complete('completed')
-            if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
-        continue
-    method = message['method']; p = message.get('params',{}); i = message.get('id')
-    if method == 'initialized': continue
-    if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
-    if method == 'initialize': reply(i, {'userAgent':'fixture'})
-    elif method == 'account/read':
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
-    elif method == 'account/rateLimits/read':
-        if mode() == 'cancel-before-submit':
-            (root/'quota-ready').touch()
-            while not (root/'quota-release').exists(): time.sleep(.001)
-        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode()=='quota-high' else 10,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}
-        if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
-        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':True,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
-    elif method == 'model/list':
-        reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low'}]}],'nextCursor':None})
-    elif method == 'config/read':
-        reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
-    elif method == 'thread/start':
-        (root/'thread-params').write_text(json.dumps(p))
-        t = {'id':thread_id,'cliVersion':'0.158.0' if mode()=='old-version' else '0.159.0'}
-        notify('thread/started', {'thread':t})
-        reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
-          'sandbox':{'type':'workspaceWrite' if p['sandbox']=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
-    elif method == 'turn/start':
-        count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
-        with open(root/'turn-requests','a') as f: f.write(turn+'\n')
-        notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
-        if mode() != 'early-events': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
-        if count == 2 and mode() in ['stale-start','stale-completed','foreign-start']:
-            notify('item/completed' if mode()=='stale-completed' else 'item/started', {
-              'threadId':'unexpected-thread' if mode()=='foreign-start' else thread_id,
-              'turnId':'turn-1','item':{'type':'mcpToolCall' if mode()=='stale-completed' else 'commandExecution','id':'unsafe-old-item'}})
-            complete('completed')
-            continue
-        if mode() == 'malformed': print('{not json', flush=True); continue
-        if mode() == 'oversized': print('x'*(4*1024*1024+1), flush=True); continue
-        if mode() in ['command','native-file']:
-            notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution' if mode()=='command' else 'fileChange','id':'unsafe-command'}})
-            continue
-        if mode() == 'quota-event':
-            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}})
-            continue
-        if mode() == 'empty-quota-event':
-            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'unmapped-product','primary':None,'secondary':None}})
-            continue
-        if mode() == 'hold': usage(100); continue
-        if mode() == 'request': send({'id':'server-request','method':'item/permissions/requestApproval','params':{'threadId':thread_id,'turnId':turn}})
-        notify('turn/plan/updated', {'threadId':thread_id,'turnId':turn,'plan':[{'step':'Change fixture file','status':'completed'}]})
-        path = Path('owned.txt' if mode()=='file-tool' else 'result.txt')
-        expected = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
-        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
-        send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':{'path':str(path),'content':'product tool' if mode()=='file-tool' else str(count),'expected_sha256':expected}}})
-    elif method == 'turn/interrupt':
-        db = sqlite3.connect(root/'tasks.sqlite')
-        saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
-        (root/'cancel-observed').write_text(str(saved['stop_requested']))
-        reply(i,{})
-        complete('interrupted')
-    elif method == 'thread/backgroundTerminals/clean': reply(i,{})
-    elif method == 'thread/backgroundTerminals/list':
-        reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else [],'nextCursor':None})
-    elif method == 'thread/read': reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
-    else: send({'id':i,'error':{'code':-32601,'message':'unsupported fixture RPC'}})
-if mode() == 'late-usage': usage(350)
-if mode() == 'late-command': notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution','id':'late-command'}})
-"#;
+const SERVER: &str = include_str!("../../tests/support/codex.py");
+
+#[test]
+fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
+    for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
+        let mut p = Project::new(&format!("version-{version}"));
+        let connected = CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery, "low");
+        if matches!(version, "0.159.0" | "0.159.2") {
+            let mut session = connected.unwrap();
+            assert_eq!(session.state().cli_version, version);
+            assert_eq!(
+                CodexAttempt::saved(&p.store, p.attempt.id)
+                    .unwrap()
+                    .unwrap()
+                    .cli_version,
+                version
+            );
+            session
+                .start_turn(&mut p.store, "exercise the validated protocol")
+                .unwrap();
+            completed(&mut session, &mut p.store);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+        } else {
+            assert!(connected.is_err());
+            assert!(!p.root.path().join("turn-requests").exists());
+        }
+    }
+}
 
 struct Project {
     root: TempDir,
@@ -128,8 +50,8 @@ impl Project {
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
         let task = store
             .create_task("test the product Codex adapter", &workspace)
             .unwrap();
@@ -370,7 +292,9 @@ fn quota_is_refreshed_before_each_turn_and_events_interrupt_active_work() {
     p.mode("quota-high");
     assert!(session.start_turn(&mut p.store, "must not run").is_err());
     assert!(!p.root.path().join("turn-requests").exists());
-    p.mode("quota-event");
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    let mut p = Project::new("quota-event");
+    let mut session = p.connect();
     session
         .start_turn(&mut p.store, "run until quota update")
         .unwrap();
@@ -496,10 +420,12 @@ fn stderr_is_drained_and_usage_before_eof_is_included() {
 
 #[test]
 fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
-    let p = Project::new("");
+    let mut p = Project::new("");
     for mode in ["apikey", "wrong-account", "missing-reset"] {
         p.mode(mode);
-        assert!(CodexDiscovery::read(&p.discovery.executable, &p.task.workspace).is_err());
+        assert!(
+            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).is_err()
+        );
     }
     let mut policy = p.policy.clone();
     policy.models[0].limits.pop();
@@ -613,7 +539,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         session.events.clear();
     };
     eprintln!("live: discover subscription and connect");
-    let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let (task, attempt) = admit(
         &mut store,
         &discovery,
@@ -673,7 +599,7 @@ fn live_subscription_edit_reuse_and_cancel() {
     );
 
     eprintln!("live: new attempt and explicit cancellation");
-    let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let (task, attempt) = admit(
         &mut store,
         &discovery,
@@ -831,4 +757,220 @@ fn file_permission_child() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o750
     );
+}
+
+#[test]
+fn cached_lower_quota_cannot_reopen_a_rejected_window() {
+    let mut p = Project::new("");
+    let mut session = p.connect();
+    p.mode("quota-high");
+    assert!(session.start_turn(&mut p.store, "blocked").is_err());
+    p.mode("");
+    assert!(session.start_turn(&mut p.store, "still blocked").is_err());
+    assert!(!p.root.path().join("turn-requests").exists());
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    let mut reopened = Store::open(&p.store.path).unwrap();
+    let d =
+        CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
+    assert_eq!(d.quota.observations[0].used_percent, 90.);
+    assert!(d
+        .quota
+        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .is_err());
+}
+
+#[test]
+fn denied_included_usage_keeps_high_water_across_refresh_and_reopen() {
+    for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
+        let mut p = Project::new("");
+        let mut s = p.connect();
+        p.mode(mode);
+        assert!(s.start_turn(&mut p.store, "denied included usage").is_err());
+        assert_eq!(s.state.quota.observations[0].used_percent, 90.);
+        assert_ne!(s.state.quota.ordinary_usage_allowed, Some(true));
+        p.mode("");
+        assert!(s.start_turn(&mut p.store, "cached lower usage").is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
+            .unwrap();
+        assert_eq!(d.quota.observations[0].used_percent, 90.);
+        assert!(d
+            .quota
+            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .is_err());
+    }
+}
+
+#[test]
+fn discovery_persists_denied_included_usage_observations() {
+    for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
+        let mut p = Project::new("");
+        p.mode(mode);
+        assert!(
+            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).is_err()
+        );
+        p.mode("");
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
+            .unwrap();
+        assert_eq!(d.quota.observations[0].used_percent, 90.);
+        assert!(d
+            .quota
+            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+    }
+}
+
+#[test]
+fn bucket_events_cannot_restore_included_usage_permission() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let q = &p.discovery.quota;
+    let event = json!({"limitId":"codex","primary":{
+        "usedPercent":10,"windowDurationMins":300,"resetsAt":q.observations[0].resets_ms/1000},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,
+            "resetsAt":q.observations[1].resets_ms/1000}});
+    for allowed in [None, Some(false)] {
+        let mut denied = q.clone();
+        denied.ordinary_usage_allowed = allowed;
+        denied
+            .update_bucket(&p.discovery.account, &event, at)
+            .unwrap();
+        assert_eq!(denied.ordinary_usage_allowed, allowed);
+        assert!(denied
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+        // A new account response may explicitly restore permission, but the
+        // independent same-window usage caps still apply.
+        q.clone()
+            .merge(Some(denied), at)
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap();
+    }
+    let mut old_saved = serde_json::to_value(q).unwrap();
+    old_saved
+        .as_object_mut()
+        .unwrap()
+        .remove("ordinary_usage_allowed");
+    let restored: CodexQuota = serde_json::from_value(old_saved).unwrap();
+    assert!(restored
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+}
+
+#[test]
+fn account_denial_survives_another_connections_bucket_event() {
+    let mut p = Project::new("hold");
+    let mut s = p.connect();
+    s.start_turn(&mut p.store, "wait for account evidence")
+        .unwrap();
+    let event = json!({"limitId":"codex","primary":{
+        "usedPercent":10,"windowDurationMins":300,"resetsAt":s.state.quota.observations[0].resets_ms/1000},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,
+            "resetsAt":s.state.quota.observations[1].resets_ms/1000}});
+    p.mode("ordinary-block-high");
+    let mut other = Store::open(&p.store.path).unwrap();
+    assert!(CodexDiscovery::read(&mut other, &p.discovery.executable, &p.task.workspace).is_err());
+    p.mode("hold");
+    s.handle(
+        &mut p.store,
+        json!({"method":"account/rateLimits/updated","params":{"rateLimits":event}}),
+    )
+    .unwrap();
+    assert_eq!(s.state.quota.ordinary_usage_allowed, Some(false));
+    assert_eq!(s.state.quota.observations[0].used_percent, 90.);
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().stop_requested,
+        Some(Outcome::Fallback)
+    );
+    completed(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn stale_quota_stops_before_a_file_tool_reply() {
+    let mut p = Project::new("hold");
+    let mut session = p.connect();
+    session.start_turn(&mut p.store, "wait").unwrap();
+    for o in &mut session.state.quota.observations {
+        o.observed_ms = 0;
+    }
+    session
+        .handle(
+            &mut p.store,
+            json!({"id":"stale-tool","method":"item/tool/call","params":{
+        "threadId":session.state.thread_id,"turnId":session.state.turn_id,"tool":"sitta_write_file",
+        "arguments":{"path":"forbidden.txt","content":"bad","expected_sha256":null}}}),
+        )
+        .unwrap();
+    assert!(!p.task.workspace.join("forbidden.txt").exists());
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().stop_requested,
+        Some(Outcome::Fallback)
+    );
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let mut initial = p.discovery.quota.clone();
+    initial.observations[0].used_percent = 90.;
+    initial.observations[0].resets_ms = at + 10_000;
+    initial.observations[1].resets_ms = at + 20_000;
+    let update = |used, reset| {
+        json!({"limitId":"codex","primary":{
+        "usedPercent":used,"windowDurationMins":300,"resetsAt":reset/1000},"secondary":null})
+    };
+    let mut q = initial.clone();
+    q.update_bucket(&p.discovery.account, &update(10., at + 10_000), at)
+        .unwrap();
+    assert_eq!(q.observations[0].used_percent, 90.);
+    assert_eq!(q.observations.len(), 2);
+    assert_eq!(
+        q.observations[1].observed_ms,
+        initial.observations[1].observed_ms
+    );
+    assert!(q.authorize(&p.attempt.assignment, &p.policy, at).is_err());
+    let mut fresh = p.discovery.quota.clone();
+    fresh.observations[0].resets_ms = at + 30_000;
+    fresh.observations[1].resets_ms = at + 20_000;
+    for o in &mut fresh.observations {
+        o.observed_ms = at + 10_001;
+    }
+    let renewed = fresh.clone().merge(Some(q), at + 10_001);
+    renewed
+        .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
+        .unwrap();
+    // A shifted reset before expiry cannot erase an existing limit or extend
+    // its rejection forever as later windows roll forward.
+    let shifted = fresh.clone().merge(Some(initial), at);
+    assert_eq!(shifted.rejection_expires_ms, Some(at + 10_000));
+    assert!(shifted
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    fresh
+        .merge(Some(shifted), at + 10_001)
+        .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
+        .unwrap();
+    let mut blocked = p.discovery.quota.clone();
+    blocked
+        .update_bucket(
+            &p.discovery.account,
+            &json!({"limitId":"unmapped","primary":null,"secondary":null}),
+            at,
+        )
+        .unwrap();
+    let clear = p
+        .discovery
+        .quota
+        .clone()
+        .merge(Some(blocked), at + 604_800_001);
+    assert!(clear.blocked_products.contains(&"unmapped".to_owned()));
+    assert_eq!(clear.rejection_expires_ms, None);
 }

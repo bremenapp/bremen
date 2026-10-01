@@ -22,15 +22,18 @@ pub struct CodexModel {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexQuota {
     pub observations: Vec<QuotaObservation>,
+    /// Account-wide permission; bucket events cannot grant or restore it.
+    #[serde(default)]
+    pub ordinary_usage_allowed: Option<bool>,
     pub blocked_products: Vec<String>,
+    /// Fixed expiry for rejection evidence; absent expiry stays blocked.
+    #[serde(default)]
+    pub rejection_expires_ms: Option<i64>,
 }
 impl CodexQuota {
-    pub(super) fn authorize(
-        &self,
-        assignment: &Assignment,
-        policy: &Policy,
-        now: i64,
-    ) -> Result<()> {
+    /// Check provider-specific subscription evidence and every configured quota cap.
+    pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
+        self.check_included_usage()?;
         ensure!(
             assignment.model.product == "codex"
                 && self
@@ -63,15 +66,70 @@ impl CodexQuota {
         Ok(())
     }
 
+    pub(super) fn check_included_usage(&self) -> Result<()> {
+        ensure!(
+            self.ordinary_usage_allowed == Some(true),
+            "Codex included usage is unavailable or disallowed"
+        );
+        Ok(())
+    }
+
+    fn block(&mut self, product: &str, expiry: Option<i64>) {
+        self.rejection_expires_ms = if self.blocked_products.is_empty() {
+            expiry
+        } else {
+            match (self.rejection_expires_ms, expiry) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            }
+        };
+        if !self.blocked_products.iter().any(|p| p == product) {
+            self.blocked_products.push(product.into());
+        }
+    }
+
+    /// Same-window usage cannot fall because a later response is cached.
+    /// Missing windows retain their original freshness and reset evidence.
+    pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
+        if let Some(old) = previous {
+            if old.rejection_expires_ms.is_none_or(|end| end > now) {
+                for product in &old.blocked_products {
+                    self.block(product, old.rejection_expires_ms);
+                }
+            }
+            for previous in old.observations.into_iter().filter(|o| o.resets_ms > now) {
+                if let Some(next) = self
+                    .observations
+                    .iter_mut()
+                    .find(|o| o.bucket == previous.bucket)
+                {
+                    let shifted = next.resets_ms.abs_diff(previous.resets_ms) > 1000;
+                    next.used_percent = next.used_percent.max(previous.used_percent);
+                    next.resets_ms = next.resets_ms.min(previous.resets_ms);
+                    if shifted {
+                        self.block(&previous.bucket.product, Some(previous.resets_ms));
+                    }
+                } else {
+                    self.observations.push(previous);
+                }
+            }
+        }
+        self
+    }
+
     pub(super) fn update_bucket(&mut self, account: &str, value: &Value, now: i64) -> Result<()> {
         let product = text(value, "limitId")?;
         let (observations, blocked) = bucket(account, product, value, now)?;
-        self.observations.retain(|o| o.bucket.product != product);
-        self.observations.extend(observations);
-        self.blocked_products.retain(|p| p != product);
+        let mut next = Self {
+            observations,
+            ordinary_usage_allowed: self.ordinary_usage_allowed,
+            blocked_products: Vec::new(),
+            rejection_expires_ms: None,
+        };
         if blocked {
-            self.blocked_products.push(product.into());
+            next.block(product, next.observations.iter().map(|o| o.resets_ms).max());
         }
+        *self = next.merge(Some(self.clone()), now);
         Ok(())
     }
 }
@@ -150,23 +208,21 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         text(value, "accountId")? == account,
         "Codex usage belongs to another account"
     );
-    ensure!(
-        value.get("ordinaryUsageAllowed").and_then(Value::as_bool) == Some(true),
-        "Codex included usage is unavailable or disallowed"
-    );
     let mut result = CodexQuota {
         observations: Vec::new(),
+        ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
         blocked_products: Vec::new(),
+        rejection_expires_ms: None,
     };
     if let Some(buckets) = value.get("rateLimitsByLimitId").filter(|v| !v.is_null()) {
         let buckets = buckets.as_object().context("invalid Codex quota map")?;
         ensure!(!buckets.is_empty(), "Codex quota buckets are unavailable");
         for (product, value) in buckets {
             let (observations, blocked) = bucket(account, product, value, now)?;
-            result.observations.extend(observations);
             if blocked {
-                result.blocked_products.push(product.clone());
+                result.block(product, observations.iter().map(|o| o.resets_ms).max());
             }
+            result.observations.extend(observations);
         }
     } else {
         let value = value
@@ -176,7 +232,10 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         let (observations, blocked) = bucket(account, product, value, now)?;
         result.observations = observations;
         if blocked {
-            result.blocked_products.push(product.into());
+            result.block(
+                product,
+                result.observations.iter().map(|o| o.resets_ms).max(),
+            );
         }
     }
     Ok(result)

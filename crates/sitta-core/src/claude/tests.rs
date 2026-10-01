@@ -2,77 +2,7 @@ use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
-const SERVER: &str = r#"#!/usr/bin/python3
-import json,sys,time,sqlite3,hashlib
-from pathlib import Path
-from datetime import datetime,timezone
-root=Path(__file__).parent
-session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
-model='fixture-model';turn=0;active=False;turn_id=None
-def mode():return (root/'mode').read_text()
-def send(v):print(json.dumps(v),flush=True)
-def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
-def quota():
- q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(int(time.time())+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(int(time.time())+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
- if mode()=='missing-extra':q.pop('extra_usage')
- if mode()=='missing-window':q.pop('seven_day')
- if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
- return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':q}
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
-def complete(error=False):
- global active
- active=False
- usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
- if mode()=='zero-error':
-  usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
- if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage})
-def tool():
- path=Path('result.txt');args={'path':'result.txt','content':str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
- send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
- send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_write_file','arguments':args}}}})
-for line in sys.stdin:
- m=json.loads(line)
- if m['type']=='control_response':
-  if m['response']['request_id'].startswith('tool-request-'):
-   (root/'tool-reply').write_text(json.dumps(m))
-   complete(mode()=='cancel-file')
-  continue
- if m['type']=='user':
-  turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
-  if mode()=='background':
-   send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
-  if mode() in ['hold','queued-cancel']:continue
-  if mode()=='cancel-file':continue
-  if mode()=='broken':print('not json',flush=True);continue
-  if mode()=='oversized':print('x'*(4*1024*1024+1),flush=True);continue
-  if mode()=='unsafe':
-   send({'type':'assistant','session_id':'foreign','message':{'content':[{'type':'tool_use','id':'bad','name':'Bash','input':{}}]}});continue
-  if mode()=='limited':
-   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':int(time.time())+3600},'seven_day':{'utilization':.2,'resetsAt':int(time.time())+604800}}}});continue
-  tool();continue
- r=m['request'];name=r['subtype'];i=m['request_id']
- if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
- if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low']} ]})
- elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
- elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
- elif name=='get_settings':reply(i,{'effective':{'disableAllHooks':True,'fastMode':False},'applied':{'model':model,'effort':'low','advisor':None,'ultracode':False}})
- elif name=='get_usage':
-  if mode()=='cancel-race':
-   (root/'quota-ready').touch()
-   while not (root/'quota-release').exists():time.sleep(.002)
-  reply(i,quota())
- elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
- elif name=='interrupt':
-  if active:
-   db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(root/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
-  reply(i,{'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
-  if mode()=='queued-cancel':active=False
-  if active:
-   if mode()=='cancel-file':tool()
-   else:complete(True)
- else:reply(i,{})
-"#;
+const SERVER: &str = include_str!("../../tests/support/claude.py");
 struct Project {
     root: TempDir,
     store: Store,
@@ -741,4 +671,186 @@ fn expired_file_authorization_stops_before_tool_reply() {
         );
         assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
     }
+}
+
+fn quota_reply(five_hour: f64, weekly: f64) -> Value {
+    let window = |percent| json!({"utilization":percent,"resets_at":"2099-01-01T00:00:00Z"});
+    json!({"subscription_type":"pro","rate_limits_available":true,"rate_limits":{
+        "five_hour":window(five_hour),"seven_day":window(weekly),
+        "extra_usage":{"is_enabled":false},
+        "limits":[
+            {"kind":"session","group":"session","percent":five_hour,"resets_at":"2099-01-01T00:00:00Z","scope":null,"is_active":true},
+            {"kind":"weekly_all","group":"weekly","percent":weekly,"resets_at":"2099-01-01T00:00:00Z","scope":null,"is_active":false}
+        ]
+    }})
+}
+
+#[test]
+fn server_quota_rows_preserve_all_limits_and_reject_unmapped_scopes() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let parse = |v: &Value| protocol::quota(&p.discovery.account, v, at).unwrap();
+    let allowed = quota_reply(10., 14.);
+    parse(&allowed)
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    for (five, week) in [(100., 14.), (10., 100.)] {
+        assert!(parse(&quota_reply(five, week))
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+    let mut high_row = allowed.clone();
+    high_row["rate_limits"]["limits"][1]["percent"] = json!(100);
+    assert!(parse(&high_row)
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    for (key, value) in [
+        ("kind", json!("weekly_scoped")),
+        ("scope", json!({"model":{"display_name":"Other"}})),
+        ("group", json!("unknown")),
+    ] {
+        let mut v = allowed.clone();
+        v["rate_limits"]["limits"][1][key] = value;
+        assert!(parse(&v)
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+    for (key, value) in [
+        ("percent", json!(null)),
+        ("percent", json!(101)),
+        ("resets_at", json!("2099-01-02T00:00:00Z")),
+    ] {
+        let mut v = allowed.clone();
+        v["rate_limits"]["limits"][1][key] = value;
+        assert!(protocol::quota(&p.discovery.account, &v, at).is_err());
+    }
+    let mut duplicate = allowed.clone();
+    let row = duplicate["rate_limits"]["limits"][0].clone();
+    duplicate["rate_limits"]["limits"]
+        .as_array_mut()
+        .unwrap()
+        .push(row);
+    assert!(protocol::quota(&p.discovery.account, &duplicate, at).is_err());
+}
+
+#[test]
+fn unavailable_quota_never_becomes_zero_or_allows_a_model_turn() {
+    let mut p = Project::new();
+    let mut session = p.connect();
+    p.mode("null-quota");
+    assert!(session.start_turn(&mut p.store, "must not submit").is_err());
+    assert!(!p.root.path().join("submitted").exists());
+    assert_eq!(session.state.turns_started, 0);
+    session.abort(&mut p.store, Outcome::Failed).unwrap();
+}
+
+#[test]
+fn exhausted_session_recovers_only_after_reset_with_fresh_weekly_and_overage_evidence() {
+    let mut p = Project::new();
+    let at = now().unwrap();
+    let mut exhausted = p.discovery.quota.clone();
+    exhausted.observations[0].used_percent = 100.;
+    let after_reset = exhausted.observations[0].resets_ms + 1;
+    let weekly_reset = exhausted.observations[1].resets_ms;
+    let stored = merge_quota(&mut p.store, &p.discovery.account, exhausted.clone()).unwrap();
+    assert!(stored
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    drop(p.store);
+    let mut store = Store::open(&p.root.path().join("tasks.sqlite")).unwrap();
+    let stale = merge_quota(&mut store, &p.discovery.account, exhausted.clone()).unwrap();
+    assert!(stale
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .is_err());
+    let mut renewed = exhausted;
+    renewed.observations[0].used_percent = 0.;
+    renewed.observations[0].resets_ms = after_reset + 18_000_000;
+    for o in &mut renewed.observations {
+        o.observed_ms = after_reset;
+    }
+    renewed.overage.as_mut().unwrap().observed_ms = after_reset;
+    let fresh = renewed.clone().merge(Some(stale), after_reset);
+    assert_eq!(fresh.observations[1].resets_ms, weekly_reset);
+    fresh
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .unwrap();
+    renewed.observations[1].used_percent = 100.;
+    assert!(renewed
+        .merge(Some(fresh), after_reset)
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .is_err());
+}
+
+/// Metadata only: proves that quota discovery works without a model turn.
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; metadata only"]
+fn live_subscription_quota_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
+    let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let a = Assignment {
+        model: ModelId {
+            provider: "anthropic".into(),
+            product: "claude-code".into(),
+            account: d.account.clone(),
+            model: std::env::var("SITTA_CLAUDE_MODEL").unwrap(),
+        },
+        role: "implementation".into(),
+        billing: Billing::Subscription,
+        writes_workspace: true,
+    };
+    let p = Policy {
+        revision: "metadata-fixture".into(),
+        models: vec![ModelPolicy {
+            model: a.model.clone(),
+            allow_workspace_write: true,
+            limits: ["300m", "10080m"]
+                .into_iter()
+                .map(|window| QuotaLimit {
+                    window: window.into(),
+                    max_percent: 80.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    };
+    assert_eq!(d.quota.observations.len(), 2);
+    assert!(d.quota.unsupported.is_empty());
+    assert!(d.quota.overage.as_ref().is_some_and(|e| e.disabled));
+    let allowed = d.quota.authorize(&a, &p, now().unwrap()).is_ok();
+    assert_eq!(
+        allowed,
+        d.quota
+            .observations
+            .iter()
+            .all(|o| o.used_percent < 80. && o.resets_ms > now().unwrap())
+    );
+    let task = store
+        .create_task("quota admission only", &workspace)
+        .unwrap();
+    if !allowed {
+        assert!(store
+            .start_attempt(task.id, a, &p, &d.quota.observations, "metadata fixture")
+            .is_err());
+    }
+    assert!(store.report(task.id).unwrap().attempts.is_empty());
+    eprintln!(
+        "Claude metadata: {}",
+        json!({"quota":d.quota,"admission_allowed":allowed,"model_turns":0})
+    );
+}
+
+#[test]
+fn model_fallback_settings_must_not_change_the_assignment() {
+    let mut value = json!({"effective":{"disableAllHooks":true,"fastMode":false,
+        "switchModelsOnFlag":false,"fallbackModel":[]},"applied":{"advisor":null,"ultracode":false}});
+    validate_settings(&value, None).unwrap();
+    value["effective"]["switchModelsOnFlag"] = true.into();
+    assert!(validate_settings(&value, None).is_err());
+    value["effective"]["switchModelsOnFlag"] = false.into();
+    value["effective"]["fallbackModel"] = json!(["another-model"]);
+    assert!(validate_settings(&value, None).is_err());
 }

@@ -92,7 +92,8 @@ pub struct ClaudeQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl ClaudeQuota {
-    pub(super) fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
+    /// Check provider-specific subscription evidence and every configured quota cap.
+    pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
             "Claude 계정·제품이 일치하지 않습니다"
@@ -233,10 +234,9 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         ),
         "Claude 구독 과금 경로가 아닙니다"
     );
-    let q = v
-        .get("rate_limits")
-        .and_then(Value::as_object)
-        .context("Claude 한도가 없습니다")?;
+    let q = v.get("rate_limits").and_then(Value::as_object).context(
+        "Claude 구독 한도 조회 결과가 없습니다. 사용률과 리셋 시각을 다시 조회해야 합니다",
+    )?;
     let mut result = ClaudeQuota::default();
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
         let w = q.get(name).context("Claude 필수 한도 구간이 없습니다")?;
@@ -264,6 +264,53 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             | "spend"
             | "member_dashboard_available"
             | "seven_day_breakdown" => {}
+            "limits" => {
+                // New CLI replies also carry server-defined rows. Only accept
+                // rows equivalent to the two supported account-wide meters.
+                let rows = value
+                    .as_array()
+                    .context("Claude 한도 행 형식이 잘못됐습니다")?;
+                let mut seen = std::collections::BTreeSet::new();
+                for row in rows {
+                    let kind = text(row, "kind")?;
+                    let (key, group) = match kind {
+                        "session" => ("300m", "session"),
+                        "weekly_all" => ("10080m", "weekly"),
+                        _ => {
+                            result.unsupported.push(format!("limits.{kind}"));
+                            continue;
+                        }
+                    };
+                    ensure!(seen.insert(key), "Claude 한도 행이 중복됐습니다");
+                    if !row.get("scope").is_none_or(Value::is_null)
+                        || row.get("group").and_then(Value::as_str) != Some(group)
+                    {
+                        result.unsupported.push(format!("limits.{kind}.scope"));
+                        continue;
+                    }
+                    let percent = row
+                        .get("percent")
+                        .and_then(Value::as_f64)
+                        .context("Claude 한도 행에 사용률이 없습니다")?;
+                    let reset = OffsetDateTime::parse(text(row, "resets_at")?, &Rfc3339)?
+                        .unix_timestamp_nanos()
+                        / 1_000_000;
+                    let observed = observation(account, key, percent, reset.try_into()?, now)?;
+                    let legacy = result
+                        .observations
+                        .iter_mut()
+                        .find(|o| o.bucket.window == key)
+                        .expect("required meter parsed above");
+                    ensure!(
+                        legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
+                        "Claude 한도 행과 구간의 리셋 시각이 다릅니다"
+                    );
+                    legacy.used_percent = legacy.used_percent.max(observed.used_percent);
+                    legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
+                    // is_active selects the displayed headline; false does not
+                    // mean the weekly limit has stopped applying.
+                }
+            }
             "model_scoped" if value.as_array().is_some_and(Vec::is_empty) => {}
             _ => result.unsupported.push(name.clone()),
         }
