@@ -22,6 +22,9 @@ pub struct CodexModel {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexQuota {
     pub observations: Vec<QuotaObservation>,
+    /// Account-wide permission; bucket events cannot grant or restore it.
+    #[serde(default)]
+    pub ordinary_usage_allowed: Option<bool>,
     pub blocked_products: Vec<String>,
     /// Fixed expiry for rejection evidence; absent expiry stays blocked.
     #[serde(default)]
@@ -30,6 +33,7 @@ pub struct CodexQuota {
 impl CodexQuota {
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
+        self.check_included_usage()?;
         ensure!(
             assignment.model.product == "codex"
                 && self
@@ -58,6 +62,14 @@ impl CodexQuota {
                     .iter()
                     .any(|limit| limit.window == o.bucket.window)),
             "a reported Codex quota window has no configured cap"
+        );
+        Ok(())
+    }
+
+    pub(super) fn check_included_usage(&self) -> Result<()> {
+        ensure!(
+            self.ordinary_usage_allowed == Some(true),
+            "Codex included usage is unavailable or disallowed"
         );
         Ok(())
     }
@@ -110,6 +122,7 @@ impl CodexQuota {
         let (observations, blocked) = bucket(account, product, value, now)?;
         let mut next = Self {
             observations,
+            ordinary_usage_allowed: self.ordinary_usage_allowed,
             blocked_products: Vec::new(),
             rejection_expires_ms: None,
         };
@@ -195,12 +208,9 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         text(value, "accountId")? == account,
         "Codex usage belongs to another account"
     );
-    ensure!(
-        value.get("ordinaryUsageAllowed").and_then(Value::as_bool) == Some(true),
-        "Codex included usage is unavailable or disallowed"
-    );
     let mut result = CodexQuota {
         observations: Vec::new(),
+        ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
         blocked_products: Vec::new(),
         rejection_expires_ms: None,
     };

@@ -181,6 +181,7 @@ impl CodexDiscovery {
             now()?,
         )?;
         let quota = merge_quota(store, &account, quota)?;
+        quota.check_included_usage()?;
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursors = std::collections::HashSet::new();
@@ -588,10 +589,17 @@ impl CodexAttempt {
             let quota = params
                 .get("rateLimits")
                 .context("missing Codex quota event")?;
-            self.state
-                .quota
-                .update_bucket(&self.state.account, quota, now()?)?;
-            self.state.quota = merge_quota(store, &self.state.account, self.state.quota.clone())?;
+            // Bucket events have no account-wide permission field. Apply them
+            // to the latest stored snapshot, not this connection's older copy.
+            self.state.quota = store.merge_provider_snapshot(
+                "openai",
+                &self.state.account,
+                |old: Option<CodexQuota>| {
+                    let mut snapshot = old.context("Codex account quota snapshot is missing")?;
+                    snapshot.update_bucket(&self.state.account, quota, now()?)?;
+                    Ok(snapshot)
+                },
+            )?;
             let blocked = self
                 .state
                 .quota

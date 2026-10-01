@@ -3,6 +3,9 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+quota_epoch_path=root/'quota-epoch'
+if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
+quota_epoch=int(quota_epoch_path.read_text())
 session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
 model='fixture-model';turn=0;active=False;turn_id=None
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
@@ -10,7 +13,7 @@ def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
 def quota():
- q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(int(time.time())+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(int(time.time())+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
+ q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
  if mode()=='missing-extra':q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
@@ -47,7 +50,7 @@ for line in sys.stdin:
   if mode()=='unsafe':
    send({'type':'assistant','session_id':'foreign','message':{'content':[{'type':'tool_use','id':'bad','name':'Bash','input':{}}]}});continue
   if mode()=='limited':
-   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':int(time.time())+3600},'seven_day':{'utilization':.2,'resetsAt':int(time.time())+604800}}}});continue
+   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}});continue
   tool();continue
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()

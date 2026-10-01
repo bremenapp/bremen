@@ -51,9 +51,10 @@ for line in sys.stdin:
         if mode() == 'cancel-before-submit':
             (root/'quota-ready').touch()
             while not (root/'quota-release').exists(): time.sleep(.001)
-        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode()=='quota-high' else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
+        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
-        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':True,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+        allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
+        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     elif method == 'model/list':
         reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low'}]}],'nextCursor':None})
     elif method == 'config/read':

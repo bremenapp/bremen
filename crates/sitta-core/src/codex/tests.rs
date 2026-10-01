@@ -780,6 +780,117 @@ fn cached_lower_quota_cannot_reopen_a_rejected_window() {
 }
 
 #[test]
+fn denied_included_usage_keeps_high_water_across_refresh_and_reopen() {
+    for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
+        let mut p = Project::new("");
+        let mut s = p.connect();
+        p.mode(mode);
+        assert!(s.start_turn(&mut p.store, "denied included usage").is_err());
+        assert_eq!(s.state.quota.observations[0].used_percent, 90.);
+        assert_ne!(s.state.quota.ordinary_usage_allowed, Some(true));
+        p.mode("");
+        assert!(s.start_turn(&mut p.store, "cached lower usage").is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
+            .unwrap();
+        assert_eq!(d.quota.observations[0].used_percent, 90.);
+        assert!(d
+            .quota
+            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .is_err());
+    }
+}
+
+#[test]
+fn discovery_persists_denied_included_usage_observations() {
+    for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
+        let mut p = Project::new("");
+        p.mode(mode);
+        assert!(
+            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).is_err()
+        );
+        p.mode("");
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
+            .unwrap();
+        assert_eq!(d.quota.observations[0].used_percent, 90.);
+        assert!(d
+            .quota
+            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+    }
+}
+
+#[test]
+fn bucket_events_cannot_restore_included_usage_permission() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let q = &p.discovery.quota;
+    let event = json!({"limitId":"codex","primary":{
+        "usedPercent":10,"windowDurationMins":300,"resetsAt":q.observations[0].resets_ms/1000},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,
+            "resetsAt":q.observations[1].resets_ms/1000}});
+    for allowed in [None, Some(false)] {
+        let mut denied = q.clone();
+        denied.ordinary_usage_allowed = allowed;
+        denied
+            .update_bucket(&p.discovery.account, &event, at)
+            .unwrap();
+        assert_eq!(denied.ordinary_usage_allowed, allowed);
+        assert!(denied
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+        // A new account response may explicitly restore permission, but the
+        // independent same-window usage caps still apply.
+        q.clone()
+            .merge(Some(denied), at)
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap();
+    }
+    let mut old_saved = serde_json::to_value(q).unwrap();
+    old_saved
+        .as_object_mut()
+        .unwrap()
+        .remove("ordinary_usage_allowed");
+    let restored: CodexQuota = serde_json::from_value(old_saved).unwrap();
+    assert!(restored
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+}
+
+#[test]
+fn account_denial_survives_another_connections_bucket_event() {
+    let mut p = Project::new("hold");
+    let mut s = p.connect();
+    s.start_turn(&mut p.store, "wait for account evidence")
+        .unwrap();
+    let event = json!({"limitId":"codex","primary":{
+        "usedPercent":10,"windowDurationMins":300,"resetsAt":s.state.quota.observations[0].resets_ms/1000},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,
+            "resetsAt":s.state.quota.observations[1].resets_ms/1000}});
+    p.mode("ordinary-block-high");
+    let mut other = Store::open(&p.store.path).unwrap();
+    assert!(CodexDiscovery::read(&mut other, &p.discovery.executable, &p.task.workspace).is_err());
+    p.mode("hold");
+    s.handle(
+        &mut p.store,
+        json!({"method":"account/rateLimits/updated","params":{"rateLimits":event}}),
+    )
+    .unwrap();
+    assert_eq!(s.state.quota.ordinary_usage_allowed, Some(false));
+    assert_eq!(s.state.quota.observations[0].used_percent, 90.);
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().stop_requested,
+        Some(Outcome::Fallback)
+    );
+    completed(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn stale_quota_stops_before_a_file_tool_reply() {
     let mut p = Project::new("hold");
     let mut session = p.connect();
