@@ -736,11 +736,24 @@ impl ClaudeAttempt {
                 .map(|(k, _)| k.clone())
                 .context("Claude 응답과 파일 요청이 일치하지 않습니다")?;
             self.pending_tools.remove(&key);
+            if let Err(error) = self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+            {
+                // The model cannot repair missing authorization with file tools.
+                // Persist stop before replying: another model round or late tool
+                // must not treat this as an ordinary recoverable file error.
+                self.interrupt(store, Outcome::Fallback)?;
+                self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
+                return wire::mcp_reply(
+                    &mut self.wire,
+                    &v,
+                    json!({"content":[{"type":"text","text":format!("정책을 다시 확인해야 하므로 실행을 중단합니다: {error}")}],"isError":true}),
+                );
+            }
             let result = (|| -> Result<Value> {
                 ensure!(files::known(name), "알 수 없는 Claude 파일 도구입니다");
-                self.state
-                    .quota
-                    .authorize(&self.assignment, &self.policy, now()?)?;
                 let path = text(args, "path")?;
                 let changed = (name == "sitta_write_file").then_some(path);
                 let output =

@@ -87,6 +87,9 @@ pub struct ClaudeQuota {
     pub overage: Option<OverageEvidence>,
     pub blocked: bool,
     pub unsupported: Vec<String>,
+    /// Expiry of the rejection evidence, independent of later window renewals.
+    #[serde(default)]
+    pub rejection_expires_ms: Option<i64>,
 }
 impl ClaudeQuota {
     pub(super) fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
@@ -135,17 +138,34 @@ impl ClaudeQuota {
         );
         Ok(())
     }
+    fn rejection_expiry(&self) -> Option<i64> {
+        if self.blocked
+            || !self.unsupported.is_empty()
+            || self.overage.as_ref().is_some_and(|e| !e.disabled)
+        {
+            // Older saved snapshots have no separate expiry. Anchor them once
+            // to their saved windows; subsequent reads must keep that anchor.
+            self.rejection_expires_ms
+                .or_else(|| self.observations.iter().map(|o| o.resets_ms).max())
+        } else {
+            None
+        }
+    }
     /// Keep a same-window high-water mark across connections. A smaller cached
     /// read cannot undo an observed limit. This does not prove server freshness.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
+        let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
-            if old.observations.iter().any(|o| o.resets_ms > now) {
+            let old_expiry = old.rejection_expiry();
+            let rejection_active = old_expiry.is_some_and(|expires| expires > now);
+            if rejection_active {
                 self.blocked |= old.blocked;
                 for name in &old.unsupported {
                     if !self.unsupported.contains(name) {
                         self.unsupported.push(name.clone());
                     }
                 }
+                rejection_expiry = rejection_expiry.max(old_expiry);
             }
             for o in &mut self.observations {
                 if let Some(p) = old
@@ -155,6 +175,7 @@ impl ClaudeQuota {
                 {
                     if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
                         self.blocked = true;
+                        rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
                     }
                     if p.used_percent > o.used_percent {
                         o.used_percent = p.used_percent;
@@ -162,15 +183,18 @@ impl ClaudeQuota {
                     o.resets_ms = o.resets_ms.min(p.resets_ms);
                 }
             }
-            // A missing field is not a new observation. Cached disabled evidence
-            // cannot clear an enabled/unknown observation before window expiry.
+            // Missing is not fresh disabled evidence, even after expiry. Keep
+            // its original anchor so later reads cannot renew an old rejection.
             if self.overage.is_none()
-                || (old.overage.as_ref().is_some_and(|e| !e.disabled)
-                    && old.observations.iter().any(|o| o.resets_ms > now))
+                || (old.overage.as_ref().is_some_and(|e| !e.disabled) && rejection_active)
             {
+                if old.overage.as_ref().is_some_and(|e| !e.disabled) {
+                    rejection_expiry = rejection_expiry.max(old_expiry);
+                }
                 self.overage = old.overage;
             }
         }
+        self.rejection_expires_ms = rejection_expiry;
         self
     }
 }

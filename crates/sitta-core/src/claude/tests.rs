@@ -621,3 +621,124 @@ fn stale_reset_and_overage_snapshots_cannot_reauthorize_a_connection() {
         assert!(!p.root.path().join("submitted").exists());
     }
 }
+
+#[test]
+fn rejection_expiry_survives_refresh_and_reopen_without_renewing() {
+    for problem in ["blocked", "unsupported", "overage"] {
+        let p = Project::new();
+        let origin = 1_000i64;
+        let hour = 3_600_000i64;
+        let clean = |h: i64| {
+            let mut q = p.discovery.quota.clone();
+            for (o, hours) in q.observations.iter_mut().zip([5, 168]) {
+                o.observed_ms = origin + h * hour;
+                o.resets_ms = origin + (h / hours + 1) * hours * hour;
+            }
+            q.overage.as_mut().unwrap().observed_ms = origin + h * hour;
+            q
+        };
+        let mut rejected = clean(0);
+        match problem {
+            "blocked" => rejected.blocked = true,
+            "unsupported" => rejected.unsupported.push("unmapped".into()),
+            _ => rejected.overage.as_mut().unwrap().disabled = false,
+        }
+        // Exercise backward reading of snapshots written before expiry existed.
+        let mut legacy = serde_json::to_value(&rejected).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("rejection_expires_ms");
+        p.store
+            .db
+            .execute(
+                "UPDATE provider_snapshots SET data=?1 WHERE provider='anthropic' AND account=?2",
+                rusqlite::params![legacy.to_string(), p.discovery.account],
+            )
+            .unwrap();
+        for h in 1..=337 {
+            let at = origin + h * hour;
+            let fresh = clean(h);
+            fresh
+                .authorize(&p.attempt.assignment, &p.policy, at)
+                .unwrap();
+            let mut reopened = Store::open(&p.store.path).unwrap();
+            let q: ClaudeQuota = reopened
+                .merge_provider_snapshot("anthropic", &p.discovery.account, |old| {
+                    Ok(fresh.merge(old, at))
+                })
+                .unwrap();
+            assert_eq!(
+                q.authorize(&p.attempt.assignment, &p.policy, at).is_ok(),
+                h >= 168,
+                "{problem}, hour {h}"
+            );
+            if h < 168 {
+                assert_eq!(q.rejection_expires_ms, Some(origin + 168 * hour));
+            }
+        }
+    }
+}
+#[test]
+fn expired_overage_requires_explicit_new_evidence() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let mut old = p.discovery.quota.clone();
+    old.overage.as_mut().unwrap().disabled = false;
+    old.rejection_expires_ms = Some(at - 1);
+    let mut missing = p.discovery.quota.clone();
+    missing.overage = None;
+    let still_unknown = missing.merge(Some(old), at);
+    assert_eq!(still_unknown.rejection_expires_ms, Some(at - 1));
+    assert!(still_unknown
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    let clear = p.discovery.quota.clone().merge(Some(still_unknown), at);
+    clear
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    // A genuinely new rejection must still establish a new deadline.
+    let mut fresh_rejection = p.discovery.quota.clone();
+    fresh_rejection.overage.as_mut().unwrap().disabled = false;
+    let rejected = fresh_rejection.merge(Some(clear), at);
+    assert!(rejected.rejection_expires_ms.unwrap() > at);
+    assert!(rejected
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+}
+#[test]
+fn expired_file_authorization_stops_before_tool_reply() {
+    for expired_overage in [false, true] {
+        let mut p = Project::new();
+        let mut s = p.connect();
+        s.start_turn(&mut p.store, "write").unwrap();
+        // Equivalent to elapsed time without new provider evidence, without a
+        // minute-long test or any product-wide turn deadline.
+        if expired_overage {
+            s.state.quota.overage.as_mut().unwrap().observed_ms = now().unwrap() - 60_001;
+        } else {
+            for q in &mut s.state.quota.observations {
+                q.observed_ms = now().unwrap() - 60_001;
+            }
+        }
+        completed(&mut s, &mut p.store);
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Interrupted));
+        assert_eq!(
+            p.store.attempt(p.attempt.id).unwrap().stop_requested,
+            Some(Outcome::Fallback)
+        );
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+        assert!(!p.task.workspace.join("result.txt").exists());
+        assert_eq!(
+            fs::read_to_string(p.root.path().join("stop-before-interrupt")).unwrap(),
+            "True"
+        );
+        let reply: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("tool-reply")).unwrap()).unwrap();
+        assert_eq!(
+            reply.pointer("/response/response/mcp_response/result/isError"),
+            Some(&json!(true))
+        );
+        assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
+    }
+}
