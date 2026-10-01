@@ -178,11 +178,12 @@ impl Profile {
             if id.starts_with("gemini-") {
                 ensure!(
                     id.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
-                        && !models.iter().any(|m| m == id),
+                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c)),
                     "Gemini 모델 식별자가 잘못됐습니다"
                 );
-                models.push(id.into());
+                if !models.iter().any(|m| m == id) {
+                    models.push(id.into());
+                }
             }
         }
         ensure!(!models.is_empty(), "Gemini 모델 목록이 없습니다");

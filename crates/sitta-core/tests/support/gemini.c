@@ -71,7 +71,12 @@ int main(int argc, char **argv) {
     if (!root) return 2;
     snprintf(marker, sizeof(marker), "%s/quota-high", root);
     fputs("I1001 00:00:00.000001 123 server_oauth.go:198] applyAuthResult: email=fixture@example.test, authMethod=consumer, quotaProject=\n", stderr);
-    if (!strcmp(argv[argc - 1], "models")) { puts("gemini-fixture\tOffline fixture"); return 0; }
+    if (!strcmp(argv[argc - 1], "models")) {
+        puts("gemini-fixture\tOffline fixture");
+        if (!strcmp(mode, "duplicate-models")) puts("gemini-fixture\tSame model, another display label");
+        if (!strcmp(mode, "invalid-models")) puts("gemini-invalid/id\tInvalid identifier");
+        return 0;
+    }
     if (prompt && !strcmp(prompt, "/config")) {
         puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":false,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}");
         return 0;

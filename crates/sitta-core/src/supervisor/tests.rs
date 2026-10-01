@@ -52,6 +52,11 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
             task,
             Assignment {
                 model: model(),
+                selection: Some(ExecutionSelection {
+                    preferences: ExecutionPreferences::default(),
+                    effort: Effort::ModelDefined,
+                    reason: "fixture execution selection".into(),
+                }),
                 role: "implementation".into(),
                 billing: Billing::Subscription,
                 writes_workspace: true,

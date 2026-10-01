@@ -13,6 +13,9 @@ struct Project {
 }
 impl Project {
     fn new() -> Self {
+        Self::with_effort("low")
+    }
+    fn with_effort(effort: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
         fs::write(&exe, SERVER).unwrap();
@@ -49,6 +52,11 @@ impl Project {
                 task.id,
                 Assignment {
                     model,
+                    selection: Some(ExecutionSelection {
+                        preferences: ExecutionPreferences::default(),
+                        effort: Effort::Level(effort.into()),
+                        reason: "fixture execution selection".into(),
+                    }),
                     role: "implementation".into(),
                     billing: Billing::Subscription,
                     writes_workspace: true,
@@ -71,7 +79,7 @@ impl Project {
         fs::write(self.root.path().join("mode"), s).unwrap();
     }
     fn connect(&mut self) -> ClaudeAttempt {
-        ClaudeAttempt::connect(&mut self.store, self.attempt.id, &self.discovery, "low").unwrap()
+        ClaudeAttempt::connect(&mut self.store, self.attempt.id, &self.discovery).unwrap()
     }
 }
 fn completed(s: &mut ClaudeAttempt, store: &mut Store) {
@@ -80,6 +88,40 @@ fn completed(s: &mut ClaudeAttempt, store: &mut Store) {
         assert!(Instant::now() < deadline);
         s.next_event(store, Duration::from_millis(20)).unwrap();
     }
+}
+
+#[test]
+fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
+    let mut p = Project::with_effort("high");
+    assert_eq!(
+        p.discovery.capabilities()[0].effort,
+        EffortSupport::Levels(vec!["low".into(), "high".into()])
+    );
+    let mut reopened = Store::open(&p.store.path).unwrap();
+    let mut session = ClaudeAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).unwrap();
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("launch-effort")).unwrap(),
+        "high"
+    );
+    session
+        .start_turn(&mut reopened, "use the saved execution selection")
+        .unwrap();
+    completed(&mut session, &mut reopened);
+    assert!(session.close(&mut reopened).unwrap().confirmed());
+    assert_eq!(
+        reopened.report(p.task.id).unwrap().attempts[0]
+            .attempt
+            .assignment
+            .selection,
+        p.attempt.assignment.selection
+    );
+    p = Project::with_effort("high");
+    p.mode("effort-drift");
+    assert!(ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(!p.root.path().join("submitted").exists());
+    p = Project::with_effort("unsupported");
+    assert!(ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(p.store.process(p.attempt.id).unwrap().is_none());
 }
 
 #[test]
@@ -194,7 +236,7 @@ fn unsupported_auth_versions_hooks_and_account_changes_block_calls() {
         let mut p = Project::new();
         p.mode(mode);
         assert!(
-            ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery, "low").is_err(),
+            ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err(),
             "{mode}"
         );
         assert!(!p.root.path().join("submitted").exists());
@@ -362,6 +404,11 @@ fn live_subscription_edit_reuse_and_cancel() {
         };
         let assignment = Assignment {
             model,
+            selection: Some(ExecutionSelection {
+                preferences: ExecutionPreferences::default(),
+                effort: Effort::Level("low".into()),
+                reason: "fixture execution selection".into(),
+            }),
             role: "implementation".into(),
             billing: Billing::Subscription,
             writes_workspace: true,
@@ -396,7 +443,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Create and extend two pure arithmetic functions",
     );
-    let mut session = ClaudeAttempt::connect(&mut store, attempt.id, &discovery, "low").unwrap();
+    let mut session = ClaudeAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
     let pid = session.running.as_ref().unwrap().record().leader.clone();
     for prompt in [
         "Use sitta_write_file to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
@@ -456,7 +503,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Verify cancellation of a provider turn",
     );
-    let mut session = ClaudeAttempt::connect(&mut store, attempt.id, &discovery, "low").unwrap();
+    let mut session = ClaudeAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
     session
         .start_turn(
             &mut store,
@@ -798,6 +845,11 @@ fn live_subscription_quota_admission() {
             account: d.account.clone(),
             model: std::env::var("SITTA_CLAUDE_MODEL").unwrap(),
         },
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences::default(),
+            effort: Effort::Level("low".into()),
+            reason: "fixture execution selection".into(),
+        }),
         role: "implementation".into(),
         billing: Billing::Subscription,
         writes_workspace: true,

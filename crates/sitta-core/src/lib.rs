@@ -17,6 +17,7 @@ mod model;
 mod policy;
 #[cfg(target_os = "macos")]
 mod provider_io;
+mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
@@ -24,5 +25,6 @@ mod workspace;
 
 pub use model::*;
 pub use policy::*;
+pub use selection::*;
 pub use store::Store;
 pub use workspace::workspace_revision;

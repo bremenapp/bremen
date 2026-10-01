@@ -12,6 +12,11 @@ fn assignment() -> Assignment {
             product: "antigravity-cli".into(),
             model: "gemini-fixture".into(),
         },
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences::default(),
+            effort: Effort::ModelDefined,
+            reason: "fixture execution selection".into(),
+        }),
         role: "implementation".into(),
         billing: Billing::Subscription,
         writes_workspace: true,
@@ -31,6 +36,41 @@ fn policy(a: &Assignment) -> Policy {
         }],
     }
 }
+#[test]
+fn model_defined_effort_rejects_a_separate_level_before_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let mut store = Store::open(&root.path().join("state.sqlite")).unwrap();
+    let task = store
+        .create_task("respect adapter effort support", &workspace)
+        .unwrap();
+    let mut a = assignment();
+    a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
+    let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
+    let discovery = GeminiDiscovery {
+        executable: root.path().join("must-not-launch"),
+        account: a.model.account.clone(),
+        models: vec![a.model.model.clone()],
+        quota,
+    };
+    assert_eq!(
+        discovery.capabilities()[0].effort,
+        EffortSupport::ModelDefined
+    );
+    let attempt = store
+        .start_attempt(
+            task.id,
+            a.clone(),
+            &policy(&a),
+            &discovery.quota.observations,
+            "fixture",
+        )
+        .unwrap();
+    assert!(GeminiAttempt::connect(&mut store, attempt.id, &discovery).is_err());
+    assert!(store.process(attempt.id).unwrap().is_none());
+}
+
 #[test]
 fn subscription_identity_is_hashed_and_auth_changes_fail_closed() {
     let line = b"I1001 14:19:15.123456       1 server_oauth.go:198] applyAuthResult: email=Test@example.invalid, authMethod=consumer, quotaProject=";

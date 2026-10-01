@@ -24,6 +24,11 @@ fn model(name: &str) -> ModelId {
 fn assignment(name: &str) -> Assignment {
     Assignment {
         model: model(name),
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences::default(),
+            effort: Effort::ModelDefined,
+            reason: "fixture execution selection".into(),
+        }),
         role: "implementation".into(),
         billing: Billing::Subscription,
         writes_workspace: true,
@@ -80,6 +85,262 @@ fn stopped() -> StopEvidence {
         external_writers_stopped: true,
         detail: "test supervisor confirmed all writers stopped".into(),
     }
+}
+
+#[test]
+fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinations() {
+    let selected = model("primary");
+    let catalog = vec![ModelCapabilities {
+        model: selected.clone(),
+        effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
+    }];
+    for model_choice in [Preference::Sitta, Preference::Fixed(selected.clone())] {
+        for effort_choice in [Preference::Sitta, Preference::Fixed("high".into())] {
+            let preferences = ExecutionPreferences {
+                model: model_choice.clone(),
+                effort: effort_choice,
+            };
+            let resolved = ExecutionSelection::resolve(
+                preferences.clone(),
+                &selected,
+                Effort::Level("high".into()),
+                "Sitta selected the configured model for this task",
+                &catalog,
+            )
+            .unwrap();
+            assert_eq!(resolved.preferences, preferences);
+            assert_eq!(resolved.effort, Effort::Level("high".into()));
+        }
+    }
+    for (preferences, effort) in [
+        (
+            ExecutionPreferences {
+                model: Preference::Fixed(model("fallback")),
+                effort: Preference::Sitta,
+            },
+            Effort::Level("high".into()),
+        ),
+        (
+            ExecutionPreferences {
+                model: Preference::Sitta,
+                effort: Preference::Fixed("low".into()),
+            },
+            Effort::Level("high".into()),
+        ),
+        (
+            ExecutionPreferences::default(),
+            Effort::Level("unavailable".into()),
+        ),
+        (ExecutionPreferences::default(), Effort::ModelDefined),
+    ] {
+        assert!(
+            ExecutionSelection::resolve(preferences, &selected, effort, "proposal", &catalog)
+                .is_err()
+        );
+    }
+    let model_defined = vec![ModelCapabilities {
+        model: selected.clone(),
+        effort: EffortSupport::ModelDefined,
+    }];
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &selected,
+        Effort::ModelDefined,
+        "model defines its effort",
+        &model_defined
+    )
+    .is_ok());
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &selected,
+        Effort::Level("high".into()),
+        "proposal",
+        &model_defined
+    )
+    .is_err());
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &selected,
+        Effort::Level("high".into()),
+        "",
+        &catalog
+    )
+    .is_err());
+    for invalid in [
+        vec![],
+        vec![catalog[0].clone(), catalog[0].clone()],
+        vec![ModelCapabilities {
+            model: selected.clone(),
+            effort: EffortSupport::Levels(vec!["high".into(), "high".into()]),
+        }],
+    ] {
+        assert!(ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &selected,
+            Effort::Level("high".into()),
+            "proposal",
+            &invalid
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
+    let mut p = Project::new();
+    let mut a = assignment("primary");
+    a.selection = Some(
+        ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &a.model,
+            Effort::Level("high".into()),
+            "Sitta selected high effort for the requested diagnosis",
+            &[ModelCapabilities {
+                model: a.model.clone(),
+                effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
+            }],
+        )
+        .unwrap(),
+    );
+    let mut exhausted = observations();
+    exhausted[0].used_percent = 95.;
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            a.clone(),
+            &policy(),
+            &exhausted,
+            "automatic selection"
+        )
+        .is_err());
+    let mut paid = a.clone();
+    paid.billing = Billing::Api;
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            paid,
+            &policy(),
+            &observations(),
+            "automatic selection"
+        )
+        .is_err());
+    let mut forbidden = policy();
+    forbidden.models[0].allow_workspace_write = false;
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            a.clone(),
+            &forbidden,
+            &observations(),
+            "automatic selection"
+        )
+        .is_err());
+    let mut unconfigured = a.clone();
+    unconfigured.model = model("unconfigured");
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            unconfigured,
+            &policy(),
+            &observations(),
+            "automatic selection"
+        )
+        .is_err());
+    let mut changed = a.clone();
+    changed.selection.as_mut().unwrap().preferences = ExecutionPreferences {
+        model: Preference::Fixed(a.model.clone()),
+        effort: Preference::Fixed("high".into()),
+    };
+    changed.model = model("fallback");
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            changed.clone(),
+            &policy(),
+            &observations(),
+            "proposal changed a fixed model"
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("fixed model"));
+    changed.model = a.model.clone();
+    changed.selection.as_mut().unwrap().effort = Effort::Level("low".into());
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            changed,
+            &policy(),
+            &observations(),
+            "proposal changed a fixed effort"
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("fixed effort"));
+    let attempt = p
+        .store
+        .start_attempt(
+            p.task.id,
+            a.clone(),
+            &policy(),
+            &observations(),
+            "automatic selection",
+        )
+        .unwrap();
+    drop(p.store);
+    let reopened = Store::open(&p.db).unwrap();
+    assert_eq!(
+        reopened.attempt(attempt.id).unwrap().assignment.selection,
+        a.selection
+    );
+    let report = reopened.report(p.task.id).unwrap();
+    assert_eq!(report.attempts[0].attempt.assignment.model, a.model);
+    assert_eq!(report.attempts[0].attempt.assignment.selection, a.selection);
+}
+
+#[test]
+fn legacy_assignments_remain_readable_without_inventing_an_effort() {
+    let mut p = Project::new();
+    let attempt = p.start("primary");
+    drop(p.store);
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    let mut old = serde_json::to_value(&attempt).unwrap();
+    old["assignment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selection");
+    db.execute(
+        "UPDATE attempts SET data=?1 WHERE id=?2",
+        rusqlite::params![old.to_string(), attempt.id],
+    )
+    .unwrap();
+    drop(db);
+    let mut reopened = Store::open(&p.db).unwrap();
+    let saved = reopened.attempt(attempt.id).unwrap();
+    assert!(saved.assignment.selection.is_none());
+    assert!(reopened.report(p.task.id).unwrap().attempts[0]
+        .attempt
+        .assignment
+        .selection
+        .is_none());
+    let other = reopened
+        .create_task("new task needs a selection", &p.workspace)
+        .unwrap();
+    let error = reopened
+        .start_attempt(
+            other.id,
+            saved.assignment,
+            &policy(),
+            &observations(),
+            "legacy data is not automatic selection",
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("execution selection is missing"));
 }
 fn usage(meter: &str, model: &str, input: i64, output: i64) -> Usage {
     Usage {

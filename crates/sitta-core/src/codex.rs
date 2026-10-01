@@ -146,6 +146,27 @@ pub struct CodexDiscovery {
     pub quota: CodexQuota,
 }
 impl CodexDiscovery {
+    pub fn capabilities(&self) -> Vec<ModelCapabilities> {
+        crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            ModelCapabilities {
+                model: ModelId {
+                    provider: "openai".into(),
+                    account: self.account.clone(),
+                    product: "codex".into(),
+                    model: model.model.clone(),
+                },
+                // The current file adapter cannot supervise ultra's delegation.
+                effort: EffortSupport::Levels(
+                    model
+                        .efforts
+                        .iter()
+                        .filter(|level| level.as_str() != "ultra")
+                        .cloned()
+                        .collect(),
+                ),
+            }
+        }))
+    }
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
@@ -243,27 +264,20 @@ impl CodexAttempt {
         &self.state
     }
 
-    pub fn connect(
-        store: &mut Store,
-        id: i64,
-        discovery: &CodexDiscovery,
-        effort: &str,
-    ) -> Result<Self> {
+    pub fn connect(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         ensure!(
             attempt.assignment.model.provider == "openai"
                 && attempt.assignment.model.account == discovery.account,
             "Codex discovery does not match the admitted account"
         );
-        let model = discovery
-            .models
-            .iter()
-            .find(|m| m.model == attempt.assignment.model.model)
-            .context("assigned model is not in the Codex catalog")?;
-        ensure!(
-            model.efforts.iter().any(|v| v == effort) && effort != "ultra",
-            "Codex effort is unavailable or requires unsupported delegation"
-        );
+        let Effort::Level(effort) = attempt
+            .assignment
+            .selected_effort(&discovery.capabilities())?
+        else {
+            anyhow::bail!("Codex requires a resolved effort level");
+        };
+        let effort = effort.clone();
         let policy = store.admission_policy(id)?;
         discovery
             .quota
@@ -300,7 +314,7 @@ impl CodexAttempt {
             },
             assignment: attempt.assignment,
             policy,
-            effort: effort.into(),
+            effort,
             events: VecDeque::new(),
             interrupt_id: None,
         };

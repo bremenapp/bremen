@@ -18,6 +18,9 @@ pub enum Billing {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Assignment {
     pub model: ModelId,
+    /// None preserves historical records; new execution requires a resolved selection.
+    #[serde(default)]
+    pub selection: Option<crate::ExecutionSelection>,
     pub role: String,
     pub billing: Billing,
     pub writes_workspace: bool,

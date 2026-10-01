@@ -10,7 +10,7 @@ const SERVER: &str = include_str!("../../tests/support/codex.py");
 fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
     for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
         let mut p = Project::new(&format!("version-{version}"));
-        let connected = CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery, "low");
+        let connected = CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery);
         if matches!(version, "0.159.0" | "0.159.2") {
             let mut session = connected.unwrap();
             assert_eq!(session.state().cli_version, version);
@@ -43,6 +43,9 @@ struct Project {
 }
 impl Project {
     fn new(mode: &str) -> Self {
+        Self::with_effort(mode, "low")
+    }
+    fn with_effort(mode: &str, effort: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
         fs::write(&executable, SERVER).unwrap();
@@ -85,6 +88,11 @@ impl Project {
                 task.id,
                 Assignment {
                     model,
+                    selection: Some(ExecutionSelection {
+                        preferences: ExecutionPreferences::default(),
+                        effort: Effort::Level(effort.into()),
+                        reason: "fixture execution selection".into(),
+                    }),
                     role: "implementation".into(),
                     billing: Billing::Subscription,
                     writes_workspace: true,
@@ -104,7 +112,7 @@ impl Project {
         }
     }
     fn connect(&mut self) -> CodexAttempt {
-        CodexAttempt::connect(&mut self.store, self.attempt.id, &self.discovery, "low").unwrap()
+        CodexAttempt::connect(&mut self.store, self.attempt.id, &self.discovery).unwrap()
     }
     fn mode(&self, mode: &str) {
         fs::write(self.root.path().join("mode"), mode).unwrap();
@@ -118,6 +126,45 @@ fn completed(session: &mut CodexAttempt, store: &mut Store) {
             .next_event(store, Duration::from_millis(100))
             .unwrap();
     }
+}
+
+#[test]
+fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
+    let mut p = Project::with_effort("normal", "high");
+    let catalog = p.discovery.capabilities();
+    assert_eq!(
+        catalog[0].effort,
+        EffortSupport::Levels(vec!["low".into(), "high".into()])
+    );
+    let mut reopened = Store::open(&p.store.path).unwrap();
+    let mut session = CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).unwrap();
+    for _ in 0..2 {
+        session
+            .start_turn(&mut reopened, "use the saved execution selection")
+            .unwrap();
+        completed(&mut session, &mut reopened);
+        let sent: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("turn-params")).unwrap()).unwrap();
+        assert_eq!(sent["effort"], "high");
+        assert_eq!(sent["model"], p.attempt.assignment.model.model);
+    }
+    assert!(session.close(&mut reopened).unwrap().confirmed());
+    assert_eq!(
+        reopened.report(p.task.id).unwrap().attempts[0]
+            .attempt
+            .assignment
+            .selection,
+        p.attempt.assignment.selection
+    );
+    // Even though the provider advertises ultra, this adapter cannot run it.
+    p = Project::with_effort("normal", "ultra");
+    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(p.store.process(p.attempt.id).unwrap().is_none());
+    assert!(!p.root.path().join("thread-params").exists());
+    p = Project::with_effort("normal", "high");
+    p.discovery.models[0].efforts = vec!["low".into()];
+    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(p.store.process(p.attempt.id).unwrap().is_none());
 }
 
 #[test]
@@ -463,7 +510,7 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
     assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);
-    assert!(CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery, "low").is_err());
+    assert!(CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).is_err());
     assert!(!p.root.path().join("turn-requests").exists());
 }
 
@@ -508,6 +555,11 @@ fn live_subscription_edit_reuse_and_cancel() {
         };
         let assignment = Assignment {
             model,
+            selection: Some(ExecutionSelection {
+                preferences: ExecutionPreferences::default(),
+                effort: Effort::Level("low".into()),
+                reason: "fixture execution selection".into(),
+            }),
             role: "implementation".into(),
             billing: Billing::Subscription,
             writes_workspace: true,
@@ -545,7 +597,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Create and extend two pure arithmetic functions",
     );
-    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery, "low").unwrap();
+    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
     let pid = session.running.as_ref().unwrap().record().leader.clone();
     for prompt in [
         "Use sitta_write_file to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
@@ -605,7 +657,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Verify cancellation of a provider turn",
     );
-    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery, "low").unwrap();
+    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
     session
         .start_turn(
             &mut store,
