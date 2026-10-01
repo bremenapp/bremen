@@ -842,3 +842,15 @@ fn live_subscription_quota_admission() {
         json!({"quota":d.quota,"admission_allowed":allowed,"model_turns":0})
     );
 }
+
+#[test]
+fn model_fallback_settings_must_not_change_the_assignment() {
+    let mut value = json!({"effective":{"disableAllHooks":true,"fastMode":false,
+        "switchModelsOnFlag":false,"fallbackModel":[]},"applied":{"advisor":null,"ultracode":false}});
+    validate_settings(&value, None).unwrap();
+    value["effective"]["switchModelsOnFlag"] = true.into();
+    assert!(validate_settings(&value, None).is_err());
+    value["effective"]["switchModelsOnFlag"] = false.into();
+    value["effective"]["fallbackModel"] = json!(["another-model"]);
+    assert!(validate_settings(&value, None).is_err());
+}

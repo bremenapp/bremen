@@ -66,7 +66,7 @@ fn command(
         "--mcp-config",
         "{\"mcpServers\":{}}",
         "--settings",
-        "{\"disableAllHooks\":true,\"fastMode\":false,\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
+        "{\"disableAllHooks\":true,\"fastMode\":false,\"switchModelsOnFlag\":false,\"fallbackModel\":[],\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
         "--system-prompt",
         "Sitta owns this task, permissions, usage and verification. Use only the supplied sitta_read_file and sitta_write_file tools. Read before replacement and use the returned SHA-256. Do not run commands, delegate, modify configuration, or claim independent checks you did not run.",
     ]
@@ -140,6 +140,15 @@ fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
             == Some(true)
             && v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(false),
         "Claude 실행별 설정이 적용되지 않았습니다"
+    );
+    ensure!(
+        v.pointer("/effective/switchModelsOnFlag")
+            .and_then(Value::as_bool)
+            == Some(false)
+            && v.pointer("/effective/fallbackModel")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty),
+        "Claude 자동 모델 교체가 비활성화되지 않았습니다"
     );
     ensure!(
         v.pointer("/effective/apiKeyHelper")

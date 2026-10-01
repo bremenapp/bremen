@@ -5,6 +5,7 @@ from datetime import datetime,timezone
 root=Path(__file__).parent
 session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
 model='fixture-model';turn=0;active=False;turn_id=None
+settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
@@ -53,7 +54,7 @@ for line in sys.stdin:
  if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low']} ]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
- elif name=='get_settings':reply(i,{'effective':{'disableAllHooks':True,'fastMode':False},'applied':{'model':model,'effort':'low','advisor':None,'ultracode':False}})
+ elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low','advisor':None,'ultracode':False}})
  elif name=='get_usage':
   if mode()=='cancel-race':
    (root/'quota-ready').touch()

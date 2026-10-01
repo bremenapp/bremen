@@ -146,12 +146,8 @@ pub struct GeminiQuota {
     pub unsupported: Option<GeminiQuotaRejection>,
 }
 impl GeminiQuota {
-    pub(super) fn authorize(
-        &self,
-        assignment: &Assignment,
-        policy: &Policy,
-        at: i64,
-    ) -> Result<()> {
+    /// Check provider-specific subscription evidence and every configured quota cap.
+    pub fn authorize(&self, assignment: &Assignment, policy: &Policy, at: i64) -> Result<()> {
         ensure!(
             assignment.model.provider == "google"
                 && assignment.model.product == "antigravity-cli"

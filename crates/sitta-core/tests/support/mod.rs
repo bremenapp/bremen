@@ -63,7 +63,7 @@ impl Client {
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
         match self.provider {
             Provider::Codex => {
-                CodexDiscovery::read(&self.executable, workspace).map(Discovery::Codex)
+                CodexDiscovery::read(store, &self.executable, workspace).map(Discovery::Codex)
             }
             Provider::Gemini => {
                 GeminiDiscovery::read(store, &self.executable).map(Discovery::Gemini)
@@ -135,14 +135,16 @@ impl Discovery {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
             .try_into()?;
-        authorize(
-            &self.policy(client),
-            &self.assignment(client),
-            self.observations(),
-            now,
-        )
+        let policy = self.policy(client);
+        let assignment = self.assignment(client);
+        match self {
+            Self::Codex(d) => d.quota.authorize(&assignment, &policy, now),
+            Self::Claude(d) => d.quota.authorize(&assignment, &policy, now),
+            Self::Gemini(d) => d.quota.authorize(&assignment, &policy, now),
+        }
     }
     pub fn admit(&self, store: &mut Store, task: i64, client: &Client) -> Result<Attempt> {
+        self.check_quota(client)?;
         store.start_attempt(
             task,
             self.assignment(client),

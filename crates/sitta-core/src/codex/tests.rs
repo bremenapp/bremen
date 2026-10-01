@@ -50,8 +50,8 @@ impl Project {
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
         let task = store
             .create_task("test the product Codex adapter", &workspace)
             .unwrap();
@@ -292,7 +292,9 @@ fn quota_is_refreshed_before_each_turn_and_events_interrupt_active_work() {
     p.mode("quota-high");
     assert!(session.start_turn(&mut p.store, "must not run").is_err());
     assert!(!p.root.path().join("turn-requests").exists());
-    p.mode("quota-event");
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    let mut p = Project::new("quota-event");
+    let mut session = p.connect();
     session
         .start_turn(&mut p.store, "run until quota update")
         .unwrap();
@@ -418,10 +420,12 @@ fn stderr_is_drained_and_usage_before_eof_is_included() {
 
 #[test]
 fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
-    let p = Project::new("");
+    let mut p = Project::new("");
     for mode in ["apikey", "wrong-account", "missing-reset"] {
         p.mode(mode);
-        assert!(CodexDiscovery::read(&p.discovery.executable, &p.task.workspace).is_err());
+        assert!(
+            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).is_err()
+        );
     }
     let mut policy = p.policy.clone();
     policy.models[0].limits.pop();
@@ -535,7 +539,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         session.events.clear();
     };
     eprintln!("live: discover subscription and connect");
-    let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let (task, attempt) = admit(
         &mut store,
         &discovery,
@@ -595,7 +599,7 @@ fn live_subscription_edit_reuse_and_cancel() {
     );
 
     eprintln!("live: new attempt and explicit cancellation");
-    let discovery = CodexDiscovery::read(&executable, &workspace).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let (task, attempt) = admit(
         &mut store,
         &discovery,
@@ -753,4 +757,109 @@ fn file_permission_child() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o750
     );
+}
+
+#[test]
+fn cached_lower_quota_cannot_reopen_a_rejected_window() {
+    let mut p = Project::new("");
+    let mut session = p.connect();
+    p.mode("quota-high");
+    assert!(session.start_turn(&mut p.store, "blocked").is_err());
+    p.mode("");
+    assert!(session.start_turn(&mut p.store, "still blocked").is_err());
+    assert!(!p.root.path().join("turn-requests").exists());
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    let mut reopened = Store::open(&p.store.path).unwrap();
+    let d =
+        CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
+    assert_eq!(d.quota.observations[0].used_percent, 90.);
+    assert!(d
+        .quota
+        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .is_err());
+}
+
+#[test]
+fn stale_quota_stops_before_a_file_tool_reply() {
+    let mut p = Project::new("hold");
+    let mut session = p.connect();
+    session.start_turn(&mut p.store, "wait").unwrap();
+    for o in &mut session.state.quota.observations {
+        o.observed_ms = 0;
+    }
+    session
+        .handle(
+            &mut p.store,
+            json!({"id":"stale-tool","method":"item/tool/call","params":{
+        "threadId":session.state.thread_id,"turnId":session.state.turn_id,"tool":"sitta_write_file",
+        "arguments":{"path":"forbidden.txt","content":"bad","expected_sha256":null}}}),
+        )
+        .unwrap();
+    assert!(!p.task.workspace.join("forbidden.txt").exists());
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().stop_requested,
+        Some(Outcome::Fallback)
+    );
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let mut initial = p.discovery.quota.clone();
+    initial.observations[0].used_percent = 90.;
+    initial.observations[0].resets_ms = at + 10_000;
+    initial.observations[1].resets_ms = at + 20_000;
+    let update = |used, reset| {
+        json!({"limitId":"codex","primary":{
+        "usedPercent":used,"windowDurationMins":300,"resetsAt":reset/1000},"secondary":null})
+    };
+    let mut q = initial.clone();
+    q.update_bucket(&p.discovery.account, &update(10., at + 10_000), at)
+        .unwrap();
+    assert_eq!(q.observations[0].used_percent, 90.);
+    assert_eq!(q.observations.len(), 2);
+    assert_eq!(
+        q.observations[1].observed_ms,
+        initial.observations[1].observed_ms
+    );
+    assert!(q.authorize(&p.attempt.assignment, &p.policy, at).is_err());
+    let mut fresh = p.discovery.quota.clone();
+    fresh.observations[0].resets_ms = at + 30_000;
+    fresh.observations[1].resets_ms = at + 20_000;
+    for o in &mut fresh.observations {
+        o.observed_ms = at + 10_001;
+    }
+    let renewed = fresh.clone().merge(Some(q), at + 10_001);
+    renewed
+        .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
+        .unwrap();
+    // A shifted reset before expiry cannot erase an existing limit or extend
+    // its rejection forever as later windows roll forward.
+    let shifted = fresh.clone().merge(Some(initial), at);
+    assert_eq!(shifted.rejection_expires_ms, Some(at + 10_000));
+    assert!(shifted
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    fresh
+        .merge(Some(shifted), at + 10_001)
+        .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
+        .unwrap();
+    let mut blocked = p.discovery.quota.clone();
+    blocked
+        .update_bucket(
+            &p.discovery.account,
+            &json!({"limitId":"unmapped","primary":null,"secondary":null}),
+            at,
+        )
+        .unwrap();
+    let clear = p
+        .discovery
+        .quota
+        .clone()
+        .merge(Some(blocked), at + 604_800_001);
+    assert!(clear.blocked_products.contains(&"unmapped".to_owned()));
+    assert_eq!(clear.rejection_expires_ms, None);
 }

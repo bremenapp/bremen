@@ -131,6 +131,11 @@ impl Drop for MetadataProcess {
     }
 }
 
+fn merge_quota(store: &mut Store, account: &str, quota: CodexQuota) -> Result<CodexQuota> {
+    let at = now()?;
+    store.merge_provider_snapshot("openai", account, |old| Ok(quota.merge(old, at)))
+}
+
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
     executable: PathBuf,
@@ -141,9 +146,9 @@ pub struct CodexDiscovery {
     pub quota: CodexQuota,
 }
 impl CodexDiscovery {
-    /// Read-only protocol discovery, using the official client's existing login.
-    /// No API key, login mutation, model call or global configuration write occurs.
-    pub fn read(executable: &Path, workspace: &Path) -> Result<Self> {
+    /// Metadata-only discovery using the official client's existing login.
+    /// Persists account quota evidence without model calls or login/config changes.
+    pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
         let spec = command(executable, &[])?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
@@ -175,6 +180,7 @@ impl CodexDiscovery {
             &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
             now()?,
         )?;
+        let quota = merge_quota(store, &account, quota)?;
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursors = std::collections::HashSet::new();
@@ -411,7 +417,8 @@ impl CodexAttempt {
             "Codex authenticated account changed"
         );
         let value = self.rpc(store, "account/rateLimits/read", json!({}))?;
-        self.state.quota = protocol::quota(&account, &value, now()?)?;
+        self.state.quota =
+            merge_quota(store, &account, protocol::quota(&account, &value, now()?)?)?;
         // A policy rejection must not hide the observation that caused it.
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.state
@@ -584,6 +591,7 @@ impl CodexAttempt {
             self.state
                 .quota
                 .update_bucket(&self.state.account, quota, now()?)?;
+            self.state.quota = merge_quota(store, &self.state.account, self.state.quota.clone())?;
             let blocked = self
                 .state
                 .quota
@@ -768,6 +776,16 @@ impl CodexAttempt {
                 && params.get("turnId").and_then(Value::as_str) == self.state.turn_id.as_deref(),
             "Codex tool request does not belong to the active turn"
         );
+        if let Err(error) = self
+            .state
+            .quota
+            .authorize(&self.assignment, &self.policy, now()?)
+        {
+            self.interrupt(store, Outcome::Fallback)?;
+            self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
+            return self.wire.send(&json!({"id":id,"result":{"success":false,"contentItems":[{
+                "type":"inputText","text":format!("정책을 다시 확인해야 하므로 실행을 중단합니다: {error}")}]}}));
+        }
         let name = text(params, "tool")?;
         let args = params
             .get("arguments")

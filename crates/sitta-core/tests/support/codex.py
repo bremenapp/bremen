@@ -6,6 +6,9 @@ thread_id = 'fixture-thread'
 turn = None
 count = 0
 status = 'idle'
+quota_epoch_path = root / 'quota-epoch'
+if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
+quota_epoch = int(quota_epoch_path.read_text())
 def mode():
     p = root / 'mode'
     return p.read_text() if p.exists() else ''
@@ -48,7 +51,7 @@ for line in sys.stdin:
         if mode() == 'cancel-before-submit':
             (root/'quota-ready').touch()
             while not (root/'quota-release').exists(): time.sleep(.001)
-        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode()=='quota-high' else 10,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}
+        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode()=='quota-high' else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':True,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     elif method == 'model/list':
@@ -79,7 +82,7 @@ for line in sys.stdin:
             notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution' if mode()=='command' else 'fileChange','id':'unsafe-command'}})
             continue
         if mode() == 'quota-event':
-            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}})
+            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}})
             continue
         if mode() == 'empty-quota-event':
             notify('account/rateLimits/updated', {'rateLimits':{'limitId':'unmapped-product','primary':None,'secondary':None}})

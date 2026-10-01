@@ -242,7 +242,7 @@ fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()
 // Parse the generated Python without executing it. The expected expression is
 // built by the test, independently of each implementing model and its summary.
 fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
-    let script = "import ast,sys; from pathlib import Path; expected='def transform(x):\\n    return '+sys.argv[1]+'\\n'; assert ast.dump(ast.parse(Path('pipeline.py').read_text()))==ast.dump(ast.parse(expected))";
+    let script = "import ast,sys; from pathlib import Path; expected='def transform(x):\\n    return '+sys.argv[1]+'\\n'; actual=Path('pipeline.py').read_text(); assert ast.dump(ast.parse(actual))==ast.dump(ast.parse(expected)), 'expected source: '+repr(expected)+'; actual source: '+repr(actual)";
     let output = Command::new("/usr/bin/python3")
         .args(["-I", "-c", script, expression])
         .current_dir(&p.workspace)
@@ -330,13 +330,22 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
                 Terminal::Completed
             );
             expression = format!("({expression}) {operator} {number}");
-            let verified_revision = workspace_revision(&p.workspace)?;
-            let check = verify_pipeline(&p, &expression)?;
-            assert_eq!(workspace_revision(&p.workspace)?, verified_revision);
-            p.save_progress(a.id, stage)?;
+            let verification = (|| -> Result<_> {
+                let revision = workspace_revision(&p.workspace)?;
+                let check = verify_pipeline(&p, &expression)?;
+                ensure!(
+                    workspace_revision(&p.workspace)? == revision,
+                    "artifact changed during verification"
+                );
+                p.save_progress(a.id, stage)?;
+                Ok((revision, check))
+            })();
+            // A bad artifact does not invalidate a terminal provider receipt.
+            // Drain and close before returning the independent checker error.
             assert!(session.close(&mut p.store)?.confirmed());
             drop(session);
             assert_closed(&p, a.id)?;
+            let (verified_revision, check) = verification?;
             let cp = p.store.handoff(p.task.id)?.checkpoint.unwrap();
             assert_eq!(cp.workspace_revision, verified_revision);
             let report = p.store.report(p.task.id)?;
@@ -374,4 +383,25 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
         eprintln!("handoff live report: {}", serde_json::to_string(&report)?);
     }
     run
+}
+
+#[test]
+fn preflight_rejects_provider_specific_blocks_before_admission() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let client = p.fixture(provider)?;
+        let mut discovery = client.discover(&mut p.store, &p.workspace)?;
+        match &mut discovery {
+            Discovery::Codex(d) => d.quota.blocked_products.push("codex".into()),
+            Discovery::Claude(d) => d.quota.overage.as_mut().unwrap().disabled = false,
+            Discovery::Gemini(d) => {
+                d.quota.unsupported =
+                    Some(sitta_core::gemini::GeminiQuotaRejection { expires_ms: None })
+            }
+        }
+        assert!(discovery.check_quota(&client).is_err(), "{provider:?}");
+        assert!(discovery.admit(&mut p.store, p.task.id, &client).is_err());
+        assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    }
+    Ok(())
 }

@@ -92,7 +92,8 @@ pub struct ClaudeQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl ClaudeQuota {
-    pub(super) fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
+    /// Check provider-specific subscription evidence and every configured quota cap.
+    pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
             "Claude 계정·제품이 일치하지 않습니다"
