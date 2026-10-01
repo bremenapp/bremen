@@ -214,6 +214,7 @@ fn missing_promisor_objects_never_launch_repository_helpers() {
         p.git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
         p.git(&["config", "extensions.partialClone", "origin"]);
         p.git(&["config", "core.sshCommand", helper.to_str().unwrap()]);
+        p.git(&["config", "protocol.ssh.allow", "always"]);
         fs::remove_file(
             p.source
                 .join(".git/objects")

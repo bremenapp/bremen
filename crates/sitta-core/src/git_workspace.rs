@@ -133,6 +133,9 @@ fn git(
         .env("GIT_TERMINAL_PROMPT", "0")
         // Missing promisor objects must not launch repository-configured helpers.
         .env("GIT_NO_LAZY_FETCH", "1")
+        // Older system Git may ignore GIT_NO_LAZY_FETCH. No transport is
+        // authorized by a metadata, checkout, recovery or preview operation.
+        .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .args([
             "-c",
