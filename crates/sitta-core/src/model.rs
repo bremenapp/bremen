@@ -45,6 +45,47 @@ pub struct Task {
     pub state: TaskState,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileIdentity {
+    pub device: u64,
+    pub inode: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitWorkspacePhase {
+    Preparing,
+    Prepared,
+    Ready,
+}
+
+/// An independent repository containing the task's captured starting files.
+/// This records provenance; it does not copy source history or share Git objects.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GitWorkspace {
+    pub task_id: i64,
+    pub source: PathBuf,
+    pub directory: PathBuf,
+    pub source_head: String,
+    pub source_revision: String,
+    pub baseline_commit: Option<String>,
+    pub initial_revision: Option<String>,
+    pub phase: GitWorkspacePhase,
+    pub directory_identity: FileIdentity,
+    pub git_identity: Option<FileIdentity>,
+    pub owner_token: String,
+}
+
+/// A bounded binary-capable Git patch, relative to the task's starting files.
+/// A truncated patch is a preview and must not be used to apply changes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GitDiff {
+    pub baseline_commit: String,
+    pub workspace_revision: String,
+    pub patch: Vec<u8>,
+    pub total_bytes: u64,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Succeeded,

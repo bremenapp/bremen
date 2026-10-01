@@ -16,6 +16,8 @@ pub mod commands;
 mod file_tools;
 #[cfg(target_os = "macos")]
 pub mod gemini;
+#[cfg(target_os = "macos")]
+mod git_workspace;
 mod model;
 mod policy;
 #[cfg(target_os = "macos")]
