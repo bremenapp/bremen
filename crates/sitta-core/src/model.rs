@@ -66,18 +66,18 @@ pub struct GitWorktree {
     pub common_directory: PathBuf,
     pub common_identity: FileIdentity,
     pub git_file_identity: FileIdentity,
-    pub baseline_ref: String,
+    /// Initially created branch. Empty for historical snapshot worktrees.
+    #[serde(default)]
+    pub branch: String,
 }
 
-/// A linked Git worktree containing the task's captured starting files.
+/// A linked Git worktree on a task branch starting at source_head.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitWorkspace {
     pub task_id: i64,
     pub source: PathBuf,
     pub directory: PathBuf,
     pub source_head: String,
-    pub source_revision: String,
-    pub baseline_commit: Option<String>,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,

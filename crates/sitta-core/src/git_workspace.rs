@@ -1,11 +1,10 @@
-//! Linked Git worktrees for tasks. Source files and index are read
-//! without stashing or changing its branch, index or working files. Worktree
-//! registration and baseline objects are stored in the shared repository.
+//! Branch-backed Git worktrees start from an existing commit. Source working
+//! files and index are never copied or changed. Git owns checkout and staging;
+//! previews use disposable indexes and object storage.
 //! Git metadata operations share an inherited OS lock, including after host death.
 use crate::{store::*, *};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     collections::BTreeSet,
@@ -15,7 +14,7 @@ use std::{
     os::{
         fd::{AsRawFd, RawFd},
         unix::{
-            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
@@ -132,10 +131,12 @@ fn git(
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "Sitta")
-        .env("GIT_AUTHOR_EMAIL", "snapshot@sitta.local")
-        .env("GIT_COMMITTER_NAME", "Sitta")
-        .env("GIT_COMMITTER_EMAIL", "snapshot@sitta.local")
+        // Missing promisor objects must not launch repository-configured helpers.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Older system Git may ignore GIT_NO_LAZY_FETCH. No transport is
+        // authorized by a metadata, checkout, recovery or preview operation.
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .args([
             "-c",
             "core.hooksPath=/dev/null",
@@ -147,6 +148,12 @@ fn git(
             "core.splitIndex=false",
             "-c",
             "core.autocrlf=false",
+            "-c",
+            "core.filemode=true",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.sparseCheckoutCone=false",
             "-c",
             "core.attributesFile=/dev/null",
             "-c",
@@ -191,13 +198,17 @@ fn git(
             );
         }
     }
-    let mut stdin = tempfile::tempfile()?;
     if let Some(input) = input {
+        // File-backed input avoids pipe deadlocks without keeping an extra copy.
+        use std::io::{Seek, SeekFrom};
+        let mut stdin = tempfile::tempfile()?;
         stdin.write_all(input)?;
+        stdin.seek(SeekFrom::Start(0))?;
+        command.stdin(Stdio::from(stdin));
+    } else {
+        command.stdin(Stdio::null());
     }
-    use std::io::{Seek, SeekFrom};
-    stdin.seek(SeekFrom::Start(0))?;
-    command.stdin(Stdio::from(stdin)).args(values);
+    command.args(values);
     let held = lock.file.try_clone()?;
     let fd: RawFd = held.as_raw_fd();
     // Git retains the operation lock if this host is killed mid-command. Only
@@ -261,17 +272,25 @@ fn regular_identity(path: &Path) -> Result<FileIdentity> {
         inode: meta.ino(),
     })
 }
-fn connection(path: &Path, base: &Path, prefix: &str) -> Result<PathBuf> {
-    let mut file = OpenOptions::new()
+fn admin_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     ensure!(
-        file.metadata()?.is_file() && file.metadata()?.len() <= 16384,
-        "invalid Git worktree connection"
+        file.metadata()?.is_file(),
+        "invalid Git administrative file"
     );
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= limit,
+        "Git administrative file exceeds its size limit"
+    );
+    Ok(bytes)
+}
+fn connection(path: &Path, base: &Path, prefix: &str) -> Result<PathBuf> {
+    let text = String::from_utf8(admin_file(path, 16384)?)?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     Ok(base
         .join(
@@ -322,8 +341,12 @@ fn validate(value: &GitWorkspace) -> Result<()> {
         "managed workspace directory was replaced"
     );
     let worktree = value.worktree.as_ref().context(
-        "legacy independent snapshot is retained for manual export; create a new Git task to continue"
+        "legacy snapshot is retained for manual export; create a new Git task to continue",
     )?;
+    ensure!(
+        !worktree.branch.is_empty(),
+        "legacy snapshot worktree is retained for manual export; create a new Git task to continue"
+    );
     let git_file = value.directory.join(".git");
     ensure!(
         regular_identity(&git_file)? == worktree.git_file_identity
@@ -342,18 +365,9 @@ fn validate(value: &GitWorkspace) -> Result<()> {
             )? == worktree.common_directory,
         "managed Git worktree connection was replaced"
     );
-    let mut marker = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(worktree.git_directory.join("sitta-owner"))?;
     ensure!(
-        marker.metadata()?.is_file() && marker.metadata()?.len() <= 128,
-        "invalid managed Git ownership marker"
-    );
-    let mut token = Vec::new();
-    marker.read_to_end(&mut token)?;
-    ensure!(
-        token == value.owner_token.as_bytes(),
+        admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
+            == value.owner_token.as_bytes(),
         "managed Git workspace ownership changed"
     );
     Ok(())
@@ -386,8 +400,12 @@ fn relative(bytes: &[u8]) -> Result<PathBuf> {
     Ok(path)
 }
 // Include tracked files even when ignored, plus ordinary untracked files. Read
-// actual file bytes so staged + unstaged edits become one task starting point.
-fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
+// actual paths rather than relying on the index stat cache.
+struct PreviewPaths {
+    selected: BTreeSet<PathBuf>,
+    index_entries: Vec<u8>,
+}
+fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
     let mut paths = BTreeSet::new();
     for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -399,7 +417,7 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
         let fields: Vec<_> = header.split(' ').collect();
         ensure!(
             fields.len() == 3 && fields[2] == "0",
-            "resolve Git index conflicts before creating a task"
+            "resolve task index conflicts before reading a diff"
         );
         ensure!(
             fields[0] != "160000",
@@ -416,7 +434,7 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
     for entry in untracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         ensure!(
             !entry.ends_with(b"/"),
-            "nested Git repositories are not supported in task snapshots"
+            "nested Git repositories are not supported in task diffs"
         );
         paths.insert(relative(entry)?);
     }
@@ -424,7 +442,10 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
         paths.len() <= 100_000,
         "workspace contains too many Git paths"
     );
-    Ok(paths.into_iter().collect())
+    Ok(PreviewPaths {
+        selected: paths,
+        index_entries: entries,
+    })
 }
 // Index/baseline paths may now name directories or have a file in place of an
 // old parent directory. Those old files are deleted; current descendants or
@@ -453,22 +474,7 @@ fn entry(root: &Path, relative: &Path) -> Result<Option<(PathBuf, fs::Metadata)>
         Err(error) => Err(error.into()),
     }
 }
-fn file_digest(path: &Path, hash: &mut Sha256) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    let mut buffer = [0; 65536];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-    }
-    Ok(())
-}
-fn captured_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
+fn validate_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
     let target = fs::read_link(path)?;
     resolve_link(
         root,
@@ -484,7 +490,7 @@ fn captured_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
 fn resolve_link(root: &Path, base: &Path, target: &Path, links: &mut usize) -> Result<PathBuf> {
     ensure!(
         !target.is_absolute(),
-        "absolute symlinks are not supported in task snapshots"
+        "absolute symlinks are not supported in task worktrees"
     );
     let mut normalized = base.to_path_buf();
     for component in target.components() {
@@ -493,13 +499,13 @@ fn resolve_link(root: &Path, base: &Path, target: &Path, links: &mut usize) -> R
             Component::Normal(name) => {
                 ensure!(
                     !name.eq_ignore_ascii_case(".git"),
-                    "snapshot symlink points into Git metadata"
+                    "worktree symlink points into Git metadata"
                 );
                 normalized.push(name);
                 match fs::symlink_metadata(root.join(&normalized)) {
                     Ok(info) if info.file_type().is_symlink() => {
                         *links += 1;
-                        ensure!(*links <= 40, "too many snapshot symlink traversals");
+                        ensure!(*links <= 40, "too many worktree symlink traversals");
                         normalized = resolve_link(
                             root,
                             normalized.parent().unwrap_or(Path::new("")),
@@ -513,165 +519,122 @@ fn resolve_link(root: &Path, base: &Path, target: &Path, links: &mut usize) -> R
                 }
             }
             Component::ParentDir => {
-                ensure!(normalized.pop(), "snapshot symlink escapes the project")
+                ensure!(normalized.pop(), "worktree symlink escapes the project")
             }
-            _ => bail!("unsupported snapshot symlink"),
+            _ => bail!("unsupported worktree symlink"),
         }
     }
     Ok(normalized)
 }
-fn field(hash: &mut Sha256, value: &[u8]) {
-    hash.update((value.len() as u64).to_le_bytes());
-    hash.update(value);
-}
-fn selected_revision(root: &Path, paths: &[PathBuf]) -> Result<String> {
-    let mut hash = Sha256::new();
-    for relative in paths {
-        field(
-            &mut hash,
-            relative.to_str().context("invalid path")?.as_bytes(),
-        );
-        let Some((path, meta)) = entry(root, relative)? else {
-            hash.update(b"deleted\0");
-            continue;
-        };
-        hash.update((meta.permissions().mode() & 0o777).to_le_bytes());
-        if meta.file_type().is_symlink() {
-            hash.update(b"link\0");
-            field(
-                &mut hash,
-                captured_link(root, relative, &path)?
-                    .as_os_str()
-                    .as_encoded_bytes(),
-            );
-        } else if meta.is_file() {
-            hash.update(b"file\0");
-            let mut file = Sha256::new();
-            file_digest(&path, &mut file)?;
-            hash.update(file.finalize());
-        } else {
-            bail!("unsupported Git workspace entry: {}", relative.display());
+// Disable every configured filter, including process and required filters. Git
+// still handles built-in attributes (EOL/encoding) consistently on checkout/add.
+fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
+    let keys = metadata(lock, root, own, &["config", "--name-only", "--list", "-z"])?;
+    let mut values = Vec::new();
+    for key in keys.split(|b| *b == 0).filter(|k| !k.is_empty()) {
+        let key = std::str::from_utf8(key)?;
+        if key.starts_with("filter.") {
+            if let Some((_, property)) = key.rsplit_once('.') {
+                if ["clean", "smudge", "process", "required"].contains(&property) {
+                    values.push("-c".into());
+                    values.push(
+                        format!(
+                            "{key}={}",
+                            if property == "required" { "false" } else { "" }
+                        )
+                        .into(),
+                    );
+                }
+            }
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
-}
-fn copy_files(source: &Path, destination: &Path, paths: &[PathBuf]) -> Result<()> {
-    for relative in paths {
-        let Some((from, meta)) = entry(source, relative)? else {
-            continue;
-        };
-        let to = destination.join(relative);
-        fs::create_dir_all(to.parent().context("missing parent")?)?;
-        if meta.file_type().is_symlink() {
-            std::os::unix::fs::symlink(captured_link(source, relative, &from)?, to)?;
-        } else if meta.is_file() {
-            let mut from = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(from)?;
-            let mut to = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(to)?;
-            std::io::copy(&mut from, &mut to)?;
-            to.set_permissions(fs::Permissions::from_mode(
-                meta.permissions().mode() & 0o777,
-            ))?;
-            to.sync_all()?;
-        } else {
-            bail!("unsupported Git workspace entry: {}", relative.display());
-        }
-    }
-    Ok(())
+    Ok(values)
 }
 
-// Build an index using raw blob IDs. `git add` would run attribute filters and
-// normalize line endings; those would change the user's captured starting files.
+// Native staging replaces repeated hash-object calls. Neither the real
+// index nor the shared object database receives preview state.
 fn tree(
     lock: &Lock,
-    root: &Path,
-    paths: &[PathBuf],
+    workspace: &GitWorkspace,
+    paths: PreviewPaths,
     index: &Path,
     objects: Option<(&Path, &Path)>,
+    overrides: &[OsString],
 ) -> Result<String> {
+    let root = &workspace.directory;
     let files = Some(GitFiles { index, objects });
+    let with_overrides = |command: &[&str]| {
+        let mut values = overrides.to_vec();
+        values.extend(args(command));
+        values
+    };
     git(
         lock,
         root,
         true,
-        &args(&["read-tree", "--empty"]),
+        &with_overrides(&["read-tree", &workspace.source_head]),
         None,
-        files,
-        METADATA_LIMIT,
-    )?;
-    let mut records = Vec::new();
-    for chunk in paths.chunks(128) {
-        let mut values = args(&["hash-object", "-w", "--no-filters", "--"]);
-        let mut regular = Vec::new();
-        for relative in chunk {
-            let Some((path, meta)) = entry(root, relative)? else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                let target = fs::read_link(&path)?;
-                let out = git(
-                    lock,
-                    root,
-                    true,
-                    &args(&["hash-object", "-w", "--stdin"]),
-                    Some(target.as_os_str().as_encoded_bytes()),
-                    files,
-                    1024,
-                )?;
-                records.extend_from_slice(
-                    format!("120000 {}\t{}\0", oid(&out.bytes)?, relative.display()).as_bytes(),
-                );
-            } else if meta.is_file() {
-                values.push(relative.as_os_str().to_owned());
-                regular.push((relative, meta.permissions().mode() & 0o111 != 0));
-            } else {
-                bail!("unsupported Git workspace entry: {}", relative.display());
-            }
-        }
-        if !regular.is_empty() {
-            let out = git(lock, root, true, &values, None, files, METADATA_LIMIT)?;
-            ensure!(
-                out.total <= METADATA_LIMIT as u64,
-                "Git object list exceeds the supported size"
-            );
-            let hashes: Vec<_> = out
-                .bytes
-                .split(|b| *b == b'\n')
-                .filter(|b| !b.is_empty())
-                .collect();
-            ensure!(
-                hashes.len() == regular.len(),
-                "Git returned an incomplete object list"
-            );
-            for ((path, executable), hash) in regular.into_iter().zip(hashes) {
-                records.extend_from_slice(
-                    format!(
-                        "{} {}\t{}\0",
-                        if executable { "100755" } else { "100644" },
-                        oid(hash)?,
-                        path.display()
-                    )
-                    .as_bytes(),
-                );
-            }
-        }
-    }
-    git(
-        lock,
-        root,
-        true,
-        &args(&["update-index", "-z", "--index-info"]),
-        Some(&records),
         files,
         1024,
     )?;
-    oid(&git(lock, root, true, &args(&["write-tree"]), None, files, 1024)?.bytes)
+    // Keep conversion and mode metadata without trusting the real index's stat
+    // cache or assume-unchanged flags. Baseline entries also cover untracked or
+    // ignored files removed from the task index; current entries take precedence.
+    let mut index_entries = paths.index_entries;
+    let mut records = Vec::new();
+    for relative in &paths.selected {
+        let Some((path, meta)) = entry(root, relative)? else {
+            // A zero mode removes the old entry without recursively adding a
+            // directory that replaced it (which could contain ignored files).
+            index_entries.extend_from_slice(
+                format!("0 {}\t", "0".repeat(workspace.source_head.len())).as_bytes(),
+            );
+            index_entries.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+            index_entries.push(0);
+            continue;
+        };
+        ensure!(
+            meta.is_file() || meta.file_type().is_symlink(),
+            "unsupported Git workspace entry: {}",
+            relative.display()
+        );
+        if meta.file_type().is_symlink() {
+            validate_link(root, relative, &path)?;
+        }
+        records.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+        records.push(0);
+    }
+    if !index_entries.is_empty() {
+        git(
+            lock,
+            root,
+            true,
+            &with_overrides(&["update-index", "--add", "--replace", "-z", "--index-info"]),
+            Some(&index_entries),
+            files,
+            1024,
+        )?;
+    }
+    if !records.is_empty() {
+        let mut values = overrides.to_vec();
+        values.extend(args(&[
+            "add",
+            "--force",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]));
+        git(lock, root, true, &values, Some(&records), files, 1024)?;
+    }
+    oid(&git(
+        lock,
+        root,
+        true,
+        &with_overrides(&["write-tree"]),
+        None,
+        files,
+        1024,
+    )?
+    .bytes)
 }
 
 impl Store {
@@ -680,9 +643,19 @@ impl Store {
         load(&self.db, task_id)
     }
 
-    /// Capture current tracked and non-ignored untracked files. Source index,
-    /// branches, staged/unstaged changes and ignored files remain untouched.
+    /// Start a task branch at source HEAD, leaving all source working files alone.
+    /// Reuse the returned task when continuing work; creation is an explicit choice.
     pub fn create_git_task(&mut self, request: &str, source: &Path) -> Result<Task> {
+        self.create_git_task_from(request, source, "HEAD")
+    }
+
+    /// Start at a chosen local revision. Resolve it once before creating the branch.
+    pub fn create_git_task_from(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+    ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         let source = source.canonicalize()?;
         ensure!(
@@ -705,17 +678,36 @@ impl Store {
             &lock,
             &source,
             false,
-            &["rev-parse", "--verify", "HEAD"],
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{base}^{{commit}}"),
+            ],
         )?)?;
-        let sparse = metadata(&lock, &source, false, &["ls-files", "-v", "-z"])?;
+        // Validate committed paths, not the unrelated source index or dirty files.
+        let entries = metadata(
+            &lock,
+            &source,
+            false,
+            &["ls-tree", "-r", "-z", &source_head],
+        )?;
+        let mut selected = Vec::new();
+        for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let split = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("invalid Git tree entry")?;
+            ensure!(
+                !entry.starts_with(b"160000 "),
+                "submodule workspaces are not supported yet"
+            );
+            selected.push(relative(&entry[split + 1..])?);
+        }
         ensure!(
-            !sparse
-                .split(|b| *b == 0)
-                .any(|r| r.first().is_some_and(|b| *b == b'S' || *b == b's')),
-            "sparse or skip-worktree entries are not supported yet"
+            selected.len() <= 100_000,
+            "workspace contains too many Git paths"
         );
-        let selected = paths(&lock, &source, false)?;
-        let source_revision = selected_revision(&source, &selected)?;
         let manager = self.path.with_extension("workspaces");
         fs::create_dir_all(&manager)?;
         let manager = manager.canonicalize()?;
@@ -746,8 +738,6 @@ impl Store {
             source,
             directory: directory.clone(),
             source_head,
-            source_revision,
-            baseline_commit: None,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,
@@ -776,7 +766,8 @@ impl Store {
         let mut add = args(&[
             "worktree",
             "add",
-            "--detach",
+            "-b",
+            &format!("sitta/{}", value.owner_token),
             "--no-checkout",
             "--lock",
             "--reason",
@@ -807,79 +798,24 @@ impl Store {
         value.worktree = Some(GitWorktree {
             common_identity: identity(&common_directory)?,
             git_file_identity: regular_identity(&value.directory.join(".git"))?,
-            // Worktree-local refs are not retained by every supported Git GC.
-            // Git assigns a unique administrative name in the common repo.
-            baseline_ref: format!(
-                "refs/sitta/worktrees/{}/baseline",
-                git_directory
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .context("invalid Git worktree name")?
-            ),
+            branch: format!("sitta/{}", value.owner_token),
             git_directory: git_directory.clone(),
             common_directory,
         });
         fs::write(git_directory.join("sitta-owner"), &value.owner_token)?;
         save(&self.db, value)?;
-        copy_files(&value.source, &value.directory, selected)?;
+        let mut checkout = without_filters(lock, &value.directory, true)?;
+        checkout.extend(args(&["read-tree", "--reset", "-u", &value.source_head]));
+        git(lock, &value.directory, true, &checkout, None, None, 1024)?;
+        for relative in selected {
+            if let Some((path, meta)) = entry(&value.directory, relative)? {
+                if meta.file_type().is_symlink() {
+                    validate_link(&value.directory, relative, &path)?;
+                }
+            }
+        }
         #[cfg(test)]
-        tests::after_copy(value);
-        ensure!(
-            paths(lock, &value.source, false)? == selected
-                && selected_revision(&value.source, selected)? == value.source_revision
-                && selected_revision(&value.directory, selected)? == value.source_revision
-                && oid(&metadata(
-                    lock,
-                    &value.source,
-                    false,
-                    &["rev-parse", "--verify", "HEAD"]
-                )?)? == value.source_head,
-            "source project changed during capture; partial workspace remains blocked"
-        );
-        let temporary =
-            NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
-        let index = temporary.path().to_path_buf();
-        fs::remove_file(&index)?;
-        let baseline_tree = tree(lock, &value.directory, selected, &index, None)?;
-        let commit = oid(&git(
-            lock,
-            &value.directory,
-            true,
-            &args(&["commit-tree", &baseline_tree, "-p", &value.source_head]),
-            Some(b"Sitta task starting files\n"),
-            None,
-            1024,
-        )?
-        .bytes)?;
-        git(
-            lock,
-            &value.directory,
-            true,
-            &args(&[
-                "update-ref",
-                &value
-                    .worktree
-                    .as_ref()
-                    .context("missing Git worktree")?
-                    .baseline_ref,
-                &commit,
-                "", // Do not overwrite a retained ref from a retired worktree.
-            ]),
-            None,
-            None,
-            1024,
-        )?;
-        git(
-            lock,
-            &value.directory,
-            true,
-            &args(&["update-ref", "HEAD", &commit]),
-            None,
-            None,
-            1024,
-        )?;
-        fs::copy(&index, git_directory.join("index"))?;
-        value.baseline_commit = Some(commit);
+        tests::after_checkout(value);
         value.initial_revision = Some(workspace_revision(&value.directory)?);
         value.phase = GitWorkspacePhase::Prepared;
         save(&self.db, value)?;
@@ -908,19 +844,16 @@ impl Store {
         Ok(())
     }
     /// Reattach a validated workspace, or finish an already sealed preparation.
-    /// Incomplete capture stays blocked; it is never copied or replayed on reopen.
+    /// Incomplete checkout stays blocked; it is never replayed on reopen.
     pub fn recover_git_workspace(&mut self, task_id: i64) -> Result<GitWorkspace> {
         let lock = Lock::acquire(self)?;
         let mut value = load(&self.db, task_id)?.context("task has no managed Git workspace")?;
         ensure!(
             value.phase != GitWorkspacePhase::Preparing,
-            "workspace capture was interrupted before sealing; partial files remain blocked"
+            "workspace checkout was interrupted before sealing; partial files remain blocked"
         );
         validate(&value)?;
-        let commit = value
-            .baseline_commit
-            .as_ref()
-            .context("missing workspace baseline")?;
+        let commit = &value.source_head;
         metadata(
             &lock,
             &value.directory,
@@ -932,7 +865,7 @@ impl Store {
         }
         Ok(value)
     }
-    /// Compare task changes to the captured starting files. Never stages the
+    /// Compare current task files to the selected starting commit. Never stages the
     /// task's index or applies changes to the original project.
     pub fn git_diff(&mut self, task_id: i64) -> Result<GitDiff> {
         let lock = Lock::acquire(self)?;
@@ -942,11 +875,8 @@ impl Store {
         let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
         workspace_free(&tx, &value.directory)?;
         let revision = workspace_revision(&value.directory)?;
-        let baseline = value
-            .baseline_commit
-            .as_ref()
-            .context("missing workspace baseline")?;
-        let mut selected: BTreeSet<_> = paths(&lock, &value.directory, true)?.into_iter().collect();
+        let baseline = &value.source_head;
+        let mut selected = paths(&lock, &value.directory, true)?;
         // A command may unstage a baseline file or change ignore rules. Its
         // actual contents still belong to the task's comparison boundary.
         for path in metadata(
@@ -958,39 +888,40 @@ impl Store {
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         {
-            selected.insert(relative(path)?);
+            selected.selected.insert(relative(path)?);
         }
-        let selected: Vec<_> = selected.into_iter().collect();
         let temporary =
             NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
         let index = temporary.path().to_path_buf();
         fs::remove_file(&index)?;
         let objects = tempfile::tempdir_in(self.path.parent().context("missing store directory")?)?;
         let repository_objects = git_path(&lock, &value.directory, true, "objects")?;
+        let overrides = without_filters(&lock, &value.directory, true)?;
         let current = tree(
             &lock,
-            &value.directory,
-            &selected,
+            &value,
+            selected,
             &index,
             Some((objects.path(), &repository_objects)),
+            &overrides,
         )?;
-        let baseline = value
-            .baseline_commit
-            .context("missing workspace baseline")?;
+        let baseline = value.source_head;
+        let mut diff = overrides;
+        diff.extend(args(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            &baseline,
+            &current,
+            "--",
+        ]));
         let out = git(
             &lock,
             &value.directory,
             true,
-            &args(&[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--binary",
-                &baseline,
-                &current,
-                "--",
-            ]),
+            &diff,
             None,
             Some(GitFiles {
                 index: &index,
