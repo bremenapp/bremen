@@ -147,9 +147,8 @@ pub struct CodexDiscovery {
 }
 impl CodexDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
-        self.models
-            .iter()
-            .map(|model| ModelCapabilities {
+        crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            ModelCapabilities {
                 model: ModelId {
                     provider: "openai".into(),
                     account: self.account.clone(),
@@ -165,8 +164,8 @@ impl CodexDiscovery {
                         .cloned()
                         .collect(),
                 ),
-            })
-            .collect()
+            }
+        }))
     }
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.

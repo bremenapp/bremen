@@ -10,6 +10,71 @@ use support::*;
 
 const LOCAL_WAIT: Duration = Duration::from_secs(10);
 
+fn capabilities(d: &Discovery) -> Vec<ModelCapabilities> {
+    match d {
+        Discovery::Codex(d) => d.capabilities(),
+        Discovery::Claude(d) => d.capabilities(),
+        Discovery::Gemini(d) => d.capabilities(),
+    }
+}
+
+#[test]
+fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let client = p.fixture(provider)?;
+        p.mode(provider, "duplicate-models")?;
+        let d = client.discover(&mut p.store, &p.workspace)?;
+        let catalog = capabilities(&d);
+        assert_eq!(catalog.len(), 1, "{:?}", provider);
+        let assignment = d.assignment(&client);
+        ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &assignment.model,
+            assignment.selection.as_ref().unwrap().effort.clone(),
+            "equivalent catalog rows",
+            &catalog,
+        )?;
+        let admitted = d.admit(&mut p.store, p.task.id, &client)?;
+        let mut session = d.connect(&mut p.store, admitted.id)?;
+        session.start(&mut p.store, "Use the single concrete model")?;
+        assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        assert!(session.close(&mut p.store)?.confirmed());
+        assert_closed(&p, admitted.id)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude] {
+        let mut p = Project::new()?;
+        let client = p.fixture(provider)?;
+        p.mode(provider, "conflicting-models")?;
+        let d = client.discover(&mut p.store, &p.workspace)?;
+        let catalog = capabilities(&d);
+        assert_eq!(catalog.len(), 2);
+        let assignment = d.assignment(&client);
+        // Both rows allow low; their differing capability sets must still block it.
+        assert!(ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &assignment.model,
+            Effort::Level("low".into()),
+            "conflicting metadata",
+            &catalog
+        )
+        .is_err());
+        let admitted = d.admit(&mut p.store, p.task.id, &client)?;
+        assert!(d.connect(&mut p.store, admitted.id).is_err());
+        assert!(p.store.process(admitted.id)?.is_none());
+    }
+    let mut p = Project::new()?;
+    let client = p.fixture(Provider::Gemini)?;
+    p.mode(Provider::Gemini, "invalid-models")?;
+    assert!(client.discover(&mut p.store, &p.workspace).is_err());
+    Ok(())
+}
+
 fn assert_link(attempt: &Attempt, before: &Handoff) {
     assert_eq!(attempt.task_id, before.task.id);
     assert_eq!(

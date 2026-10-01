@@ -56,7 +56,13 @@ for line in sys.stdin:
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     elif method == 'model/list':
-        reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}],'nextCursor':None})
+        row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
+        if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):
+            reply(i, {'data':[row], 'nextCursor':'second-page'})
+        elif mode() in ['duplicate-models','conflicting-models']:
+            row['supportedReasoningEfforts'] = [{'reasoningEffort':level} for level in (['ultra','high','low'] if mode()=='duplicate-models' else ['low'])]
+            reply(i, {'data':[row], 'nextCursor':None})
+        else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
     elif method == 'thread/start':

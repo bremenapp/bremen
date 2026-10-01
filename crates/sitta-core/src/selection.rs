@@ -41,6 +41,34 @@ pub struct ModelCapabilities {
     pub effort: EffortSupport,
 }
 
+/// Aliases and overlapping catalog pages can describe the same concrete model.
+/// Keep the first display order and retain conflicting rows for validation.
+pub(crate) fn normalize_capabilities(
+    catalog: impl IntoIterator<Item = ModelCapabilities>,
+) -> Vec<ModelCapabilities> {
+    let mut result: Vec<ModelCapabilities> = Vec::new();
+    for entry in catalog {
+        let equivalent = result.iter().any(|existing| {
+            existing.model == entry.model
+                && match (&existing.effort, &entry.effort) {
+                    (EffortSupport::ModelDefined, EffortSupport::ModelDefined) => true,
+                    (EffortSupport::Levels(a), EffortSupport::Levels(b)) => {
+                        let mut a: Vec<_> = a.iter().collect();
+                        let mut b: Vec<_> = b.iter().collect();
+                        a.sort_unstable();
+                        b.sort_unstable();
+                        a == b
+                    }
+                    _ => false,
+                }
+        });
+        if !equivalent {
+            result.push(entry);
+        }
+    }
+    result
+}
+
 /// The concrete model is Assignment.model. Keep the original choices and the
 /// resolved effort alongside it so reconnects cannot silently choose again.
 /// A resolved value records what Sitta sends, not unobservable internal reasoning.

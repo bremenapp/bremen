@@ -21,6 +21,11 @@ def quota():
  if mode()=='missing-window':q.pop('seven_day')
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
  return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
+def models():
+ rows=[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
+ if mode() in ['duplicate-models','conflicting-models']:
+  rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
+ return rows
 def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active
@@ -56,7 +61,7 @@ for line in sys.stdin:
   tool();continue
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
- if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']} ]})
+ if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models()})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':None,'ultracode':False}})

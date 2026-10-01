@@ -217,9 +217,8 @@ pub struct ClaudeDiscovery {
 }
 impl ClaudeDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
-        self.models
-            .iter()
-            .map(|model| ModelCapabilities {
+        crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            ModelCapabilities {
                 model: ModelId {
                     provider: "anthropic".into(),
                     account: self.account.clone(),
@@ -227,8 +226,8 @@ impl ClaudeDiscovery {
                     model: model.model.clone(),
                 },
                 effort: EffortSupport::Levels(model.efforts.clone()),
-            })
-            .collect()
+            }
+        }))
     }
     /// Reads metadata only. Account quota high-water marks persist across runs.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {

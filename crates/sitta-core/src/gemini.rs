@@ -85,9 +85,8 @@ pub struct GeminiDiscovery {
 }
 impl GeminiDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
-        self.models
-            .iter()
-            .map(|model| ModelCapabilities {
+        crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            ModelCapabilities {
                 model: ModelId {
                     provider: "google".into(),
                     account: self.account.clone(),
@@ -95,8 +94,8 @@ impl GeminiDiscovery {
                     model: model.clone(),
                 },
                 effort: EffortSupport::ModelDefined,
-            })
-            .collect()
+            }
+        }))
     }
     /// Metadata only. Credentials stay in the official CLI and OS Keychain.
     pub fn read(store: &mut Store, executable: &Path) -> Result<Self> {
