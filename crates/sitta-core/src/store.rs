@@ -277,7 +277,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 7, "database requires a newer Sitta version");
+        ensure!(version <= 8, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -325,10 +325,10 @@ impl Store {
         if version < 6 {
             tx.execute_batch("CREATE TABLE git_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=6;")?;
         }
-        if version < 7 {
-            // New records use linked Git worktrees. Older binaries must not
-            // interpret their .git files as independent repository directories.
-            tx.pragma_update(None, "user_version", 7)?;
+        if version < 8 {
+            // Branch worktrees replace captured snapshots. Keep historical JSON
+            // and files intact, but prevent older binaries from resuming new tasks.
+            tx.pragma_update(None, "user_version", 8)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

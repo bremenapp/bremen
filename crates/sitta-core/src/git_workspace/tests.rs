@@ -1,5 +1,6 @@
 use super::*;
 use crate::commands::RunningCommand;
+use std::os::unix::fs::PermissionsExt;
 use std::{
     thread,
     time::{Duration, Instant},
@@ -131,26 +132,12 @@ fn dirty_source_index_files_and_ignored_data_are_preserved() {
     let task = p.create();
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
-        "unstaged\n"
+        "base\n"
     );
-    assert_eq!(
-        fs::read(task.workspace.join("new binary\nfile")).unwrap(),
-        [0, 255, 1]
-    );
-    assert_eq!(
-        fs::metadata(task.workspace.join("run"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o751
-    );
-    assert_eq!(
-        fs::read_link(task.workspace.join("link")).unwrap(),
-        PathBuf::from("tracked.txt")
-    );
-    assert!(!task.workspace.join("removed").exists());
-    assert!(!task.workspace.join("ignored").exists());
+    for path in ["new binary\nfile", "run", "link", "ignored"] {
+        assert!(!task.workspace.join(path).exists());
+    }
+    assert!(task.workspace.join("removed/file").exists());
     assert_eq!(workspace_revision(&p.source).unwrap(), before);
     assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index);
     assert_eq!(p.git(&["rev-parse", "HEAD"]), head);
@@ -158,8 +145,8 @@ fn dirty_source_index_files_and_ignored_data_are_preserved() {
     fs::write(task.workspace.join("tracked.txt"), "task edit\n").unwrap();
     let diff = p.store.git_diff(task.id).unwrap();
     let patch = String::from_utf8_lossy(&diff.patch);
-    assert!(patch.contains("-unstaged") && patch.contains("+task edit"));
-    assert!(!patch.contains("-base"));
+    assert!(patch.contains("-base") && patch.contains("+task edit"));
+    assert!(!patch.contains("unstaged"));
     assert_eq!(workspace_revision(&p.source).unwrap(), before);
     p.reopen();
     let recovered = p.store.recover_git_workspace(task.id).unwrap();
@@ -168,27 +155,39 @@ fn dirty_source_index_files_and_ignored_data_are_preserved() {
 }
 
 #[test]
-fn raw_line_endings_survive_attributes_and_source_filters_never_execute() {
+fn native_checkout_and_diff_handle_attributes_without_running_extensions() {
     let mut p = Project::new();
-    let marker = p.root.path().join("filter-ran");
     fs::write(
         p.source.join(".gitattributes"),
-        "*.txt text eol=lf filter=fixture\n",
+        "*.txt text eol=crlf filter=fixture\n",
     )
     .unwrap();
-    p.git(&[
-        "config",
-        "filter.fixture.clean",
-        &format!("touch {}; cat", marker.display()),
-    ]);
-    fs::write(p.source.join("tracked.txt"), b"raw\r\nbytes\r\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "attributes"]);
+    let marker = p.root.path().join("extension-ran");
+    for property in ["clean", "smudge", "process"] {
+        p.git(&[
+            "config",
+            &format!("filter.fixture.{property}"),
+            &format!("touch {}; exit 1", marker.display()),
+        ]);
+    }
+    p.git(&["config", "filter.fixture.required", "true"]);
+    let hook = p.source.join(".git/hooks/post-checkout");
+    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(p.source.join("tracked.txt"), "uncommitted\n").unwrap();
     let task = p.create();
-    assert!(!marker.exists());
     assert_eq!(
         fs::read(task.workspace.join("tracked.txt")).unwrap(),
-        b"raw\r\nbytes\r\n"
+        b"base\r\n"
     );
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    fs::write(task.workspace.join("tracked.txt"), b"changed\r\n").unwrap();
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+changed\n")
+    );
+    assert!(!marker.exists());
 }
 
 #[test]
@@ -254,7 +253,7 @@ fn managed_git_expands_home_includes_without_loading_global_config() {
 }
 
 #[test]
-fn commands_run_only_in_task_copy_and_verify_after_reopen() {
+fn commands_run_only_in_task_worktree_and_verify_after_reopen() {
     let mut p = Project::new();
     let task = p.create();
     let changed = run(
@@ -349,10 +348,10 @@ fn baseline_files_remain_in_diff_after_index_and_ignore_changes() {
 
 type CopyHook = Box<dyn FnOnce(&GitWorkspace)>;
 thread_local! {
-    static AFTER_COPY: std::cell::RefCell<Option<CopyHook>> = const {std::cell::RefCell::new(None)};
+    static AFTER_CHECKOUT: std::cell::RefCell<Option<CopyHook>> = const {std::cell::RefCell::new(None)};
 }
-pub(super) fn after_copy(value: &GitWorkspace) {
-    AFTER_COPY.with_borrow_mut(|hook| {
+pub(super) fn after_checkout(value: &GitWorkspace) {
+    AFTER_CHECKOUT.with_borrow_mut(|hook| {
         if let Some(hook) = hook.take() {
             hook(value);
         }
@@ -360,24 +359,17 @@ pub(super) fn after_copy(value: &GitWorkspace) {
 }
 
 #[test]
-fn source_changes_during_capture_leave_a_blocked_partial_workspace() {
+fn source_changes_during_checkout_do_not_change_the_pinned_base() {
     let mut p = Project::new();
     let source = p.source.clone();
-    AFTER_COPY.with_borrow_mut(|hook| {
+    AFTER_CHECKOUT.with_borrow_mut(|hook| {
         *hook = Some(Box::new(move |_| {
             fs::write(source.join("tracked.txt"), "new external edit").unwrap();
         }))
     });
-    assert!(p.store.create_git_task("capture", &p.source).is_err());
-    let id = p
-        .store
-        .db
-        .query_row("SELECT max(id) FROM tasks", [], |r| r.get(0))
-        .unwrap();
-    let value = p.store.git_workspace(id).unwrap().unwrap();
-    assert_eq!(value.phase, GitWorkspacePhase::Preparing);
+    let task = p.create();
     assert_eq!(
-        fs::read_to_string(value.directory.join("tracked.txt")).unwrap(),
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "base\n"
     );
     assert_eq!(
@@ -385,8 +377,7 @@ fn source_changes_during_capture_leave_a_blocked_partial_workspace() {
         "new external edit"
     );
     p.reopen();
-    assert!(p.store.recover_git_workspace(id).is_err());
-    assert!(RunningCommand::start(&mut p.store, id, request("pass"), &permission()).is_err());
+    p.store.recover_git_workspace(task.id).unwrap();
 }
 
 #[test]
@@ -441,7 +432,7 @@ fn large_diff_is_bounded_without_staging_or_changing_files() {
 }
 
 #[test]
-fn source_symlink_parents_and_submodule_entries_do_not_escape_capture() {
+fn source_index_is_not_a_checkout_input_but_committed_submodules_are_rejected() {
     let mut p = Project::new();
     fs::create_dir(p.source.join("folder")).unwrap();
     fs::write(p.source.join("folder/file"), "inside").unwrap();
@@ -449,8 +440,11 @@ fn source_symlink_parents_and_submodule_entries_do_not_escape_capture() {
     p.git(&["commit", "--quiet", "-m", "folder"]);
     fs::remove_dir_all(p.source.join("folder")).unwrap();
     std::os::unix::fs::symlink(p.root.path(), p.source.join("folder")).unwrap();
-    assert!(p.store.create_git_task("capture", &p.source).is_err());
-    fs::remove_file(p.source.join("folder")).unwrap();
+    let task = p.create();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("folder/file")).unwrap(),
+        "inside"
+    );
     let head = String::from_utf8(p.git(&["rev-parse", "HEAD"])).unwrap();
     p.git(&[
         "update-index",
@@ -458,7 +452,9 @@ fn source_symlink_parents_and_submodule_entries_do_not_escape_capture() {
         "--cacheinfo",
         &format!("160000,{},module", head.trim()),
     ]);
-    assert!(p.store.create_git_task("capture", &p.source).is_err());
+    p.create(); // Uncommitted index entries do not affect the chosen commit.
+    p.git(&["commit", "--quiet", "-m", "submodule"]);
+    assert!(p.store.create_git_task("checkout", &p.source).is_err());
 }
 
 #[test]
@@ -469,7 +465,7 @@ fn crash_host() {
     };
     let source = std::env::var("SITTA_GIT_TEST_SOURCE").unwrap();
     let ready = std::env::var("SITTA_GIT_TEST_READY").unwrap();
-    AFTER_COPY.with_borrow_mut(|hook| {
+    AFTER_CHECKOUT.with_borrow_mut(|hook| {
         *hook = Some(Box::new(move |value| {
             let temporary = Path::new(&ready).with_extension("writing");
             fs::write(&temporary, value.task_id.to_string()).unwrap();
@@ -485,7 +481,7 @@ fn crash_host() {
         .unwrap();
 }
 #[test]
-fn killed_capture_host_never_replays_or_exposes_partial_files() {
+fn killed_checkout_host_never_replays_or_exposes_partial_files() {
     struct Host(std::process::Child);
     impl Drop for Host {
         fn drop(&mut self) {
@@ -589,14 +585,12 @@ fn missing_git_metadata_never_prevents_process_cancellation() {
 #[test]
 fn nested_task_cannot_bypass_an_incomplete_workspace() {
     let mut p = Project::new();
-    let source = p.source.clone();
     fs::create_dir(p.source.join("folder")).unwrap();
     fs::write(p.source.join("folder/file"), "inside").unwrap();
-    AFTER_COPY.with_borrow_mut(|hook| {
-        *hook = Some(Box::new(move |_| {
-            fs::write(source.join("tracked.txt"), "changed").unwrap()
-        }))
-    });
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "folder"]);
+    // Persisted checkout is sealed, but activation fails and must remain blocked.
+    p.store.db.execute_batch("CREATE TRIGGER fail_ready BEFORE INSERT ON events WHEN NEW.kind='git_workspace_ready' BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END;").unwrap();
     assert!(p.store.create_git_task("capture", &p.source).is_err());
     let id = p
         .store
@@ -614,7 +608,7 @@ fn nested_task_cannot_bypass_an_incomplete_workspace() {
 }
 
 #[test]
-fn captured_links_cannot_point_back_to_original_or_external_files() {
+fn committed_links_cannot_point_back_to_original_or_external_files() {
     for target in ["../outside", "tracked.txt", ".git/config"] {
         let mut p = Project::new();
         let target = if target == "tracked.txt" {
@@ -623,6 +617,8 @@ fn captured_links_cannot_point_back_to_original_or_external_files() {
             PathBuf::from(target)
         };
         std::os::unix::fs::symlink(target, p.source.join("unsafe-link")).unwrap();
+        p.git(&["add", "."]);
+        p.git(&["commit", "--quiet", "-m", "unsafe link"]);
         assert!(p.store.create_git_task("capture", &p.source).is_err());
         assert_eq!(
             fs::read_to_string(p.source.join("tracked.txt")).unwrap(),
@@ -637,6 +633,8 @@ fn dangling_links_resolve_existing_components_before_parent_traversal() {
     std::os::unix::fs::symlink(".", p.source.join("pivot")).unwrap();
     std::os::unix::fs::symlink("pivot/pivot/../../source/new-file", p.source.join("escape"))
         .unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "escaping chain"]);
     assert!(p.store.create_git_task("capture", &p.source).is_err());
     assert!(!p.source.join("new-file").exists());
     fs::remove_file(p.source.join("escape")).unwrap();
@@ -646,6 +644,8 @@ fn dangling_links_resolve_existing_components_before_parent_traversal() {
     std::os::unix::fs::symlink("folder", p.source.join("alias")).unwrap();
     std::os::unix::fs::symlink("alias/new-file", p.source.join("safe")).unwrap();
     std::os::unix::fs::symlink("safe", p.source.join("chain")).unwrap();
+    p.git(&["add", "-A"]);
+    p.git(&["commit", "--quiet", "-m", "safe chain"]);
     let task = p.create();
     fs::create_dir(task.workspace.join("folder")).unwrap();
     fs::write(task.workspace.join("chain"), "task only").unwrap();
@@ -660,7 +660,7 @@ fn dangling_links_resolve_existing_components_before_parent_traversal() {
 }
 
 #[test]
-fn file_directory_replacements_capture_and_diff_without_staging() {
+fn file_directory_replacements_diff_without_staging() {
     for directory_to_file in [false, true] {
         let mut p = Project::new();
         if directory_to_file {
@@ -696,17 +696,14 @@ fn file_directory_replacements_capture_and_diff_without_staging() {
         let source_index = fs::read(p.source.join(".git/index")).unwrap();
         let source_revision = workspace_revision(&p.source).unwrap();
         let captured = p.create();
-        assert_eq!(
-            workspace_revision(&captured.workspace).unwrap(),
-            source_revision
-        );
+        assert_eq!(workspace_revision(&p.source).unwrap(), source_revision);
         assert!(p.store.git_diff(captured.id).unwrap().patch.is_empty());
         assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
     }
 }
 
 #[test]
-fn untracked_nested_repository_is_not_silently_omitted_as_a_deleted_file() {
+fn untracked_nested_repository_stays_in_source_and_is_rejected_in_task_diff() {
     let mut p = Project::new();
     let nested = p.source.join("nested");
     fs::create_dir(&nested).unwrap();
@@ -716,9 +713,12 @@ fn untracked_nested_repository_is_not_silently_omitted_as_a_deleted_file() {
     p.git(&["add", "."]);
     p.git(&["commit", "--quiet", "-m", "nested"]);
     p.source = outer;
+    let task = p.create();
+    assert!(!task.workspace.join("nested").exists());
+    fs::rename(nested, task.workspace.join("nested")).unwrap();
     assert!(p
         .store
-        .create_git_task("capture", &p.source)
+        .git_diff(task.id)
         .unwrap_err()
         .to_string()
         .contains("nested Git"));
@@ -858,7 +858,7 @@ fn killed_host_keeps_lock_until_its_actual_git_child_exits() {
 }
 
 #[test]
-fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
+fn worktrees_share_a_base_but_keep_branches_and_indexes_separate() {
     let mut p = Project::new();
     p.git(&[
         "remote",
@@ -874,7 +874,7 @@ fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
     let second = p.create();
     let a = p.store.git_workspace(first.id).unwrap().unwrap();
     let b = p.store.git_workspace(second.id).unwrap().unwrap();
-    assert_ne!(a.baseline_commit, b.baseline_commit);
+    assert_eq!(a.source_head, b.source_head);
     let aw = a.worktree.unwrap();
     let bw = b.worktree.unwrap();
     assert_eq!(
@@ -883,7 +883,7 @@ fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
     );
     assert_eq!(aw.common_directory, bw.common_directory);
     assert_ne!(aw.git_directory, bw.git_directory);
-    assert_ne!(aw.baseline_ref, bw.baseline_ref);
+    assert_ne!(aw.branch, bw.branch);
     assert!(first.workspace.join(".git").is_file());
     assert!(aw.git_directory.join("locked").is_file());
     let list = String::from_utf8(p.git(&["worktree", "list", "--porcelain"])).unwrap();
@@ -895,26 +895,16 @@ fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
         original_index
     );
     let source = p.source.clone();
-    for (task, baseline) in [
-        (&first, a.baseline_commit.unwrap()),
-        (&second, b.baseline_commit.unwrap()),
-    ] {
+    for task in [&first, &second] {
         p.source = task.workspace.clone();
-        assert_eq!(p.git(&["rev-parse", "HEAD^"]), original_head);
+        assert_eq!(p.git(&["rev-parse", "HEAD"]), original_head);
         assert_eq!(
-            String::from_utf8(p.git(&["rev-parse", &p.worktree(task.id).baseline_ref]))
-                .unwrap()
-                .trim(),
-            baseline
+            p.git(&["symbolic-ref", "--short", "HEAD"]),
+            format!("{}\n", p.worktree(task.id).branch).as_bytes()
         );
         assert_eq!(
             p.git(&["remote", "get-url", "origin"]),
             b"https://example.test/project.git\n"
-        );
-        assert!(
-            !fs::read_to_string(p.worktree(task.id).git_directory.join("HEAD"))
-                .unwrap()
-                .starts_with("ref:")
         );
     }
     p.source = first.workspace.clone();
@@ -932,8 +922,7 @@ fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
         String::from_utf8_lossy(&p.store.git_diff(first.id).unwrap().patch)
             .contains("+first task edit")
     );
-    // The task-specific shared ref must keep its commit alive even when the task
-    // changes HEAD and shared repository maintenance expires all reflogs.
+    // Normal branch ancestry keeps the base reachable without a private ref.
     p.source = first.workspace.clone();
     p.git(&[
         "update-ref",
@@ -969,7 +958,11 @@ fn source_can_itself_be_a_linked_worktree() {
     let before = workspace_revision(&p.source).unwrap();
     let task = p.create();
     assert_eq!(p.worktree(task.id).common_directory, common);
-    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
+    assert_eq!(workspace_revision(&p.source).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
     p.reopen();
     p.store.recover_git_workspace(task.id).unwrap();
@@ -1028,7 +1021,6 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
     p.git(&["add", "."]);
     p.git(&["commit", "--quiet", "-m", "legacy baseline"]);
     let mut legacy = p.store.git_workspace(task.id).unwrap().unwrap();
-    legacy.baseline_commit = Some(oid(&p.git(&["rev-parse", "HEAD"])).unwrap());
     legacy.git_identity = Some(identity(&task.workspace.join(".git")).unwrap());
     fs::write(task.workspace.join(".git/sitta-owner"), &legacy.owner_token).unwrap();
     p.source = source;
@@ -1049,7 +1041,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     assert!(p
         .store
@@ -1063,7 +1055,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
         .recover_git_workspace(task.id)
         .unwrap_err()
         .to_string()
-        .contains("legacy independent"));
+        .contains("legacy snapshot"));
     assert!(p.store.git_diff(task.id).is_err());
     let id = running.id();
     assert!(running.cancel(&mut p.store, proof(id)).is_err());
@@ -1072,4 +1064,125 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
     assert_eq!(stopped.process.unwrap().phase, ProcessPhase::GroupStopped);
     assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
     assert_eq!(p.create().state, TaskState::Ready);
+}
+
+#[test]
+fn chosen_base_and_task_branch_publish_only_task_changes() {
+    let mut p = Project::new();
+    let base = String::from_utf8(p.git(&["rev-parse", "HEAD"])).unwrap();
+    fs::write(p.source.join("later.txt"), "later source commit").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "later"]);
+    fs::write(p.source.join("tracked.txt"), "user dirty edit").unwrap();
+    fs::write(p.source.join("untracked"), "user untracked").unwrap();
+    let source_before = workspace_revision(&p.source).unwrap();
+    let source_index = fs::read(p.source.join(".git/index")).unwrap();
+    let task = p
+        .store
+        .create_git_task_from("feature", &p.source, base.trim())
+        .unwrap();
+    assert!(!task.workspace.join("later.txt").exists());
+    assert!(!task.workspace.join("untracked").exists());
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    let original = std::mem::replace(&mut p.source, task.workspace.clone());
+    fs::write(task.workspace.join("feature.txt"), "feature\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "feature"]);
+    assert_eq!(
+        p.git(&["diff", "--name-only", "main...HEAD"]),
+        b"feature.txt\n"
+    );
+    let remote = p.root.path().join("remote.git");
+    p.git(&["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+    let branch = p.worktree(task.id).branch;
+    p.git(&[
+        "push",
+        remote.to_str().unwrap(),
+        &format!("HEAD:refs/heads/{branch}"),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&p.git(&["ls-remote", remote.to_str().unwrap(), &branch]))
+            .contains(&branch)
+    );
+    p.source = original;
+    assert_eq!(workspace_revision(&p.source).unwrap(), source_before);
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
+    // Resuming the same task creates neither a branch nor another worktree.
+    let list = p.git(&["worktree", "list", "--porcelain"]);
+    p.reopen();
+    assert_eq!(
+        p.store.recover_git_workspace(task.id).unwrap().directory,
+        task.workspace
+    );
+    assert_eq!(p.git(&["worktree", "list", "--porcelain"]), list);
+    assert!(p.git(&["for-each-ref", "refs/sitta/"]).is_empty());
+}
+
+#[test]
+fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut old = serde_json::to_value(p.store.git_workspace(task.id).unwrap().unwrap()).unwrap();
+    old["worktree"].as_object_mut().unwrap().remove("branch");
+    old["worktree"]["baseline_ref"] = "refs/sitta/worktrees/old/baseline".into();
+    old["baseline_commit"] = old["source_head"].clone();
+    old["source_revision"] = "old-fingerprint".into();
+    let raw = old.to_string();
+    p.store
+        .db
+        .execute(
+            "UPDATE git_workspaces SET data=?1 WHERE task_id=?2",
+            params![raw, task.id],
+        )
+        .unwrap();
+    p.store.db.pragma_update(None, "user_version", 7).unwrap();
+    let before = workspace_revision(&task.workspace).unwrap();
+    p.reopen();
+    assert_eq!(
+        p.store.git_workspace(task.id).unwrap().unwrap().directory,
+        task.workspace
+    );
+    assert!(p.store.recover_git_workspace(task.id).is_err());
+    assert!(p.store.git_diff(task.id).is_err());
+    assert!(RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err());
+    let saved: String = p
+        .store
+        .db
+        .query_row(
+            "SELECT data FROM git_workspaces WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, raw);
+    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
+}
+
+#[test]
+fn diff_keeps_binary_modes_literal_paths_and_staged_ignored_files() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitignore"), "ignored*\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "ignore"]);
+    let task = p.create();
+    fs::set_permissions(
+        task.workspace.join("tracked.txt"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    fs::write(task.workspace.join("literal[1]\nfile"), [0, 255, 1]).unwrap();
+    fs::write(task.workspace.join("ignored-staged"), "staged\n").unwrap();
+    fs::write(task.workspace.join("ignored-untracked"), "omit\n").unwrap();
+    p.source = task.workspace.clone();
+    p.git(&["add", "-f", "ignored-staged"]);
+    let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
+    let diff = p.store.git_diff(task.id).unwrap();
+    let patch = String::from_utf8_lossy(&diff.patch);
+    assert!(patch.contains("GIT binary patch") && patch.contains("literal[1]"));
+    assert!(patch.contains("old mode 100644") && patch.contains("new mode 100755"));
+    assert!(patch.contains("ignored-staged") && !patch.contains("ignored-untracked"));
+    assert_eq!(
+        fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+        index
+    );
 }
