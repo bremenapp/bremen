@@ -131,7 +131,7 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
         zombie: info.pbi_status == libc::SZOMB,
     }))
 }
-fn group(pgid: i32) -> Result<Vec<Observed>> {
+fn group_pids(pgid: i32) -> Result<Vec<i32>> {
     ensure!(pgid > 1, "invalid process group");
     // PROC_PGRP_ONLY=2 from Apple's public proc_info.h. Grow until the kernel
     // returns spare capacity; a truncated enumeration is not termination proof.
@@ -168,18 +168,54 @@ fn group(pgid: i32) -> Result<Vec<Observed>> {
             continue;
         }
         pids.truncate(bytes as usize / size_of::<i32>());
-        let mut result = Vec::new();
-        for pid in pids.into_iter().filter(|pid| *pid > 1) {
-            if let Some(value) = observe(pid)? {
-                ensure!(
-                    value.pgid == pgid,
-                    "process group changed during observation"
-                );
-                result.push(value);
-            }
-        }
-        return Ok(result);
+        pids.retain(|pid| *pid > 1);
+        #[cfg(test)]
+        tests::after_group_snapshot();
+        return Ok(pids);
     }
+}
+fn group(pgid: i32) -> Result<Vec<Observed>> {
+    let mut result = Vec::new();
+    for pid in group_pids(pgid)? {
+        if let Some(value) = observe(pid)? {
+            ensure!(
+                value.pgid == pgid,
+                "process group changed during observation"
+            );
+            result.push(value);
+        }
+    }
+    Ok(result)
+}
+
+fn group_stopped(
+    pgid: i32,
+    observed: &[Observed],
+    pinned_terminal: Option<&ProcessIdentity>,
+) -> Result<bool> {
+    if observed.iter().any(|p| !p.zombie) {
+        return Ok(false);
+    }
+    // An enumerated parent can fork and exit before we inspect its PID. Take
+    // another raw snapshot AFTER observing termination. Every PID it contains
+    // must already have been a zombie; newly seen or disappearing PIDs require
+    // another cleanup pass, not another enumerate-then-inspect success test.
+    for pid in group_pids(pgid)? {
+        // waitid(WNOWAIT) already proved this exact original child exited and
+        // keeps its PID allocated, even when libproc omits its zombie record.
+        if pinned_terminal.is_some_and(|leader| leader.pid == pid) {
+            continue;
+        }
+        let Some(previous) = observed.iter().find(|p| p.identity.pid == pid) else {
+            return Ok(false);
+        };
+        if !observe(pid)?
+            .is_some_and(|p| p.identity == previous.identity && p.pgid == pgid && p.zombie)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 fn refresh(
     store: &mut Store,
@@ -292,6 +328,12 @@ fn cleanup(
     record: &mut ProcessRecord,
     mut child: Option<&mut Child>,
 ) -> Result<bool> {
+    if record.phase == ProcessPhase::GroupStopped {
+        if let Some(child) = child.as_deref_mut() {
+            child.try_wait()?;
+        }
+        return Ok(true);
+    }
     for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
         refresh(store, record, child.as_deref())?;
         signal_group(record, signal)?;
@@ -311,9 +353,14 @@ fn cleanup(
                     }
                 }
             }
-            if leader_finished && members.iter().all(|p| p.zombie) {
-                record.phase = ProcessPhase::GroupStopped;
-                store.save_process(record)?;
+            let leader = record.leader.as_ref().context("missing group identity")?;
+            if leader_finished
+                && group_stopped(leader.pid, &members, child.as_ref().map(|_| leader))?
+            {
+                let mut stopped = record.clone();
+                stopped.phase = ProcessPhase::GroupStopped;
+                store.save_process(&stopped)?;
+                *record = stopped;
                 if let Some(child) = child.as_deref_mut() {
                     child.try_wait()?;
                 }
@@ -538,8 +585,10 @@ impl RunningProcess {
         Ok(proof)
     }
 
+    /// A failed cancellation write leaves this handle and its claim alive so the
+    /// caller can retry. Do not drop the handle to acknowledge a failed request.
     pub fn stop(
-        mut self,
+        &mut self,
         store: &mut Store,
         outcome: Outcome,
         provider: ProviderStop,
@@ -547,7 +596,12 @@ impl RunningProcess {
         store.request_stop(self.record.attempt_id, outcome)?;
         let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
         let proof = evidence(self.record.attempt_id, owned, provider);
-        store.finish_attempt(self.record.attempt_id, outcome, proof.clone())?;
+        let finished = store.finish_attempt(self.record.attempt_id, outcome, proof.clone());
+        if owned {
+            self.child.take(); // cleanup has reaped the leader.
+            self.claim.take();
+        }
+        finished?;
         Ok(proof)
     }
 }
