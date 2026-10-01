@@ -6,7 +6,7 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex for bounded file work using an existing ChatGPT subscription. Its first Codex integration passed a real two-turn edit, independent artifact check and cancellation test. Earlier experiments passed Codex-to-Gemini handoff across processes. Product Gemini/Claude adapters, Git integration and the desktop app remain unimplemented; Claude account validation is pending.
+Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex for bounded file work using an existing ChatGPT subscription. Its first Codex integration passed a real two-turn edit, independent artifact check and cancellation test. Earlier experiments passed Codex-to-Gemini handoff across processes. A separate Claude Pro experiment verified model/quota discovery, a two-turn file edit and interruption. Claude quota freshness, per-run overage controls and integration with Sitta's ownership/stop rules remain unresolved. Product Gemini/Claude adapters, Git integration and the desktop app remain unimplemented.
 
 ## Development documents
 
