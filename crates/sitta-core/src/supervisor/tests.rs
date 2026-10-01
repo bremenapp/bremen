@@ -123,6 +123,64 @@ fn command(script: &str) -> ProcessCommand {
     spec.args = vec!["-c".into(), script.into()];
     spec
 }
+
+#[test]
+fn local_command_gate_rechecks_cancellation_and_workspace_changes() {
+    for cancelled in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let task = store.create_task("gate test", &workspace).unwrap();
+        let request = CommandRequest {
+            program: "/usr/bin/python3".into(),
+            args: vec![
+                "-c".into(),
+                "from pathlib import Path; Path('executed').touch()".into(),
+            ],
+            directory: ".".into(),
+        };
+        let run = store
+            .admit_command(
+                task.id,
+                request,
+                &CommandPermission {
+                    policy_revision: "fixture".into(),
+                    allowed: true,
+                    reason: "reviewed fixture".into(),
+                },
+            )
+            .unwrap();
+        let mut other = Store::open(&store.path).unwrap();
+        let result = RunningProcess::spawn_owned_at_gate(
+            &mut store,
+            ProcessOwner::Command { command_id: run.id },
+            command("from pathlib import Path; Path('executed').touch()"),
+            |_| {
+                if cancelled {
+                    other
+                        .request_command_stop(run.id, Outcome::Cancelled)
+                        .unwrap();
+                } else {
+                    fs::write(workspace.join("user-edit"), "changed").unwrap();
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert!(!workspace.join("executed").exists());
+        let saved = store.command(run.id).unwrap();
+        assert_eq!(saved.process.unwrap().phase, ProcessPhase::NeverExecuted);
+        assert!(saved.stop.unwrap().confirmed());
+        assert_eq!(
+            saved.outcome,
+            Some(if cancelled {
+                Outcome::Cancelled
+            } else {
+                Outcome::Failed
+            })
+        );
+    }
+}
 fn local_only(id: i64) -> ProviderStop {
     // This test fixture has no remote calls or detached children. The
     // supervisor still has to prove the actual local group has stopped.
@@ -662,7 +720,7 @@ fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     let task = p.task.id;
     p.store
         .db
-        .execute_batch("DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")
+        .execute_batch("DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")
         .unwrap();
     let mut migrated = p.reopen();
     assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);

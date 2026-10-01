@@ -134,6 +134,105 @@ fn edit_fixture(p: &mut Project, client: &Client, stage: usize) -> Result<Attemp
 }
 
 #[test]
+fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let client = p.fixture(provider)?;
+        edit_fixture(&mut p, &client, 0)?;
+        let expected = format!("|{}|{}", provider.name(), provider.name());
+        let check = CommandRequest {
+            program: "/usr/bin/python3".into(),
+            args: vec!["-B".into(), "-c".into(),
+                "from pathlib import Path; import sys; actual=Path('result.txt').read_text(); print(actual); assert actual == sys.argv[1]".into(), expected],
+            directory: ".".into(),
+        };
+        let permission = CommandPermission {
+            policy_revision: "fixture".into(),
+            allowed: true,
+            reason: "independent read-only artifact check".into(),
+        };
+        for stage in 0..2 {
+            let mut running = commands::RunningCommand::start(
+                &mut p.store,
+                p.task.id,
+                check.clone(),
+                &permission,
+            )?;
+            let id = running.id();
+            let d = client.discover(&mut p.store, &p.workspace)?;
+            assert!(d.admit(&mut p.store, p.task.id, &client).is_err());
+            let overlapping = p.store.create_task("overlapping project", &p.workspace)?;
+            assert!(d.admit(&mut p.store, overlapping.id, &client).is_err());
+            assert!(commands::RunningCommand::start(
+                &mut p.store,
+                overlapping.id,
+                check.clone(),
+                &permission
+            )
+            .is_err());
+            let deadline = std::time::Instant::now() + LOCAL_WAIT;
+            while !running.poll(&mut p.store, Duration::from_millis(10))? {
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "local check did not settle"
+                );
+            }
+            let result = running.finish(
+                &mut p.store,
+                CommandStop {
+                    command_id: Some(id),
+                    external_writers_stopped: true,
+                    detail: "reviewed fixture only reads result.txt and starts no other work"
+                        .into(),
+                },
+            )?;
+            assert_eq!(
+                result.process.unwrap().exit_code,
+                Some(if stage == 0 { 1 } else { 0 })
+            );
+            p.reopen()?;
+            let verified = p.store.record_command_verification(
+                p.task.id,
+                &[id],
+                "artifact fixture verifier",
+            )?;
+            if stage == 0 {
+                assert!(p.store.complete_task(p.task.id, verified).is_err());
+                // A provider lease must also exclude commands from another task.
+                let d = client.discover(&mut p.store, &p.workspace)?;
+                let attempt = d.admit(&mut p.store, overlapping.id, &client)?;
+                assert!(commands::RunningCommand::start(
+                    &mut p.store,
+                    p.task.id,
+                    check.clone(),
+                    &permission
+                )
+                .is_err());
+                p.store.finish_attempt(
+                    attempt.id,
+                    Outcome::Failed,
+                    StopEvidence {
+                        provider_finished: true,
+                        owned_processes_stopped: true,
+                        external_writers_stopped: true,
+                        detail: "fixture admission was never connected or launched".into(),
+                    },
+                )?;
+                edit_fixture(&mut p, &client, 1)?;
+            } else {
+                p.store.complete_task(p.task.id, verified)?;
+            }
+        }
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        assert_eq!(p.store.commands(p.task.id)?.len(), 2);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 2);
+        assert!(report.attempts.iter().all(|a| a.usage.len() == 1));
+    }
+    Ok(())
+}
+
+#[test]
 fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reopen() -> Result<()> {
     let mut p = Project::new()?;
     let mut edges = HashSet::new();

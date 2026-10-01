@@ -339,7 +339,7 @@ fn v3_migration_preserves_tasks_and_new_account_snapshots() {
     let p = Project::new();
     p.store
         .db
-        .execute_batch("DROP TABLE provider_snapshots; PRAGMA user_version=3;")
+        .execute_batch("DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; PRAGMA user_version=3;")
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
     assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);
