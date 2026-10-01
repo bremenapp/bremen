@@ -13,6 +13,8 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
 pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
 
+type DiagnosticParser = fn(&[u8]) -> Result<Option<Value>>;
+
 pub(crate) struct JsonLines {
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
@@ -20,6 +22,9 @@ pub(crate) struct JsonLines {
     bytes: Vec<u8>,
     frames: VecDeque<(Value, usize)>,
     queued_bytes: usize,
+    diagnostic_bytes: Vec<u8>,
+    diagnostic: Option<DiagnosticParser>,
+    text_output: bool,
 }
 impl JsonLines {
     pub fn new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
@@ -38,7 +43,17 @@ impl JsonLines {
             bytes: Vec::new(),
             frames: VecDeque::new(),
             queued_bytes: 0,
+            diagnostic_bytes: Vec::new(),
+            diagnostic: None,
+            text_output: false,
         })
+    }
+
+    pub(crate) fn observe_diagnostics(&mut self, parser: DiagnosticParser) {
+        self.diagnostic = Some(parser);
+    }
+    pub(crate) fn read_text_lines(&mut self) {
+        self.text_output = true;
     }
 
     fn drain(&mut self, wait: Duration, writable: bool) -> Result<()> {
@@ -92,8 +107,15 @@ impl JsonLines {
                                     self.frames.len() < MAX_QUEUED,
                                     "provider event queue overflow"
                                 );
-                                let value = serde_json::from_slice(&self.bytes)
-                                    .map_err(|_| anyhow!("invalid provider JSON frame"))?;
+                                let value = if self.text_output {
+                                    Value::String(
+                                        String::from_utf8(self.bytes.clone())
+                                            .map_err(|_| anyhow!("invalid provider text frame"))?,
+                                    )
+                                } else {
+                                    serde_json::from_slice(&self.bytes)
+                                        .map_err(|_| anyhow!("invalid provider JSON frame"))?
+                                };
                                 self.queued_bytes += self.bytes.len();
                                 self.frames.push_back((value, self.bytes.len()));
                                 self.bytes.clear();
@@ -120,8 +142,39 @@ impl JsonLines {
                 match stderr.read(&mut buffer) {
                     Ok(0) => {
                         self.stderr.take();
+                        ensure!(
+                            self.diagnostic_bytes.is_empty(),
+                            "truncated provider diagnostic line"
+                        );
                     }
-                    Ok(_) => {} // Diagnostics can contain credentials or model data; never persist them.
+                    Ok(n) => {
+                        // Only a provider-specific parser may retain a sanitized event.
+                        // Raw diagnostic lines are bounded, consumed, and never persisted.
+                        if let Some(parse) = self.diagnostic {
+                            for byte in &buffer[..n] {
+                                if *byte == b'\n' {
+                                    let event = parse(&self.diagnostic_bytes);
+                                    self.diagnostic_bytes.clear();
+                                    if let Some(value) = event? {
+                                        let len = serde_json::to_vec(&value)?.len();
+                                        ensure!(
+                                            self.frames.len() < MAX_QUEUED
+                                                && self.queued_bytes + len < MAX_FRAME,
+                                            "provider diagnostic queue overflow"
+                                        );
+                                        self.queued_bytes += len;
+                                        self.frames.push_back((value, len));
+                                    }
+                                } else {
+                                    ensure!(
+                                        self.diagnostic_bytes.len() < 64 * 1024,
+                                        "provider diagnostic line exceeds buffer limit"
+                                    );
+                                    self.diagnostic_bytes.push(*byte);
+                                }
+                            }
+                        }
+                    }
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -177,7 +230,10 @@ impl JsonLines {
                 self.queued_bytes -= len;
                 return Ok(Some(value));
             }
-            ensure!(self.stdout.is_some(), "provider event stream closed");
+            ensure!(
+                self.stdout.is_some() || (self.diagnostic.is_some() && self.stderr.is_some()),
+                "provider event stream closed"
+            );
             self.drain(deadline.saturating_duration_since(Instant::now()), false)?;
             if self.frames.is_empty() && Instant::now() >= deadline {
                 return Ok(None);
@@ -189,6 +245,10 @@ impl JsonLines {
         self.stdin.take();
     }
     pub fn output_closed(&self) -> bool {
-        self.stdout.is_none() && self.frames.is_empty() && self.bytes.is_empty()
+        self.stdout.is_none()
+            && self.frames.is_empty()
+            && self.bytes.is_empty()
+            && self.diagnostic_bytes.is_empty()
+            && (self.diagnostic.is_none() || self.stderr.is_none())
     }
 }

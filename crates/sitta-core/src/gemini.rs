@@ -1,0 +1,553 @@
+//! Pinned Antigravity CLI subscription transport with Sitta-owned file proposals.
+//! The CLI keeps its Keychain login, but receives a private immutable configuration
+//! and a macOS write/exec sandbox. It never runs in the task workspace.
+mod isolation;
+mod protocol;
+use crate::{
+    file_tools as files,
+    provider_io::{JsonLines, RPC_WAIT},
+    supervisor::{ProviderStop, RunningProcess},
+    *,
+};
+use anyhow::{ensure, Context, Result};
+use isolation::Profile;
+use protocol::text;
+pub use protocol::{GeminiEvent, GeminiQuota, GeminiState, TurnStatus};
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+const CLI_VERSION: &str = "1.2.14";
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<GeminiQuota> {
+    let (observed, settings) = profile.metadata("config")?;
+    ensure!(observed == account, "Gemini 설정 조회 계정이 바뀌었습니다");
+    protocol::settings(&settings)?;
+    let (observed, value) = profile.metadata("usage")?;
+    ensure!(observed == account, "Gemini 한도 조회 계정이 바뀌었습니다");
+    let at = now()?;
+    let quota = protocol::quota(account, &value, at)?;
+    store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
+        Ok(quota.merge(old, at))
+    })
+}
+#[derive(Clone, Debug)]
+pub struct GeminiDiscovery {
+    executable: PathBuf,
+    pub account: String,
+    pub models: Vec<String>,
+    pub quota: GeminiQuota,
+}
+impl GeminiDiscovery {
+    /// Metadata only. Credentials stay in the official CLI and OS Keychain.
+    pub fn read(store: &mut Store, executable: &Path) -> Result<Self> {
+        let profile = Profile::new(executable)?;
+        profile.verify_version()?;
+        let (account, models) = profile.models()?;
+        let quota = refresh(store, &profile, &account)?;
+        Ok(Self {
+            executable: executable.canonicalize()?,
+            account,
+            models,
+            quota,
+        })
+    }
+}
+pub struct GeminiAttempt {
+    running: Option<RunningProcess>,
+    wire: JsonLines,
+    profile: Profile,
+    assignment: Assignment,
+    policy: Policy,
+    state: GeminiState,
+    events: VecDeque<GeminiEvent>,
+    continuation: Option<String>,
+}
+impl GeminiAttempt {
+    pub fn state(&self) -> &GeminiState {
+        &self.state
+    }
+    pub fn saved(store: &Store, id: i64) -> Result<Option<GeminiState>> {
+        store.provider_state(id)
+    }
+    pub fn connect(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
+        let attempt = store.attempt(id)?;
+        let assignment = attempt.assignment;
+        ensure!(
+            assignment.model.account == discovery.account
+                && discovery.models.contains(&assignment.model.model),
+            "Gemini 배정 계정·모델이 조회 결과와 다릅니다"
+        );
+        let policy = store.admission_policy(id)?;
+        discovery.quota.authorize(&assignment, &policy, now()?)?;
+        let profile = Profile::new(&discovery.executable)?;
+        profile.verify_version()?;
+        let quota = refresh(store, &profile, &discovery.account)?;
+        quota.authorize(&assignment, &policy, now()?)?;
+        let args = vec![
+            "--agent".into(),
+            "sitta".into(),
+            "--model".into(),
+            assignment.model.model.clone(),
+            "--input-format".into(),
+            "stream-json".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--print-timeout".into(),
+            "0".into(),
+            "--disable-slash-commands".into(),
+            "--json-schema".into(),
+            serde_json::to_string(&protocol::schema())?,
+            "-p".into(),
+            "".into(),
+        ];
+        let mut running = RunningProcess::spawn(store, id, profile.command(&args))?;
+        let mut wire = JsonLines::new(
+            running.take_stdin().context("Gemini 입력이 없습니다")?,
+            running.take_stdout().context("Gemini 출력이 없습니다")?,
+            running
+                .take_stderr()
+                .context("Gemini 오류 출력이 없습니다")?,
+        )?;
+        wire.observe_diagnostics(protocol::diagnostic);
+        let mut this = Self {
+            running: Some(running),
+            wire,
+            profile,
+            assignment,
+            policy,
+            state: GeminiState {
+                attempt_id: id,
+                cli_version: CLI_VERSION.into(),
+                account: discovery.account.clone(),
+                session_id: String::new(),
+                turn_status: None,
+                turns_started: 0,
+                reported_turns: 0,
+                quota,
+                usage: None,
+                usage_current: false,
+                isolation_verified: false,
+                protocol_failed: false,
+            },
+            events: VecDeque::new(),
+            continuation: None,
+        };
+        store.save_provider_state(id, &this.state)?;
+        let deadline = Instant::now() + RPC_WAIT;
+        let mut account = None;
+        while account.is_none() || this.state.session_id.is_empty() {
+            let v = this
+                .wire
+                .next(deadline.saturating_duration_since(Instant::now()))?
+                .context("Gemini 초기화를 기다리다 시간이 초과됐습니다")?;
+            match text(&v, "event")? {
+                "sitta_account" => {
+                    protocol::same_account(&mut account, &v)?;
+                    ensure!(
+                        account.as_deref() == Some(this.state.account.as_str()),
+                        "Gemini 실행 계정이 배정과 다릅니다"
+                    );
+                }
+                "init" => {
+                    ensure!(
+                        this.state.session_id.is_empty()
+                            && v.pointer("/init/model").and_then(Value::as_str)
+                                == Some(this.assignment.model.model.as_str())
+                            && v.pointer("/init/agent").and_then(Value::as_str) == Some("sitta")
+                            && v.pointer("/init/permission_mode").and_then(Value::as_str)
+                                == Some("strict")
+                            && v.pointer("/init/cwd").and_then(Value::as_str)
+                                == this.profile.cwd.to_str()
+                            && v.pointer("/init/json_schema") == Some(&protocol::schema()),
+                        "Gemini 실행 설정이 적용되지 않았습니다"
+                    );
+                    this.state.session_id = text(&v, "conversation_id")?.into();
+                }
+                _ => {
+                    anyhow::bail!("Gemini 초기화 전에 모델 실행이 감지됐습니다")
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Gemini 초기화 시간이 초과됐습니다"
+            );
+        }
+        this.state.isolation_verified = true;
+        store.save_provider_state(id, &this.state)?;
+        Ok(this)
+    }
+    fn fail(&mut self, store: &mut Store) -> Result<()> {
+        self.state.protocol_failed = true;
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+    fn refresh(&mut self, store: &mut Store) -> Result<()> {
+        let result = refresh(store, &self.profile, &self.state.account);
+        if result.is_err() {
+            self.fail(store)?;
+        }
+        self.state.quota = result?;
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.state
+            .quota
+            .authorize(&self.assignment, &self.policy, now()?)
+    }
+    pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<u64> {
+        ensure!(!input.trim().is_empty(), "Gemini 요청이 비어 있습니다");
+        ensure!(
+            self.continuation.is_none(),
+            "Gemini 파일 요청 결과를 먼저 전달해야 합니다"
+        );
+        let prompt = format!("Sitta file tools: {}\nTask: {input}", files::specs());
+        self.submit(store, &prompt)
+    }
+    /// Continue only after the caller has consumed the preceding turn's events.
+    /// This is a file-tool response, not an additional orchestration model call.
+    pub fn continue_turn(&mut self, store: &mut Store) -> Result<u64> {
+        let input = self
+            .continuation
+            .as_ref()
+            .context("Gemini에 전달할 파일 결과가 없습니다")?
+            .clone();
+        let result = self.submit(store, &input);
+        if result.is_ok() {
+            self.continuation.take();
+        }
+        result
+    }
+    fn submit(&mut self, store: &mut Store, input: &str) -> Result<u64> {
+        ensure!(
+            !input.trim().is_empty()
+                && self.running.is_some()
+                && self.state.isolation_verified
+                && !self.state.protocol_failed
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && self.events.is_empty(),
+            "Gemini 턴을 시작할 수 없습니다"
+        );
+        self.refresh(store)?;
+        let previous = self.state.clone();
+        self.state.turns_started = self
+            .state
+            .turns_started
+            .checked_add(1)
+            .context("Gemini 턴 번호가 넘쳤습니다")?;
+        self.state.turn_status = Some(TurnStatus::Running);
+        self.state.usage_current = false;
+        let mut sent = false;
+        let result = store.activate_provider_turn(
+            self.state.attempt_id,
+            &self.state,
+            &self.policy,
+            &self.state.quota.observations,
+            || {
+                sent = true;
+                self.wire
+                    .send(&json!({"event":"user","message":{"content":input}}))
+            },
+        );
+        if !sent {
+            self.state = previous;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+        }
+        if result.is_err() && sent {
+            self.fail(store)?;
+        }
+        result?;
+        Ok(self.state.turns_started)
+    }
+    fn emit(&mut self, event: GeminiEvent) -> Result<()> {
+        ensure!(
+            self.events.len() < 64,
+            "Gemini 이벤트를 먼저 소비해야 합니다"
+        );
+        self.events.push_back(event);
+        Ok(())
+    }
+    fn stop_for_quota(&mut self, store: &mut Store) -> Result<()> {
+        store.request_stop(self.state.attempt_id, Outcome::Fallback)?;
+        self.emit(GeminiEvent::Quota(self.state.quota.clone()))
+    }
+    pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<GeminiEvent>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                return Ok(Some(event));
+            }
+            let result = self
+                .wire
+                .next(deadline.saturating_duration_since(Instant::now()))
+                .and_then(|v| {
+                    if let Some(v) = v {
+                        self.handle(store, v)?;
+                    }
+                    Ok(())
+                });
+            if let Err(error) = result {
+                self.fail(store)?;
+                return Err(error);
+            }
+            if self.events.is_empty() && Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+    fn handle(&mut self, store: &mut Store, v: Value) -> Result<()> {
+        match text(&v, "event")? {
+            "sitta_account" => {
+                let mut account = Some(self.state.account.clone());
+                protocol::same_account(&mut account, &v)?;
+            }
+            "step_update" => {
+                let step = &v["step_update"];
+                ensure!(
+                    self.state.turn_status == Some(TurnStatus::Running)
+                        && text(step, "conversation_id")? == self.state.session_id,
+                    "Gemini 이벤트가 현재 턴과 다릅니다"
+                );
+                ensure!(
+                    step.get("tool_name")
+                        .is_none_or(|v| v.as_str() == Some("finish"))
+                        && (matches!(
+                            text(step, "step_type")?,
+                            "user_input" | "agent_response" | "finish"
+                        ) || (text(step, "step_type")? == "tool"
+                            && step["tool_name"] == "finish"
+                            && step
+                                .pointer("/tool_info/name")
+                                .is_none_or(|v| v.as_str() == Some("finish")))),
+                    "Gemini가 허용하지 않은 단계 또는 도구를 실행했습니다"
+                );
+                if let Some(delta) = step
+                    .get("text_delta")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.emit(GeminiEvent::Text(delta.into()))?;
+                }
+            }
+            "result" => self.result(store, &v["result"])?,
+            _ => anyhow::bail!("검증하지 않은 Gemini 이벤트입니다"),
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+    fn result(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running)
+                && text(v, "conversation_id")? == self.state.session_id,
+            "Gemini 종료 응답이 현재 턴과 다릅니다"
+        );
+        let status = text(v, "status")?;
+        ensure!(
+            matches!(
+                status,
+                "SUCCESS" | "ERROR" | "CANCELED" | "INTERRUPTED" | "INVALID"
+            ),
+            "Gemini 종료를 확인할 수 없습니다"
+        );
+        let turns = v["num_turns"]
+            .as_u64()
+            .context("Gemini 누적 턴 수가 없습니다")?;
+        ensure!(
+            turns >= self.state.reported_turns
+                && (status != "SUCCESS" || turns > self.state.reported_turns),
+            "Gemini 종료 응답이 중복되거나 역행했습니다"
+        );
+        self.state.reported_turns = turns;
+        if let Some(usage) =
+            protocol::usage(&self.state.session_id, &self.assignment.model.model, v)?
+        {
+            // Failed/cancelled envelopes may contain placeholder zero counters.
+            if status == "SUCCESS"
+                || usage.input_tokens != Some(0)
+                || usage.output_tokens != Some(0)
+            {
+                let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
+                store.record_usage(self.state.attempt_id, seq, usage.clone())?;
+                self.emit(GeminiEvent::Usage(usage.clone()))?;
+                self.state.usage = Some(usage);
+                self.state.usage_current = status == "SUCCESS";
+            }
+        }
+        let stopping = store
+            .attempt(self.state.attempt_id)?
+            .stop_requested
+            .is_some();
+        self.state.turn_status = Some(
+            if stopping || matches!(status, "CANCELED" | "INTERRUPTED") {
+                TurnStatus::Interrupted
+            } else if status == "SUCCESS" {
+                TurnStatus::Completed
+            } else {
+                TurnStatus::Failed
+            },
+        );
+        let mut summary = String::new();
+        if status == "SUCCESS" && !stopping {
+            ensure!(
+                v.get("json_schema") == Some(&protocol::schema()),
+                "Gemini 응답 스키마가 바뀌었습니다"
+            );
+            let proposal: protocol::Proposal = serde_json::from_value(
+                v.get("structured_output")
+                    .context("Gemini 파일 요청이 없습니다")?
+                    .clone(),
+            )?;
+            ensure!(
+                proposal.actions.len() <= 16,
+                "Gemini 파일 요청 묶음이 너무 큽니다"
+            );
+            summary = proposal.summary;
+            if !proposal.actions.is_empty() {
+                if let Err(error) = self.refresh(store) {
+                    if self.state.protocol_failed {
+                        return Err(error);
+                    }
+                    self.stop_for_quota(store)?;
+                    return self.emit(GeminiEvent::Turn {
+                        number: self.state.turns_started,
+                        status: TurnStatus::Completed,
+                        summary: "한도 정책에 따라 파일 작업을 중단했습니다".into(),
+                        needs_continuation: false,
+                    });
+                }
+                let mut replies = Vec::new();
+                for action in proposal.actions {
+                    ensure!(
+                        files::known(&action.name),
+                        "알 수 없는 Gemini 파일 요청입니다"
+                    );
+                    if self
+                        .state
+                        .quota
+                        .authorize(&self.assignment, &self.policy, now()?)
+                        .is_err()
+                    {
+                        self.stop_for_quota(store)?;
+                        break;
+                    }
+                    let args = serde_json::to_value(&action)?;
+                    let changed =
+                        (action.name == "sitta_write_file").then_some(action.path.as_str());
+                    let result =
+                        store.provider_file_tool(self.state.attempt_id, changed, |workspace| {
+                            files::run(workspace, &action.name, &args)
+                        });
+                    if result.is_ok() && changed.is_some() {
+                        self.emit(GeminiEvent::FileChange {
+                            paths: vec![action.path.clone()],
+                        })?;
+                    }
+                    replies.push(match result {
+                        Ok(value) => json!({"name":action.name,"path":action.path,"result":value}),
+                        Err(error) => {
+                            json!({"name":action.name,"path":action.path,"error":error.to_string()})
+                        }
+                    });
+                }
+                if store
+                    .attempt(self.state.attempt_id)?
+                    .stop_requested
+                    .is_none()
+                {
+                    self.continuation = Some(format!("Sitta file action results: {}\nContinue the task. Use finish with actions and summary. Return actions=[] when done.", serde_json::to_string(&replies)?));
+                }
+            }
+        }
+        self.emit(GeminiEvent::Turn {
+            number: self.state.turns_started,
+            status: self.state.turn_status.clone().unwrap(),
+            summary,
+            needs_continuation: self.continuation.is_some(),
+        })
+    }
+    pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
+        self.continuation.take();
+        if self.state.turn_status == Some(TurnStatus::Running) {
+            self.running
+                .as_mut()
+                .context("Gemini 프로세스가 없습니다")?
+                .interrupt(store, outcome)?;
+        } else {
+            store.request_stop(self.state.attempt_id, outcome)?;
+        }
+        self.wire.close_input();
+        Ok(())
+    }
+    pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        ensure!(
+            self.running.is_some()
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && self.continuation.is_none(),
+            "Gemini 턴과 파일 요청이 종료된 뒤 연결을 닫아야 합니다"
+        );
+        if self.state.turn_status != Some(TurnStatus::Completed)
+            && store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_none()
+        {
+            store.request_stop(self.state.attempt_id, Outcome::Failed)?;
+        }
+        self.wire.close_input();
+        let deadline = Instant::now() + RPC_WAIT;
+        loop {
+            if self.running.as_mut().unwrap().poll(store)?.is_some() && self.wire.output_closed() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return self.abort(store, Outcome::Failed);
+            }
+            match self.wire.next(Duration::from_millis(20)) {
+                Ok(Some(value)) => {
+                    if let Err(error) = self.handle(store, value) {
+                        self.fail(store)?;
+                        return Err(error);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) if self.wire.output_closed() => std::thread::sleep(Duration::from_millis(5)),
+                Err(error) => {
+                    self.fail(store)?;
+                    return Err(error);
+                }
+            }
+        }
+        let provider = ProviderStop {
+            attempt_id: Some(self.state.attempt_id),
+            provider_finished: self.state.turn_status.is_some() && !self.state.protocol_failed,
+            external_writers_stopped: self.state.isolation_verified && !self.state.protocol_failed,
+            detail: "Gemini 제한된 에이전트·격리·턴 종료·입출력 종료를 확인했습니다".into(),
+        };
+        if provider.provider_finished
+            && provider.external_writers_stopped
+            && self.state.usage_current
+            && self.state.turn_status == Some(TurnStatus::Completed)
+        {
+            if let Some(usage) = &mut self.state.usage {
+                usage.is_final = true;
+                let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
+                store.record_usage(self.state.attempt_id, seq, usage.clone())?;
+            }
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.running.take().unwrap().finish(store, provider)
+    }
+    pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
+        self.fail(store)?;
+        self.continuation.take();
+        self.running
+            .as_mut()
+            .context("Gemini 프로세스가 없습니다")?
+            .stop(store, outcome, ProviderStop::default())
+    }
+}
+#[cfg(test)]
+mod tests;
