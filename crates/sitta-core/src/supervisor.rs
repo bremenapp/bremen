@@ -299,17 +299,27 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
     // Only fresh, repeated termination evidence permits continuing cleanup;
     // a live or unobservable member still propagates the permission failure.
     if error.raw_os_error() == Some(libc::EPERM) {
-        let terminal = if let Some(child) = child {
-            ensure!(
-                child.id() as i32 == leader.pid,
-                "owned child identity differs"
-            );
-            peek_exit(child)?.is_some()
-        } else {
-            false
-        };
-        if group_stopped(leader.pid, &group(leader.pid)?, terminal.then_some(leader))? {
-            return Ok(());
+        let deadline = Instant::now() + TERM_WAIT;
+        loop {
+            let members = group(leader.pid)?;
+            // The child can exit during enumeration, so sample its terminal
+            // state afterward. A stale live-member snapshot needs another pass.
+            let terminal = if let Some(child) = child {
+                ensure!(
+                    child.id() as i32 == leader.pid,
+                    "owned child identity differs"
+                );
+                peek_exit(child)?.is_some()
+            } else {
+                false
+            };
+            if group_stopped(leader.pid, &members, terminal.then_some(leader))? {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(STOP_POLL);
         }
     }
     Err(error).context("cannot signal owned process group")

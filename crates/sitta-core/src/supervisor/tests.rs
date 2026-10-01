@@ -214,6 +214,84 @@ fn signal_permission_error_requires_fresh_group_termination() {
 }
 
 #[test]
+fn signal_permission_error_rechecks_exit_after_group_snapshot() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import sys; sys.stdin.read()"),
+    )
+    .unwrap();
+    let leader = running.record.leader.as_ref().unwrap().clone();
+    let pid = leader.pid;
+    let mut stdin = running.take_stdin();
+    let hook = SnapshotHook::install(move || {
+        if stdin.is_some() {
+            drop(stdin.take());
+            until(|| {
+                let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+                assert_eq!(
+                    unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            pid as u32,
+                            info.as_mut_ptr(),
+                            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                        )
+                    },
+                    0
+                );
+                unsafe { info.assume_init().si_pid == pid }
+            });
+        }
+    });
+    let result = signal_error(
+        &leader,
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EPERM),
+    );
+    drop(hook);
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    result.unwrap();
+}
+
+#[test]
+fn signal_permission_error_does_not_hide_a_live_descendant() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command(
+            r#"
+import os, sys, time
+from pathlib import Path
+if os.fork() == 0:
+    Path('ready').touch()
+    while True: time.sleep(.01)
+sys.stdin.read()
+"#,
+        ),
+    )
+    .unwrap();
+    until(|| p.marker("ready").exists());
+    drop(running.take_stdin());
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    let result = signal_error(
+        running.record.leader.as_ref().unwrap(),
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EPERM),
+    );
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    assert!(result.is_err());
+}
+
+#[test]
 fn normal_exit_drains_both_streams_and_requires_independent_completion() {
     let mut p = Project::new();
     let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command(
