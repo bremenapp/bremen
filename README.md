@@ -6,7 +6,7 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex and Claude Code for bounded file work using existing subscriptions. Both product adapters passed real two-turn edits, independent artifact checks and cancellation tests. Earlier experiments passed Codex-to-Gemini handoff across processes. The product Gemini adapter is next, followed by cross-provider handoff, independent command verification, Git integration and the desktop app. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
+Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex and Claude Code for bounded file work using existing subscriptions. Both product adapters passed real two-turn edits, independent artifact checks and cancellation tests. Earlier experiments passed Codex-to-Gemini handoff across processes. The product Gemini adapter is next, but its [admission and file-control prerequisites](docs/integration-notes.md#gemini-제품-어댑터의-선행-조건) remain unresolved: the CLI exposes quota, while the official ACP runtime signs in separately and provides no verified way to bind that quota to its execution account. Product handoff, independent command verification, Git integration and the desktop app remain planned. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
 
 ## Development documents
 
