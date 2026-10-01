@@ -30,6 +30,7 @@ fn assignment(name: &str) -> Assignment {
             reason: "fixture execution selection".into(),
         }),
         role: "implementation".into(),
+        team: None,
         billing: Billing::Subscription,
         writes_workspace: true,
     }

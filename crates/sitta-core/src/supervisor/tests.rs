@@ -58,6 +58,7 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                     reason: "fixture execution selection".into(),
                 }),
                 role: "implementation".into(),
+                team: None,
                 billing: Billing::Subscription,
                 writes_workspace: true,
             },
@@ -718,6 +719,7 @@ fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     let p = Project::new();
     let id = p.attempt.id;
     let task = p.task.id;
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
         .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")

@@ -121,6 +121,7 @@ impl Discovery {
                 reason: "handoff fixture selects an explicit route".into(),
             }),
             role: "implementation".into(),
+            team: None,
             billing: Billing::Subscription,
             writes_workspace: true,
         }
