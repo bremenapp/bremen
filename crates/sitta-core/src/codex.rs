@@ -410,10 +410,11 @@ impl CodexAttempt {
         );
         let value = self.rpc(store, "account/rateLimits/read", json!({}))?;
         self.state.quota = protocol::quota(&account, &value, now()?)?;
+        // A policy rejection must not hide the observation that caused it.
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.state
             .quota
-            .authorize(&self.assignment, &self.policy, now()?)?;
-        store.save_provider_state(self.state.attempt_id, &self.state)
+            .authorize(&self.assignment, &self.policy, now()?)
     }
 
     /// Reuses this connection, but admits each new provider turn with fresh quota.
@@ -543,6 +544,24 @@ impl CodexAttempt {
         }
         let method = text(&value, "method")?;
         let params = value.get("params").unwrap_or(&Value::Null);
+        // This connection belongs to one attempt. Stale/foreign progress can
+        // be ignored, but evidence of an unexpected writer cannot be ignored.
+        if matches!(method, "item/started" | "item/completed") {
+            let item = params.get("item").context("missing Codex item")?;
+            let permitted = match text(item, "type")? {
+                "dynamicToolCall" => item
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .is_some_and(files::known),
+                "agentMessage" | "userMessage" | "reasoning" | "plan" | "contextCompaction" => true,
+                _ => false,
+            };
+            if !permitted {
+                self.state.external_writers_possible = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                return self.interrupt(store, Outcome::Fallback);
+            }
+        }
         let mut state_changed = false;
         if method == "thread/started" {
             self.bind_thread(text(
@@ -719,20 +738,7 @@ impl CodexAttempt {
                                     == Some("final_answer"),
                             })?;
                         }
-                        "dynamicToolCall"
-                            if item
-                                .get("tool")
-                                .and_then(Value::as_str)
-                                .is_some_and(files::known) => {}
-                        "agentMessage" | "userMessage" | "reasoning" | "plan"
-                        | "contextCompaction" => {}
-                        _ => {
-                            // A command/MCP/delegation/new tool contradicts the
-                            // isolation contract. Its external effects are unknown.
-                            self.state.external_writers_possible = true;
-                            self.interrupt(store, Outcome::Fallback)?;
-                            state_changed = true;
-                        }
+                        _ => {} // Other permitted item types carry no saved progress.
                     }
                 }
                 _ => {} // Unused metadata/deltas are never interpreted as task instructions.

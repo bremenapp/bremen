@@ -133,19 +133,18 @@ pub(super) fn run(workspace: &Path, name: &str, args: &Value) -> Result<Value> {
         dir.as_raw_fd(),
         &temp,
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-        0o600,
+        // The kernel applies the inherited umask to new files. Replacements
+        // remain private until their original permissions are restored.
+        if old.is_some() { 0o600 } else { 0o666 },
     )?;
     let result = (|| -> Result<()> {
         file.write_all(content.as_bytes())?;
-        ensure!(
-            unsafe {
-                libc::fchmod(
-                    file.as_raw_fd(),
-                    old.as_ref().map_or(0o644, |(_, mode, _)| *mode) as libc::mode_t,
-                )
-            } == 0,
-            "cannot preserve file permissions"
-        );
+        if let Some((_, mode, _)) = &old {
+            ensure!(
+                unsafe { libc::fchmod(file.as_raw_fd(), *mode as libc::mode_t) } == 0,
+                "cannot preserve file permissions"
+            );
+        }
         file.sync_all()?;
         ensure!(
             unsafe {

@@ -72,6 +72,12 @@ for line in sys.stdin:
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
         if mode() != 'early-events': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if count == 2 and mode() in ['stale-start','stale-completed','foreign-start']:
+            notify('item/completed' if mode()=='stale-completed' else 'item/started', {
+              'threadId':'unexpected-thread' if mode()=='foreign-start' else thread_id,
+              'turnId':'turn-1','item':{'type':'mcpToolCall' if mode()=='stale-completed' else 'commandExecution','id':'unsafe-old-item'}})
+            complete('completed')
+            continue
         if mode() == 'malformed': print('{not json', flush=True); continue
         if mode() == 'oversized': print('x'*(4*1024*1024+1), flush=True); continue
         if mode() in ['command','native-file']:
@@ -79,6 +85,9 @@ for line in sys.stdin:
             continue
         if mode() == 'quota-event':
             notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}})
+            continue
+        if mode() == 'empty-quota-event':
+            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'unmapped-product','primary':None,'secondary':None}})
             continue
         if mode() == 'hold': usage(100); continue
         if mode() == 'request': send({'id':'server-request','method':'item/permissions/requestApproval','params':{'threadId':thread_id,'turnId':turn}})
@@ -685,5 +694,139 @@ fn live_subscription_edit_reuse_and_cancel() {
         serde_json::to_string(&json!({"model":model_name,
         "state":report.task.state,"tokens":report.tokens,"meters":report.attempts[0].usage}))
         .unwrap()
+    );
+}
+
+#[test]
+fn unsafe_events_from_other_turns_or_threads_keep_the_lease() {
+    for mode in ["stale-start", "stale-completed", "foreign-start"] {
+        let mut p = Project::new(mode);
+        let mut session = p.connect();
+        for _ in 0..2 {
+            session.start_turn(&mut p.store, "fixture").unwrap();
+            completed(&mut session, &mut p.store);
+            session.events.clear();
+        }
+        assert!(!session.close(&mut p.store).unwrap().confirmed(), "{mode}");
+        assert!(session.state.external_writers_possible);
+        assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+        assert!(
+            CodexAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap()
+                .external_writers_possible
+        );
+    }
+}
+
+#[test]
+fn empty_unmapped_quota_buckets_block_snapshots_and_events() {
+    let mut p = Project::new("");
+    let unknown = json!({"limitId":"unmapped-product","primary":null,"secondary":null,
+        "rateLimitReachedType":null,"spendControlReached":null});
+    let mut updated = p.discovery.quota.clone();
+    updated
+        .update_bucket(&p.discovery.account, &unknown, now().unwrap())
+        .unwrap();
+    assert!(updated
+        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .is_err());
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
+        "rateLimitsByLimitId":{"codex":{"limitId":"codex",
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":now().unwrap()/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":now().unwrap()/1000+604800}},
+        "unmapped-product":unknown}});
+    let snapshot = protocol::quota(&p.discovery.account, &raw, now().unwrap()).unwrap();
+    assert!(snapshot
+        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .is_err());
+    let mut session = p.connect();
+    p.mode("empty-quota-event");
+    session.start_turn(&mut p.store, "wait for quota").unwrap();
+    completed(&mut session, &mut p.store);
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().stop_requested,
+        Some(Outcome::Fallback)
+    );
+    assert!(session
+        .state
+        .quota
+        .blocked_products
+        .contains(&"unmapped-product".into()));
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn rejected_quota_refresh_is_saved_before_returning() {
+    let mut p = Project::new("");
+    let mut session = p.connect();
+    p.mode("quota-high");
+    assert!(session.start_turn(&mut p.store, "must not run").is_err());
+    assert!(!p.root.path().join("turn-requests").exists());
+    let reopened = Store::open(&p.store.path).unwrap();
+    let saved = CodexAttempt::saved(&reopened, p.attempt.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.quota.observations[0].used_percent, 90.);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn file_creation_honors_umask_and_replacement_preserves_mode() {
+    for (mask, expected) in [(0o077, 0o600), (0o027, 0o640), (0o022, 0o644)] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--ignored",
+                "--exact",
+                "codex::tests::file_permission_child",
+            ])
+            .env("SITTA_TEST_FILE_MODE", expected.to_string());
+        // umask is process-global: only change it in an isolated test child.
+        unsafe {
+            child.pre_exec(move || {
+                libc::umask(mask);
+                Ok(())
+            });
+        }
+        let result = child.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+#[test]
+#[ignore = "subprocess fixture for file permission tests"]
+fn file_permission_child() {
+    let expected: u32 = std::env::var("SITTA_TEST_FILE_MODE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let created = files::run(
+        root.path(),
+        "sitta_write_file",
+        &json!({"path":"private.txt", "content":"first", "expected_sha256":null}),
+    )
+    .unwrap();
+    let path = root.path().join("private.txt");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        expected
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+    files::run(
+        root.path(),
+        "sitta_write_file",
+        &json!({"path":"private.txt", "content":"second", "expected_sha256":created["sha256"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o750
     );
 }

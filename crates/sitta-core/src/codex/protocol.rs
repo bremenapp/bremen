@@ -86,7 +86,10 @@ fn bucket(
         text(value, "limitId")? == product,
         "Codex quota bucket identity mismatch"
     );
-    let blocked = !value.get("rateLimitReachedType").is_none_or(Value::is_null)
+    // Keep unsupported identities even when no windows are reported. Otherwise
+    // they disappear from both observations and the admission decision.
+    let blocked = product != "codex"
+        || !value.get("rateLimitReachedType").is_none_or(Value::is_null)
         || value.get("spendControlReached").and_then(Value::as_bool) == Some(true);
     let mut result = Vec::new();
     let mut windows = HashSet::new();
