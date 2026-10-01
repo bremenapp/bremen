@@ -6,6 +6,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -25,7 +26,20 @@ use tempfile::NamedTempFile;
 const METADATA_LIMIT: usize = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 1024 * 1024;
 
-struct Lock(File);
+struct Lock {
+    file: File,
+    child_running: Cell<bool>,
+}
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Unrelated children can inherit this descriptor before their exec.
+        // Release it explicitly on normal completion, but retain it if an
+        // owned Git child has not been confirmed stopped. Host death skips Drop.
+        if !self.child_running.get() {
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
 impl Lock {
     fn acquire(store: &Store) -> Result<Self> {
         let file = OpenOptions::new()
@@ -40,7 +54,10 @@ impl Lock {
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
             "Git workspace operation is still owned by another process"
         );
-        Ok(Self(file))
+        Ok(Self {
+            file,
+            child_running: Cell::new(false),
+        })
     }
 }
 
@@ -177,7 +194,7 @@ fn git(
     use std::io::{Seek, SeekFrom};
     stdin.seek(SeekFrom::Start(0))?;
     command.stdin(Stdio::from(stdin)).args(values);
-    let held = lock.0.try_clone()?;
+    let held = lock.file.try_clone()?;
     let fd: RawFd = held.as_raw_fd();
     // Git retains the operation lock if this host is killed mid-command. Only
     // async-signal-safe syscalls run after fork, before exec.
@@ -191,6 +208,7 @@ fn git(
         });
     }
     let mut child = command.spawn().context("cannot launch system Git")?;
+    lock.child_running.set(true);
     let stdout = child.stdout.take().context("missing Git stdout")?;
     let stderr = child.stderr.take().context("missing Git stderr")?;
     let (out, err, status) = std::thread::scope(|scope| {
@@ -199,6 +217,9 @@ fn git(
         let status = child.wait();
         (out.join(), err.join(), status)
     });
+    if status.is_ok() {
+        lock.child_running.set(false);
+    }
     let out = out.map_err(|_| anyhow::anyhow!("Git output reader failed"))??;
     let err = err.map_err(|_| anyhow::anyhow!("Git diagnostic reader failed"))??;
     ensure!(
@@ -333,6 +354,10 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
         &["ls-files", "--others", "--exclude-standard", "-z"],
     )?;
     for entry in untracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        ensure!(
+            !entry.ends_with(b"/"),
+            "nested Git repositories are not supported in task snapshots"
+        );
         paths.insert(relative(entry)?);
     }
     ensure!(
@@ -341,21 +366,32 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
     );
     Ok(paths.into_iter().collect())
 }
-fn entry_path(root: &Path, relative: &Path) -> Result<PathBuf> {
-    let path = root.join(relative);
-    let mut parent = relative.parent();
-    while let Some(part) = parent.filter(|p| !p.as_os_str().is_empty()) {
-        match fs::symlink_metadata(root.join(part)) {
-            Ok(info) => ensure!(
-                info.is_dir() && !info.file_type().is_symlink(),
-                "Git path crosses a symlink or non-directory"
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+// Index/baseline paths may now name directories or have a file in place of an
+// old parent directory. Those old files are deleted; current descendants or
+// replacement files are selected separately. Never traverse a symlink parent.
+fn entry(root: &Path, relative: &Path) -> Result<Option<(PathBuf, fs::Metadata)>> {
+    let mut parent = root.to_path_buf();
+    for part in relative.parent().unwrap_or(Path::new("")).components() {
+        parent.push(part);
+        match fs::symlink_metadata(&parent) {
+            Ok(info) => {
+                ensure!(!info.file_type().is_symlink(), "Git path crosses a symlink");
+                if info.is_file() {
+                    return Ok(None);
+                }
+                ensure!(info.is_dir(), "unsupported Git parent directory");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
-        parent = part.parent();
     }
-    Ok(path)
+    let path = root.join(relative);
+    match fs::symlink_metadata(&path) {
+        Ok(info) if info.is_dir() => Ok(None),
+        Ok(info) => Ok(Some((path, info))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 fn file_digest(path: &Path, hash: &mut Sha256) -> Result<()> {
     let mut file = OpenOptions::new()
@@ -374,17 +410,24 @@ fn file_digest(path: &Path, hash: &mut Sha256) -> Result<()> {
 }
 fn captured_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
     let target = fs::read_link(path)?;
+    resolve_link(
+        root,
+        relative.parent().unwrap_or(Path::new("")),
+        &target,
+        &mut 0,
+    )?;
+    Ok(target)
+}
+// Resolve existing links before processing subsequent `..` components. A
+// missing suffix is allowed only after proving its existing prefix stays inside
+// the project; lexical normalization alone cannot establish that containment.
+fn resolve_link(root: &Path, base: &Path, target: &Path, links: &mut usize) -> Result<PathBuf> {
     ensure!(
         !target.is_absolute(),
         "absolute symlinks are not supported in task snapshots"
     );
-    let mut normalized = PathBuf::new();
-    for component in relative
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join(&target)
-        .components()
-    {
+    let mut normalized = base.to_path_buf();
+    for component in target.components() {
         match component {
             Component::CurDir => {}
             Component::Normal(name) => {
@@ -393,6 +436,21 @@ fn captured_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
                     "snapshot symlink points into Git metadata"
                 );
                 normalized.push(name);
+                match fs::symlink_metadata(root.join(&normalized)) {
+                    Ok(info) if info.file_type().is_symlink() => {
+                        *links += 1;
+                        ensure!(*links <= 40, "too many snapshot symlink traversals");
+                        normalized = resolve_link(
+                            root,
+                            normalized.parent().unwrap_or(Path::new("")),
+                            &fs::read_link(root.join(&normalized))?,
+                            links,
+                        )?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
             }
             Component::ParentDir => {
                 ensure!(normalized.pop(), "snapshot symlink escapes the project")
@@ -400,24 +458,7 @@ fn captured_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
             _ => bail!("unsupported snapshot symlink"),
         }
     }
-    match path.canonicalize() {
-        Ok(resolved) => {
-            ensure!(
-                resolved.starts_with(root),
-                "snapshot symlink resolves outside the project"
-            );
-            ensure!(
-                !resolved
-                    .strip_prefix(root)?
-                    .components()
-                    .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(".git"))),
-                "snapshot symlink resolves into Git metadata"
-            );
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    Ok(target)
+    Ok(normalized)
 }
 fn field(hash: &mut Sha256, value: &[u8]) {
     hash.update((value.len() as u64).to_le_bytes());
@@ -426,18 +467,13 @@ fn field(hash: &mut Sha256, value: &[u8]) {
 fn selected_revision(root: &Path, paths: &[PathBuf]) -> Result<String> {
     let mut hash = Sha256::new();
     for relative in paths {
-        let path = entry_path(root, relative)?;
         field(
             &mut hash,
             relative.to_str().context("invalid path")?.as_bytes(),
         );
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                hash.update(b"deleted\0");
-                continue;
-            }
-            Err(e) => return Err(e.into()),
+        let Some((path, meta)) = entry(root, relative)? else {
+            hash.update(b"deleted\0");
+            continue;
         };
         hash.update((meta.permissions().mode() & 0o777).to_le_bytes());
         if meta.file_type().is_symlink() {
@@ -461,11 +497,8 @@ fn selected_revision(root: &Path, paths: &[PathBuf]) -> Result<String> {
 }
 fn copy_files(source: &Path, destination: &Path, paths: &[PathBuf]) -> Result<()> {
     for relative in paths {
-        let from = entry_path(source, relative)?;
-        let meta = match fs::symlink_metadata(&from) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
+        let Some((from, meta)) = entry(source, relative)? else {
+            continue;
         };
         let to = destination.join(relative);
         fs::create_dir_all(to.parent().context("missing parent")?)?;
@@ -517,11 +550,8 @@ fn tree(
         let mut values = args(&["hash-object", "-w", "--no-filters", "--"]);
         let mut regular = Vec::new();
         for relative in chunk {
-            let path = entry_path(root, relative)?;
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
+            let Some((path, meta)) = entry(root, relative)? else {
+                continue;
             };
             if meta.file_type().is_symlink() {
                 let target = fs::read_link(&path)?;

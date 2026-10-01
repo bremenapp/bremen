@@ -397,7 +397,9 @@ fn crash_host() {
     let ready = std::env::var("SITTA_GIT_TEST_READY").unwrap();
     AFTER_COPY.with_borrow_mut(|hook| {
         *hook = Some(Box::new(move |value| {
-            fs::write(ready, value.task_id.to_string()).unwrap();
+            let temporary = Path::new(&ready).with_extension("writing");
+            fs::write(&temporary, value.task_id.to_string()).unwrap();
+            fs::rename(temporary, ready).unwrap();
             loop {
                 thread::park();
             }
@@ -552,5 +554,228 @@ fn captured_links_cannot_point_back_to_original_or_external_files() {
             fs::read_to_string(p.source.join("tracked.txt")).unwrap(),
             "base\n"
         );
+    }
+}
+
+#[test]
+fn dangling_links_resolve_existing_components_before_parent_traversal() {
+    let mut p = Project::new();
+    std::os::unix::fs::symlink(".", p.source.join("pivot")).unwrap();
+    std::os::unix::fs::symlink("pivot/pivot/../../source/new-file", p.source.join("escape"))
+        .unwrap();
+    assert!(p.store.create_git_task("capture", &p.source).is_err());
+    assert!(!p.source.join("new-file").exists());
+    fs::remove_file(p.source.join("escape")).unwrap();
+
+    // An internal dangling chain is still safe to copy and use in the task.
+    fs::create_dir(p.source.join("folder")).unwrap();
+    std::os::unix::fs::symlink("folder", p.source.join("alias")).unwrap();
+    std::os::unix::fs::symlink("alias/new-file", p.source.join("safe")).unwrap();
+    std::os::unix::fs::symlink("safe", p.source.join("chain")).unwrap();
+    let task = p.create();
+    fs::create_dir(task.workspace.join("folder")).unwrap();
+    fs::write(task.workspace.join("chain"), "task only").unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("folder/new-file")).unwrap(),
+        "task only"
+    );
+    assert!(!p.source.join("folder/new-file").exists());
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+task only")
+    );
+}
+
+#[test]
+fn file_directory_replacements_capture_and_diff_without_staging() {
+    for directory_to_file in [false, true] {
+        let mut p = Project::new();
+        if directory_to_file {
+            fs::remove_file(p.source.join("tracked.txt")).unwrap();
+            fs::create_dir(p.source.join("tracked.txt")).unwrap();
+            fs::write(p.source.join("tracked.txt/child"), "old child\n").unwrap();
+            p.git(&["add", "."]);
+            p.git(&["commit", "--quiet", "-m", "directory"]);
+        }
+        let replace = |root: &Path| {
+            let path = root.join("tracked.txt");
+            if directory_to_file {
+                fs::remove_dir_all(&path).unwrap();
+                fs::write(path, "new file\n").unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("child"), "new child\n").unwrap();
+            }
+        };
+        let task = p.create();
+        replace(&task.workspace);
+        let index = fs::read(task.workspace.join(".git/index")).unwrap();
+        let diff = p.store.git_diff(task.id).unwrap();
+        let patch = String::from_utf8_lossy(&diff.patch);
+        assert!(patch.contains("deleted file mode") && patch.contains("new file mode"));
+        assert!(patch.contains("tracked.txt/child"));
+        assert_eq!(fs::read(task.workspace.join(".git/index")).unwrap(), index);
+        replace(&p.source);
+        let source_index = fs::read(p.source.join(".git/index")).unwrap();
+        let source_revision = workspace_revision(&p.source).unwrap();
+        let captured = p.create();
+        assert_eq!(
+            workspace_revision(&captured.workspace).unwrap(),
+            source_revision
+        );
+        assert!(p.store.git_diff(captured.id).unwrap().patch.is_empty());
+        assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
+    }
+}
+
+#[test]
+fn untracked_nested_repository_is_not_silently_omitted_as_a_deleted_file() {
+    let mut p = Project::new();
+    let nested = p.source.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let outer = std::mem::replace(&mut p.source, nested.clone());
+    p.git(&["init", "--quiet"]);
+    fs::write(nested.join("file"), "nested content").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "nested"]);
+    p.source = outer;
+    assert!(p
+        .store
+        .create_git_task("capture", &p.source)
+        .unwrap_err()
+        .to_string()
+        .contains("nested Git"));
+}
+
+#[test]
+fn completed_git_operation_unlocks_despite_an_unrelated_pre_exec_child() {
+    // Keep the intentional fork out of the parallel test host: it would also
+    // inherit unrelated tests' output pipes before exec and delay their EOF.
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "git_workspace::tests::unrelated_child_host",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+#[ignore = "isolated subprocess for inherited Git lock test"]
+fn unrelated_child_host() {
+    use std::os::unix::net::UnixStream;
+    struct Child {
+        pid: i32,
+        gate: UnixStream,
+    }
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.gate.write_all(&[1]);
+            unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
+        }
+    }
+    let mut p = Project::new();
+    let task = p.create();
+    let lock = Lock::acquire(&p.store).unwrap();
+    let (parent, child) = UnixStream::pair().unwrap();
+    // Like the supervisor's pre-exec gate, the unrelated child inherits the
+    // lock descriptor and waits before exec. Only async-signal-safe calls run.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        unsafe {
+            libc::close(parent.as_raw_fd());
+            let mut byte = 0u8;
+            libc::read(child.as_raw_fd(), (&mut byte as *mut u8).cast(), 1);
+            libc::_exit(0);
+        }
+    }
+    let _child = Child { pid, gate: parent };
+    drop(child);
+    metadata(&lock, &task.workspace, true, &["rev-parse", "HEAD"]).unwrap();
+    drop(lock);
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+}
+
+#[test]
+#[ignore = "subprocess fixture for Git ownership after host death"]
+fn git_child_host() {
+    let db = std::env::var("SITTA_GIT_TEST_DB").unwrap();
+    let fifo = std::env::var("SITTA_GIT_TEST_FIFO").unwrap();
+    let store = Store::open(Path::new(&db)).unwrap();
+    let lock = Lock::acquire(&store).unwrap();
+    git(
+        &lock,
+        store.path.parent().unwrap(),
+        false,
+        &args(&["hash-object", "--", &fifo]),
+        None,
+        None,
+        1024,
+    )
+    .unwrap();
+}
+
+#[test]
+fn killed_host_keeps_lock_until_its_actual_git_child_exits() {
+    struct Host(std::process::Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let p = Project::new();
+    let fifo = p.root.path().join("git-input");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut host = Host(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git_workspace::tests::git_child_host",
+                "--ignored",
+            ])
+            .env("SITTA_GIT_TEST_DB", &p.store.path)
+            .env("SITTA_GIT_TEST_FIFO", &fifo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // A nonblocking writer opens only once the actual Git reader has arrived.
+    // Keep the writer open so Git remains alive after its host is killed.
+    let mut writer = loop {
+        match OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+        {
+            Ok(writer) => break writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("cannot open Git input: {error}"),
+        }
+    };
+    host.0.kill().unwrap();
+    host.0.wait().unwrap();
+    assert!(Lock::acquire(&p.store).is_err());
+    writer.write_all(b"fixture").unwrap();
+    drop(writer);
+    while Lock::acquire(&p.store).is_err() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
     }
 }
