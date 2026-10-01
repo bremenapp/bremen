@@ -93,11 +93,57 @@ pub(super) fn settings(v: &Value) -> Result<()> {
     );
     Ok(())
 }
+/// An unsupported topology stays rejected until every reported window expires.
+/// Missing reset evidence cannot be cleared by a later cached supported shape.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeminiQuotaRejection {
+    pub expires_ms: Option<i64>,
+}
+impl GeminiQuotaRejection {
+    fn observed(v: &Value, at: i64) -> Self {
+        let expires_ms = (|| -> Option<i64> {
+            let mut expiry = None;
+            for group in v["groups"].as_array()? {
+                let buckets = group["buckets"].as_array()?;
+                if buckets.is_empty() {
+                    return None;
+                }
+                for bucket in buckets {
+                    let reset: i64 =
+                        (OffsetDateTime::parse(bucket["reset_time"].as_str()?, &Rfc3339)
+                            .ok()?
+                            .unix_timestamp_nanos()
+                            / 1_000_000)
+                            .try_into()
+                            .ok()?;
+                    if reset <= at {
+                        return None;
+                    }
+                    expiry = Some(expiry.map_or(reset, |old: i64| old.max(reset)));
+                }
+            }
+            expiry
+        })();
+        Self { expires_ms }
+    }
+    fn active(&self, at: i64) -> bool {
+        self.expires_ms.is_none_or(|end| end > at)
+    }
+}
+impl std::fmt::Display for GeminiQuotaRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("검증하지 않은 Gemini 한도 구간입니다")
+    }
+}
+impl std::error::Error for GeminiQuotaRejection {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GeminiQuota {
     pub observations: Vec<QuotaObservation>,
     pub credits_disabled_ms: i64,
     pub blocked_until_ms: Option<i64>,
+    #[serde(default)]
+    pub unsupported: Option<GeminiQuotaRejection>,
 }
 impl GeminiQuota {
     pub(super) fn authorize(
@@ -113,7 +159,9 @@ impl GeminiQuota {
             "Gemini 계정·제품이 일치하지 않습니다"
         );
         ensure!(
-            self.blocked_until_ms.is_none_or(|v| v <= at) && self.observations.len() == 1,
+            self.blocked_until_ms.is_none_or(|v| v <= at)
+                && self.unsupported.as_ref().is_none_or(|r| !r.active(at))
+                && self.observations.len() == 1,
             "Gemini 한도를 다시 확인해야 합니다"
         );
         authorize(policy, assignment, &self.observations, at)?;
@@ -135,6 +183,20 @@ impl GeminiQuota {
     }
     pub(super) fn merge(mut self, old: Option<Self>, at: i64) -> Self {
         if let Some(old) = old {
+            if let Some(previous) = old.unsupported.filter(|r| r.active(at)) {
+                self.unsupported = Some(match self.unsupported.take() {
+                    Some(next) => GeminiQuotaRejection {
+                        expires_ms: match (previous.expires_ms, next.expires_ms) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            _ => None,
+                        },
+                    },
+                    None => previous,
+                });
+            }
+            if self.observations.is_empty() && self.unsupported.is_some() {
+                self.observations = old.observations.clone();
+            }
             self.blocked_until_ms = self
                 .blocked_until_ms
                 .max(old.blocked_until_ms.filter(|v| *v > at));
@@ -169,17 +231,17 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
                 third_party = true;
                 ("3p-weekly", false)
             }
-            _ => anyhow::bail!("검증하지 않은 Gemini 한도 그룹입니다"),
+            _ => return Err(GeminiQuotaRejection::observed(v, at).into()),
         };
         let buckets = group["buckets"]
             .as_array()
             .context("Gemini 한도 구간이 없습니다")?;
-        ensure!(
-            buckets.len() == 1
-                && text(&buckets[0], "id")? == expected
-                && text(&buckets[0], "window")? == "weekly",
-            "Gemini 한도 구간 구성이 바뀌었습니다"
-        );
+        if buckets.len() != 1
+            || text(&buckets[0], "id")? != expected
+            || text(&buckets[0], "window")? != "weekly"
+        {
+            return Err(GeminiQuotaRejection::observed(v, at).into());
+        }
         if !relevant {
             continue;
         }
@@ -213,6 +275,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         observations: vec![observation.context("Gemini 주간 한도가 없습니다")?],
         credits_disabled_ms: at,
         blocked_until_ms: None,
+        unsupported: None,
     })
 }
 pub(super) fn schema() -> Value {

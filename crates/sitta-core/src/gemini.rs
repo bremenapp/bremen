@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use isolation::Profile;
 use protocol::text;
-pub use protocol::{GeminiEvent, GeminiQuota, GeminiState, TurnStatus};
+pub use protocol::{GeminiEvent, GeminiQuota, GeminiQuotaRejection, GeminiState, TurnStatus};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -32,11 +32,49 @@ fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<Gemini
     protocol::settings(&settings)?;
     let (observed, value) = profile.metadata("usage")?;
     ensure!(observed == account, "Gemini 한도 조회 계정이 바뀌었습니다");
-    let at = now()?;
-    let quota = protocol::quota(account, &value, at)?;
+    observe_quota(store, account, &value, now()?)
+}
+fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Result<GeminiQuota> {
+    let quota = match protocol::quota(account, value, at) {
+        Ok(quota) => quota,
+        Err(error) => {
+            if let Some(rejection) = error.downcast_ref::<GeminiQuotaRejection>() {
+                let rejected = GeminiQuota {
+                    observations: Vec::new(),
+                    credits_disabled_ms: at,
+                    blocked_until_ms: None,
+                    unsupported: Some(rejection.clone()),
+                };
+                store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
+                    Ok(rejected.merge(old, at))
+                })?;
+            }
+            return Err(error);
+        }
+    };
     store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
         Ok(quota.merge(old, at))
     })
+}
+fn user_message(input: &str) -> Value {
+    json!({"event":"user","message":{"content":input}})
+}
+fn file_results(mut replies: Vec<Value>) -> Result<String> {
+    loop {
+        let input = format!("Sitta file action results (zero-based action indices): {}\nContinue the task. Use finish with actions and summary. Return actions=[] when done.", serde_json::to_string(&replies)?);
+        if JsonLines::validate_request(&user_message(&input)).is_ok() {
+            return Ok(input);
+        }
+        // Reads are repeatable; preserve every write receipt and error. Do not
+        // truncate file contents into an apparently complete read or split a
+        // tool reply over unsolicited model turns.
+        let reply = replies
+            .iter_mut()
+            .rev()
+            .find(|r| r.pointer("/result/content").is_some_and(Value::is_string))
+            .context("Gemini 파일 결과가 전송 한도를 넘었습니다")?;
+        *reply = json!({"action":reply["action"],"error":"Read content omitted because the combined reply exceeds the transport limit. Request this file again in a smaller batch."});
+    }
 }
 #[derive(Clone, Debug)]
 pub struct GeminiDiscovery {
@@ -189,11 +227,8 @@ impl GeminiAttempt {
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
-        let result = refresh(store, &self.profile, &self.state.account);
-        if result.is_err() {
-            self.fail(store)?;
-        }
-        self.state.quota = result?;
+        // A separate admission query cannot invalidate a terminal execution receipt.
+        self.state.quota = refresh(store, &self.profile, &self.state.account)?;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.state
             .quota
@@ -232,6 +267,8 @@ impl GeminiAttempt {
                 && self.events.is_empty(),
             "Gemini 턴을 시작할 수 없습니다"
         );
+        let message = user_message(input);
+        JsonLines::validate_request(&message)?;
         self.refresh(store)?;
         let previous = self.state.clone();
         self.state.turns_started = self
@@ -249,8 +286,7 @@ impl GeminiAttempt {
             &self.state.quota.observations,
             || {
                 sent = true;
-                self.wire
-                    .send(&json!({"event":"user","message":{"content":input}}))
+                self.wire.send(&message)
             },
         );
         if !sent {
@@ -406,20 +442,17 @@ impl GeminiAttempt {
             );
             summary = proposal.summary;
             if !proposal.actions.is_empty() {
-                if let Err(error) = self.refresh(store) {
-                    if self.state.protocol_failed {
-                        return Err(error);
-                    }
+                if self.refresh(store).is_err() {
                     self.stop_for_quota(store)?;
                     return self.emit(GeminiEvent::Turn {
                         number: self.state.turns_started,
                         status: TurnStatus::Completed,
-                        summary: "한도 정책에 따라 파일 작업을 중단했습니다".into(),
+                        summary: "한도 조회 또는 정책 검사 실패로 파일 작업을 중단했습니다".into(),
                         needs_continuation: false,
                     });
                 }
                 let mut replies = Vec::new();
-                for action in proposal.actions {
+                for (index, action) in proposal.actions.into_iter().enumerate() {
                     ensure!(
                         files::known(&action.name),
                         "알 수 없는 Gemini 파일 요청입니다"
@@ -446,9 +479,9 @@ impl GeminiAttempt {
                         })?;
                     }
                     replies.push(match result {
-                        Ok(value) => json!({"name":action.name,"path":action.path,"result":value}),
+                        Ok(value) => json!({"action":index,"result":value}),
                         Err(error) => {
-                            json!({"name":action.name,"path":action.path,"error":error.to_string()})
+                            json!({"action":index,"error":error.to_string()})
                         }
                     });
                 }
@@ -457,7 +490,7 @@ impl GeminiAttempt {
                     .stop_requested
                     .is_none()
                 {
-                    self.continuation = Some(format!("Sitta file action results: {}\nContinue the task. Use finish with actions and summary. Return actions=[] when done.", serde_json::to_string(&replies)?));
+                    self.continuation = Some(file_results(replies)?);
                 }
             }
         }
@@ -469,7 +502,6 @@ impl GeminiAttempt {
         })
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
-        self.continuation.take();
         if self.state.turn_status == Some(TurnStatus::Running) {
             self.running
                 .as_mut()
@@ -478,6 +510,7 @@ impl GeminiAttempt {
         } else {
             store.request_stop(self.state.attempt_id, outcome)?;
         }
+        self.continuation.take();
         self.wire.close_input();
         Ok(())
     }

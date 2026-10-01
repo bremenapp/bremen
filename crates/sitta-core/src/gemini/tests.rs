@@ -518,3 +518,160 @@ fn truncated_or_oversized_auth_diagnostics_are_not_clean_eof() {
         child.wait().unwrap();
     }
 }
+
+#[test]
+fn unsupported_windows_survive_cached_reads_reopen_and_keep_their_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("state.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    let a = assignment();
+    let p = policy(&a);
+    let good = quota_value(0.9);
+    observe_quota(&mut store, "fixture", &good, 1000).unwrap();
+    let mut unsupported = good.clone();
+    unsupported["groups"][0]["buckets"].as_array_mut().unwrap().push(json!({"id":"five-hour","window":"five-hour","remaining_fraction":0.,"reset_time":"2030-01-07T00:00:00Z"}));
+    assert!(observe_quota(&mut store, "fixture", &unsupported, 2000).is_err());
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let q = observe_quota(&mut store, "fixture", &good, 3000).unwrap();
+    assert!(q.authorize(&a, &p, 3000).is_err());
+    let expiry = q.unsupported.as_ref().unwrap().expires_ms.unwrap();
+    let mut renewed = good.clone();
+    renewed["groups"][0]["buckets"][0]["reset_time"] = "2030-01-15T00:00:00Z".into();
+    let q = observe_quota(&mut store, "fixture", &renewed, expiry - 1000).unwrap();
+    assert_eq!(q.unsupported.unwrap().expires_ms, Some(expiry));
+    let q = observe_quota(&mut store, "fixture", &renewed, expiry + 1).unwrap();
+    q.authorize(&a, &p, expiry + 1).unwrap();
+}
+#[test]
+fn unsupported_window_without_reset_cannot_be_cleared_by_a_supported_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("state.sqlite")).unwrap();
+    let mut value = quota_value(0.9);
+    value["groups"][0]["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"unknown","window":"unknown","remaining_fraction":0.}));
+    assert!(observe_quota(&mut store, "fixture", &value, 1000).is_err());
+    let good = quota_value(0.99);
+    let q = observe_quota(&mut store, "fixture", &good, 2000).unwrap();
+    assert!(q.unsupported.as_ref().unwrap().expires_ms.is_none());
+    assert!(q
+        .authorize(&assignment(), &policy(&assignment()), 2000)
+        .is_err());
+}
+#[test]
+fn failed_cancel_preserves_file_results_until_persistence_succeeds() {
+    let mut p = SessionFixture::new();
+    p.send(SessionFixture::result(1, true)).unwrap();
+    p.session.continuation = Some("saved file result".into());
+    p.store.db.execute_batch("CREATE TRIGGER fail_stop BEFORE UPDATE ON attempts BEGIN SELECT RAISE(FAIL, 'simulated storage error'); END;").unwrap();
+    assert!(p
+        .session
+        .interrupt(&mut p.store, Outcome::Cancelled)
+        .is_err());
+    assert_eq!(p.session.continuation.as_deref(), Some("saved file result"));
+    assert!(p
+        .store
+        .attempt(p.session.state.attempt_id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    assert!(p.session.close(&mut p.store).is_err());
+    p.store.db.execute_batch("DROP TRIGGER fail_stop").unwrap();
+    p.session
+        .interrupt(&mut p.store, Outcome::Cancelled)
+        .unwrap();
+    assert!(p.session.continuation.is_none());
+    assert!(p.session.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().attempts[0]
+            .attempt
+            .outcome,
+        Some(Outcome::Cancelled)
+    );
+}
+#[test]
+fn separate_metadata_failure_preserves_completed_execution_for_fallback() {
+    let mut p = SessionFixture::new();
+    let mut value = SessionFixture::result(1, true);
+    value["result"]["structured_output"]["actions"] =
+        json!([{"name":"sitta_read_file","path":"file.txt","content":null,"expected_sha256":null}]);
+    // The fixture executable cannot service metadata; the execution receipt is valid.
+    p.send(value).unwrap();
+    assert!(!p.session.state.protocol_failed);
+    assert!(p.session.close(&mut p.store).unwrap().confirmed());
+    let report = p.store.report(p.task.id).unwrap();
+    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
+    assert_ne!(report.task.state, TaskState::Blocked);
+    assert!(!report.tokens.incomplete);
+}
+#[test]
+fn large_read_batches_fit_the_wire_without_truncating_contents_or_losing_writes() {
+    for (content, read_count) in [("x".repeat(256 * 1024), 16), ("\0".repeat(256 * 1024), 15)] {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("large.txt"), &content).unwrap();
+        let read =
+            files::run(root.path(), "sitta_read_file", &json!({"path":"large.txt"})).unwrap();
+        let mut replies: Vec<_> = (0..read_count)
+            .map(|i| json!({"action":i,"result":read}))
+            .collect();
+        let write = files::run(
+            root.path(),
+            "sitta_write_file",
+            &json!({"path":"new.txt","content":"retained","expected_sha256":null}),
+        )
+        .unwrap();
+        if read_count == 15 {
+            replies.push(json!({"action":15,"result":write}));
+        }
+        let input = file_results(replies).unwrap();
+        JsonLines::validate_request(&user_message(&input)).unwrap();
+        let json = input
+            .split_once(": ")
+            .unwrap()
+            .1
+            .split_once("\nContinue")
+            .unwrap()
+            .0;
+        let replies: Vec<Value> = serde_json::from_str(json).unwrap();
+        assert!(replies[..read_count]
+            .iter()
+            .any(|r| r.get("error").is_some()));
+        assert!(replies[..read_count]
+            .iter()
+            .any(|r| r["result"]["content"] == content));
+        for r in &replies[..read_count] {
+            if r.get("result").is_some() {
+                assert_eq!(r["result"], read);
+            }
+        }
+        if read_count == 15 {
+            assert_eq!(replies[15]["result"], write);
+        }
+        assert_eq!(
+            fs::read_to_string(root.path().join("new.txt")).unwrap(),
+            "retained"
+        );
+    }
+}
+#[test]
+fn oversized_local_submission_preserves_turn_state_and_pending_results() {
+    let mut p = SessionFixture::new();
+    p.send(SessionFixture::result(1, true)).unwrap();
+    p.session.continuation = Some("x".repeat(4 * 1024 * 1024));
+    assert!(p
+        .session
+        .continue_turn(&mut p.store)
+        .unwrap_err()
+        .to_string()
+        .contains("exceeds size limit"));
+    assert!(!p.session.state.protocol_failed);
+    assert_eq!(p.session.state.turns_started, 1);
+    assert_eq!(p.session.state.turn_status, Some(TurnStatus::Completed));
+    assert!(p.session.continuation.is_some());
+    p.session
+        .interrupt(&mut p.store, Outcome::Cancelled)
+        .unwrap();
+    assert!(p.session.close(&mut p.store).unwrap().confirmed());
+}

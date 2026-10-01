@@ -187,12 +187,19 @@ impl JsonLines {
         Ok(())
     }
 
-    pub fn send(&mut self, value: &Value) -> Result<()> {
-        let mut bytes = serde_json::to_vec(value)?;
+    pub(crate) fn validate_request(value: &Value) -> Result<()> {
+        Self::request_bytes(value).map(|_| ())
+    }
+    fn request_bytes(value: &Value) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(value)?;
         ensure!(
             bytes.len() <= MAX_FRAME,
             "provider request exceeds size limit"
         );
+        Ok(bytes)
+    }
+    pub fn send(&mut self, value: &Value) -> Result<()> {
+        let mut bytes = Self::request_bytes(value)?;
         bytes.push(b'\n');
         let deadline = Instant::now() + RPC_WAIT;
         let mut offset = 0;
