@@ -854,12 +854,7 @@ fn untracked_nested_repository_stays_in_source_and_is_rejected_in_task_diff() {
     let task = p.create();
     assert!(!task.workspace.join("nested").exists());
     fs::rename(nested, task.workspace.join("nested")).unwrap();
-    assert!(p
-        .store
-        .git_diff(task.id)
-        .unwrap_err()
-        .to_string()
-        .contains("nested Git"));
+    assert!(format!("{:#}", p.store.git_diff(task.id).unwrap_err()).contains("nested Git"));
 }
 
 #[test]
@@ -1180,7 +1175,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        10
+        11
     );
     assert!(p
         .store

@@ -261,7 +261,13 @@ fn rejected_invocations_and_failed_exec_never_verify() {
     request.directory = "outside".into();
     assert!(RunningCommand::start(&mut p.store, p.task.id, request, &permission()).is_err());
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
-    fs::create_dir(p.task.workspace.join(".git")).unwrap();
+    assert!(std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&p.task.workspace)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
     std::os::unix::fs::symlink(".git", p.task.workspace.join("git-alias")).unwrap();
     let mut request = command("pass");
     request.directory = "git-alias".into();
@@ -311,6 +317,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
         .record_verification(
             p.task.id,
             Verification {
+                assessment: None,
                 checkpoint_id: saved.id,
                 workspace_revision: saved.workspace_revision,
                 verifier: "legacy trusted external verifier".into(),

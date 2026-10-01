@@ -103,7 +103,10 @@ fn a_replanned_workflow_cannot_be_completed_by_previous_checks() -> Result<()> {
     assert!(replanned.revision > fixture.flow.revision);
     assert!(fixture
         .store
-        .complete_workflow(&mut fixture.flow, &[fixture.command])
+        .complete_workflow(
+            &mut fixture.flow,
+            storage::Evidence::Commands(&[fixture.command])
+        )
         .is_err());
     assert_eq!(fixture.store.task(id)?.state, TaskState::Waiting);
     assert_eq!(fixture.verification_count()?, 0);
@@ -127,7 +130,10 @@ fn workflow_save_failure_rolls_back_completion_and_verification() -> Result<()> 
     fixture.store.db.execute_batch("CREATE TRIGGER reject_completion BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.verification') IS NOT NULL BEGIN SELECT RAISE(FAIL,'injected workflow save failure'); END;")?;
     assert!(fixture
         .store
-        .complete_workflow(&mut fixture.flow, &[fixture.command])
+        .complete_workflow(
+            &mut fixture.flow,
+            storage::Evidence::Commands(&[fixture.command])
+        )
         .is_err());
     assert_eq!(fixture.store.task(id)?.state, TaskState::Waiting);
     assert_eq!(fixture.flow.revision, revision);
@@ -142,9 +148,10 @@ fn workflow_save_failure_rolls_back_completion_and_verification() -> Result<()> 
         .store
         .db
         .execute_batch("DROP TRIGGER reject_completion")?;
-    fixture
-        .store
-        .complete_workflow(&mut fixture.flow, &[fixture.command])?;
+    fixture.store.complete_workflow(
+        &mut fixture.flow,
+        storage::Evidence::Commands(&[fixture.command]),
+    )?;
     assert_eq!(fixture.store.task(id)?.state, TaskState::Completed);
     assert_eq!(fixture.verification_count()?, 1);
     let saved = fixture.store.workflow(id)?.unwrap();

@@ -299,6 +299,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         .record_verification(
             task.id,
             Verification {
+                assessment: None,
                 checkpoint_id: cp.id,
                 workspace_revision: cp.workspace_revision,
                 verifier: "independent AST comparison".into(),

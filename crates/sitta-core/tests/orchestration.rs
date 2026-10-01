@@ -25,6 +25,7 @@ struct Host {
     allow: bool,
     cancel: bool,
     calls: usize,
+    command: CommandRequest,
 }
 impl Host {
     fn new() -> Self {
@@ -32,6 +33,7 @@ impl Host {
             allow: true,
             cancel: false,
             calls: 0,
+            command: check(),
         }
     }
 }
@@ -40,7 +42,7 @@ impl flow::Host for Host {
         self.calls += 1;
         Ok(CommandPermission {
             policy_revision: "fixture".into(),
-            allowed: self.allow && *request == check(),
+            allowed: self.allow && *request == self.command,
             reason: "independent fixture invocation".into(),
         })
     }
@@ -293,6 +295,221 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
 }
 
 #[test]
+fn all_providers_can_complete_with_attributed_assessment_without_review_or_commands() -> Result<()>
+{
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
+        p.store.start_workflow(p.task.id, initial)?;
+        let assessment = Assessment {
+            summary: "Updated the API example".into(),
+            evidence: "Compared api.py with the requested greeting example; the dictionary shape and whitespace trimming match. This fixture exercises source inspection, not an API test.".into(),
+            limitations: vec!["No executable or browser check was performed".into()],
+        };
+        response(
+            &p,
+            provider,
+            &decision(flow::Action::Complete {
+                assessment: assessment.clone(),
+            }),
+            Some(GOOD),
+        )?;
+        let mut host = Host::new();
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        p.reopen()?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Completed
+        );
+        p.reopen()?;
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        let verified = p
+            .store
+            .verification(p.task.id, saved.verification.unwrap())?;
+        assert!(verified.checks.is_empty());
+        let evidence = verified.assessment.unwrap();
+        assert_eq!(evidence.assessment.evidence, assessment.evidence);
+        assert_eq!(evidence.assessment.limitations, assessment.limitations);
+        assert_eq!(
+            verified.workspace_revision,
+            workspace_revision(&p.workspace)?
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        assert_eq!(evidence.attempt_id, report.attempts[0].attempt.id);
+        assert!(report.attempts[0]
+            .attempt
+            .stop
+            .as_ref()
+            .unwrap()
+            .confirmed());
+        assert!(p.store.commands(p.task.id)?.is_empty());
+        assert_eq!(host.calls, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_results() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        fs::write(p.workspace.join(".gitignore"), "__pycache__/\n")?;
+        fs::write(p.workspace.join("api.py"), BAD)?;
+        git(&p, &["init", "-q"])?;
+        git(&p, &["add", "."])?;
+        git(&p, &["commit", "-qm", "fixture"])?;
+        p.store
+            .reconcile_workspace(p.task.id, Progress::default())?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
+        p.store.start_workflow(p.task.id, initial.clone())?;
+        let mut host = Host::new();
+        // Deliberately write inside the ignored cache; inherited Python settings
+        // cannot turn this into a test that accidentally produces no output.
+        host.command.args[2].push_str("; import pathlib; pathlib.Path('__pycache__').mkdir(exist_ok=True); pathlib.Path('__pycache__/fixture.cache').write_text('cached')");
+        response(
+            &p,
+            provider,
+            &decision(flow::Action::Check {
+                commands: vec![host.command.clone()],
+                on_failure: initial,
+            }),
+            Some(GOOD),
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Completed
+        );
+        assert!(p.workspace.join("__pycache__/fixture.cache").is_file());
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        let run = &p.store.commands(p.task.id)?[0];
+        assert_eq!(
+            run.input_revision,
+            run.final_revision.as_ref().unwrap().as_str()
+        );
+        let verified = p.store.verification(
+            p.task.id,
+            p.store.workflow(p.task.id)?.unwrap().verification.unwrap(),
+        )?;
+        assert_eq!(verified.checks.len(), 1);
+        assert!(verified.assessment.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves() -> Result<()> {
+    for mode in ["files", "checkpoint", "command", "save"] {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(
+            &catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        p.store.start_workflow(p.task.id, initial)?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Edited source".into(),
+                    evidence: "Compared api.py with the requested example".into(),
+                    limitations: vec![],
+                },
+            }),
+            Some(GOOD),
+        )?;
+        let mut host = Host::new();
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let db = rusqlite::Connection::open(p.root.path().join("tasks.sqlite"))?;
+        match mode {
+            "files" => fs::write(p.workspace.join("api.py"), BAD)?,
+            "checkpoint" => { p.store.reconcile_workspace(p.task.id, Progress::default())?; },
+            "command" => {
+                let mut run = sitta_core::commands::RunningCommand::start(
+                    &mut p.store, p.task.id,
+                    CommandRequest { program: "/usr/bin/false".into(), args: vec![], directory: ".".into() },
+                    &CommandPermission { allowed: true, policy_revision: "fixture".into(), reason: "new failure after assessment".into() },
+                )?;
+                while !run.poll(&mut p.store, std::time::Duration::from_millis(10))? {}
+                let stop = CommandStop { command_id: Some(run.id()), external_writers_stopped: true, detail: "false has no background work".into() };
+                assert_eq!(run.finish(&mut p.store, stop)?.outcome, Some(Outcome::Failed));
+            }
+            _ => db.execute_batch("CREATE TRIGGER reject_assessment BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.verification') IS NOT NULL BEGIN SELECT RAISE(FAIL,'injected completion save failure'); END;")?,
+        }
+        let result = flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host,
+        );
+        assert!(
+            matches!(result, Err(_) | Ok(flow::Status::Paused(_))),
+            "{mode}: {result:?}"
+        );
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM verifications", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        assert!(p.store.workflow(p.task.id)?.unwrap().verification.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -> Result<()> {
     let mut p = Project::new()?;
     let team = p.store.default_team()?;
@@ -357,9 +574,10 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
 }
 
 #[test]
-fn model_cannot_self_verify_bypass_command_permission_or_select_an_unknown_role() -> Result<()> {
+fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_role() -> Result<()> {
     for invalid in [
-        "self-check",
+        "empty-check",
+        "empty-assessment",
         "unknown-role",
         "forged-permission",
         "malformed",
@@ -374,7 +592,8 @@ fn model_cannot_self_verify_bypass_command_permission_or_select_an_unknown_role(
         );
         p.store.start_workflow(p.task.id, first.clone())?;
         let text = match invalid {
-            "self-check" => decision(flow::Action::Check { commands: vec![check()], on_failure: first.clone() }),
+            "empty-check" => decision(flow::Action::Check { commands: vec![], on_failure: first.clone() }),
+            "empty-assessment" => decision(flow::Action::Complete { assessment: Assessment { summary: "Done".into(), evidence: " ".into(), limitations: vec![] } }),
             "unknown-role" => { let mut wrong = first; wrong.role = "unknown".into(); decision(flow::Action::Model { request: wrong }) },
             "forged-permission" => "{\"progress\":{\"completed\":[],\"remaining\":[],\"constraints\":[]},\"action\":{\"kind\":\"ask\",\"question\":\"ok\",\"permission\":true}}".into(),
             _ => "finished!".into(),
@@ -862,7 +1081,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        10
+        11
     );
     Ok(())
 }

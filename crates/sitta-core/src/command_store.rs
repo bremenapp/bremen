@@ -486,6 +486,7 @@ pub(crate) fn record_command_verification(
         });
     }
     let verification = Verification {
+        assessment: None,
         checkpoint_id: saved.id,
         workspace_revision: saved.workspace_revision,
         verifier: verifier.into(),

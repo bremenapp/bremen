@@ -267,7 +267,7 @@ pub(crate) fn insert_verification(
     let task = task(db, id)?;
     ensure!(
         task.state == TaskState::Waiting,
-        "task is not awaiting independent verification"
+        "task is not awaiting verification"
     );
     workspace_free(db, &task.workspace)?;
     let saved = latest_checkpoint(db, id)?.context("missing checkpoint")?;
@@ -279,13 +279,39 @@ pub(crate) fn insert_verification(
     );
     ensure!(
         !verification.verifier.trim().is_empty()
-            && !verification.checks.is_empty()
+            && (!verification.checks.is_empty() || verification.assessment.is_some())
             && verification
                 .checks
                 .iter()
                 .all(|c| c.command.first().is_some_and(|s| !s.trim().is_empty())),
-        "independent verification evidence is missing"
+        "verification evidence is missing"
     );
+    if let Some(evidence) = &verification.assessment {
+        evidence.assessment.validate()?;
+        let source = attempt(db, evidence.attempt_id)?;
+        ensure!(
+            source.task_id == id
+                && saved.attempt_id == Some(source.id)
+                && source.outcome == Some(Outcome::Succeeded)
+                && source.stop_requested.is_none()
+                && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "assessment must come from the completed attempt for this checkpoint"
+        );
+        let admitted: i64 = db.query_row(
+            "SELECT id FROM events WHERE task_id=?1 AND attempt_id=?2 AND kind='admitted' ORDER BY id DESC LIMIT 1",
+            params![id, source.id],
+            |r| r.get(0),
+        )?;
+        let newer_command: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND kind='command_admitted' AND id>?2)",
+            params![id, admitted],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !newer_command,
+            "commands ran after this assessment's model input; reassess their results"
+        );
+    }
     db.execute(
         "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
         params![id, encode(verification)?],
@@ -310,7 +336,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 10, "database requires a newer Sitta version");
+        ensure!(version <= 11, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -368,6 +394,11 @@ impl Store {
         }
         if version < 10 {
             tx.execute_batch("CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL); PRAGMA user_version=10;")?;
+        }
+        if version < 11 {
+            // Assessments can complete without commands. Older runtimes must not
+            // reopen these workflows and apply their command-only contract.
+            tx.pragma_update(None, "user_version", 11)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1051,6 +1082,16 @@ impl Store {
         Ok(result)
     }
 
+    /// Read recorded evidence without converting model assessments into command
+    /// results. Historical records can still be read after they are invalidated.
+    pub fn verification(&self, task_id: i64, verification_id: i64) -> Result<Verification> {
+        decode(self.db.query_row(
+            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2",
+            params![verification_id, task_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn complete_task(&mut self, id: i64, verification_id: i64) -> Result<()> {
         let tx = self
             .db
@@ -1175,7 +1216,8 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
         "verified artifacts changed"
     );
     ensure!(
-        !verification.checks.is_empty() && verification.checks.iter().all(|c| c.exit_code == 0),
+        (!verification.checks.is_empty() || verification.assessment.is_some())
+            && verification.checks.iter().all(|c| c.exit_code == 0),
         "verification failed"
     );
     state(db, id, TaskState::Completed)?;

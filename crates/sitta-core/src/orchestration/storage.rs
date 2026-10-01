@@ -1,6 +1,11 @@
 use super::*;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+pub(super) enum Evidence<'a> {
+    Commands(&'a [i64]),
+    Assessment(&'a Assessment),
+}
+
 fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
@@ -152,7 +157,11 @@ impl Store {
 
     /// Completion and its evidence belong to the same saved proposal. A new
     /// plan can win after command cleanup, but cannot be completed by this one.
-    pub(crate) fn complete_workflow(&mut self, flow: &mut Workflow, ids: &[i64]) -> Result<()> {
+    pub(super) fn complete_workflow(
+        &mut self,
+        flow: &mut Workflow,
+        evidence: Evidence<'_>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -171,12 +180,33 @@ impl Store {
                 revision: flow.revision,
             }),
         )?;
-        let verification = crate::command_store::record_command_verification(
-            &tx,
-            task.id,
-            ids,
-            "independent model review and supervised local commands",
-        )?;
+        let verification = match evidence {
+            Evidence::Commands(ids) => crate::command_store::record_command_verification(
+                &tx,
+                task.id,
+                ids,
+                "supervised local commands",
+            )?,
+            Evidence::Assessment(assessment) => {
+                assessment.validate()?;
+                insert_verification(
+                    &tx,
+                    task.id,
+                    &Verification {
+                        checkpoint_id: saved.id,
+                        workspace_revision: saved.workspace_revision,
+                        verifier: "model assessment".into(),
+                        checks: vec![],
+                        assessment: Some(ModelAssessment {
+                            attempt_id: saved
+                                .attempt_id
+                                .context("assessment requires a model attempt")?,
+                            assessment: assessment.clone(),
+                        }),
+                    },
+                )?
+            }
+        };
         complete_task(&tx, task.id, verification)?;
         let mut completed = flow.clone();
         completed.active = None;
@@ -188,7 +218,7 @@ impl Store {
     }
 
     /// Explicit recovery after fresh process cleanup. Never replays an old model
-    /// turn or command. Even completed pre-crash commands require fresh review.
+    /// turn or command. The next model inspects saved work and command results.
     pub fn replan_workflow(
         &mut self,
         task_id: i64,

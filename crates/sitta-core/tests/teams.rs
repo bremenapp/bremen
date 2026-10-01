@@ -593,6 +593,7 @@ fn team_selection_keeps_progress_and_cancellation_and_invalidates_old_verificati
         .record_verification(
             task.id,
             Verification {
+                assessment: None,
                 checkpoint_id: checkpoint.id,
                 workspace_revision: checkpoint.workspace_revision.clone(),
                 verifier: "fixture".into(),
