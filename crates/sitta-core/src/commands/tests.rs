@@ -349,7 +349,7 @@ fn crash_host() {
         .unwrap()
         .parse()
         .unwrap();
-    let ready = std::env::var("SITTA_COMMAND_HOST_READY").unwrap();
+    let ready = PathBuf::from(std::env::var("SITTA_COMMAND_HOST_READY").unwrap());
     let mut store = Store::open(&PathBuf::from(path)).unwrap();
     let mut running =
         RunningCommand::start(&mut store, task, command(WRITER), &permission()).unwrap();
@@ -361,7 +361,10 @@ fn crash_host() {
             .bytes
             .is_empty()
     });
-    fs::write(ready, running.id().to_string()).unwrap();
+    // Publish the complete ID before the parent observes the ready signal.
+    let pending = ready.with_extension("pending");
+    fs::write(&pending, running.id().to_string()).unwrap();
+    fs::rename(pending, ready).unwrap();
     loop {
         thread::park();
     }

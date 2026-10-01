@@ -161,6 +161,11 @@ fn git(
         .current_dir(directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Linked worktrees read repository-local includes such as ~/shared.config.
+    // HOME enables path expansion without enabling global/system configuration.
+    if let Some(home_directory) = std::env::var_os("HOME") {
+        command.env("HOME", home_directory);
+    }
     if own_repo {
         command
             .arg("--git-dir")
@@ -173,10 +178,8 @@ fn git(
         command
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("GIT_CONFIG_NOSYSTEM");
-        for name in ["HOME", "XDG_CONFIG_HOME"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
+        if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
+            command.env("XDG_CONFIG_HOME", config_directory);
         }
     }
     if let Some(files) = files {

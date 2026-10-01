@@ -192,6 +192,68 @@ fn raw_line_endings_survive_attributes_and_source_filters_never_execute() {
 }
 
 #[test]
+fn managed_git_expands_home_includes_without_loading_global_config() {
+    // Give only the isolated child a fixture HOME; parallel tests retain the
+    // host environment. Reuse this test as the child entry point.
+    if std::env::var_os("SITTA_GIT_HOME_FIXTURE").is_none() {
+        let fixture_home = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
+                "--nocapture",
+            ])
+            .env("HOME", fixture_home.path())
+            .env("SITTA_GIT_HOME_FIXTURE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let fixture_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    fs::write(
+        fixture_home.join(".gitconfig"),
+        "[sitta]\n globalValue = must-not-load\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture_home.join("shared.config"),
+        "[sitta]\n localValue = included\n",
+    )
+    .unwrap();
+    let mut p = Project::new();
+    p.git(&["config", "include.path", "~/shared.config"]);
+    fs::write(p.source.join("tracked.txt"), "uncommitted source\n").unwrap();
+    let source_revision = workspace_revision(&p.source).unwrap();
+    let source_index = fs::read(p.source.join(".git/index")).unwrap();
+    let task = p.create();
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    p.reopen();
+    p.store.recover_git_workspace(task.id).unwrap();
+    let lock = Lock::acquire(&p.store).unwrap();
+    let settings = metadata(
+        &lock,
+        &task.workspace,
+        true,
+        &["config", "--get-regexp", "^sitta\\."],
+    )
+    .unwrap();
+    assert_eq!(settings, b"sitta.localvalue included\n");
+    drop(lock);
+    fs::write(task.workspace.join("tracked.txt"), "task edit\n").unwrap();
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+task edit")
+    );
+    assert_eq!(workspace_revision(&p.source).unwrap(), source_revision);
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
+}
+
+#[test]
 fn commands_run_only_in_task_copy_and_verify_after_reopen() {
     let mut p = Project::new();
     let task = p.create();
