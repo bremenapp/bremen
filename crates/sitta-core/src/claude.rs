@@ -90,10 +90,15 @@ fn command(
                 .then_some(k)
         })
         .collect();
-    s.env.insert(
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
-        "1".into(),
-    );
+    // The broad NONESSENTIAL_TRAFFIC switch also suppresses get_usage reads.
+    // Keep quota traffic available while disabling these independent services.
+    for name in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_ERROR_REPORTING",
+        "DISABLE_TELEMETRY",
+    ] {
+        s.env.insert(name.into(), "1".into());
+    }
     Ok(s)
 }
 struct MetadataProcess(Option<Child>);

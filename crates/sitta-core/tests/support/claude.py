@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import json,sys,time,sqlite3,hashlib
+import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
@@ -10,10 +10,11 @@ def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
 def quota():
  q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(int(time.time())+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(int(time.time())+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
+ q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
  if mode()=='missing-extra':q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
- return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':q}
+ return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
 def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active

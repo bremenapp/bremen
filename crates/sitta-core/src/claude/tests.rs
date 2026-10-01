@@ -672,3 +672,173 @@ fn expired_file_authorization_stops_before_tool_reply() {
         assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
     }
 }
+
+fn quota_reply(five_hour: f64, weekly: f64) -> Value {
+    let window = |percent| json!({"utilization":percent,"resets_at":"2099-01-01T00:00:00Z"});
+    json!({"subscription_type":"pro","rate_limits_available":true,"rate_limits":{
+        "five_hour":window(five_hour),"seven_day":window(weekly),
+        "extra_usage":{"is_enabled":false},
+        "limits":[
+            {"kind":"session","group":"session","percent":five_hour,"resets_at":"2099-01-01T00:00:00Z","scope":null,"is_active":true},
+            {"kind":"weekly_all","group":"weekly","percent":weekly,"resets_at":"2099-01-01T00:00:00Z","scope":null,"is_active":false}
+        ]
+    }})
+}
+
+#[test]
+fn server_quota_rows_preserve_all_limits_and_reject_unmapped_scopes() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let parse = |v: &Value| protocol::quota(&p.discovery.account, v, at).unwrap();
+    let allowed = quota_reply(10., 14.);
+    parse(&allowed)
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    for (five, week) in [(100., 14.), (10., 100.)] {
+        assert!(parse(&quota_reply(five, week))
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+    let mut high_row = allowed.clone();
+    high_row["rate_limits"]["limits"][1]["percent"] = json!(100);
+    assert!(parse(&high_row)
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    for (key, value) in [
+        ("kind", json!("weekly_scoped")),
+        ("scope", json!({"model":{"display_name":"Other"}})),
+        ("group", json!("unknown")),
+    ] {
+        let mut v = allowed.clone();
+        v["rate_limits"]["limits"][1][key] = value;
+        assert!(parse(&v)
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+    for (key, value) in [
+        ("percent", json!(null)),
+        ("percent", json!(101)),
+        ("resets_at", json!("2099-01-02T00:00:00Z")),
+    ] {
+        let mut v = allowed.clone();
+        v["rate_limits"]["limits"][1][key] = value;
+        assert!(protocol::quota(&p.discovery.account, &v, at).is_err());
+    }
+    let mut duplicate = allowed.clone();
+    let row = duplicate["rate_limits"]["limits"][0].clone();
+    duplicate["rate_limits"]["limits"]
+        .as_array_mut()
+        .unwrap()
+        .push(row);
+    assert!(protocol::quota(&p.discovery.account, &duplicate, at).is_err());
+}
+
+#[test]
+fn unavailable_quota_never_becomes_zero_or_allows_a_model_turn() {
+    let mut p = Project::new();
+    let mut session = p.connect();
+    p.mode("null-quota");
+    assert!(session.start_turn(&mut p.store, "must not submit").is_err());
+    assert!(!p.root.path().join("submitted").exists());
+    assert_eq!(session.state.turns_started, 0);
+    session.abort(&mut p.store, Outcome::Failed).unwrap();
+}
+
+#[test]
+fn exhausted_session_recovers_only_after_reset_with_fresh_weekly_and_overage_evidence() {
+    let mut p = Project::new();
+    let at = now().unwrap();
+    let mut exhausted = p.discovery.quota.clone();
+    exhausted.observations[0].used_percent = 100.;
+    let after_reset = exhausted.observations[0].resets_ms + 1;
+    let weekly_reset = exhausted.observations[1].resets_ms;
+    let stored = merge_quota(&mut p.store, &p.discovery.account, exhausted.clone()).unwrap();
+    assert!(stored
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    drop(p.store);
+    let mut store = Store::open(&p.root.path().join("tasks.sqlite")).unwrap();
+    let stale = merge_quota(&mut store, &p.discovery.account, exhausted.clone()).unwrap();
+    assert!(stale
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .is_err());
+    let mut renewed = exhausted;
+    renewed.observations[0].used_percent = 0.;
+    renewed.observations[0].resets_ms = after_reset + 18_000_000;
+    for o in &mut renewed.observations {
+        o.observed_ms = after_reset;
+    }
+    renewed.overage.as_mut().unwrap().observed_ms = after_reset;
+    let fresh = renewed.clone().merge(Some(stale), after_reset);
+    assert_eq!(fresh.observations[1].resets_ms, weekly_reset);
+    fresh
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .unwrap();
+    renewed.observations[1].used_percent = 100.;
+    assert!(renewed
+        .merge(Some(fresh), after_reset)
+        .authorize(&p.attempt.assignment, &p.policy, after_reset)
+        .is_err());
+}
+
+/// Metadata only: proves that quota discovery works without a model turn.
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; metadata only"]
+fn live_subscription_quota_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
+    let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let a = Assignment {
+        model: ModelId {
+            provider: "anthropic".into(),
+            product: "claude-code".into(),
+            account: d.account.clone(),
+            model: std::env::var("SITTA_CLAUDE_MODEL").unwrap(),
+        },
+        role: "implementation".into(),
+        billing: Billing::Subscription,
+        writes_workspace: true,
+    };
+    let p = Policy {
+        revision: "metadata-fixture".into(),
+        models: vec![ModelPolicy {
+            model: a.model.clone(),
+            allow_workspace_write: true,
+            limits: ["300m", "10080m"]
+                .into_iter()
+                .map(|window| QuotaLimit {
+                    window: window.into(),
+                    max_percent: 80.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    };
+    assert_eq!(d.quota.observations.len(), 2);
+    assert!(d.quota.unsupported.is_empty());
+    assert!(d.quota.overage.as_ref().is_some_and(|e| e.disabled));
+    let allowed = d.quota.authorize(&a, &p, now().unwrap()).is_ok();
+    assert_eq!(
+        allowed,
+        d.quota
+            .observations
+            .iter()
+            .all(|o| o.used_percent < 80. && o.resets_ms > now().unwrap())
+    );
+    let task = store
+        .create_task("quota admission only", &workspace)
+        .unwrap();
+    if !allowed {
+        assert!(store
+            .start_attempt(task.id, a, &p, &d.quota.observations, "metadata fixture")
+            .is_err());
+    }
+    assert!(store.report(task.id).unwrap().attempts.is_empty());
+    eprintln!(
+        "Claude metadata: {}",
+        json!({"quota":d.quota,"admission_allowed":allowed,"model_turns":0})
+    );
+}

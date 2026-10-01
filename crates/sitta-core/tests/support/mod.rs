@@ -109,10 +109,10 @@ impl Discovery {
             writes_workspace: true,
         }
     }
-    pub fn admit(&self, store: &mut Store, task: i64, client: &Client) -> Result<Attempt> {
+    fn policy(&self, client: &Client) -> Policy {
         let assignment = self.assignment(client);
         // Explicit test policy, not a product default or an exact spending cap.
-        let policy = Policy {
+        Policy {
             revision: "provider-handoff-fixture".into(),
             models: vec![ModelPolicy {
                 model: assignment.model.clone(),
@@ -128,11 +128,25 @@ impl Discovery {
                     })
                     .collect(),
             }],
-        };
+        }
+    }
+    pub fn check_quota(&self, client: &Client) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?;
+        authorize(
+            &self.policy(client),
+            &self.assignment(client),
+            self.observations(),
+            now,
+        )
+    }
+    pub fn admit(&self, store: &mut Store, task: i64, client: &Client) -> Result<Attempt> {
         store.start_attempt(
             task,
-            assignment,
-            &policy,
+            self.assignment(client),
+            &self.policy(client),
             self.observations(),
             "handoff contract test",
         )

@@ -132,6 +132,7 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
 
         p.mode(blocked.provider, "high")?;
         let d = blocked.discover(&mut p.store, &p.workspace)?;
+        assert!(d.check_quota(&blocked).is_err());
         assert!(d.admit(&mut p.store, p.task.id, &blocked).is_err());
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
         assert_eq!(
@@ -304,7 +305,8 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
         for client in clients.iter().rev() {
             client
                 .discover(&mut p.store, &p.workspace)
-                .with_context(|| format!("{} metadata preflight failed", client.provider.name()))?;
+                .and_then(|d| d.check_quota(client))
+                .with_context(|| format!("{} quota preflight failed", client.provider.name()))?;
         }
         for (stage, provider) in ROUTE.into_iter().enumerate() {
             p.reopen()?;
