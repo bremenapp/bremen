@@ -22,6 +22,7 @@ def complete(state):
     global status
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
+final_answer = "done"
 features = {}
 for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
@@ -37,7 +38,7 @@ for line in sys.stdin:
                 usage(count*100)
                 usage(count*100)
             usage(900000, 'stale-turn')
-            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':'done','phase':'final_answer'}})
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':final_answer,'phase':'final_answer'}})
             complete('completed')
             if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
         continue
@@ -78,6 +79,17 @@ for line in sys.stdin:
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
         if mode() != 'early-events': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if mode() == 'workflow':
+            plan = json.loads((root/'workflow.json').read_text())
+            final_answer = plan['text']
+            if not plan.get('write'):
+                usage(count*100)
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':final_answer,'phase':'final_answer'}})
+                complete('completed'); continue
+            args = plan['write']
+            notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
+            send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':args}})
+            continue
         if count == 2 and mode() in ['stale-start','stale-completed','foreign-start']:
             notify('item/completed' if mode()=='stale-completed' else 'item/started', {
               'threadId':'unexpected-thread' if mode()=='foreign-start' else thread_id,

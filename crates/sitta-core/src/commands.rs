@@ -6,6 +6,7 @@
 //! Call `poll` while active to drain both pipes; there is no idle worker thread
 //! or task-duration limit. Output is a bounded, durable tail of raw bytes.
 use crate::{
+    store::WorkflowBoundary,
     supervisor::{self, ProcessCommand, RunningProcess},
     *,
 };
@@ -105,7 +106,17 @@ impl RunningCommand {
         request: CommandRequest,
         permission: &CommandPermission,
     ) -> Result<Self> {
-        let admitted = store.admit_command(task_id, request, permission)?;
+        Self::start_in_workflow(store, task_id, request, permission, None)
+    }
+
+    pub(crate) fn start_in_workflow(
+        store: &mut Store,
+        task_id: i64,
+        request: CommandRequest,
+        permission: &CommandPermission,
+        boundary: Option<WorkflowBoundary>,
+    ) -> Result<Self> {
+        let admitted = store.admit_command(task_id, request, permission, boundary)?;
         let id = admitted.id;
         let mut spec = ProcessCommand::new(admitted.request.program);
         spec.args = admitted.request.args.into_iter().map(Into::into).collect();

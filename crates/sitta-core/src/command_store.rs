@@ -72,6 +72,7 @@ impl Store {
         task_id: i64,
         request: CommandRequest,
         permission: &CommandPermission,
+        boundary: Option<WorkflowBoundary>,
     ) -> Result<CommandRun> {
         ensure!(permission.allowed, "command execution is not allowed");
         ensure!(
@@ -120,6 +121,7 @@ impl Store {
             Some(value) => value,
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
+        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
             workspace_revision(&task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"

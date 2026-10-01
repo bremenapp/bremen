@@ -8,6 +8,31 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x53495454;
+
+pub(crate) struct WorkflowBoundary {
+    pub checkpoint: Option<i64>,
+    pub revision: i64,
+}
+pub(crate) fn check_workflow_boundary(
+    db: &Connection,
+    task_id: i64,
+    checkpoint: i64,
+    boundary: Option<WorkflowBoundary>,
+) -> Result<()> {
+    if let Some(boundary) = boundary {
+        let revision: i64 = db.query_row(
+            "SELECT revision FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
+            "orchestration or checkpoint changed before admission"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
@@ -285,7 +310,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 9, "database requires a newer Sitta version");
+        ensure!(version <= 10, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -340,6 +365,9 @@ impl Store {
         }
         if version < 9 {
             crate::teams::migrate(&tx)?;
+        }
+        if version < 10 {
+            tx.execute_batch("CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL); PRAGMA user_version=10;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -686,10 +714,22 @@ impl Store {
     pub fn start_attempt(
         &mut self,
         task_id: i64,
+        assignment: Assignment,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        reason: &str,
+    ) -> Result<Attempt> {
+        self.start_attempt_in_workflow(task_id, assignment, policy, observations, reason, None)
+    }
+
+    pub(crate) fn start_attempt_in_workflow(
+        &mut self,
+        task_id: i64,
         mut assignment: Assignment,
         policy: &Policy,
         observations: &[QuotaObservation],
         reason: &str,
+        boundary: Option<WorkflowBoundary>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
         let tx = self
@@ -715,6 +755,7 @@ impl Store {
             Some(value) => value,
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
+        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
             workspace_revision(&task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
