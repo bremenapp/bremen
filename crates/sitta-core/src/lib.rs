@@ -11,6 +11,8 @@ pub mod claude;
 pub mod codex;
 #[cfg(target_os = "macos")]
 mod file_tools;
+#[cfg(target_os = "macos")]
+pub mod gemini;
 mod model;
 mod policy;
 #[cfg(target_os = "macos")]

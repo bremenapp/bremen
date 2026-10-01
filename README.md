@@ -6,7 +6,7 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex and Claude Code for bounded file work using existing subscriptions. Both product adapters passed real two-turn edits, independent artifact checks and cancellation tests. Earlier experiments passed Codex-to-Gemini handoff across processes. The product Gemini adapter is next, followed by cross-provider handoff, independent command verification, Git integration and the desktop app. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
+Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex, Claude Code and Antigravity for file work using existing subscriptions. The product adapters have real subscription tests for sequential edits, independent artifact checks and cancellation. Earlier experiments passed Codex-to-Gemini handoff across processes; handoff between all three product adapters is next. Independent command verification, Git integration and the desktop app remain planned. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
 
 ## Development documents
 
@@ -44,7 +44,7 @@ The supervisor keeps the original child unreaped until group cleanup. After obse
 
 Schema v4 adds account quota snapshots alongside provider state and upgrades product schemas v1/v2/v3 in place, preserving tasks, process records and leases. Persistent lock files are kept beside the database in `<database stem>.process-locks`; they must not be unlinked while a runtime may still use them. The old experimental desktop database is not supported.
 
-The caller supplies trusted policy and independently obtained test results. The Codex and Claude adapters obtain provider observations and cleanup evidence; other integrations must supply their own trusted adapters. The core does not independently run verification commands or schedule roles. It blocks API billing until budget reservation is implemented. Workspace fingerprints detect content changes at checkpoints and handoff boundaries; they are not a filesystem lock or atomic snapshot, and exclude `.git` metadata and the contents behind symlinks. Large-project fingerprint cost remains to be measured.
+The caller supplies trusted policy and independently obtained test results. The Codex, Claude and Gemini adapters obtain provider observations and cleanup evidence; other integrations must supply their own trusted adapters. The core does not independently run verification commands or schedule roles. It blocks API billing until budget reservation is implemented. Workspace fingerprints detect content changes at checkpoints and handoff boundaries; they are not a filesystem lock or atomic snapshot, and exclude `.git` metadata and the contents behind symlinks. Large-project fingerprint cost remains to be measured.
 
 ### Codex adapter
 
@@ -79,6 +79,23 @@ SITTA_CLAUDE_BIN=/absolute/path/to/claude SITTA_CLAUDE_MODEL=claude-sonnet-5-5 \
 ```
 
 This opt-in test consumes subscription usage in a temporary project. Its caps and timeouts bound the fixture; they are not product task limits. See [the observed results](docs/integration-notes.md#제품-claude-어댑터-검증).
+
+### Gemini adapter
+
+[`gemini`](crates/sitta-core/src/gemini.rs) supports Antigravity CLI 1.2.14 with its existing personal subscription login. Discovery reads the live Gemini model list, `/config` and `/usage`. It compares a digest of the CLI's consumer-authentication diagnostic across discovery, quota reads and the execution process. The raw email and diagnostics are not persisted. Missing identity, other authentication methods, unknown quota windows and account changes block work. The reported `gemini-weekly` bucket is separate from third-party models; a five-hour window is not invented when absent. Same-window high-water marks and unsupported-window rejections survive reconnection. A cached supported response cannot clear a rejection before all reported windows expire; missing reset evidence prevents automatic clearance.
+
+Each attempt uses a private configuration and empty working directory, with `useG1Credits=false`, no external MCP, and a custom agent restricted to `finish`. A macOS `sandbox-exec` profile prevents writes outside private runtime data, protects configuration and the empty working directory, and denies executable launches except the pinned CLI and its Keychain helper. This is a write/exec boundary, not a general network or confidential-data sandbox. The undocumented `--gemini_dir`/`--app_data_dir` flags and authentication diagnostic format are pinned compatibility dependencies. The CLI's initial tool list is global and does not prove the custom agent's effective tools; the immutable agent definition, version check and runtime checks provide that contract.
+
+The model returns structured read/write proposals. Sitta executes them through the same synchronous file tools used by the other adapters, then the caller invokes `continue_turn` for the tool results. If a combined reply exceeds the transport limit, selected reads return an explicit smaller-batch retry error; retained contents and write receipts stay complete. Each submission and file batch refreshes quota; no additional orchestration model is involved. `next_event` emits text, usage, quota, file changes and terminal turns. Wait for a terminal turn before submitting another prompt. `interrupt` persists the stop before signalling or discarding pending results; `close` requires a terminal result, drained output and owned process cleanup. A separate quota lookup failure after a valid terminal result stops file work and permits fallback after cleanup. Protocol loss or unexpected tools keep the workspace blocked. Provider completion does not complete the task.
+
+Usage replaces a single cumulative session meter. The CLI's net input plus cache reads becomes Sitta's total input; thinking is already included in output. Missing cancellation usage remains unknown. The CLI can make internal calls before the next quota refresh, so the configured cap is an admission threshold rather than an exact spending cutoff. Temporary provider conversation data is removed with the connection; saved Sitta state supports handoff, not automatic session replay.
+
+```sh
+SITTA_GEMINI_BIN=/absolute/path/to/agy SITTA_GEMINI_MODEL=gemini-3.8-flash-low \
+  cargo test --workspace --locked gemini::tests::live_subscription_edit_reuse_and_cancel -- --ignored --nocapture
+```
+
+This opt-in test consumes subscription usage in a temporary project. Its policy and deadlines bound the fixture, not product tasks. See [the observed results](docs/integration-notes.md#제품-gemini-어댑터-검증).
 
 ## Name
 

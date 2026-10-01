@@ -1,0 +1,280 @@
+use super::{protocol, CLI_VERSION};
+use crate::{
+    provider_io::{JsonLines, RPC_WAIT},
+    supervisor::ProcessCommand,
+};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Instant,
+};
+use tempfile::TempDir;
+
+pub(super) struct Profile {
+    _directory: TempDir,
+    pub root: PathBuf,
+    pub cwd: PathBuf,
+    executable: PathBuf,
+    sandbox: String,
+}
+fn quoted(path: &Path) -> Result<String> {
+    let value = path.to_str().context("Gemini 경로는 UTF-8이어야 합니다")?;
+    ensure!(
+        !value.chars().any(char::is_control),
+        "Gemini 경로에 제어 문자가 있습니다"
+    );
+    Ok(serde_json::to_string(value)?)
+}
+pub(super) fn sandbox(executable: &Path, root: &Path) -> Result<String> {
+    // Settings, agents, hooks and MCP definitions remain read-only even to agy.
+    // Children inherit the profile. No shell/browser/editor executable is allowed.
+    Ok(format!(
+        r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath {}) (literal "/dev/null") (literal "/dev/stderr"))
+(deny file-write* (subpath {}) (literal {}) (literal {}) (literal {}) (subpath {}))
+(deny process-exec)
+(allow process-exec (literal {}) (literal "/usr/bin/security"))
+"#,
+        quoted(root)?,
+        quoted(&root.join("config"))?,
+        quoted(&root.join("antigravity-cli/settings.json"))?,
+        quoted(root)?,
+        quoted(&root.join("antigravity-cli"))?,
+        quoted(&root.join("workspace"))?,
+        quoted(executable)?
+    ))
+}
+impl Profile {
+    pub fn new(executable: &Path) -> Result<Self> {
+        ensure!(
+            executable.is_absolute(),
+            "Gemini 실행 파일은 절대 경로여야 합니다"
+        );
+        let executable = executable.canonicalize()?;
+        let directory = tempfile::Builder::new().prefix("sitta-gemini-").tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let cwd = root.join("workspace");
+        for path in [
+            &cwd,
+            &root.join("config/agents"),
+            &root.join("config/projects"),
+            &root.join("antigravity-cli"),
+        ] {
+            fs::create_dir_all(path)?;
+        }
+        fs::write(
+            root.join("antigravity-cli/settings.json"),
+            serde_json::to_vec(&json!({
+                "useG1Credits":false,"toolPermission":"strict",
+                "permissions":{"deny":["command(*)","unsandboxed(*)","write_file(*)","read_url(*)","mcp(*)","execute_url(*)"]}
+            }))?,
+        )?;
+        fs::write(root.join("config/mcp_config.json"), "{\"mcpServers\":{}}")?;
+        fs::write(root.join("config/hooks.json"), "{}")?;
+        fs::write(
+            root.join("config/projects/default-cli-project.json"),
+            r#"{"id":"default-cli-project","name":"Sitta","projectResources":{}}"#,
+        )?;
+        fs::write(root.join("config/agents/sitta.md"), concat!(
+            "---\nname: sitta\ndescription: Sitta file proposal agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\ntools: [finish]\nskills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: off\n---\n",
+            "Sitta owns the task, files, permissions and verification. You have only the finish tool. Call finish directly with the structured result; do not return prose first. ",
+            "Propose file actions using the supplied sitta_read_file and sitta_write_file specifications. Sitta executes these actions and supplies their results in the next message. ",
+            "Read before replacement and use the returned SHA-256. Set expected_sha256 to null for a new file. Do not execute commands, delegate, change settings or claim checks you did not run. ",
+            "Return an empty actions array with a summary when the requested work is done.\n"))?;
+        let sandbox = sandbox(&executable, &root)?;
+        Ok(Self {
+            _directory: directory,
+            root,
+            cwd,
+            executable,
+            sandbox,
+        })
+    }
+    pub fn command(&self, args: &[String]) -> ProcessCommand {
+        let mut command = ProcessCommand::new("/usr/bin/sandbox-exec");
+        command.args = vec![
+            "-p".into(),
+            self.sandbox.clone().into(),
+            self.executable.as_os_str().into(),
+            format!("--gemini_dir={}", self.root.display()).into(),
+            "--app_data_dir=antigravity-cli".into(),
+            "--log-file".into(),
+            "/dev/stderr".into(),
+        ];
+        command.args.extend(args.iter().map(Into::into));
+        command.working_directory = Some(self.cwd.clone());
+        command.env_remove = std::env::vars_os()
+            .filter_map(|(key, _)| {
+                let name = key.to_string_lossy();
+                ([
+                    "GOOGLE_",
+                    "GEMINI_",
+                    "AGY_",
+                    "ANTIGRAVITY_",
+                    "CCPA_",
+                    "OPENAI_",
+                    "ANTHROPIC_",
+                    "DYLD_",
+                ]
+                .iter()
+                .any(|p| name.starts_with(p)))
+                .then_some(key)
+            })
+            .collect();
+        command
+            .env
+            .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+        command
+    }
+    pub fn verify_version(&self) -> Result<()> {
+        let (_, frames) = self.read(&["--version".into()], true, false)?;
+        ensure!(
+            frames == vec![Value::String(CLI_VERSION.into())],
+            "검증하지 않은 Gemini CLI 버전입니다"
+        );
+        Ok(())
+    }
+    pub fn metadata(&self, name: &str) -> Result<(String, Value)> {
+        let (account, mut frames) = self.read(
+            &[
+                "--output-format".into(),
+                "json".into(),
+                "-p".into(),
+                format!("/{name}"),
+            ],
+            false,
+            true,
+        )?;
+        ensure!(frames.len() == 1, "Gemini 조회 응답 수가 다릅니다");
+        let value = frames.remove(0);
+        ensure!(
+            value["status"] == "SUCCESS"
+                && value.pointer("/command/name").and_then(Value::as_str) == Some(name)
+                && value["num_turns"] == 0,
+            "Gemini 메타데이터 조회가 실패했습니다"
+        );
+        Ok((
+            account.context("Gemini 조회 계정을 확인할 수 없습니다")?,
+            value["command"]["data"].clone(),
+        ))
+    }
+    pub fn models(&self) -> Result<(String, Vec<String>)> {
+        let (account, frames) = self.read(&["models".into()], true, true)?;
+        let mut models = Vec::new();
+        for value in frames {
+            let line = value.as_str().context("Gemini 모델 목록이 잘못됐습니다")?;
+            if line.is_empty() || line == "Fetching available models..." {
+                continue;
+            }
+            let (id, _) = line
+                .split_once('\t')
+                .context("Gemini 모델 목록 형식이 바뀌었습니다")?;
+            if id.starts_with("gemini-") {
+                ensure!(
+                    id.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+                        && !models.iter().any(|m| m == id),
+                    "Gemini 모델 식별자가 잘못됐습니다"
+                );
+                models.push(id.into());
+            }
+        }
+        ensure!(!models.is_empty(), "Gemini 모델 목록이 없습니다");
+        Ok((
+            account.context("Gemini 모델 조회 계정을 확인할 수 없습니다")?,
+            models,
+        ))
+    }
+    fn read(
+        &self,
+        args: &[String],
+        text: bool,
+        account_required: bool,
+    ) -> Result<(Option<String>, Vec<Value>)> {
+        let spec = self.command(args);
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .envs(&spec.env)
+            .current_dir(&self.cwd)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in &spec.env_remove {
+            command.env_remove(key);
+        }
+        let child = command
+            .spawn()
+            .context("Gemini 조회를 시작할 수 없습니다")?;
+        let mut guard = MetadataProcess(Some(child));
+        let child = guard.0.as_mut().unwrap();
+        let mut wire = JsonLines::new(
+            child.stdin.take().context("Gemini 입력이 없습니다")?,
+            child.stdout.take().context("Gemini 출력이 없습니다")?,
+            child.stderr.take().context("Gemini 오류 출력이 없습니다")?,
+        )?;
+        wire.observe_diagnostics(protocol::diagnostic);
+        if text {
+            wire.read_text_lines();
+        }
+        wire.close_input();
+        let deadline = Instant::now() + RPC_WAIT;
+        let mut account = None;
+        let mut frames = Vec::new();
+        loop {
+            match wire.next(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Some(v)) if v.get("event").and_then(Value::as_str) == Some("sitta_account") => {
+                    protocol::same_account(&mut account, &v)?;
+                }
+                Ok(Some(v)) => {
+                    ensure!(frames.len() < 256, "Gemini 조회 응답이 너무 큽니다");
+                    frames.push(v);
+                }
+                Ok(None) => {}
+                Err(_) if wire.output_closed() => break,
+                Err(e) => return Err(e),
+            }
+            ensure!(Instant::now() < deadline, "Gemini 조회 시간이 초과됐습니다");
+        }
+        // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
+        // before accepting an account snapshot (the shared transport handles it).
+        ensure!(
+            !account_required || account.is_some(),
+            "Gemini 조회 계정이 없습니다"
+        );
+        let child = guard.0.as_mut().unwrap();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "Gemini 조회 프로세스가 실패했습니다");
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Gemini 조회 종료 시간이 초과됐습니다"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        guard.0.take();
+        Ok((account, frames))
+    }
+}
+struct MetadataProcess(Option<Child>);
+impl Drop for MetadataProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if child.try_wait().is_ok_and(|v| v.is_none()) {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            let _ = child.wait();
+        }
+    }
+}

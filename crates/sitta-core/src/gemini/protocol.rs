@@ -1,0 +1,376 @@
+use crate::*;
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+pub(super) fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
+    v.get(field)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("Gemini 필드가 없습니다: {field}"))
+}
+pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
+    let line = std::str::from_utf8(line)
+        .map_err(|_| anyhow::anyhow!("Gemini 진단 인코딩이 잘못됐습니다"))?;
+    let Some((prefix, identity)) = line.split_once(" server_oauth.go:198] applyAuthResult: email=")
+    else {
+        return Ok(None);
+    };
+    let fields: Vec<_> = prefix.split_whitespace().collect();
+    ensure!(
+        fields.len() == 3
+            && fields[0].starts_with('I')
+            && fields[0][1..].bytes().all(|c| c.is_ascii_digit())
+            && fields[1]
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b":.".contains(&c))
+            && fields[2].parse::<u64>().is_ok(),
+        "Gemini 인증 진단 형식이 바뀌었습니다"
+    );
+    let email = identity
+        .strip_suffix(", authMethod=consumer, quotaProject=")
+        .context("Gemini 개인 구독 로그인이 필요합니다")?;
+    ensure!(
+        email.len() <= 320
+            && email.contains('@')
+            && email.bytes().all(|c| c.is_ascii_graphic() && c != b','),
+        "Gemini 계정 식별자를 확인할 수 없습니다"
+    );
+    let account = format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "gemini-antigravity-account-v1:{}",
+            email.to_ascii_lowercase()
+        ))
+    );
+    Ok(Some(json!({"event":"sitta_account","account":account})))
+}
+pub(super) fn same_account(account: &mut Option<String>, v: &Value) -> Result<()> {
+    let next = text(v, "account")?;
+    ensure!(
+        account.as_deref().is_none_or(|old| old == next),
+        "Gemini 로그인 계정이 바뀌었습니다"
+    );
+    *account = Some(next.into());
+    Ok(())
+}
+pub(super) fn settings(v: &Value) -> Result<()> {
+    let c = &v["config"];
+    ensure!(
+        c["useG1Credits"] == false
+            && c["toolPermission"] == "strict"
+            && c["modelProvider"].as_str().is_some_and(str::is_empty)
+            && c["gcp"].is_null()
+            && c["statusLine"].is_null()
+            && c["title"].is_null()
+            && c["allowNonWorkspaceAccess"].as_bool() == Some(false)
+            && c["customModelsConfig"].is_null(),
+        "Gemini 구독·권한 설정이 적용되지 않았습니다"
+    );
+    let deny = c
+        .pointer("/permissions/deny")
+        .and_then(Value::as_array)
+        .context("Gemini 권한 제한이 없습니다")?;
+    for name in [
+        "command(*)",
+        "unsandboxed(*)",
+        "write_file(*)",
+        "read_url(*)",
+        "mcp(*)",
+        "execute_url(*)",
+    ] {
+        ensure!(
+            deny.iter().any(|v| v.as_str() == Some(name)),
+            "Gemini 권한 제한이 바뀌었습니다"
+        );
+    }
+    ensure!(
+        c.pointer("/permissions/allow")
+            .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
+        "Gemini 추가 권한이 활성화됐습니다"
+    );
+    Ok(())
+}
+/// An unsupported topology stays rejected until every reported window expires.
+/// Missing reset evidence cannot be cleared by a later cached supported shape.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeminiQuotaRejection {
+    pub expires_ms: Option<i64>,
+}
+impl GeminiQuotaRejection {
+    fn observed(v: &Value, at: i64) -> Self {
+        let expires_ms = (|| -> Option<i64> {
+            let mut expiry = None;
+            for group in v["groups"].as_array()? {
+                let buckets = group["buckets"].as_array()?;
+                if buckets.is_empty() {
+                    return None;
+                }
+                for bucket in buckets {
+                    let reset: i64 =
+                        (OffsetDateTime::parse(bucket["reset_time"].as_str()?, &Rfc3339)
+                            .ok()?
+                            .unix_timestamp_nanos()
+                            / 1_000_000)
+                            .try_into()
+                            .ok()?;
+                    if reset <= at {
+                        return None;
+                    }
+                    expiry = Some(expiry.map_or(reset, |old: i64| old.max(reset)));
+                }
+            }
+            expiry
+        })();
+        Self { expires_ms }
+    }
+    fn active(&self, at: i64) -> bool {
+        self.expires_ms.is_none_or(|end| end > at)
+    }
+}
+impl std::fmt::Display for GeminiQuotaRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("검증하지 않은 Gemini 한도 구간입니다")
+    }
+}
+impl std::error::Error for GeminiQuotaRejection {}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeminiQuota {
+    pub observations: Vec<QuotaObservation>,
+    pub credits_disabled_ms: i64,
+    pub blocked_until_ms: Option<i64>,
+    #[serde(default)]
+    pub unsupported: Option<GeminiQuotaRejection>,
+}
+impl GeminiQuota {
+    pub(super) fn authorize(
+        &self,
+        assignment: &Assignment,
+        policy: &Policy,
+        at: i64,
+    ) -> Result<()> {
+        ensure!(
+            assignment.model.provider == "google"
+                && assignment.model.product == "antigravity-cli"
+                && assignment.model.model.starts_with("gemini-"),
+            "Gemini 계정·제품이 일치하지 않습니다"
+        );
+        ensure!(
+            self.blocked_until_ms.is_none_or(|v| v <= at)
+                && self.unsupported.as_ref().is_none_or(|r| !r.active(at))
+                && self.observations.len() == 1,
+            "Gemini 한도를 다시 확인해야 합니다"
+        );
+        authorize(policy, assignment, &self.observations, at)?;
+        let rule = policy
+            .models
+            .iter()
+            .find(|r| r.model == assignment.model)
+            .context("Gemini 모델 정책이 없습니다")?;
+        ensure!(
+            rule.limits.len() == 1
+                && rule.limits[0].window == "gemini-weekly"
+                && self.observations[0].bucket.window == "gemini-weekly"
+                && self.credits_disabled_ms >= 0
+                && self.credits_disabled_ms <= at
+                && at - self.credits_disabled_ms <= rule.limits[0].max_age_ms,
+            "Gemini 실제 한도 구간·추가 과금 설정을 확인해야 합니다"
+        );
+        Ok(())
+    }
+    pub(super) fn merge(mut self, old: Option<Self>, at: i64) -> Self {
+        if let Some(old) = old {
+            if let Some(previous) = old.unsupported.filter(|r| r.active(at)) {
+                self.unsupported = Some(match self.unsupported.take() {
+                    Some(next) => GeminiQuotaRejection {
+                        expires_ms: match (previous.expires_ms, next.expires_ms) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            _ => None,
+                        },
+                    },
+                    None => previous,
+                });
+            }
+            if self.observations.is_empty() && self.unsupported.is_some() {
+                self.observations = old.observations.clone();
+            }
+            self.blocked_until_ms = self
+                .blocked_until_ms
+                .max(old.blocked_until_ms.filter(|v| *v > at));
+            for next in &mut self.observations {
+                if let Some(previous) = old
+                    .observations
+                    .iter()
+                    .find(|p| p.bucket == next.bucket && p.resets_ms > at)
+                {
+                    if previous.resets_ms.abs_diff(next.resets_ms) > 1000 {
+                        self.blocked_until_ms = self.blocked_until_ms.max(Some(previous.resets_ms));
+                    }
+                    next.used_percent = next.used_percent.max(previous.used_percent);
+                    next.resets_ms = next.resets_ms.min(previous.resets_ms);
+                }
+            }
+        }
+        self
+    }
+}
+pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
+    let groups = v["groups"]
+        .as_array()
+        .context("Gemini 계정 한도가 없습니다")?;
+    let mut observation = None;
+    let mut third_party = false;
+    for group in groups {
+        let (expected, relevant) = match text(group, "name")? {
+            "Gemini Models" => ("gemini-weekly", true),
+            "Claude and GPT models" => {
+                ensure!(!third_party, "Gemini 한도 그룹이 중복됐습니다");
+                third_party = true;
+                ("3p-weekly", false)
+            }
+            _ => return Err(GeminiQuotaRejection::observed(v, at).into()),
+        };
+        let buckets = group["buckets"]
+            .as_array()
+            .context("Gemini 한도 구간이 없습니다")?;
+        if buckets.len() != 1
+            || text(&buckets[0], "id")? != expected
+            || text(&buckets[0], "window")? != "weekly"
+        {
+            return Err(GeminiQuotaRejection::observed(v, at).into());
+        }
+        if !relevant {
+            continue;
+        }
+        ensure!(observation.is_none(), "Gemini 주간 한도가 중복됐습니다");
+        let b = &buckets[0];
+        let remaining = b["remaining_fraction"]
+            .as_f64()
+            .context("Gemini 잔여 한도가 없습니다")?;
+        ensure!(
+            remaining.is_finite() && (0.0..=1.0).contains(&remaining),
+            "Gemini 잔여 한도가 잘못됐습니다"
+        );
+        let reset: i64 = (OffsetDateTime::parse(text(b, "reset_time")?, &Rfc3339)?
+            .unix_timestamp_nanos()
+            / 1_000_000)
+            .try_into()?;
+        ensure!(reset > at, "Gemini 한도가 만료됐습니다");
+        observation = Some(QuotaObservation {
+            bucket: Bucket {
+                provider: "google".into(),
+                account: account.into(),
+                product: "antigravity-cli".into(),
+                window: expected.into(),
+            },
+            used_percent: (1.0 - remaining) * 100.0,
+            observed_ms: at,
+            resets_ms: reset,
+        });
+    }
+    Ok(GeminiQuota {
+        observations: vec![observation.context("Gemini 주간 한도가 없습니다")?],
+        credits_disabled_ms: at,
+        blocked_until_ms: None,
+        unsupported: None,
+    })
+}
+pub(super) fn schema() -> Value {
+    json!({"type":"object","properties":{
+        "actions":{"type":"array","maxItems":16,"items":{"type":"object","properties":{
+            "name":{"type":"string","enum":["sitta_read_file","sitta_write_file"]},"path":{"type":"string"},
+            "content":{"type":["string","null"]},"expected_sha256":{"type":["string","null"]}},
+            "required":["name","path","content","expected_sha256"],"additionalProperties":false}},
+        "summary":{"type":"string"}},"required":["actions","summary"],"additionalProperties":false})
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Proposal {
+    pub actions: Vec<Action>,
+    pub summary: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Action {
+    pub name: String,
+    pub path: String,
+    pub content: Option<String>,
+    pub expected_sha256: Option<String>,
+}
+
+pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usage>> {
+    let Some(v) = v.get("usage") else {
+        return Ok(None);
+    };
+    let count = |field: &str| -> Result<i64> {
+        let n = v[field]
+            .as_i64()
+            .context("Gemini 토큰 수가 없거나 잘못됐습니다")?;
+        ensure!(n >= 0, "Gemini 토큰 수가 음수입니다");
+        Ok(n)
+    };
+    let uncached = count("input_tokens")?;
+    let cached = count("cache_read_tokens")?;
+    let output = count("output_tokens")?;
+    let thinking = count("thinking_tokens")?;
+    ensure!(
+        uncached.checked_add(output) == Some(count("total_tokens")?) && thinking <= output,
+        "Gemini 토큰 합계가 일치하지 않습니다"
+    );
+    // agy reports net (uncached) input; Sitta's input includes cache hits.
+    Ok(Some(Usage {
+        meter: format!("gemini:{session}"),
+        model: model.into(),
+        input_tokens: Some(
+            uncached
+                .checked_add(cached)
+                .context("Gemini 토큰 합계가 넘쳤습니다")?,
+        ),
+        output_tokens: Some(output),
+        cached_input_tokens: Some(cached),
+        cache_creation_input_tokens: None,
+        reasoning_output_tokens: Some(thinking),
+        cost: None,
+        is_final: false,
+    }))
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GeminiState {
+    pub attempt_id: i64,
+    pub cli_version: String,
+    pub account: String,
+    pub session_id: String,
+    pub turn_status: Option<TurnStatus>,
+    pub turns_started: u64,
+    pub reported_turns: u64,
+    pub quota: GeminiQuota,
+    pub usage: Option<Usage>,
+    pub usage_current: bool,
+    pub isolation_verified: bool,
+    pub protocol_failed: bool,
+}
+#[derive(Clone, Debug)]
+pub enum GeminiEvent {
+    Quota(GeminiQuota),
+    Text(String),
+    Usage(Usage),
+    FileChange {
+        paths: Vec<String>,
+    },
+    Turn {
+        number: u64,
+        status: TurnStatus,
+        summary: String,
+        needs_continuation: bool,
+    },
+}

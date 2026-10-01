@@ -41,6 +41,7 @@ pub struct ProcessCommand {
     pub args: Vec<OsString>,
     pub env: BTreeMap<OsString, OsString>,
     pub env_remove: Vec<OsString>,
+    pub(crate) working_directory: Option<PathBuf>,
 }
 impl ProcessCommand {
     pub fn new(program: impl Into<PathBuf>) -> Self {
@@ -49,6 +50,7 @@ impl ProcessCommand {
             args: Vec::new(),
             env: BTreeMap::new(),
             env_remove: Vec::new(),
+            working_directory: None,
         }
     }
 }
@@ -416,6 +418,11 @@ pub struct RunningProcess {
     claim: Option<Claim>,
 }
 impl RunningProcess {
+    /// Persist cancellation before asking a provider with a signal-based protocol to stop.
+    pub(crate) fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
+        store.request_stop(self.record.attempt_id, outcome)?;
+        signal_group(&self.record, libc::SIGINT)
+    }
     pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
         Self::spawn_at_gate(store, id, spec, |_| {})
     }
@@ -447,7 +454,7 @@ impl RunningProcess {
         command
             .args(spec.args)
             .envs(spec.env)
-            .current_dir(workspace)
+            .current_dir(spec.working_directory.as_deref().unwrap_or(&workspace))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
