@@ -1,0 +1,855 @@
+use super::*;
+use std::{
+    sync::mpsc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::TempDir;
+
+thread_local! {
+    static SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+pub(super) fn after_group_snapshot() {
+    SNAPSHOT_HOOK.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
+}
+struct SnapshotHook;
+impl SnapshotHook {
+    fn install(hook: impl FnMut() + 'static) -> Self {
+        SNAPSHOT_HOOK.with_borrow_mut(|slot| {
+            assert!(slot.is_none());
+            *slot = Some(Box::new(hook));
+        });
+        Self
+    }
+}
+impl Drop for SnapshotHook {
+    fn drop(&mut self) {
+        SNAPSHOT_HOOK.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+fn model() -> ModelId {
+    ModelId {
+        provider: "fixture".into(),
+        account: "local".into(),
+        product: "test".into(),
+        model: "process".into(),
+    }
+}
+fn admit(store: &mut Store, task: i64) -> Attempt {
+    store
+        .start_attempt(
+            task,
+            Assignment {
+                model: model(),
+                role: "implementation".into(),
+                billing: Billing::Subscription,
+                writes_workspace: true,
+            },
+            &Policy {
+                revision: "test".into(),
+                models: vec![ModelPolicy {
+                    model: model(),
+                    allow_workspace_write: true,
+                    limits: vec![QuotaLimit {
+                        window: "test".into(),
+                        max_percent: 80.0,
+                        max_age_ms: 30_000,
+                    }],
+                }],
+            },
+            &[QuotaObservation {
+                bucket: Bucket {
+                    provider: "fixture".into(),
+                    account: "local".into(),
+                    product: "test".into(),
+                    window: "test".into(),
+                },
+                used_percent: 0.0,
+                observed_ms: now(),
+                resets_ms: now() + 60_000,
+            }],
+            "local process test",
+        )
+        .unwrap()
+}
+struct Project {
+    root: TempDir,
+    store: Store,
+    task: Task,
+    attempt: Attempt,
+}
+impl Project {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let task = store
+            .create_task("exercise owned execution", &workspace)
+            .unwrap();
+        let attempt = admit(&mut store, task.id);
+        Self {
+            root,
+            store,
+            task,
+            attempt,
+        }
+    }
+    fn reopen(&self) -> Store {
+        Store::open(&self.root.path().join("tasks.sqlite")).unwrap()
+    }
+    fn marker(&self, name: &str) -> PathBuf {
+        self.task.workspace.join(name)
+    }
+}
+fn command(script: &str) -> ProcessCommand {
+    let mut spec = ProcessCommand::new("/usr/bin/python3");
+    spec.args = vec!["-c".into(), script.into()];
+    spec
+}
+fn local_only(id: i64) -> ProviderStop {
+    // This test fixture has no remote calls or detached children. The
+    // supervisor still has to prove the actual local group has stopped.
+    ProviderStop {
+        attempt_id: Some(id),
+        provider_finished: true,
+        external_writers_stopped: true,
+        detail: "reviewed local fixture creates only children in its owned group".into(),
+    }
+}
+fn until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+const WRITERS: &str = r#"
+import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+os.fork()
+Path('ready-' + str(os.getpid())).write_text('ready')
+while True:
+    with open('writes', 'a') as f: f.write(str(os.getpid()) + '\n')
+    time.sleep(.01)
+"#;
+
+#[test]
+fn stop_cleans_signal_resistant_children_before_releasing_workspace() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command(WRITERS)).unwrap();
+    until(|| {
+        fs::read_dir(&p.task.workspace)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("ready-"))
+            .count()
+            == 2
+    });
+    assert_eq!(
+        p.store.process(p.attempt.id).unwrap().unwrap().phase,
+        ProcessPhase::Running
+    );
+    let proof = running
+        .stop(&mut p.store, Outcome::Fallback, local_only(p.attempt.id))
+        .unwrap();
+    assert!(proof.confirmed());
+    let record = p.store.process(p.attempt.id).unwrap().unwrap();
+    assert_eq!(record.exit_signal, Some(libc::SIGKILL));
+    let before = fs::read(p.marker("writes")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.marker("writes")).unwrap());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+    let next = admit(&mut p.store, p.task.id);
+    assert_eq!(next.previous_attempt, Some(p.attempt.id));
+}
+
+#[test]
+fn normal_exit_drains_both_streams_and_requires_independent_completion() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command(
+        "import sys; from pathlib import Path; sys.stdout.write('a'*200000); sys.stderr.write('b'*200000); Path('result').write_text('done')")).unwrap();
+    let mut stdout = running.take_stdout().unwrap();
+    let mut stderr = running.take_stderr().unwrap();
+    let out = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let err = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    assert_eq!(out.join().unwrap(), vec![b'a'; 200000]);
+    assert_eq!(err.join().unwrap(), vec![b'b'; 200000]);
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().outcome,
+        Some(Outcome::Succeeded)
+    );
+    assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
+}
+
+#[test]
+fn nonzero_exit_keeps_failure_status() {
+    let mut p = Project::new();
+    let mut running =
+        RunningProcess::spawn(&mut p.store, p.attempt.id, command("raise SystemExit(7)")).unwrap();
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    assert_eq!(
+        p.store.process(p.attempt.id).unwrap().unwrap().exit_code,
+        Some(7)
+    );
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().outcome,
+        Some(Outcome::Failed)
+    );
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+}
+
+#[test]
+fn exit_zero_without_provider_cleanup_keeps_lease() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).unwrap();
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    let proof = running
+        .finish(&mut p.store, ProviderStop::default())
+        .unwrap();
+    assert!(proof.owned_processes_stopped);
+    assert!(!proof.confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    let wrong = recover(&mut p.store, p.attempt.id, local_only(p.attempt.id + 1)).unwrap();
+    assert!(!wrong.confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(
+        recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
+            .unwrap()
+            .confirmed()
+    );
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+}
+
+#[test]
+fn cancellation_is_stored_before_signal_and_survives_reconciliation() {
+    let mut p = Project::new();
+    let mut spec = command(
+        r#"
+import signal, time, sqlite3, json, os
+from pathlib import Path
+def stop(sig, frame):
+    db = sqlite3.connect(os.environ['TASK_DB'])
+    state = json.loads(db.execute('select data from attempts where id=?', (int(os.environ['ATTEMPT']),)).fetchone()[0])
+    Path('cancel-observed').write_text(state['stop_requested'])
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+Path('ready').touch()
+while True: time.sleep(.01)
+"#,
+    );
+    spec.env
+        .insert("TASK_DB".into(), p.store.path.as_os_str().to_owned());
+    spec.env
+        .insert("ATTEMPT".into(), p.attempt.id.to_string().into());
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, spec).unwrap();
+    until(|| p.marker("ready").exists());
+    let proof = running
+        .stop(&mut p.store, Outcome::Cancelled, ProviderStop::default())
+        .unwrap();
+    assert!(!proof.confirmed());
+    assert_eq!(
+        fs::read_to_string(p.marker("cancel-observed")).unwrap(),
+        "Cancelled"
+    );
+    let mut reopened = p.reopen();
+    until(|| Claim::acquire(&reopened, p.attempt.id).is_ok());
+    recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).unwrap();
+    assert_eq!(
+        reopened.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+    reopened.resume_task(p.task.id).unwrap();
+    admit(&mut reopened, p.task.id);
+}
+
+#[test]
+fn exec_failure_is_recorded_and_the_attempt_cannot_launch_twice() {
+    let mut p = Project::new();
+    assert!(RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        ProcessCommand::new("/sitta-no-such-executable")
+    )
+    .is_err());
+    assert_eq!(
+        p.store.process(p.attempt.id).unwrap().unwrap().phase,
+        ProcessPhase::NeverExecuted
+    );
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+    assert!(RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).is_err());
+    let next = admit(&mut p.store, p.task.id);
+    let mut run = RunningProcess::spawn(
+        &mut p.store,
+        next.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    let mut other = p.reopen();
+    assert!(RunningProcess::spawn(&mut other, next.id, command("pass")).is_err());
+    assert!(recover(&mut other, next.id, local_only(next.id)).is_err());
+    run.stop(&mut p.store, Outcome::Cancelled, local_only(next.id))
+        .unwrap();
+}
+
+#[test]
+fn cancellation_expired_admission_and_file_changes_abort_the_gate() {
+    for scenario in ["cancelled", "expired", "edited"] {
+        let mut p = Project::new();
+        let mut other = p.reopen();
+        let id = p.attempt.id;
+        let result = RunningProcess::spawn_at_gate(
+            &mut p.store,
+            id,
+            command("from pathlib import Path; Path('executed').touch()"),
+            |_| {
+                if scenario == "cancelled" {
+                    other.request_stop(id, Outcome::Cancelled).unwrap();
+                } else if scenario == "edited" {
+                    fs::write(
+                        other
+                            .task(other.attempt(id).unwrap().task_id)
+                            .unwrap()
+                            .workspace
+                            .join("user-edit"),
+                        "changed",
+                    )
+                    .unwrap();
+                } else {
+                    // Expire the real persisted admission before gate release.
+                    let raw: String = other
+                        .db
+                        .query_row(
+                            "SELECT data FROM events WHERE attempt_id=?1 AND kind='admitted'",
+                            [id],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                    value[1][0]["observed_ms"] = serde_json::json!(0);
+                    other
+                        .db
+                        .execute(
+                            "UPDATE events SET data=?2 WHERE attempt_id=?1 AND kind='admitted'",
+                            rusqlite::params![id, value.to_string()],
+                        )
+                        .unwrap();
+                }
+            },
+        );
+        assert!(result.is_err());
+        assert!(!p.marker("executed").exists());
+        assert_eq!(
+            p.store.process(id).unwrap().unwrap().phase,
+            ProcessPhase::NeverExecuted
+        );
+        assert_eq!(
+            p.store.task(p.task.id).unwrap().state,
+            if scenario == "cancelled" {
+                TaskState::Interrupted
+            } else {
+                TaskState::Waiting
+            }
+        );
+    }
+}
+
+// This test also serves as an isolated host for SIGKILL tests below. It is not
+// installed as an executable or used as a second/mock runtime implementation.
+#[test]
+#[ignore = "subprocess fixture launched by the crash tests"]
+fn crash_host() {
+    let Ok(path) = std::env::var("SITTA_TEST_HOST_DB") else {
+        return;
+    };
+    let id: i64 = std::env::var("SITTA_TEST_HOST_ATTEMPT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let stage = std::env::var("SITTA_TEST_HOST_STAGE").unwrap();
+    let ready = PathBuf::from(std::env::var("SITTA_TEST_HOST_READY").unwrap());
+    let mut store = Store::open(&PathBuf::from(path)).unwrap();
+    let running = RunningProcess::spawn_at_gate(&mut store, id, command(WRITERS), |_| {
+        if stage == "gate" {
+            fs::write(&ready, "registered").unwrap();
+            loop {
+                thread::park();
+            }
+        }
+    })
+    .unwrap();
+    fs::write(&ready, "running").unwrap();
+    let _running = running;
+    loop {
+        thread::park();
+    }
+}
+fn host(p: &Project, stage: &str) -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "supervisor::tests::crash_host",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("SITTA_TEST_HOST_DB", &p.store.path)
+        .env("SITTA_TEST_HOST_ATTEMPT", p.attempt.id.to_string())
+        .env("SITTA_TEST_HOST_STAGE", stage)
+        .env("SITTA_TEST_HOST_READY", p.root.path().join("host-ready"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap()
+}
+struct HostGuard(Child);
+impl Drop for HostGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn supervisor_sigkill_before_exec_never_starts_command() {
+    let mut p = Project::new();
+    let mut host = HostGuard(host(&p, "gate"));
+    until(|| p.root.path().join("host-ready").exists());
+    let record = p.store.process(p.attempt.id).unwrap().unwrap();
+    assert_eq!(record.phase, ProcessPhase::Registered);
+    assert!(!p.marker("writes").exists());
+    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    host.0.kill().unwrap();
+    host.0.wait().unwrap();
+    until(|| {
+        observe(record.leader.as_ref().unwrap().pid)
+            .unwrap()
+            .is_none_or(|p| p.zombie)
+    });
+    // Registered is conservatively possibly executed; missing provider proof blocks.
+    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    let proof = recover(&mut p.store, p.attempt.id, ProviderStop::default()).unwrap();
+    assert!(proof.owned_processes_stopped);
+    assert!(!proof.confirmed());
+    assert!(!p.marker("writes").exists());
+}
+
+#[test]
+fn supervisor_sigkill_during_execution_requires_fresh_cleanup_and_keeps_cancel() {
+    let mut p = Project::new();
+    let mut host = HostGuard(host(&p, "running"));
+    until(|| p.root.path().join("host-ready").exists() && p.marker("writes").exists());
+    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    p.store
+        .request_stop(p.attempt.id, Outcome::Cancelled)
+        .unwrap();
+    host.0.kill().unwrap();
+    host.0.wait().unwrap();
+    let mut reopened = p.reopen();
+    assert_eq!(reopened.task(p.task.id).unwrap().state, TaskState::Stopping);
+    assert!(
+        recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
+            .unwrap()
+            .confirmed()
+    );
+    assert_eq!(
+        reopened.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+    let before = fs::read(p.marker("writes")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.marker("writes")).unwrap());
+}
+
+#[test]
+fn stale_pid_identity_never_signals_an_unrelated_process() {
+    let mut p = Project::new();
+    let mut unrelated = HostGuard(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let mut identity = observe(unrelated.0.id() as i32).unwrap().unwrap().identity;
+    identity.started_seconds -= 1;
+    let mut record = p.store.prepare_process(p.attempt.id).unwrap();
+    record.leader = Some(identity.clone());
+    record.members = vec![identity];
+    record.phase = ProcessPhase::Registered;
+    p.store.save_process(&record).unwrap();
+    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(unrelated.0.try_wait().unwrap().is_none());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Stopping);
+}
+
+#[test]
+fn dropped_handle_requires_reconciliation_and_does_not_release_lease() {
+    let mut p = Project::new();
+    let running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    let pid = running.record.leader.as_ref().unwrap().pid;
+    drop(running);
+    until(|| observe(pid).unwrap().is_none_or(|p| p.zombie));
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Running);
+    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    assert!(
+        recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
+            .unwrap()
+            .confirmed()
+    );
+}
+
+#[test]
+fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
+    let p = Project::new();
+    let id = p.attempt.id;
+    let task = p.task.id;
+    p.store
+        .db
+        .execute_batch("DROP TABLE processes; PRAGMA user_version=1;")
+        .unwrap();
+    let mut migrated = p.reopen();
+    assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);
+    migrated.prepare_process(id).unwrap();
+    drop(migrated);
+    let mut reopened = p.reopen();
+    assert!(recover(&mut reopened, id, ProviderStop::default())
+        .unwrap()
+        .confirmed());
+    assert_eq!(reopened.task(task).unwrap().state, TaskState::Waiting);
+    assert_eq!(reopened.attempt(id).unwrap().outcome, Some(Outcome::Failed));
+}
+
+#[test]
+fn normal_leader_exit_still_cleans_its_background_child() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command(
+            r#"
+import os, time, signal
+from pathlib import Path
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path('child-ready').touch()
+    while True:
+        with open('background', 'a') as f: f.write('x')
+        time.sleep(.01)
+"#,
+        ),
+    )
+    .unwrap();
+    until(|| p.marker("child-ready").exists());
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    let before = fs::read(p.marker("background")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.marker("background")).unwrap());
+}
+
+#[test]
+fn detached_writer_cannot_be_mistaken_for_confirmed_cleanup() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command(
+            r#"
+import os, time
+from pathlib import Path
+if os.fork() == 0:
+    os.setsid()
+    Path('detached-pid').write_text(str(os.getpid()))
+    while True:
+        with open('detached-writes', 'a') as f: f.write('x')
+        time.sleep(.01)
+"#,
+        ),
+    )
+    .unwrap();
+    until(|| p.marker("detached-writes").exists());
+    let pid: i32 = fs::read_to_string(p.marker("detached-pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let identity = observe(pid).unwrap().unwrap().identity;
+    struct DetachedGuard(ProcessIdentity);
+    impl Drop for DetachedGuard {
+        fn drop(&mut self) {
+            if observe(self.0.pid)
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.identity == self.0)
+            {
+                unsafe {
+                    libc::kill(self.0.pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let detached = DetachedGuard(identity);
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    let proof = running
+        .finish(&mut p.store, ProviderStop::default())
+        .unwrap();
+    assert!(proof.owned_processes_stopped);
+    assert!(!proof.external_writers_stopped);
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    let before = fs::read(p.marker("detached-writes")).unwrap().len();
+    until(|| fs::read(p.marker("detached-writes")).unwrap().len() > before);
+    drop(detached);
+    until(|| observe(pid).unwrap().is_none_or(|p| p.zombie));
+}
+
+#[test]
+fn core_refuses_release_while_supervised_group_is_running() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    assert!(p
+        .store
+        .finish_attempt(
+            p.attempt.id,
+            Outcome::Succeeded,
+            evidence(p.attempt.id, true, local_only(p.attempt.id))
+        )
+        .is_err());
+    assert!(p
+        .store
+        .reconcile_stop(
+            p.attempt.id,
+            evidence(p.attempt.id, true, local_only(p.attempt.id))
+        )
+        .is_err());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Running);
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap();
+}
+
+#[test]
+fn cleanup_failure_to_save_checkpoint_keeps_lease_until_repaired() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    let moved = p.root.path().join("temporarily-moved");
+    fs::rename(&p.task.workspace, &moved).unwrap();
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .is_err());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Stopping);
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    assert_eq!(
+        p.store.process(p.attempt.id).unwrap().unwrap().phase,
+        ProcessPhase::GroupStopped
+    );
+    fs::rename(&moved, &p.task.workspace).unwrap();
+    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+}
+
+#[test]
+fn failed_cancel_write_retains_process_and_claim_for_retry() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time\nwhile True:\n with open('writes', 'a') as f: f.write('x')\n time.sleep(.01)"),
+    )
+    .unwrap();
+    until(|| p.marker("writes").exists());
+    let mut other = p.reopen();
+    let blocker = rusqlite::Connection::open(&p.store.path).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let error = running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("database is locked"));
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert!(p
+        .store
+        .attempt(p.attempt.id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    assert!(running.poll(&mut p.store).unwrap().is_none());
+    let before = fs::metadata(p.marker("writes")).unwrap().len();
+    until(|| fs::metadata(p.marker("writes")).unwrap().len() > before);
+    assert!(recover(&mut other, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+    let length = fs::metadata(p.marker("writes")).unwrap().len();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(length, fs::metadata(p.marker("writes")).unwrap().len());
+}
+
+#[test]
+fn child_forked_after_group_snapshot_is_cleaned_before_handoff() {
+    let mut p = Project::new();
+    let mut spec = command(
+        r#"
+import os, signal, time
+from pathlib import Path
+root = Path(os.environ['FIXTURE_ROOT'])
+if os.fork() != 0: os._exit(0)
+def term(sig, frame):
+    (root / 'armed').touch()
+    while not (root / 'go').exists(): time.sleep(.001)
+    if os.fork() == 0:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        (root / 'born.tmp').write_text(str(os.getpid()))
+        (root / 'born.tmp').rename(root / 'born')
+        while True:
+            with open('writes', 'a') as f: f.write('x')
+            time.sleep(.01)
+    os._exit(0)
+signal.signal(signal.SIGTERM, term)
+(root / 'ready.tmp').write_text(str(os.getpid()))
+(root / 'ready.tmp').rename(root / 'ready')
+while True: time.sleep(.01)
+"#,
+    );
+    spec.env
+        .insert("FIXTURE_ROOT".into(), p.root.path().as_os_str().to_owned());
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, spec).unwrap();
+    until(|| p.root.path().join("ready").exists());
+    let parent_pid: i32 = fs::read_to_string(p.root.path().join("ready"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let root = p.root.path().to_owned();
+    let child_identity = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let captured_identity = std::rc::Rc::clone(&child_identity);
+    // Delay after the actual kernel snapshot, without changing its PID list.
+    // The observed parent then forks and exits before individual PID inspection.
+    let hook = SnapshotHook::install(move || {
+        if root.join("armed").exists() && !root.join("go").exists() {
+            fs::write(root.join("go"), "").unwrap();
+            until(|| root.join("born").exists());
+            let pid: i32 = fs::read_to_string(root.join("born"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            *captured_identity.borrow_mut() = Some(observe(pid).unwrap().unwrap().identity);
+            until(|| observe(parent_pid).unwrap().is_none_or(|p| p.zombie));
+        }
+    });
+    let proof = running
+        .stop(&mut p.store, Outcome::Fallback, local_only(p.attempt.id))
+        .unwrap();
+    drop(hook);
+    let identity = child_identity.borrow().clone().unwrap();
+    let survivor = observe(identity.pid)
+        .unwrap()
+        .filter(|p| p.identity == identity);
+    // Clean even if this regression fails on an older implementation.
+    if survivor.as_ref().is_some_and(|p| !p.zombie) {
+        unsafe {
+            libc::kill(identity.pid, libc::SIGKILL);
+        }
+    }
+    assert!(proof.confirmed());
+    assert!(
+        survivor.is_none_or(|p| p.zombie),
+        "cleanup missed the newly forked writer"
+    );
+    let before = fs::read(p.marker("writes")).unwrap();
+    let next = admit(&mut p.store, p.task.id);
+    assert_eq!(next.previous_attempt, Some(p.attempt.id));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.marker("writes")).unwrap());
+}
+
+#[test]
+fn simultaneous_launches_only_execute_one_command() {
+    let p = Project::new();
+    let id = p.attempt.id;
+    let (send, recv) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let mut first = p.reopen();
+    let owner = thread::spawn(move || {
+        let mut run =
+            RunningProcess::spawn(&mut first, id, command("import time; time.sleep(30)")).unwrap();
+        send.send(()).unwrap();
+        held.recv().unwrap();
+        run.stop(&mut first, Outcome::Cancelled, local_only(id))
+            .unwrap();
+    });
+    recv.recv().unwrap();
+    let mut second = p.reopen();
+    assert!(RunningProcess::spawn(
+        &mut second,
+        id,
+        command("from pathlib import Path; Path('duplicate').touch()")
+    )
+    .is_err());
+    release.send(()).unwrap();
+    owner.join().unwrap();
+    assert!(!p.marker("duplicate").exists());
+}

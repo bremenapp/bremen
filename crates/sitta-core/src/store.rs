@@ -145,6 +145,23 @@ fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
 }
 fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
     owns_lease(db, value)?;
+    let process: Option<String> = db
+        .query_row(
+            "SELECT data FROM processes WHERE attempt_id=?1",
+            [value.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(process) = process {
+        let process: ProcessRecord = decode(process)?;
+        ensure!(
+            matches!(
+                process.phase,
+                ProcessPhase::NeverExecuted | ProcessPhase::GroupStopped
+            ),
+            "supervised process cleanup has not been recorded"
+        );
+    }
     let progress = latest_checkpoint(db, task.id)?
         .context("missing task checkpoint")?
         .progress;
@@ -163,8 +180,8 @@ fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
 }
 
 pub struct Store {
-    db: Connection,
-    path: PathBuf,
+    pub(crate) db: Connection,
+    pub(crate) path: PathBuf,
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -174,17 +191,17 @@ impl Store {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 1, "database requires a newer Sitta version");
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        ensure!(version <= 2, "database requires a newer Sitta version");
         if version == 0 {
-            let tables: i64 = db.query_row(
+            let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
                 |r| r.get(0),
             )?;
             ensure!(tables == 0 && app_id == 0, "not an empty Sitta database");
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch("CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL);
                 CREATE TABLE attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
                 CREATE INDEX attempts_task ON attempts(task_id,id);
@@ -197,13 +214,17 @@ impl Store {
                 CREATE INDEX events_task ON events(task_id,id);
                 PRAGMA user_version=1;")?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.commit()?;
         } else {
             ensure!(
                 app_id == APPLICATION_ID,
                 "database is not a Sitta task store"
             );
         }
+        if version < 2 {
+            tx.execute_batch("CREATE TABLE processes(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
+                PRAGMA user_version=2;")?;
+        }
+        tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
@@ -240,6 +261,134 @@ impl Store {
     }
     pub fn attempt(&self, id: i64) -> Result<Attempt> {
         attempt(&self.db, id)
+    }
+
+    pub fn process(&self, id: i64) -> Result<Option<ProcessRecord>> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM processes WHERE attempt_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(decode).transpose()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_process(&mut self, id: i64) -> Result<ProcessRecord> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        ensure!(
+            value.ended_ms.is_none() && value.stop_requested.is_none(),
+            "attempt cannot launch"
+        );
+        let record = ProcessRecord {
+            attempt_id: id,
+            phase: ProcessPhase::Preparing,
+            leader: None,
+            members: Vec::new(),
+            exit_code: None,
+            exit_signal: None,
+        };
+        tx.execute(
+            "INSERT INTO processes(attempt_id,data) VALUES(?1,?2)",
+            params![id, encode(&record)?],
+        )?;
+        audit(&tx, value.task_id, Some(id), "process_prepared", &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn save_process(&mut self, record: &ProcessRecord) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, record.attempt_id)?;
+        owns_lease(&tx, &value)?;
+        let old: ProcessRecord = decode(tx.query_row(
+            "SELECT data FROM processes WHERE attempt_id=?1",
+            [value.id],
+            |r| r.get(0),
+        )?)?;
+        ensure!(
+            old.leader.is_none() || old.leader == record.leader,
+            "process identity cannot change"
+        );
+        tx.execute(
+            "UPDATE processes SET data=?2 WHERE attempt_id=?1",
+            params![value.id, encode(record)?],
+        )?;
+        if old.phase != record.phase {
+            audit(
+                &tx,
+                value.task_id,
+                Some(value.id),
+                "process_transition",
+                record,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Serialize cancellation with gate release. Identity has already committed.
+    /// If the process dies after the gate write but before commit, recovery treats
+    /// Registered as possibly executed; it must never replay that launch.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn activate_process(
+        &mut self,
+        id: i64,
+        activate: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        ensure!(
+            value.ended_ms.is_none() && value.stop_requested.is_none(),
+            "attempt cannot launch"
+        );
+        let mut record: ProcessRecord = decode(tx.query_row(
+            "SELECT data FROM processes WHERE attempt_id=?1",
+            [id],
+            |r| r.get(0),
+        )?)?;
+        ensure!(
+            record.phase == ProcessPhase::Registered && record.leader.is_some(),
+            "process is not registered"
+        );
+        let admission: String = tx.query_row(
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind='admitted' ORDER BY id DESC LIMIT 1",
+            [id], |r| r.get(0),
+        )?;
+        let (policy, observations): (Policy, Vec<QuotaObservation>) = decode(admission)?;
+        let task = task(&tx, value.task_id)?;
+        let input: Checkpoint = decode(tx.query_row(
+            "SELECT data FROM checkpoints WHERE id=?1",
+            [value.input_checkpoint.context("missing input checkpoint")?],
+            |r| r.get(0),
+        )?)?;
+        ensure!(
+            task.workspace.canonicalize()? == task.workspace
+                && workspace_revision(&task.workspace)? == input.workspace_revision,
+            "workspace changed before process activation"
+        );
+        authorize(&policy, &value.assignment, &observations, now()?)?;
+        activate()?;
+        record.phase = ProcessPhase::Running;
+        tx.execute(
+            "UPDATE processes SET data=?2 WHERE attempt_id=?1",
+            params![id, encode(&record)?],
+        )?;
+        audit(&tx, value.task_id, Some(id), "process_transition", &record)?;
+        tx.commit()?;
+        Ok(())
     }
     pub fn handoff(&self, id: i64) -> Result<Handoff> {
         let tx = self.db.unchecked_transaction()?;

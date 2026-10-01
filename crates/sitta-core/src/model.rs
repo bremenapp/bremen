@@ -180,3 +180,31 @@ pub struct Event {
     pub kind: String,
     pub data: serde_json::Value,
 }
+
+/// Kernel-observed identity. A PID alone is never sufficient after restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessIdentity {
+    pub pid: i32,
+    pub started_seconds: u64,
+    pub started_microseconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProcessPhase {
+    Preparing,
+    Registered,
+    Running,
+    NeverExecuted,
+    GroupStopped,
+}
+
+/// One launch per admitted attempt. Arguments, environment and output are not logged.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProcessRecord {
+    pub attempt_id: i64,
+    pub phase: ProcessPhase,
+    pub leader: Option<ProcessIdentity>,
+    pub members: Vec<ProcessIdentity>,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<i32>,
+}

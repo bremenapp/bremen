@@ -1,0 +1,671 @@
+//! macOS ownership and bounded cleanup for local process groups.
+//!
+//! This is not a sandbox. Processes can detach or delegate remote work. Only a
+//! trusted provider adapter can supply evidence for those writers. PID/start-time
+//! checks reduce accidental signalling after PID reuse; macOS has no pidfd here,
+//! so recovered-process lookup and signalling are not one atomic kernel operation.
+use crate::*;
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    mem::{size_of, MaybeUninit},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::OpenOptionsExt,
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
+    path::PathBuf,
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    sync::{mpsc, Arc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const START_WAIT: Duration = Duration::from_secs(5);
+const TERM_WAIT: Duration = Duration::from_secs(2);
+const KILL_WAIT: Duration = Duration::from_secs(2);
+const STOP_POLL: Duration = Duration::from_millis(20);
+
+/// Constructed by trusted execution code, not deserialized from a model response.
+/// The supervisor owns cwd, stdio and pre-exec setup. No shell is added implicitly.
+#[derive(Debug)]
+pub struct ProcessCommand {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: BTreeMap<OsString, OsString>,
+}
+impl ProcessCommand {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+/// Fresh adapter evidence for the SAME attempt, including provider queues and
+/// detached/remote writers. Default is unknown, never inferred from exit code 0.
+#[derive(Clone, Debug, Default)]
+pub struct ProviderStop {
+    pub attempt_id: Option<i64>,
+    pub provider_finished: bool,
+    pub external_writers_stopped: bool,
+    pub detail: String,
+}
+
+struct Claim {
+    _file: File,
+}
+impl Claim {
+    fn acquire(store: &Store, id: i64) -> Result<Self> {
+        store.attempt(id)?;
+        let dir = store.path.with_extension("process-locks");
+        let workspace = store.task(store.attempt(id)?.task_id)?.workspace;
+        fs::create_dir_all(&dir)?;
+        ensure!(
+            !dir.canonicalize()?.starts_with(&workspace),
+            "process locks must be outside workspace"
+        );
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join(format!("{id}.lock")))?;
+        // Never unlink lock files: replacing the inode would allow two owners.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            bail!("process is owned by another active supervisor");
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+#[derive(Clone)]
+struct Observed {
+    identity: ProcessIdentity,
+    pgid: i32,
+    zombie: bool,
+}
+fn observe(pid: i32) -> Result<Option<Observed>> {
+    ensure!(pid > 1, "invalid process identity");
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // Apple's proc_info.h defines PROC_PIDTBSDINFO and the start-time fields.
+    let len = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size_of::<libc::proc_bsdinfo>() as i32,
+        )
+    };
+    if len == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(None);
+        }
+        return Err(error).context("cannot inspect process identity");
+    }
+    ensure!(
+        len as usize == size_of::<libc::proc_bsdinfo>(),
+        "incomplete process observation"
+    );
+    let info = unsafe { info.assume_init() };
+    Ok(Some(Observed {
+        identity: ProcessIdentity {
+            pid,
+            started_seconds: info.pbi_start_tvsec,
+            started_microseconds: info.pbi_start_tvusec,
+        },
+        pgid: info.pbi_pgid as i32,
+        zombie: info.pbi_status == libc::SZOMB,
+    }))
+}
+fn group_pids(pgid: i32) -> Result<Vec<i32>> {
+    ensure!(pgid > 1, "invalid process group");
+    // PROC_PGRP_ONLY=2 from Apple's public proc_info.h. Grow until the kernel
+    // returns spare capacity; a truncated enumeration is not termination proof.
+    let mut capacity = 64usize;
+    loop {
+        let mut pids = vec![0i32; capacity];
+        // libproc maps syscall failure to 0, also the empty-list result.
+        let bytes = unsafe {
+            *libc::__error() = 0;
+            libc::proc_listpids(
+                2,
+                pgid as u32,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * size_of::<i32>()) as i32,
+            )
+        };
+        let errno = unsafe { *libc::__error() };
+        if bytes == 0 && errno != 0 && errno != libc::ESRCH {
+            return Err(io::Error::from_raw_os_error(errno))
+                .context("cannot enumerate process group");
+        }
+        ensure!(
+            bytes >= 0 && (bytes as usize).is_multiple_of(size_of::<i32>()),
+            "cannot enumerate process group"
+        );
+        if bytes as usize == pids.len() * size_of::<i32>() {
+            capacity = capacity
+                .checked_mul(2)
+                .context("process group size overflow")?;
+            ensure!(
+                capacity * size_of::<i32>() <= i32::MAX as usize,
+                "process group is too large"
+            );
+            continue;
+        }
+        pids.truncate(bytes as usize / size_of::<i32>());
+        pids.retain(|pid| *pid > 1);
+        #[cfg(test)]
+        tests::after_group_snapshot();
+        return Ok(pids);
+    }
+}
+fn group(pgid: i32) -> Result<Vec<Observed>> {
+    let mut result = Vec::new();
+    for pid in group_pids(pgid)? {
+        if let Some(value) = observe(pid)? {
+            ensure!(
+                value.pgid == pgid,
+                "process group changed during observation"
+            );
+            result.push(value);
+        }
+    }
+    Ok(result)
+}
+
+fn group_stopped(
+    pgid: i32,
+    observed: &[Observed],
+    pinned_terminal: Option<&ProcessIdentity>,
+) -> Result<bool> {
+    if observed.iter().any(|p| !p.zombie) {
+        return Ok(false);
+    }
+    // An enumerated parent can fork and exit before we inspect its PID. Take
+    // another raw snapshot AFTER observing termination. Every PID it contains
+    // must already have been a zombie; newly seen or disappearing PIDs require
+    // another cleanup pass, not another enumerate-then-inspect success test.
+    for pid in group_pids(pgid)? {
+        // waitid(WNOWAIT) already proved this exact original child exited and
+        // keeps its PID allocated, even when libproc omits its zombie record.
+        if pinned_terminal.is_some_and(|leader| leader.pid == pid) {
+            continue;
+        }
+        let Some(previous) = observed.iter().find(|p| p.identity.pid == pid) else {
+            return Ok(false);
+        };
+        if !observe(pid)?
+            .is_some_and(|p| p.identity == previous.identity && p.pgid == pgid && p.zombie)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+fn refresh(
+    store: &mut Store,
+    record: &mut ProcessRecord,
+    child: Option<&Child>,
+) -> Result<Vec<Observed>> {
+    // libproc may omit an exited leader, even while waitid(WNOWAIT) proves it
+    // is our unreaped child. The original runtime can still pin that PID; a
+    // restarted runtime cannot and must use a persisted live member instead.
+    let pinned = if let Some(child) = child {
+        peek_exit(child)?;
+        true
+    } else {
+        false
+    };
+    let leader = record
+        .leader
+        .as_ref()
+        .context("process identity was never registered")?;
+    let current = observe(leader.pid)?;
+    if let Some(current) = &current {
+        ensure!(
+            current.identity == *leader && current.pgid == leader.pid,
+            "leader PID was reused or changed group; refusing cleanup"
+        );
+    }
+    let mut members = group(leader.pid)?;
+    if let Some(current) = &current {
+        if !members.iter().any(|p| p.identity == current.identity) {
+            members.push(current.clone());
+        }
+    }
+    ensure!(
+        pinned
+            || current.is_some()
+            || members.is_empty()
+            || members
+                .iter()
+                .any(|p| p.identity == *leader || record.members.contains(&p.identity)),
+        "process group ownership cannot be established"
+    );
+    let mut identities: Vec<_> = members.iter().map(|p| p.identity.clone()).collect();
+    identities.sort_by_key(|p| (p.pid, p.started_seconds, p.started_microseconds));
+    if record.members != identities {
+        record.members = identities;
+        store.save_process(record)?;
+    }
+    Ok(members)
+}
+fn signal_group(record: &ProcessRecord, signal: i32) -> Result<()> {
+    let leader = record.leader.as_ref().context("missing group identity")?;
+    // Recheck an observed member immediately before signalling. If all vanished,
+    // let the caller obtain a new empty-group observation instead of signalling.
+    let anchored = record
+        .members
+        .iter()
+        .chain(std::iter::once(leader))
+        .try_fold(false, |found, identity| -> Result<bool> {
+            Ok(found
+                || observe(identity.pid)?
+                    .is_some_and(|p| p.identity == *identity && p.pgid == leader.pid))
+        })?;
+    if !anchored {
+        return Ok(());
+    }
+    if unsafe { libc::kill(-leader.pid, signal) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStatus) -> Result<()> {
+    record.exit_code = status.code();
+    record.exit_signal = status.signal();
+    store.save_process(record)
+}
+
+fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
+    let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+    // WNOWAIT keeps the leader's PID allocated until its whole group is cleaned.
+    // Reaping it during ordinary polling would lose our ownership anchor while
+    // a just-forked background child is still running.
+    if unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error()).context("cannot observe child exit");
+    }
+    let info = unsafe { info.assume_init() };
+    if info.si_pid == 0 {
+        return Ok(None);
+    }
+    let raw = match info.si_code {
+        libc::CLD_EXITED => info.si_status << 8,
+        libc::CLD_KILLED => info.si_status,
+        libc::CLD_DUMPED => info.si_status | 0x80,
+        _ => bail!("unexpected child wait event"),
+    };
+    Ok(Some(ExitStatus::from_raw(raw)))
+}
+fn cleanup(
+    store: &mut Store,
+    record: &mut ProcessRecord,
+    mut child: Option<&mut Child>,
+) -> Result<bool> {
+    if record.phase == ProcessPhase::GroupStopped {
+        if let Some(child) = child.as_deref_mut() {
+            child.try_wait()?;
+        }
+        return Ok(true);
+    }
+    for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
+        refresh(store, record, child.as_deref())?;
+        signal_group(record, signal)?;
+        // A stopped process cannot handle SIGTERM until resumed.
+        if signal == libc::SIGTERM {
+            signal_group(record, libc::SIGCONT)?;
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            let members = refresh(store, record, child.as_deref())?;
+            let mut leader_finished = child.is_none();
+            if let Some(child) = child.as_deref_mut() {
+                if let Some(status) = peek_exit(child)? {
+                    leader_finished = true;
+                    if record.exit_code.is_none() && record.exit_signal.is_none() {
+                        remember_exit(store, record, status)?;
+                    }
+                }
+            }
+            let leader = record.leader.as_ref().context("missing group identity")?;
+            if leader_finished
+                && group_stopped(leader.pid, &members, child.as_ref().map(|_| leader))?
+            {
+                let mut stopped = record.clone();
+                stopped.phase = ProcessPhase::GroupStopped;
+                store.save_process(&stopped)?;
+                *record = stopped;
+                if let Some(child) = child.as_deref_mut() {
+                    child.try_wait()?;
+                }
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(STOP_POLL);
+        }
+    }
+    Ok(false)
+}
+fn evidence(id: i64, owned: bool, provider: ProviderStop) -> StopEvidence {
+    let described = provider.attempt_id == Some(id) && !provider.detail.trim().is_empty();
+    StopEvidence {
+        provider_finished: provider.provider_finished && described,
+        owned_processes_stopped: owned,
+        external_writers_stopped: provider.external_writers_stopped && described,
+        detail: format!(
+            "local process group stopped={owned}; provider evidence: {}",
+            if described {
+                &provider.detail
+            } else {
+                "unavailable"
+            }
+        ),
+    }
+}
+fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
+    record.phase = ProcessPhase::NeverExecuted;
+    store.save_process(record)?;
+    let proof = StopEvidence {
+        provider_finished: true,
+        owned_processes_stopped: true,
+        external_writers_stopped: true,
+        detail: "launch gate never reached exec; no command or provider work started".into(),
+    };
+    if store.attempt(record.attempt_id)?.ended_ms.is_none() {
+        store.finish_attempt(record.attempt_id, Outcome::Failed, proof)
+    } else {
+        store.reconcile_stop(record.attempt_id, proof)
+    }
+}
+
+/// Keeps an OS claim until cleanup/Drop, so another connection cannot recover an
+/// execution still owned by this runtime. There is no idle polling thread.
+pub struct RunningProcess {
+    record: ProcessRecord,
+    child: Option<Child>,
+    claim: Option<Claim>,
+}
+impl RunningProcess {
+    pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
+        Self::spawn_at_gate(store, id, spec, |_| {})
+    }
+
+    // Private boundary hook lets tests kill a real supervisor after registration
+    // but before exec. Normal callers cannot inject pre-exec work.
+    fn spawn_at_gate(
+        store: &mut Store,
+        id: i64,
+        spec: ProcessCommand,
+        registered: impl FnOnce(&ProcessRecord),
+    ) -> Result<Self> {
+        ensure!(
+            spec.program.is_absolute(),
+            "executable path must be absolute"
+        );
+        let claim = Claim::acquire(store, id)?;
+        let mut record = store.prepare_process(id)?;
+        let workspace = store.task(store.attempt(id)?.task_id)?.workspace;
+        ensure!(
+            workspace.canonicalize()? == workspace,
+            "workspace identity changed"
+        );
+        let (parent, gate) = UnixStream::pair()?;
+        parent.set_read_timeout(Some(START_WAIT))?;
+        let parent = Arc::new(parent);
+        let parent_fd = parent.as_raw_fd();
+        let mut command = Command::new(&spec.program);
+        command
+            .args(spec.args)
+            .envs(spec.env)
+            .current_dir(workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Only async-signal-safe syscalls run between fork and exec. No Rust
+        // allocation, SQLite, locks or logging is allowed inside this closure.
+        unsafe {
+            command.pre_exec(move || {
+                libc::close(parent_fd); // Do not keep the parent's gate alive after a crash.
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                let bytes = libc::getpid().to_ne_bytes();
+                if libc::write(gate.as_raw_fd(), bytes.as_ptr().cast(), bytes.len())
+                    != bytes.len() as isize
+                {
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                }
+                let mut go = 0u8;
+                loop {
+                    let count = libc::read(gate.as_raw_fd(), (&mut go as *mut u8).cast(), 1);
+                    if count < 0 && *libc::__error() == libc::EINTR {
+                        continue;
+                    }
+                    if count != 1 || go != 1 {
+                        return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                    }
+                    break;
+                }
+                Ok(())
+            });
+        }
+        // std::process::spawn waits for exec, so the parent handles registration
+        // while a short-lived thread waits on the child's gated spawn.
+        let (send, receive) = mpsc::sync_channel(0);
+        let worker_gate = Arc::clone(&parent);
+        let worker_claim = Claim {
+            _file: claim._file.try_clone()?,
+        };
+        thread::spawn(move || {
+            // Keep the parent's FD number and ownership claim alive until spawn
+            // settles, even if the caller's bounded startup wait expires.
+            let (_gate, _claim) = (worker_gate, worker_claim);
+            let spawned = command.spawn();
+            drop(command); // Close the parent's child-side gate on early spawn error.
+            if let Err(mpsc::SendError(Ok(mut child))) = send.send(spawned) {
+                // Receiver abandoned startup. The unreaped Child pins this PID.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+            }
+        });
+        let activation = (|| -> Result<()> {
+            let mut bytes = [0; size_of::<i32>()];
+            (&*parent).read_exact(&mut bytes)?;
+            let pid = i32::from_ne_bytes(bytes);
+            let observed = observe(pid)?.context("gated child disappeared")?;
+            ensure!(
+                observed.pgid == pid,
+                "child did not create an owned process group"
+            );
+            record.leader = Some(observed.identity.clone());
+            record.members = vec![observed.identity];
+            record.phase = ProcessPhase::Registered;
+            store.save_process(&record)?;
+            registered(&record);
+            store.activate_process(id, || {
+                (&*parent).write_all(&[1])?;
+                Ok(())
+            })
+        })();
+        // EOF aborts a pre-exec child even when registration/cancellation failed.
+        let _ = parent.shutdown(Shutdown::Both);
+        let spawned = receive
+            .recv_timeout(START_WAIT)
+            .context("spawn has not settled; ownership and recovery are retained")?;
+        match spawned {
+            Ok(child) => {
+                let mut running = Self {
+                    record,
+                    child: Some(child),
+                    claim: Some(claim),
+                };
+                activation?; // Drop cleans a child even if the activation commit failed.
+                running.record = store.process(id)?.context("missing process record")?;
+                Ok(running)
+            }
+            Err(error) => {
+                never_executed(store, &mut record)?;
+                activation?;
+                Err(error).context("command did not execute")
+            }
+        }
+    }
+
+    pub fn record(&self) -> &ProcessRecord {
+        &self.record
+    }
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.child.as_mut()?.stdin.take()
+    }
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.child.as_mut()?.stdout.take()
+    }
+    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.child.as_mut()?.stderr.take()
+    }
+
+    /// Adapter-driven polling; callers must drain both output pipes while running.
+    /// Observes descendants before reaping the leader so their identities survive.
+    pub fn poll(&mut self, store: &mut Store) -> Result<Option<ExitStatus>> {
+        refresh(store, &mut self.record, self.child.as_ref())?;
+        let status = peek_exit(self.child.as_ref().context("missing process handle")?)?;
+        if let Some(status) = status {
+            if self.record.exit_code.is_none() && self.record.exit_signal.is_none() {
+                remember_exit(store, &mut self.record, status)?;
+            }
+        }
+        Ok(status)
+    }
+
+    /// Normal command exit is not task completion. Remaining group members are
+    /// cleaned, and provider evidence determines whether the workspace can pass on.
+    pub fn finish(mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        let status = self.poll(store)?.context("command is still running")?;
+        let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
+        let proof = evidence(self.record.attempt_id, owned, provider);
+        store.finish_attempt(
+            self.record.attempt_id,
+            if status.success() {
+                Outcome::Succeeded
+            } else {
+                Outcome::Failed
+            },
+            proof.clone(),
+        )?;
+        Ok(proof)
+    }
+
+    /// A failed cancellation write leaves this handle and its claim alive so the
+    /// caller can retry. Do not drop the handle to acknowledge a failed request.
+    pub fn stop(
+        &mut self,
+        store: &mut Store,
+        outcome: Outcome,
+        provider: ProviderStop,
+    ) -> Result<StopEvidence> {
+        store.request_stop(self.record.attempt_id, outcome)?;
+        let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
+        let proof = evidence(self.record.attempt_id, owned, provider);
+        let finished = store.finish_attempt(self.record.attempt_id, outcome, proof.clone());
+        if owned {
+            self.child.take(); // cleanup has reaped the leader.
+            self.claim.take();
+        }
+        finished?;
+        Ok(proof)
+    }
+}
+impl Drop for RunningProcess {
+    fn drop(&mut self) {
+        // Best-effort shutdown on caller error/unwind, never evidence for lease
+        // release. Explicit stop/finish persists proof; otherwise recovery is required.
+        if self.record.phase != ProcessPhase::GroupStopped {
+            if let Some(child) = self.child.as_ref().filter(|child| peek_exit(child).is_ok()) {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            } else {
+                let _ = signal_group(&self.record, libc::SIGKILL);
+            }
+        }
+        if let Some(mut child) = self.child.take() {
+            let claim = self.claim.take();
+            if child.try_wait().ok().flatten().is_none() {
+                // Keep the original Child/claim until reaped; do not leak zombies
+                // or block the caller indefinitely on an uninterruptible process.
+                thread::spawn(move || {
+                    let _claim = claim;
+                    let _ = child.wait();
+                });
+            }
+        }
+    }
+}
+
+/// Explicit restart reconciliation. Never reruns the saved command. Unknown
+/// identity, active owner or provider cleanup leaves the core lease in place.
+pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<StopEvidence> {
+    let _claim = Claim::acquire(store, id)?;
+    let mut record = store
+        .process(id)?
+        .context("no supervised launch to recover")?;
+    let attempt = store.attempt(id)?;
+    ensure!(
+        !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
+        "attempt already reconciled"
+    );
+    if matches!(
+        record.phase,
+        ProcessPhase::Preparing | ProcessPhase::NeverExecuted
+    ) {
+        never_executed(store, &mut record)?;
+        return store
+            .attempt(id)?
+            .stop
+            .context("missing launch failure evidence");
+    }
+    if attempt.ended_ms.is_none() && attempt.stop_requested.is_none() {
+        store.request_stop(id, Outcome::Failed)?;
+    }
+    let owned = cleanup(store, &mut record, None)?;
+    let proof = evidence(id, owned, provider);
+    if attempt.ended_ms.is_none() {
+        store.finish_attempt(id, Outcome::Failed, proof.clone())?;
+    } else if proof.confirmed() {
+        store.reconcile_stop(id, proof.clone())?;
+    }
+    Ok(proof)
+}
+
+#[cfg(test)]
+mod tests;

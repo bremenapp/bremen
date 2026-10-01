@@ -2,10 +2,14 @@
 //!
 //! The trusted execution layer supplies policy, normalized observations, stop
 //! evidence, and independent verification results. This crate owns admission and
-//! durable transitions; it does not authenticate, spawn providers, or run tests.
+//! durable transitions. The macOS supervisor manages owned local processes;
+//! provider authentication, remote cleanup, and independent verification remain
+//! adapter responsibilities.
 mod model;
 mod policy;
 mod store;
+#[cfg(target_os = "macos")]
+pub mod supervisor;
 mod workspace;
 
 pub use model::*;
