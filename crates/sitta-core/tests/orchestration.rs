@@ -995,3 +995,198 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
+    for failure in ["quota-high", "quota-event"] {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let fallback = request(
+            &catalog,
+            Provider::Claude,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let team = p.store.default_team()?;
+        let mut config = team.config;
+        config.fallbacks = vec![TeamFallback {
+            id: "claude".into(),
+            model: fallback.model.clone(),
+            effort: Preference::Sitta,
+        }];
+        let saved = p.store.update_team(team.reference, config)?;
+        p.store.select_task_team(p.task.id, saved.reference.id)?;
+        let mut first = request(
+            &catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        first.alternatives = vec![flow::FallbackChoice {
+            id: "claude".into(),
+            effort: fallback.effort,
+            reason: "configured fallback".into(),
+        }];
+        p.store.start_workflow(p.task.id, first)?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(flow::Action::Ask {
+                question: "Which endpoint should be changed?".into(),
+            }),
+            None,
+        )?;
+        let mut host = Host::new();
+        assert!(matches!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::AwaitingInput(_)
+        ));
+        p.store.answer_workflow(
+            p.task.id,
+            "ANSWER-MARKER: change /v2/greeting only; leave /v1 unchanged",
+        )?;
+        p.mode(Provider::Codex, failure)?;
+        response(
+            &p,
+            Provider::Claude,
+            &decision(flow::Action::Ask {
+                question: "continued".into(),
+            }),
+            None,
+        )?;
+        assert!(matches!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::AwaitingInput(_)
+        ));
+        let submitted: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(p.root.path().join("claude/submitted"))?)?;
+        let prompt = submitted
+            .pointer("/message/content/0/text")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let context: serde_json::Value =
+            serde_json::from_str(prompt.split_once("Task data:\n").unwrap().1)?;
+        let failures = context["candidate_failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].as_str().unwrap().contains("fixture-model"));
+        let feedback = context["feedback"].as_str().unwrap();
+        assert!(feedback.contains("Which endpoint should be changed?"));
+        assert!(
+            feedback.contains("ANSWER-MARKER"),
+            "fallback never received the user's answer"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
+    let mut p = Project::new()?;
+    fs::write(
+        p.workspace.join("api.py"),
+        "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+    )?;
+    let (clients, catalog, policy) = setup(&mut p)?;
+    let review = request(
+        &catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Review,
+    );
+    let repair = request(
+        &catalog,
+        Provider::Claude,
+        "implementation",
+        flow::Purpose::Work,
+    );
+    p.store.start_workflow(p.task.id, review)?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(flow::Action::Check {
+            commands: vec![check()],
+            on_failure: repair,
+        }),
+        None,
+    )?;
+    let mut host = Host::new();
+    assert_eq!(
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host
+        )?,
+        flow::Status::Advanced
+    );
+    assert_eq!(
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host
+        )?,
+        flow::Status::Advanced
+    );
+    p.reopen()?;
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert!(saved.active.is_none());
+    assert!(
+        matches!(saved.action, flow::Action::Model { request } if request.role == "implementation" && request.model.provider == "anthropic")
+    );
+    let run = p.store.commands(p.task.id)?.pop().unwrap();
+    assert_eq!(run.outcome, Some(Outcome::Failed));
+    assert_eq!(run.process.unwrap().exit_signal, Some(9));
+    assert!(run.stop.unwrap().confirmed());
+    response(
+        &p,
+        Provider::Claude,
+        &decision(flow::Action::Ask {
+            question: "repaired".into(),
+        }),
+        Some(GOOD),
+    )?;
+    assert_eq!(
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host
+        )?,
+        flow::Status::AwaitingInput("repaired".into())
+    );
+    let submitted: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(p.root.path().join("claude/submitted"))?)?;
+    let prompt = submitted
+        .pointer("/message/content/0/text")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let context: serde_json::Value =
+        serde_json::from_str(prompt.split_once("Task data:\n").unwrap().1)?;
+    assert_eq!(context["last_command"]["run"]["process"]["exit_signal"], 9);
+    assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    Ok(())
+}

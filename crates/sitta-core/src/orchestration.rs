@@ -4,6 +4,8 @@
 //! idle worker or model call merely to interpret another model's decision.
 mod providers;
 mod storage;
+#[cfg(test)]
+mod tests;
 
 use crate::{commands::RunningCommand, store::*, *};
 use anyhow::{bail, ensure, Context, Result};
@@ -324,13 +326,7 @@ fn model_step(
                 continue;
             }
         };
-        if !failures.is_empty() {
-            flow.feedback = format!(
-                "Earlier candidates could not continue: {}",
-                failures.join("; ")
-            );
-        }
-        let prompt = prompt(store, flow, &candidate, catalog, policy)?;
+        let prompt = prompt(store, flow, &candidate, catalog, policy, &failures)?;
         let attempt = store.start_attempt_in_workflow(
             flow.task_id,
             assignment,
@@ -516,22 +512,13 @@ fn check_step(
     let unchanged = runs
         .iter()
         .all(|run| run.final_revision.as_ref() == Some(&run.input_revision));
-    if unchanged {
-        let verification = store.record_command_verification(
-            flow.task_id,
-            &ids,
-            "independent model review and supervised local commands",
-        )?;
-        if runs
+    if unchanged
+        && runs
             .iter()
             .all(|run| run.outcome == Some(Outcome::Succeeded))
-        {
-            store.complete_task(flow.task_id, verification)?;
-            flow.active = None;
-            flow.verification = Some(verification);
-            store.save_workflow(flow)?;
-            return Ok(Status::Completed);
-        }
+    {
+        store.complete_workflow(flow, &ids)?;
+        return Ok(Status::Completed);
     }
     // Include actual persisted exit/output evidence in the next model input.
     flow.feedback = "Independent checks did not verify the current artifacts. Inspect the recorded command result, repair if needed, and request fresh independent review.".into();
@@ -549,6 +536,7 @@ fn prompt(
     request: &ModelRequest,
     catalog: &[ModelCapabilities],
     policy: &Policy,
+    candidate_failures: &[String],
 ) -> Result<String> {
     let handoff = store.handoff(flow.task_id)?;
     let last_command = store.last_workflow_command(flow.task_id)?;
@@ -559,7 +547,7 @@ fn prompt(
     }
     entries.sort();
     let context = json!({"handoff":handoff, "execution":request, "available_models":catalog, "model_policy":policy,
-        "feedback":flow.feedback, "last_command":last_command,
+        "feedback":flow.feedback, "candidate_failures":candidate_failures, "last_command":last_command,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
     let context = serde_json::to_string(&context)?;
     ensure!(

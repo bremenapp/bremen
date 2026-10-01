@@ -27,7 +27,7 @@ pub(crate) fn check_workflow_boundary(
         )?;
         ensure!(
             boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
-            "orchestration or checkpoint changed before admission"
+            "orchestration or checkpoint changed; reload before continuing"
         );
     }
     Ok(())
@@ -1055,39 +1055,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, id)?;
-        ensure!(
-            task.state == TaskState::Waiting,
-            "task cannot complete in this state"
-        );
-        workspace_free(&tx, &task.workspace)?;
-        let verification: Verification = decode(tx.query_row(
-            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1",
-            params![verification_id, id],
-            |r| r.get(0),
-        )?)?;
-        let latest: i64 = tx.query_row(
-            "SELECT max(id) FROM verifications WHERE task_id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            latest == verification_id,
-            "a newer verification supersedes this result"
-        );
-        let saved = latest_checkpoint(&tx, id)?.context("missing checkpoint")?;
-        ensure!(
-            saved.id == verification.checkpoint_id
-                && saved.workspace_revision == verification.workspace_revision
-                && workspace_revision(&task.workspace)? == saved.workspace_revision,
-            "verified artifacts changed"
-        );
-        ensure!(
-            !verification.checks.is_empty() && verification.checks.iter().all(|c| c.exit_code == 0),
-            "verification failed"
-        );
-        state(&tx, id, TaskState::Completed)?;
-        audit(&tx, id, None, "completed", &verification_id)?;
+        complete_task(&tx, id, verification_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -1176,4 +1144,41 @@ impl Store {
             })
             .collect()
     }
+}
+
+pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> Result<()> {
+    let task = task(db, id)?;
+    ensure!(
+        task.state == TaskState::Waiting,
+        "task cannot complete in this state"
+    );
+    workspace_free(db, &task.workspace)?;
+    let verification: Verification = decode(db.query_row(
+        "SELECT data FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1",
+        params![verification_id, id],
+        |r| r.get(0),
+    )?)?;
+    let latest: i64 = db.query_row(
+        "SELECT max(id) FROM verifications WHERE task_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        latest == verification_id,
+        "a newer verification supersedes this result"
+    );
+    let saved = latest_checkpoint(db, id)?.context("missing checkpoint")?;
+    ensure!(
+        saved.id == verification.checkpoint_id
+            && saved.workspace_revision == verification.workspace_revision
+            && workspace_revision(&task.workspace)? == saved.workspace_revision,
+        "verified artifacts changed"
+    );
+    ensure!(
+        !verification.checks.is_empty() && verification.checks.iter().all(|c| c.exit_code == 0),
+        "verification failed"
+    );
+    state(db, id, TaskState::Completed)?;
+    audit(db, id, None, "completed", &verification_id)?;
+    Ok(())
 }

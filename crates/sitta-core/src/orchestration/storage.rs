@@ -150,6 +150,43 @@ impl Store {
         Ok(())
     }
 
+    /// Completion and its evidence belong to the same saved proposal. A new
+    /// plan can win after command cleanup, but cannot be completed by this one.
+    pub(crate) fn complete_workflow(&mut self, flow: &mut Workflow, ids: &[i64]) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, flow.task_id)?;
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed during orchestration"
+        );
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        check_workflow_boundary(
+            &tx,
+            task.id,
+            saved.id,
+            Some(WorkflowBoundary {
+                checkpoint: flow.checkpoint,
+                revision: flow.revision,
+            }),
+        )?;
+        let verification = crate::command_store::record_command_verification(
+            &tx,
+            task.id,
+            ids,
+            "independent model review and supervised local commands",
+        )?;
+        complete_task(&tx, task.id, verification)?;
+        let mut completed = flow.clone();
+        completed.active = None;
+        completed.verification = Some(verification);
+        update(&tx, &mut completed)?;
+        tx.commit()?;
+        *flow = completed;
+        Ok(())
+    }
+
     /// Explicit recovery after fresh process cleanup. Never replays an old model
     /// turn or command. Even completed pre-crash commands require fresh review.
     pub fn replan_workflow(
