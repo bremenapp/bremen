@@ -131,6 +131,8 @@ fn git(
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Missing promisor objects must not launch repository-configured helpers.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_LITERAL_PATHSPECS", "1")
         .args([
             "-c",
@@ -396,7 +398,11 @@ fn relative(bytes: &[u8]) -> Result<PathBuf> {
 }
 // Include tracked files even when ignored, plus ordinary untracked files. Read
 // actual paths rather than relying on the index stat cache.
-fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
+struct PreviewPaths {
+    selected: BTreeSet<PathBuf>,
+    index_entries: Vec<u8>,
+}
+fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
     let mut paths = BTreeSet::new();
     for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -433,7 +439,10 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<Vec<PathBuf>> {
         paths.len() <= 100_000,
         "workspace contains too many Git paths"
     );
-    Ok(paths.into_iter().collect())
+    Ok(PreviewPaths {
+        selected: paths,
+        index_entries: entries,
+    })
 }
 // Index/baseline paths may now name directories or have a file in place of an
 // old parent directory. Those old files are deleted; current descendants or
@@ -539,16 +548,17 @@ fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>>
     Ok(values)
 }
 
-// One native staging pass replaces repeated hash-object calls. Neither the real
+// Native staging replaces repeated hash-object calls. Neither the real
 // index nor the shared object database receives preview state.
 fn tree(
     lock: &Lock,
-    root: &Path,
-    paths: &[PathBuf],
+    workspace: &GitWorkspace,
+    paths: PreviewPaths,
     index: &Path,
     objects: Option<(&Path, &Path)>,
     overrides: &[OsString],
 ) -> Result<String> {
+    let root = &workspace.directory;
     let files = Some(GitFiles { index, objects });
     let with_overrides = |command: &[&str]| {
         let mut values = overrides.to_vec();
@@ -559,14 +569,25 @@ fn tree(
         lock,
         root,
         true,
-        &with_overrides(&["read-tree", "--empty"]),
+        &with_overrides(&["read-tree", &workspace.source_head]),
         None,
         files,
         1024,
     )?;
+    // Keep conversion and mode metadata without trusting the real index's stat
+    // cache or assume-unchanged flags. Baseline entries also cover untracked or
+    // ignored files removed from the task index; current entries take precedence.
+    let mut index_entries = paths.index_entries;
     let mut records = Vec::new();
-    for relative in paths {
+    for relative in &paths.selected {
         let Some((path, meta)) = entry(root, relative)? else {
+            // A zero mode removes the old entry without recursively adding a
+            // directory that replaced it (which could contain ignored files).
+            index_entries.extend_from_slice(
+                format!("0 {}\t", "0".repeat(workspace.source_head.len())).as_bytes(),
+            );
+            index_entries.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+            index_entries.push(0);
             continue;
         };
         ensure!(
@@ -579,6 +600,17 @@ fn tree(
         }
         records.extend_from_slice(relative.as_os_str().as_encoded_bytes());
         records.push(0);
+    }
+    if !index_entries.is_empty() {
+        git(
+            lock,
+            root,
+            true,
+            &with_overrides(&["update-index", "--add", "--replace", "-z", "--index-info"]),
+            Some(&index_entries),
+            files,
+            1024,
+        )?;
     }
     if !records.is_empty() {
         let mut values = overrides.to_vec();
@@ -841,7 +873,7 @@ impl Store {
         workspace_free(&tx, &value.directory)?;
         let revision = workspace_revision(&value.directory)?;
         let baseline = &value.source_head;
-        let mut selected: BTreeSet<_> = paths(&lock, &value.directory, true)?.into_iter().collect();
+        let mut selected = paths(&lock, &value.directory, true)?;
         // A command may unstage a baseline file or change ignore rules. Its
         // actual contents still belong to the task's comparison boundary.
         for path in metadata(
@@ -853,9 +885,8 @@ impl Store {
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         {
-            selected.insert(relative(path)?);
+            selected.selected.insert(relative(path)?);
         }
-        let selected: Vec<_> = selected.into_iter().collect();
         let temporary =
             NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
         let index = temporary.path().to_path_buf();
@@ -865,8 +896,8 @@ impl Store {
         let overrides = without_filters(&lock, &value.directory, true)?;
         let current = tree(
             &lock,
-            &value.directory,
-            &selected,
+            &value,
+            selected,
             &index,
             Some((objects.path(), &repository_objects)),
             &overrides,

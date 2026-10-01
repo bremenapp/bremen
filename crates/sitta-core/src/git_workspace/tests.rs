@@ -191,6 +191,110 @@ fn native_checkout_and_diff_handle_attributes_without_running_extensions() {
 }
 
 #[test]
+fn missing_promisor_objects_never_launch_repository_helpers() {
+    for during_diff in [false, true] {
+        let mut p = Project::new();
+        let task = during_diff.then(|| p.create());
+        let blob = String::from_utf8(p.git(&["rev-parse", "HEAD:tracked.txt"])).unwrap();
+        let blob = blob.trim();
+        let marker = p.root.path().join("fetch-helper-ran");
+        let helper = p.root.path().join("ssh-fixture");
+        fs::write(
+            &helper,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        p.git(&[
+            "config",
+            "remote.origin.url",
+            "ssh://example.invalid/fixture",
+        ]);
+        p.git(&["config", "remote.origin.promisor", "true"]);
+        p.git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
+        p.git(&["config", "extensions.partialClone", "origin"]);
+        p.git(&["config", "core.sshCommand", helper.to_str().unwrap()]);
+        fs::remove_file(
+            p.source
+                .join(".git/objects")
+                .join(&blob[..2])
+                .join(&blob[2..]),
+        )
+        .unwrap();
+        if let Some(task) = task {
+            fs::write(task.workspace.join("tracked.txt"), "changed\n").unwrap();
+            assert!(p.store.git_diff(task.id).is_err());
+        } else {
+            assert!(p
+                .store
+                .create_git_task("missing object", &p.source)
+                .is_err());
+        }
+        assert!(
+            !marker.exists(),
+            "automatic Git operation ran a fetch helper"
+        );
+    }
+}
+
+#[test]
+fn clean_diff_preserves_tracked_crlf_and_emulated_symlinks() {
+    let mut p = Project::new();
+    fs::write(p.source.join("tracked.txt"), b"base\r\n").unwrap();
+    std::os::unix::fs::symlink("tracked.txt", p.source.join("link")).unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "CRLF and link"]);
+    fs::write(p.source.join(".gitattributes"), "*.txt text=auto\n").unwrap();
+    p.git(&["add", ".gitattributes"]);
+    p.git(&["commit", "--quiet", "-m", "later attributes"]);
+    p.git(&["config", "core.symlinks", "false"]);
+    let task = p.create();
+    assert!(task.workspace.join("link").is_file());
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"base\r\n"
+    );
+    let index_path = p.worktree(task.id).git_directory.join("index");
+    let index = fs::read(&index_path).unwrap();
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    assert_eq!(fs::read(&index_path).unwrap(), index);
+    p.source = task.workspace.clone();
+    assert!(p.git(&["status", "--porcelain"]).is_empty());
+    p.git(&["add", "--all"]);
+    assert!(p.git(&["diff", "--cached"]).is_empty());
+    fs::write(task.workspace.join("tracked.txt"), b"changed\r\n").unwrap();
+    fs::write(task.workspace.join("link"), "other.txt").unwrap();
+    let diff = p.store.git_diff(task.id).unwrap();
+    p.git(&["add", "--all"]);
+    assert_eq!(
+        diff.patch,
+        p.git(&["diff", "--cached", "--binary", "--no-renames"])
+    );
+}
+
+#[test]
+fn diff_preserves_current_index_conversion_metadata_without_stat_flags() {
+    let mut p = Project::new();
+    let task = p.create();
+    p.source = task.workspace.clone();
+    fs::write(p.source.join("added.txt"), b"added\r\n").unwrap();
+    p.git(&["add", "added.txt"]);
+    fs::write(p.source.join(".gitattributes"), "*.txt text=auto\n").unwrap();
+    p.git(&["update-index", "--assume-unchanged", "tracked.txt"]);
+    fs::write(p.source.join("tracked.txt"), "changed\n").unwrap();
+    let index_path = p.worktree(task.id).git_directory.join("index");
+    let index = fs::read(&index_path).unwrap();
+    let diff = p.store.git_diff(task.id).unwrap();
+    assert_eq!(fs::read(&index_path).unwrap(), index);
+    p.git(&["update-index", "--no-assume-unchanged", "tracked.txt"]);
+    p.git(&["add", "--all"]);
+    assert_eq!(
+        diff.patch,
+        p.git(&["diff", "--cached", "--binary", "--no-renames"])
+    );
+}
+
+#[test]
 fn managed_git_expands_home_includes_without_loading_global_config() {
     // Give only the isolated child a fixture HOME; parallel tests retain the
     // host environment. Reuse this test as the child entry point.
