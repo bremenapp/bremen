@@ -542,7 +542,7 @@ fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     let task = p.task.id;
     p.store
         .db
-        .execute_batch("DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")
+        .execute_batch("DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")
         .unwrap();
     let mut migrated = p.reopen();
     assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);

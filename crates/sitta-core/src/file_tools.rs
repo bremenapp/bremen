@@ -17,7 +17,7 @@ use std::{
 const MAX_BYTES: usize = 256 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn specs() -> Value {
+pub(crate) fn specs() -> Value {
     json!([
         {"type":"function", "name":"sitta_read_file", "description":"Read a UTF-8 file inside the task workspace and return its SHA-256. Paths are relative, parent traversal and symlinks are forbidden. Maximum 256 KiB.",
          "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}},
@@ -26,7 +26,7 @@ pub(super) fn specs() -> Value {
     ])
 }
 
-pub(super) fn known(name: &str) -> bool {
+pub(crate) fn known(name: &str) -> bool {
     matches!(name, "sitta_read_file" | "sitta_write_file")
 }
 
@@ -94,9 +94,12 @@ fn hash(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-pub(super) fn run(workspace: &Path, name: &str, args: &Value) -> Result<Value> {
+pub(crate) fn run(workspace: &Path, name: &str, args: &Value) -> Result<Value> {
     ensure!(known(name), "unknown file tool");
-    let path = super::protocol::text(args, "path")?;
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .context("missing file path")?;
     let (dir, file_name) = parent(workspace, path)?;
     let old = read(&dir, &file_name)?;
     if name == "sitta_read_file" {

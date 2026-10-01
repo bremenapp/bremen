@@ -6,7 +6,7 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex for bounded file work using an existing ChatGPT subscription. Its first Codex integration passed a real two-turn edit, independent artifact check and cancellation test. Earlier experiments passed Codex-to-Gemini handoff across processes. A separate Claude Pro experiment verified model/quota discovery, a two-turn file edit and interruption. Claude quota freshness, per-run overage controls and integration with Sitta's ownership/stop rules remain unresolved. Product Gemini/Claude adapters, Git integration and the desktop app remain unimplemented.
+Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex and Claude Code for bounded file work using existing subscriptions. Both product adapters passed real two-turn edits, independent artifact checks and cancellation tests. Earlier experiments passed Codex-to-Gemini handoff across processes. The product Gemini adapter is next, followed by cross-provider handoff, independent command verification, Git integration and the desktop app. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
 
 ## Development documents
 
@@ -26,7 +26,7 @@ Sitta is in early development. `sitta-core` stores tasks, enforces assignment an
 
 ## Development
 
-The Rust toolchain is pinned in `rust-toolchain.toml`. The library uses SQLite for atomic state changes. Process supervision and the Codex adapter target macOS. Ordinary checks need no provider installation, login or model call.
+The Rust toolchain is pinned in `rust-toolchain.toml`. The library uses SQLite for atomic state changes. Process supervision and the provider adapters target macOS. Ordinary checks need no provider installation, login or model call.
 
 ```sh
 cargo test --workspace --locked
@@ -34,7 +34,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-[`sitta-core`](crates/sitta-core/src/lib.rs) contains task/attempt state, checkpoints, workspace ownership, quota admission, usage records and verification gates. Default tests use local SQLite files, temporary projects, actual subprocesses and a protocol peer. The subscription integration test is ignored unless explicitly selected.
+[`sitta-core`](crates/sitta-core/src/lib.rs) contains task/attempt state, checkpoints, workspace ownership, quota admission, usage records and verification gates. Default tests use local SQLite files, temporary projects, actual subprocesses and a protocol peer. The subscription integration tests are ignored unless explicitly selected.
 
 The [macOS supervisor](crates/sitta-core/src/supervisor.rs) registers each process before allowing its command to execute. It rechecks cancellation, admission freshness and workspace contents at that boundary. An OS lock prevents concurrent control of the same attempt. Cleanup persists cancellation before signalling, waits for the owned group, and escalates to a forced stop when necessary. Opening the database does not restart a saved command or release its workspace.
 
@@ -42,9 +42,9 @@ The supervisor keeps the original child unreaped until group cleanup. After obse
 
 `RunningProcess::stop` borrows the handle. If saving cancellation fails, it returns an error while retaining the process and ownership claim; callers must retain the handle and retry before acknowledging cancellation. A completed local cleanup releases the claim even if saving the final checkpoint fails, allowing the same handle to retry or restart recovery to reconcile the saved cleanup. Dropping a handle triggers best-effort cleanup and is not a substitute for saving cancellation. Adapters must drain both output pipes while running; the supervisor does not accumulate raw output, arguments or environment in the database.
 
-Schema v3 adds provider state and upgrades product schemas v1/v2 in place, preserving tasks, process records and leases. Persistent lock files are kept beside the database in `<database stem>.process-locks`; they must not be unlinked while a runtime may still use them. The old experimental desktop database is not supported.
+Schema v4 adds account quota snapshots alongside provider state and upgrades product schemas v1/v2/v3 in place, preserving tasks, process records and leases. Persistent lock files are kept beside the database in `<database stem>.process-locks`; they must not be unlinked while a runtime may still use them. The old experimental desktop database is not supported.
 
-The caller supplies trusted policy and independently obtained test results. The Codex adapter obtains provider observations and cleanup evidence; other integrations must supply their own trusted adapters. The core does not independently run verification commands or schedule roles. It blocks API billing until budget reservation is implemented. Workspace fingerprints detect content changes at checkpoints and handoff boundaries; they are not a filesystem lock or atomic snapshot, and exclude `.git` metadata and the contents behind symlinks. Large-project fingerprint cost remains to be measured.
+The caller supplies trusted policy and independently obtained test results. The Codex and Claude adapters obtain provider observations and cleanup evidence; other integrations must supply their own trusted adapters. The core does not independently run verification commands or schedule roles. It blocks API billing until budget reservation is implemented. Workspace fingerprints detect content changes at checkpoints and handoff boundaries; they are not a filesystem lock or atomic snapshot, and exclude `.git` metadata and the contents behind symlinks. Large-project fingerprint cost remains to be measured.
 
 ### Codex adapter
 
@@ -62,6 +62,23 @@ SITTA_CODEX_BIN=/absolute/path/to/codex SITTA_CODEX_MODEL=gpt-6-astra \
 ```
 
 Current results and limits are recorded in [integration findings](docs/integration-notes.md).
+
+### Claude adapter
+
+[`claude`](crates/sitta-core/src/claude.rs) supports Claude Code 2.1.286 with its existing first-party Pro/Max login. Rust speaks the CLI's SDK control protocol directly; the product does not bundle Node or the Agent SDK. The public SDK 0.3.286 types and actual CLI frames are the compatibility reference. Account discovery, model/effort selection, experimental quota reads, streaming events, SDK-hosted MCP file tools and cancellation connect to the same task store and macOS supervisor as Codex. Only Pro was tested on a real account.
+
+Both five-hour and weekly caps are required. Every turn refreshes observations; account snapshots preserve the highest observed use across connections until reset. A changed reset identity, an unsupported active window, or observed overage enabled/unknown blocks admission. Rejected/unsupported evidence cannot be cleared by a smaller cached response while the prior windows remain active. A missing overage field retains its previous timestamp and expires under policy. These timestamps measure receipt time: the CLI does not provide source freshness, and other clients or internal calls can advance usage before an event arrives. There is no verified per-run switch that prevents extra billing on an overage-enabled account, so those accounts are rejected.
+
+The CLI runs with native tools, customizations, the two observed built-in plugins, hooks, external MCP, Chrome, prompt suggestions and automatic memory disabled. The adapter checks effective settings and the emitted tool/plugin lists. Only Sitta's two synchronous file tools are allowed; they share the path, hash, cancellation and checkpoint checks described above. Unexpected tools, background tasks, another model or protocol errors retain ownership after local cleanup. This is a file-only capability contract, not an OS security sandbox.
+
+Call `next_event` while running, `interrupt` to save cancellation before sending it, and `close` after a terminal result or confirmed queue cancellation. Release requires cancellation of queued work, output EOF and physical process cleanup, with no contrary writer evidence. Saved state supports inspection and handoff, not session replay. Cumulative `modelUsage` replaces earlier readings; cache reads and creation are input details, estimated API prices are not subscription invoices, and missing/failed reports stay incomplete. Helpers outside the provider's reported pipeline are not accounted for by this meter.
+
+```sh
+SITTA_CLAUDE_BIN=/absolute/path/to/claude SITTA_CLAUDE_MODEL=claude-sonnet-5-5 \
+  cargo test --workspace --locked claude::tests::live_subscription_edit_reuse_and_cancel -- --ignored --nocapture
+```
+
+This opt-in test consumes subscription usage in a temporary project. Its caps and timeouts bound the fixture; they are not product task limits. See [the observed results](docs/integration-notes.md#제품-claude-어댑터-검증).
 
 ## Name
 

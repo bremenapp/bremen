@@ -226,6 +226,7 @@ pub(super) fn usage(thread: &str, model: &str, value: &Value) -> Result<Usage> {
         input_tokens: number("inputTokens")?,
         output_tokens: number("outputTokens")?,
         cached_input_tokens: number("cachedInputTokens")?,
+        cache_creation_input_tokens: None,
         reasoning_output_tokens: number("reasoningOutputTokens")?,
         cost: None,
         is_final: false,

@@ -1,0 +1,407 @@
+use crate::*;
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+pub(super) fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("Claude 필드가 없습니다: {key}"))
+}
+pub(super) fn account(v: &Value) -> Result<(String, String)> {
+    let a = v.get("account").context("Claude 계정 정보가 없습니다")?;
+    ensure!(
+        text(a, "apiProvider")? == "firstParty",
+        "Claude 구독 로그인이 필요합니다"
+    );
+    ensure!(
+        a.get("apiKeySource")
+            .is_none_or(|v| v.is_null() || v.as_str() == Some("none")),
+        "Claude API 과금 경로는 지원하지 않습니다"
+    );
+    let plan = text(a, "subscriptionType")?;
+    ensure!(
+        matches!(plan, "Claude Pro" | "Claude Max"),
+        "검증하지 않은 Claude 구독 유형입니다"
+    );
+    // The SDK exposes email and organization, not a stable opaque user ID.
+    // Keep only a namespaced digest; never persist the identifying fields.
+    let identity = serde_json::to_vec(&(
+        "claude-account-v1",
+        text(a, "email")?,
+        text(a, "organization")?,
+    ))?;
+    Ok((format!("{:x}", Sha256::digest(identity)), plan.into()))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClaudeModel {
+    pub alias: String,
+    pub model: String,
+    pub efforts: Vec<String>,
+}
+pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
+    let items = v
+        .get("models")
+        .and_then(Value::as_array)
+        .context("Claude 모델 목록이 없습니다")?;
+    ensure!(
+        !items.is_empty() && items.len() <= 256,
+        "Claude 모델 목록의 크기가 잘못됐습니다"
+    );
+    items
+        .iter()
+        .map(|m| {
+            Ok(ClaudeModel {
+                alias: text(m, "value")?.into(),
+                model: text(m, "resolvedModel")?.into(),
+                efforts: m
+                    .get("supportedEffortLevels")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|v| {
+                                v.as_str()
+                                    .map(String::from)
+                                    .context("Claude 추론 강도가 잘못됐습니다")
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| Ok(Vec::new()))?,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OverageEvidence {
+    pub disabled: bool,
+    pub observed_ms: i64,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ClaudeQuota {
+    pub observations: Vec<QuotaObservation>,
+    pub overage: Option<OverageEvidence>,
+    pub blocked: bool,
+    pub unsupported: Vec<String>,
+}
+impl ClaudeQuota {
+    pub(super) fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
+        ensure!(
+            a.model.provider == "anthropic" && a.model.product == "claude-code",
+            "Claude 계정·제품이 일치하지 않습니다"
+        );
+        ensure!(
+            !self.blocked && self.unsupported.is_empty(),
+            "Claude 한도가 차단됐거나 해석할 수 없는 구간이 있습니다"
+        );
+        authorize(p, a, &self.observations, now)?;
+        let rule = p
+            .models
+            .iter()
+            .find(|m| m.model == a.model)
+            .context("Claude 모델 정책이 없습니다")?;
+        for name in ["300m", "10080m"] {
+            ensure!(
+                rule.limits.iter().any(|l| l.window == name),
+                "Claude 5시간·주간 상한이 모두 필요합니다"
+            );
+        }
+        ensure!(
+            self.observations
+                .iter()
+                .all(|o| o.bucket.account == a.model.account
+                    && o.bucket.provider == a.model.provider
+                    && o.bucket.product == a.model.product
+                    && rule.limits.iter().any(|l| l.window == o.bucket.window)),
+            "Claude 한도에 대응하는 정책이 없습니다"
+        );
+        let extra = self
+            .overage
+            .as_ref()
+            .context("Claude 추가 과금 상태를 확인할 수 없습니다")?;
+        ensure!(
+            extra.disabled
+                && extra.observed_ms <= now
+                && extra.observed_ms >= 0
+                && rule
+                    .limits
+                    .iter()
+                    .all(|l| now - extra.observed_ms <= l.max_age_ms),
+            "Claude 추가 과금이 켜졌거나 상태 갱신이 필요합니다"
+        );
+        Ok(())
+    }
+    /// Keep a same-window high-water mark across connections. A smaller cached
+    /// read cannot undo an observed limit. This does not prove server freshness.
+    pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
+        if let Some(old) = previous {
+            if old.observations.iter().any(|o| o.resets_ms > now) {
+                self.blocked |= old.blocked;
+                for name in &old.unsupported {
+                    if !self.unsupported.contains(name) {
+                        self.unsupported.push(name.clone());
+                    }
+                }
+            }
+            for o in &mut self.observations {
+                if let Some(p) = old
+                    .observations
+                    .iter()
+                    .find(|p| p.bucket == o.bucket && p.resets_ms > now)
+                {
+                    if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
+                        self.blocked = true;
+                    }
+                    if p.used_percent > o.used_percent {
+                        o.used_percent = p.used_percent;
+                    }
+                    o.resets_ms = o.resets_ms.min(p.resets_ms);
+                }
+            }
+            // A missing field is not a new observation. Cached disabled evidence
+            // cannot clear an enabled/unknown observation before window expiry.
+            if self.overage.is_none()
+                || (old.overage.as_ref().is_some_and(|e| !e.disabled)
+                    && old.observations.iter().any(|o| o.resets_ms > now))
+            {
+                self.overage = old.overage;
+            }
+        }
+        self
+    }
+}
+fn observation(
+    account: &str,
+    key: &str,
+    used: f64,
+    reset: i64,
+    now: i64,
+) -> Result<QuotaObservation> {
+    ensure!(
+        used.is_finite() && (0.0..=100.0).contains(&used) && reset > 0,
+        "Claude 한도 값이 잘못됐습니다"
+    );
+    Ok(QuotaObservation {
+        bucket: Bucket {
+            provider: "anthropic".into(),
+            account: account.into(),
+            product: "claude-code".into(),
+            window: key.into(),
+        },
+        used_percent: used,
+        observed_ms: now,
+        resets_ms: reset,
+    })
+}
+pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
+    ensure!(
+        v.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
+        "Claude 구독 한도를 조회할 수 없습니다"
+    );
+    ensure!(
+        matches!(
+            v.get("subscription_type").and_then(Value::as_str),
+            Some("pro" | "max")
+        ),
+        "Claude 구독 과금 경로가 아닙니다"
+    );
+    let q = v
+        .get("rate_limits")
+        .and_then(Value::as_object)
+        .context("Claude 한도가 없습니다")?;
+    let mut result = ClaudeQuota::default();
+    for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
+        let w = q.get(name).context("Claude 필수 한도 구간이 없습니다")?;
+        let used = w
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .context("Claude 사용률이 없습니다")?;
+        let reset = OffsetDateTime::parse(text(w, "resets_at")?, &Rfc3339)?.unix_timestamp_nanos()
+            / 1_000_000;
+        result
+            .observations
+            .push(observation(account, key, used, reset.try_into()?, now)?);
+        if !w.get("locked_reason").is_none_or(Value::is_null) {
+            result.blocked = true;
+        }
+    }
+    for (name, value) in q {
+        if value.is_null() {
+            continue;
+        } // Nullable plan windows report no applicable meter.
+        match name.as_str() {
+            "five_hour"
+            | "seven_day"
+            | "extra_usage"
+            | "spend"
+            | "member_dashboard_available"
+            | "seven_day_breakdown" => {}
+            "model_scoped" if value.as_array().is_some_and(Vec::is_empty) => {}
+            _ => result.unsupported.push(name.clone()),
+        }
+    }
+    if let Some(extra) = q.get("extra_usage").filter(|v| !v.is_null()) {
+        result.overage = Some(OverageEvidence {
+            disabled: extra.get("is_enabled").and_then(Value::as_bool) == Some(false),
+            observed_ms: now,
+        });
+    }
+    if q.get("spend")
+        .and_then(|s| s.get("enabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        result.overage = Some(OverageEvidence {
+            disabled: false,
+            observed_ms: now,
+        });
+    }
+    Ok(result)
+}
+pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
+    let mut result = ClaudeQuota {
+        blocked: !matches!(
+            v.get("status").and_then(Value::as_str),
+            Some("allowed" | "allowed_warning")
+        ),
+        ..ClaudeQuota::default()
+    };
+    if !matches!(
+        v.get("rateLimitType").and_then(Value::as_str),
+        Some("five_hour" | "seven_day")
+    ) {
+        result.unsupported.push("rateLimitType".into());
+    }
+    let windows = v
+        .get("unifiedWindows")
+        .and_then(Value::as_object)
+        .context("Claude 복합 한도 이벤트가 없습니다")?;
+    for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
+        let w = windows
+            .get(name)
+            .context("Claude 이벤트에 필수 구간이 없습니다")?;
+        let used = w
+            .get("utilization")
+            .and_then(Value::as_f64)
+            .filter(|n| (0.0..=1.0).contains(n))
+            .context("Claude 이벤트 사용률 단위가 잘못됐습니다")?;
+        let reset = w
+            .get("resetsAt")
+            .and_then(Value::as_i64)
+            .and_then(|s| s.checked_mul(1000))
+            .context("Claude 이벤트 리셋이 없습니다")?;
+        result
+            .observations
+            .push(observation(account, key, used * 100.0, reset, now)?);
+    }
+    result.unsupported.extend(
+        windows
+            .keys()
+            .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
+            .cloned(),
+    );
+    let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)
+        && v.get("overageInUse")
+            .is_none_or(|v| v.as_bool() == Some(false));
+    // Out-of-credit and temporary rejections are not proof that overage is off.
+    let disabled = v.get("overageStatus").and_then(Value::as_str) == Some("rejected")
+        && not_using
+        && matches!(
+            v.get("overageDisabledReason").and_then(Value::as_str),
+            Some("org_level_disabled" | "member_level_disabled" | "overage_not_provisioned")
+        );
+    result.overage = Some(OverageEvidence {
+        disabled,
+        observed_ms: now,
+    });
+    Ok(result)
+}
+pub(super) fn usage(session: &str, v: &Value) -> Result<Vec<Usage>> {
+    let data = v
+        .get("modelUsage")
+        .and_then(Value::as_object)
+        .context("Claude 모델별 사용량이 없습니다")?;
+    ensure!(data.len() <= 256, "Claude 사용량 모델 수가 잘못됐습니다");
+    data.iter()
+        .map(|(model, m)| {
+            let num = |key| {
+                m.get(key)
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n >= 0)
+                    .with_context(|| format!("Claude 토큰 값이 없습니다: {key}"))
+            };
+            let cached = num("cacheReadInputTokens")?;
+            let created = num("cacheCreationInputTokens")?;
+            let input = num("inputTokens")?
+                .checked_add(cached)
+                .and_then(|n| n.checked_add(created))
+                .context("Claude 입력 토큰 값이 잘못됐습니다")?;
+            let cost = match m.get("costUSD").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => {
+                    let n = v
+                        .as_f64()
+                        .filter(|n| n.is_finite() && *n >= 0.0 && *n < (i64::MAX as f64) / 1e6)
+                        .context("Claude 비용 추정값이 잘못됐습니다")?;
+                    Some(Cost {
+                        currency: "USD".into(),
+                        micros: (n * 1e6).round() as i64,
+                        basis: CostBasis::Estimated,
+                    })
+                }
+            };
+            Ok(Usage {
+                meter: format!("claude:{session}:{model}"),
+                model: model.clone(),
+                input_tokens: Some(input),
+                output_tokens: Some(num("outputTokens")?),
+                cached_input_tokens: Some(cached),
+                cache_creation_input_tokens: Some(created),
+                reasoning_output_tokens: m
+                    .get("thinkingTokens")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n >= 0),
+                cost,
+                is_final: false,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClaudeState {
+    pub attempt_id: i64,
+    pub cli_version: String,
+    pub account: String,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+    pub turn_status: Option<TurnStatus>,
+    pub turns_started: u64,
+    pub quota: ClaudeQuota,
+    pub usage: Vec<Usage>,
+    pub usage_turn_id: Option<String>,
+    pub isolation_verified: bool,
+    pub protocol_failed: bool,
+    pub external_writers_possible: bool,
+    pub queue_cleared: bool,
+}
+#[derive(Clone, Debug)]
+pub enum ClaudeEvent {
+    Message { text: String },
+    Quota(ClaudeQuota),
+    Usage(Usage),
+    Turn { id: String, status: TurnStatus },
+    FileChange { paths: Vec<String> },
+    RequestDenied { method: String },
+}

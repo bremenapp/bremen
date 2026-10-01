@@ -125,6 +125,8 @@ pub struct Usage {
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cached_input_tokens: Option<i64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<i64>,
     pub reasoning_output_tokens: Option<i64>,
     pub cost: Option<Cost>,
     /// True only when the provider closes this meter with a final report.

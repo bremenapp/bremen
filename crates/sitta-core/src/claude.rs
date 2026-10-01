@@ -1,0 +1,957 @@
+//! File-only Claude Code subscription adapter. The pinned official CLI owns
+//! authentication; Sitta owns admission, file operations and stop evidence.
+mod protocol;
+mod wire;
+use crate::{
+    file_tools as files,
+    supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
+    *,
+};
+use anyhow::{ensure, Context, Result};
+use protocol::text;
+pub use protocol::{
+    ClaudeEvent, ClaudeModel, ClaudeQuota, ClaudeState, OverageEvidence, TurnStatus,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use wire::{Wire, RPC_WAIT};
+const CLI_VERSION: &str = "2.1.286";
+fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+fn command(
+    executable: &Path,
+    model: Option<(&str, &str)>,
+    session: Option<&str>,
+) -> Result<ProcessCommand> {
+    ensure!(
+        executable.is_absolute(),
+        "Claude 실행 파일은 절대 경로여야 합니다"
+    );
+    let mut s = ProcessCommand::new(executable);
+    s.args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--tools",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        "mcp__sitta__sitta_read_file,mcp__sitta__sitta_write_file",
+        "--no-session-persistence",
+        "--safe-mode",
+        "--restricted",
+        "--no-chrome",
+        "--disable-slash-commands",
+        "--prompt-suggestions",
+        "false",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--settings",
+        "{\"disableAllHooks\":true,\"fastMode\":false,\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
+        "--system-prompt",
+        "Sitta owns this task, permissions, usage and verification. Use only the supplied sitta_read_file and sitta_write_file tools. Read before replacement and use the returned SHA-256. Do not run commands, delegate, modify configuration, or claim independent checks you did not run.",
+    ]
+    .map(Into::into)
+    .to_vec();
+    if let Some((model, effort)) = model {
+        s.args.extend([
+            "--model".into(),
+            model.into(),
+            "--effort".into(),
+            effort.into(),
+        ]);
+    }
+    if let Some(id) = session {
+        s.args.extend(["--session-id".into(), id.into()]);
+    }
+    s.env_remove = std::env::vars_os()
+        .filter_map(|(k, _)| {
+            let name = k.to_string_lossy();
+            (name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_") || name == "CLAUDECODE")
+                .then_some(k)
+        })
+        .collect();
+    s.env.insert(
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+        "1".into(),
+    );
+    Ok(s)
+}
+struct MetadataProcess(Option<Child>);
+impl Drop for MetadataProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if supervisor::peek_exit(&child).is_ok() {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+fn initialize(wire: &mut Wire) -> Result<Value> {
+    wire.call(
+        "initialize",
+        json!({"sdkMcpServers":["sitta"],"hooks":{}}),
+        wire::metadata,
+    )
+}
+fn validate_hooks(v: &Value) -> Result<()> {
+    ensure!(
+        v.pointer("/policy/allDisabled").and_then(Value::as_bool) == Some(true)
+            && v.pointer("/policy/policyHookCount").and_then(Value::as_u64) == Some(0)
+            && v.pointer("/policy/policyUnreadable").is_none()
+            && v.get("safeMode").is_some(),
+        "Claude hook 격리를 확인할 수 없습니다"
+    );
+    Ok(())
+}
+fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
+    ensure!(
+        v.pointer("/effective/disableAllHooks")
+            .and_then(Value::as_bool)
+            == Some(true)
+            && v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(false),
+        "Claude 실행별 설정이 적용되지 않았습니다"
+    );
+    ensure!(
+        v.pointer("/effective/apiKeyHelper")
+            .is_none_or(Value::is_null)
+            && v.pointer("/effective/env")
+                .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty)),
+        "Claude 관리 설정이 인증·실행 환경을 변경합니다"
+    );
+    ensure!(
+        v.pointer("/applied/advisor").is_some_and(Value::is_null)
+            && v.pointer("/applied/ultracode").and_then(Value::as_bool) == Some(false),
+        "Claude 추가 모델 실행이 활성화됐습니다"
+    );
+    if let Some((model, effort)) = model {
+        ensure!(
+            v.pointer("/applied/model").and_then(Value::as_str) == Some(model)
+                && v.pointer("/applied/effort").and_then(Value::as_str) == Some(effort),
+            "Claude 모델 또는 추론 강도가 바뀌었습니다"
+        );
+    }
+    Ok(())
+}
+fn validate_mcp(v: &Value) -> Result<bool> {
+    let servers = v
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .context("Claude MCP 상태가 없습니다")?;
+    ensure!(servers.len() <= 1, "Claude 외부 MCP가 활성화됐습니다");
+    if servers.is_empty() {
+        return Ok(false);
+    }
+    let s = &servers[0];
+    ensure!(
+        text(s, "name")? == "sitta" && text(s, "source")? == "sdk",
+        "Claude 외부 MCP가 활성화됐습니다"
+    );
+    if text(s, "status")? != "connected" {
+        return Ok(false);
+    }
+    let names = s
+        .get("tools")
+        .and_then(Value::as_array)
+        .context("Claude 파일 도구 목록이 없습니다")?;
+    ensure!(
+        names.len() == 2
+            && names.iter().all(|v| v
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(files::known))
+            && names[0].get("name") != names[1].get("name"),
+        "Claude 파일 도구 구성이 다릅니다"
+    );
+    Ok(true)
+}
+fn merge_quota(store: &mut Store, account: &str, q: ClaudeQuota) -> Result<ClaudeQuota> {
+    let at = now()?;
+    store.merge_provider_snapshot("anthropic", account, |old| Ok(q.merge(old, at)))
+}
+#[derive(Clone, Debug)]
+pub struct ClaudeDiscovery {
+    executable: PathBuf,
+    pub account: String,
+    pub plan: String,
+    pub models: Vec<ClaudeModel>,
+    pub quota: ClaudeQuota,
+}
+impl ClaudeDiscovery {
+    /// Reads metadata only. Account quota high-water marks persist across runs.
+    pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
+        let spec = command(executable, None, None)?;
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(spec.args)
+            .current_dir(workspace)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .envs(spec.env);
+        for key in spec.env_remove {
+            cmd.env_remove(key);
+        }
+        let mut child = cmd.spawn().context("Claude 조회를 시작할 수 없습니다")?;
+        let wire = Wire::new(
+            child.stdin.take().context("Claude 입력이 없습니다")?,
+            child.stdout.take().context("Claude 출력이 없습니다")?,
+            child.stderr.take().context("Claude 오류 출력이 없습니다")?,
+        );
+        let _guard = MetadataProcess(Some(child));
+        let mut wire = wire?;
+        let init = initialize(&mut wire)?;
+        ensure!(
+            text(
+                &wire.call("get_binary_version", json!({}), wire::metadata)?,
+                "version"
+            )? == CLI_VERSION,
+            "검증하지 않은 Claude CLI 버전입니다"
+        );
+        let (account, plan) = protocol::account(&init)?;
+        let models = protocol::models(&init)?;
+        validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
+        validate_settings(&wire.call("get_settings", json!({}), wire::metadata)?, None)?;
+        let quota = protocol::quota(
+            &account,
+            &wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?,
+            now()?,
+        )?;
+        let quota = merge_quota(store, &account, quota)?;
+        Ok(Self {
+            executable: executable.into(),
+            account,
+            plan,
+            models,
+            quota,
+        })
+    }
+}
+pub struct ClaudeAttempt {
+    running: Option<RunningProcess>,
+    wire: Wire,
+    state: ClaudeState,
+    assignment: Assignment,
+    policy: Policy,
+    effort: String,
+    events: VecDeque<ClaudeEvent>,
+    interrupt_id: Option<String>,
+    pending_tools: BTreeMap<String, (String, Value)>,
+    last_result: Option<String>,
+    seen_requests: VecDeque<String>,
+}
+impl ClaudeAttempt {
+    pub fn saved(store: &Store, id: i64) -> Result<Option<ClaudeState>> {
+        store.provider_state(id)
+    }
+    pub fn state(&self) -> &ClaudeState {
+        &self.state
+    }
+    pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery, effort: &str) -> Result<Self> {
+        let attempt = store.attempt(id)?;
+        let a = &attempt.assignment;
+        ensure!(
+            a.model.provider == "anthropic" && a.model.account == d.account,
+            "Claude 연결 계정이 배정과 다릅니다"
+        );
+        let model = d
+            .models
+            .iter()
+            .find(|m| m.model == a.model.model)
+            .context("Claude 모델 목록에 배정된 모델이 없습니다")?;
+        ensure!(
+            model.efforts.iter().any(|e| e == effort),
+            "Claude 추론 강도가 지원되지 않습니다"
+        );
+        let policy = store.admission_policy(id)?;
+        d.quota.authorize(a, &policy, now()?)?;
+        let hash = format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{}:{id}:{}:{:?}",
+                d.account, attempt.started_ms, store.path
+            ))
+        );
+        let session = format!(
+            "{}-{}-4{}-a{}-{}",
+            &hash[..8],
+            &hash[8..12],
+            &hash[13..16],
+            &hash[17..20],
+            &hash[20..32]
+        );
+        let mut running = RunningProcess::spawn(
+            store,
+            id,
+            command(&d.executable, Some((&model.model, effort)), Some(&session))?,
+        )?;
+        let wire = Wire::new(
+            running.take_stdin().context("Claude 입력이 없습니다")?,
+            running.take_stdout().context("Claude 출력이 없습니다")?,
+            running
+                .take_stderr()
+                .context("Claude 오류 출력이 없습니다")?,
+        )?;
+        let mut this = Self {
+            running: Some(running),
+            wire,
+            state: ClaudeState {
+                attempt_id: id,
+                cli_version: CLI_VERSION.into(),
+                account: d.account.clone(),
+                session_id: session,
+                turn_id: None,
+                turn_status: None,
+                turns_started: 0,
+                quota: d.quota.clone(),
+                usage: Vec::new(),
+                usage_turn_id: None,
+                isolation_verified: false,
+                protocol_failed: false,
+                external_writers_possible: false,
+                queue_cleared: false,
+            },
+            assignment: attempt.assignment,
+            policy,
+            effort: effort.into(),
+            events: VecDeque::new(),
+            interrupt_id: None,
+            pending_tools: BTreeMap::new(),
+            last_result: None,
+            seen_requests: VecDeque::new(),
+        };
+        store.save_provider_state(id, &this.state)?;
+        this.refresh(store)?;
+        let deadline = Instant::now() + RPC_WAIT;
+        loop {
+            let m = this.rpc(store, "mcp_status", json!({}))?;
+            if validate_mcp(&m)? {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Claude 파일 도구 연결이 완료되지 않았습니다"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        this.state.isolation_verified = true;
+        store.save_provider_state(id, &this.state)?;
+        Ok(this)
+    }
+    fn rpc(&mut self, store: &mut Store, name: &str, data: Value) -> Result<Value> {
+        let result = self.rpc_inner(store, name, data);
+        if result.is_err() {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+        }
+        result
+    }
+    fn rpc_inner(&mut self, store: &mut Store, name: &str, data: Value) -> Result<Value> {
+        let id = self.wire.request(name, data)?;
+        let deadline = Instant::now() + RPC_WAIT;
+        loop {
+            let v = self
+                .wire
+                .next(deadline.saturating_duration_since(Instant::now()))?
+                .context("Claude 응답을 기다리다 시간이 초과됐습니다")?;
+            if wire::response_id(&v) == Some(id.as_str()) {
+                return wire::response(v);
+            }
+            self.handle(store, v)?;
+            ensure!(
+                Instant::now() < deadline,
+                "Claude 응답을 기다리다 시간이 초과됐습니다"
+            );
+        }
+    }
+    fn refresh(&mut self, store: &mut Store) -> Result<()> {
+        let result = self.refresh_observation(store);
+        if result.is_err() {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+        }
+        result?;
+        self.state
+            .quota
+            .authorize(&self.assignment, &self.policy, now()?)
+    }
+    fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
+        let init = self.rpc(
+            store,
+            "initialize",
+            json!({"sdkMcpServers":["sitta"],"hooks":{}}),
+        )?;
+        ensure!(
+            protocol::account(&init)?.0 == self.state.account,
+            "Claude 로그인 계정이 바뀌었습니다"
+        );
+        ensure!(
+            text(
+                &self.rpc(store, "get_binary_version", json!({}))?,
+                "version"
+            )? == CLI_VERSION,
+            "Claude CLI 버전이 바뀌었습니다"
+        );
+        validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
+        let settings = self.rpc(store, "get_settings", json!({}))?;
+        validate_settings(
+            &settings,
+            Some((&self.assignment.model.model, &self.effort)),
+        )?;
+        let value = self.rpc(store, "get_usage", json!({"skip_behaviors":true}))?;
+        let quota = protocol::quota(&self.state.account, &value, now()?)?;
+        self.state.quota = merge_quota(store, &self.state.account, quota)?;
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        Ok(())
+    }
+    pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<String> {
+        ensure!(
+            !input.trim().is_empty()
+                && !self.state.protocol_failed
+                && self.state.isolation_verified
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && self.pending_tools.is_empty(),
+            "Claude 턴을 시작할 수 없습니다"
+        );
+        self.refresh(store)?;
+        let previous = self.state.clone();
+        self.state.turns_started = self
+            .state
+            .turns_started
+            .checked_add(1)
+            .context("Claude 턴 번호가 넘쳤습니다")?;
+        let hash = format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{}:{}",
+                self.state.session_id, self.state.turns_started
+            ))
+        );
+        let id = format!(
+            "{}-{}-4{}-a{}-{}",
+            &hash[..8],
+            &hash[8..12],
+            &hash[13..16],
+            &hash[17..20],
+            &hash[20..32]
+        );
+        self.state.turn_id = Some(id.clone());
+        self.state.turn_status = Some(TurnStatus::Running);
+        self.state.usage_turn_id = None;
+        self.state.queue_cleared = false;
+        let message = json!({"type":"user","uuid":id,"session_id":self.state.session_id,"parent_tool_use_id":null,"client_composed":true,"message":{"role":"user","content":[{"type":"text","text":input}]}});
+        let mut sent = false;
+        let result = store.activate_provider_turn(
+            self.state.attempt_id,
+            &self.state,
+            &self.policy,
+            &self.state.quota.observations,
+            || {
+                sent = true;
+                self.wire.send(&message)
+            },
+        );
+        if !sent {
+            self.state = previous;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+        }
+        if result.is_err() && sent {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+        }
+        result?;
+        Ok(id)
+    }
+    fn emit(&mut self, e: ClaudeEvent) -> Result<()> {
+        ensure!(
+            self.events.len() < 64,
+            "Claude 이벤트를 먼저 소비해야 합니다"
+        );
+        self.events.push_back(e);
+        Ok(())
+    }
+    pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<ClaudeEvent>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(e) = self.events.pop_front() {
+                return Ok(Some(e));
+            }
+            let result = self
+                .wire
+                .next(deadline.saturating_duration_since(Instant::now()))
+                .and_then(|v| {
+                    if let Some(v) = v {
+                        self.handle(store, v)?;
+                    }
+                    Ok(())
+                });
+            if let Err(error) = result {
+                self.state.protocol_failed = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                return Err(error);
+            }
+            if self.events.is_empty() && Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+    fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
+        match text(&value, "type")? {
+            "control_request" => return self.control_request(store, value),
+            "control_response" => {
+                ensure!(
+                    wire::response_id(&value) == self.interrupt_id.as_deref()
+                        && self.interrupt_id.is_some(),
+                    "예상하지 않은 Claude 제어 응답입니다"
+                );
+                let reply = wire::response(value)?;
+                self.check_receipt(&reply)?;
+                self.interrupt_id = None;
+            }
+            "rate_limit_event" => {
+                let q = protocol::rate_event(
+                    &self.state.account,
+                    value
+                        .get("rate_limit_info")
+                        .context("Claude 한도 이벤트가 없습니다")?,
+                    now()?,
+                )?;
+                self.state.quota = merge_quota(store, &self.state.account, q)?;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
+                if self
+                    .state
+                    .quota
+                    .authorize(&self.assignment, &self.policy, now()?)
+                    .is_err()
+                    && self.state.turn_status == Some(TurnStatus::Running)
+                {
+                    self.interrupt(store, Outcome::Fallback)?;
+                }
+            }
+            "system" => self.system(store, &value)?,
+            "assistant" => self.assistant(store, &value)?,
+            "result" => self.result(store, &value)?,
+            "stream_event" => {
+                self.check_session(&value)?;
+                if let Some(t) = value.pointer("/event/delta/text").and_then(Value::as_str) {
+                    self.emit(ClaudeEvent::Message { text: t.into() })?;
+                }
+            }
+            "user" => {
+                self.check_session(&value)?;
+            }
+            "control_cancel_request" | "keep_alive" => {}
+            "command_lifecycle" => {
+                self.check_session(&value)?;
+                ensure!(
+                    value.get("command_uuid").and_then(Value::as_str)
+                        == self.state.turn_id.as_deref(),
+                    "Claude 대기열의 턴이 다릅니다"
+                );
+                // Informational queue states grant no authority and are not
+                // terminal proof; only the interrupt receipt/result can close.
+                text(&value, "state")?;
+            }
+            name => anyhow::bail!("검증하지 않은 Claude 이벤트입니다: {name}"),
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+    fn check_session(&self, v: &Value) -> Result<()> {
+        ensure!(
+            v.get("session_id").and_then(Value::as_str) == Some(&self.state.session_id),
+            "Claude 이벤트의 세션이 다릅니다"
+        );
+        Ok(())
+    }
+    fn system(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        self.check_session(v)?;
+        match text(v, "subtype")? {
+            "init" => {
+                ensure!(
+                    text(v, "model")? == self.assignment.model.model
+                        && text(v, "permissionMode")? == "dontAsk"
+                        && text(v, "apiKeySource")? == "none",
+                    "Claude 모델·권한·인증 경로가 바뀌었습니다"
+                );
+                let names = v
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .context("Claude 도구 목록이 없습니다")?;
+                ensure!(
+                    names.len() == 2
+                        && names.iter().all(|n| matches!(
+                            n.as_str(),
+                            Some("mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file")
+                        )),
+                    "Claude 네이티브·외부 도구가 활성화됐습니다"
+                );
+                ensure!(
+                    v.get("plugins")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty),
+                    "Claude 플러그인이 활성화됐습니다"
+                );
+                ensure!(
+                    v.get("capabilities")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| a
+                            .iter()
+                            .any(|v| v.as_str() == Some("interrupt_cancel_queued_v1"))),
+                    "Claude 대기열 취소를 지원하지 않습니다"
+                );
+            }
+            "status" | "compact_boundary" => {}
+            "session_state_changed"
+                if matches!(
+                    v.get("state").and_then(Value::as_str),
+                    Some("idle" | "running")
+                ) => {}
+            "background_tasks_changed"
+                if v.get("tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty) => {}
+            _ => {
+                self.state.external_writers_possible = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                self.interrupt(store, Outcome::Fallback)?;
+            }
+        }
+        Ok(())
+    }
+    fn assistant(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        let blocks = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .context("Claude 응답 내용이 없습니다")?;
+        // Unsafe activity is evidence even when its session/turn is stale.
+        for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("tool_use") {
+                let name = text(b, "name")?;
+                if !matches!(
+                    name,
+                    "mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file"
+                ) || !v.get("parent_tool_use_id").is_none_or(Value::is_null)
+                {
+                    self.state.external_writers_possible = true;
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    return Ok(());
+                }
+            }
+        }
+        self.check_session(v)?;
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running),
+            "활성 턴 없이 Claude 응답이 도착했습니다"
+        );
+        if let Some(model) = v.pointer("/message/model").and_then(Value::as_str) {
+            ensure!(
+                model == self.assignment.model.model,
+                "Claude가 다른 모델로 응답했습니다"
+            );
+        }
+        for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("tool_use") {
+                ensure!(
+                    self.pending_tools.len() < 64,
+                    "Claude 도구 대기열이 너무 큽니다"
+                );
+                let id = text(b, "id")?.to_owned();
+                let pair = (
+                    text(b, "name")?
+                        .trim_start_matches("mcp__sitta__")
+                        .to_owned(),
+                    b.get("input")
+                        .context("Claude 도구 인수가 없습니다")?
+                        .clone(),
+                );
+                ensure!(
+                    self.pending_tools.insert(id, pair).is_none(),
+                    "Claude 도구 요청이 중복됐습니다"
+                );
+            }
+        }
+        Ok(())
+    }
+    fn control_request(&mut self, store: &mut Store, v: Value) -> Result<()> {
+        let id = text(&v, "request_id")?.to_owned();
+        ensure!(
+            !self.seen_requests.contains(&id),
+            "Claude 제어 요청이 중복됐습니다"
+        );
+        self.seen_requests.push_back(id.clone());
+        if self.seen_requests.len() > 256 {
+            self.seen_requests.pop_front();
+        }
+        let r = v.get("request").context("Claude 제어 요청이 없습니다")?;
+        if r.get("subtype").and_then(Value::as_str) == Some("mcp_message")
+            && r.get("server_name").and_then(Value::as_str) == Some("sitta")
+        {
+            let msg = r.get("message").context("Claude MCP 메시지가 없습니다")?;
+            if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+                return wire::metadata(&mut self.wire, v);
+            }
+            ensure!(
+                self.state.turn_status == Some(TurnStatus::Running)
+                    && self.state.isolation_verified
+                    && !self.state.protocol_failed,
+                "Claude 파일 요청을 실행할 수 없습니다"
+            );
+            let name = text(
+                msg.get("params").context("Claude 도구 인수가 없습니다")?,
+                "name",
+            )?;
+            let args = msg
+                .pointer("/params/arguments")
+                .context("Claude 도구 인수가 없습니다")?;
+            let key = self
+                .pending_tools
+                .iter()
+                .find(|(_, p)| p.0 == name && p.1 == *args)
+                .map(|(k, _)| k.clone())
+                .context("Claude 응답과 파일 요청이 일치하지 않습니다")?;
+            self.pending_tools.remove(&key);
+            let result = (|| -> Result<Value> {
+                ensure!(files::known(name), "알 수 없는 Claude 파일 도구입니다");
+                self.state
+                    .quota
+                    .authorize(&self.assignment, &self.policy, now()?)?;
+                let path = text(args, "path")?;
+                let changed = (name == "sitta_write_file").then_some(path);
+                let output =
+                    store.provider_file_tool(self.state.attempt_id, changed, |workspace| {
+                        files::run(workspace, name, args)
+                    })?;
+                if changed.is_some() {
+                    self.emit(ClaudeEvent::FileChange {
+                        paths: vec![path.into()],
+                    })?;
+                }
+                Ok(output)
+            })();
+            let ok = result.is_ok();
+            let output = match result {
+                Ok(v) => serde_json::to_string(&v)?,
+                Err(e) => format!("파일 요청이 거부됐습니다: {e}"),
+            };
+            return wire::mcp_reply(
+                &mut self.wire,
+                &v,
+                json!({"content":[{"type":"text","text":output}],"isError":!ok}),
+            );
+        }
+        self.wire.deny(&id)?;
+        self.state.external_writers_possible = true;
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.emit(ClaudeEvent::RequestDenied {
+            method: text(r, "subtype")?.into(),
+        })?;
+        self.interrupt(store, Outcome::Fallback)
+    }
+    fn result(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        self.check_session(v)?;
+        let result_id = text(v, "uuid")?;
+        if self.last_result.as_deref() == Some(result_id) {
+            return Ok(());
+        }
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running),
+            "활성 턴 없이 Claude 결과가 도착했습니다"
+        );
+        ensure!(
+            v.get("user_message_uuid").and_then(Value::as_str) == self.state.turn_id.as_deref(),
+            "Claude 결과의 턴이 다릅니다"
+        );
+        self.last_result = Some(result_id.into());
+        let failed = v
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .context("Claude 종료 상태가 없습니다")?;
+        let usages = protocol::usage(&self.state.session_id, v)?;
+        for usage in &usages {
+            if failed && usage.input_tokens == Some(0) && usage.output_tokens == Some(0) {
+                continue;
+            }
+            let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
+            store.record_usage(self.state.attempt_id, seq, usage.clone())?;
+            self.emit(ClaudeEvent::Usage(usage.clone()))?;
+        }
+        ensure!(
+            usages
+                .iter()
+                .all(|u| u.model == self.assignment.model.model),
+            "Claude가 배정하지 않은 모델의 사용량을 보고했습니다"
+        );
+        if !usages.is_empty() && !failed {
+            self.state.usage = usages;
+            self.state.usage_turn_id = self.state.turn_id.clone();
+        }
+        let stop = store.attempt(self.state.attempt_id)?.stop_requested;
+        self.state.turn_status = Some(if stop.is_some() {
+            TurnStatus::Interrupted
+        } else if failed {
+            TurnStatus::Failed
+        } else {
+            TurnStatus::Completed
+        });
+        if failed || self.state.usage_turn_id != self.state.turn_id {
+            self.state.usage_turn_id = None;
+        }
+        // Interrupted in-flight tool proposals never execute after the terminal result.
+        self.pending_tools.clear();
+        self.emit(ClaudeEvent::Turn {
+            id: self
+                .state
+                .turn_id
+                .clone()
+                .context("Claude 턴 번호가 없습니다")?,
+            status: self.state.turn_status.clone().unwrap(),
+        })?;
+        Ok(())
+    }
+    fn check_receipt(&mut self, v: &Value) -> Result<()> {
+        ensure!(
+            v.get("still_queued")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+                && v.get("cancelled").and_then(Value::as_array).is_some(),
+            "Claude 대기열 취소를 확인할 수 없습니다"
+        );
+        self.state.queue_cleared = true;
+        if self.state.turn_status == Some(TurnStatus::Running)
+            && v["cancelled"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id.as_str() == self.state.turn_id.as_deref())
+        {
+            self.state.turn_status = Some(TurnStatus::Interrupted);
+            self.state.usage_turn_id = None;
+            self.pending_tools.clear();
+            self.emit(ClaudeEvent::Turn {
+                id: self.state.turn_id.clone().unwrap(),
+                status: TurnStatus::Interrupted,
+            })?;
+        }
+        Ok(())
+    }
+    pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
+        store.request_stop(self.state.attempt_id, outcome)?;
+        if self.interrupt_id.is_none() {
+            self.interrupt_id = Some(
+                self.wire
+                    .request("interrupt", json!({"cancel_queued":true}))?,
+            );
+        }
+        Ok(())
+    }
+    pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        ensure!(
+            self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
+            "Claude 턴이 종료된 뒤 연결을 닫아야 합니다"
+        );
+        let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
+        self.check_receipt(&reply)?;
+        if self.state.turn_status != Some(TurnStatus::Completed)
+            && store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_none()
+        {
+            store.request_stop(self.state.attempt_id, Outcome::Failed)?;
+        }
+        self.wire.close_input();
+        let deadline = Instant::now() + RPC_WAIT;
+        loop {
+            if self
+                .running
+                .as_mut()
+                .context("Claude 프로세스가 없습니다")?
+                .poll(store)?
+                .is_some()
+                && self.wire.output_closed()
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return self.abort(store, Outcome::Failed);
+            }
+            match self.wire.next(Duration::from_millis(20)) {
+                Ok(Some(v)) => {
+                    if let Err(e) = self.handle(store, v) {
+                        self.state.protocol_failed = true;
+                        store.save_provider_state(self.state.attempt_id, &self.state)?;
+                        return Err(e);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) if self.wire.output_closed() => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => {
+                    self.state.protocol_failed = true;
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    return Err(e);
+                }
+            }
+        }
+        let provider = ProviderStop {
+            attempt_id: Some(self.state.attempt_id),
+            provider_finished: self.state.turn_status.is_some()
+                && self.state.queue_cleared
+                && !self.state.protocol_failed,
+            external_writers_stopped: self.state.isolation_verified
+                && !self.state.external_writers_possible,
+            detail: "Claude 파일 도구 제한·턴 종료·대기열 취소·출력 종료를 확인했습니다".into(),
+        };
+        if provider.provider_finished
+            && provider.external_writers_stopped
+            && self.state.turn_status == Some(TurnStatus::Completed)
+            && self.state.usage_turn_id == self.state.turn_id
+        {
+            for usage in &mut self.state.usage {
+                usage.is_final = true;
+                let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
+                store.record_usage(self.state.attempt_id, seq, usage.clone())?;
+            }
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.running
+            .take()
+            .context("Claude 프로세스가 없습니다")?
+            .finish(store, provider)
+    }
+    pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
+        self.state.protocol_failed = true;
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.running
+            .as_mut()
+            .context("Claude 프로세스가 없습니다")?
+            .stop(store, outcome, ProviderStop::default())
+    }
+}
+#[cfg(test)]
+mod tests;

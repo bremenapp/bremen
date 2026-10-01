@@ -6,9 +6,15 @@
 //! provider authentication, remote cleanup, and independent verification remain
 //! adapter responsibilities.
 #[cfg(target_os = "macos")]
+pub mod claude;
+#[cfg(target_os = "macos")]
 pub mod codex;
+#[cfg(target_os = "macos")]
+mod file_tools;
 mod model;
 mod policy;
+#[cfg(target_os = "macos")]
+mod provider_io;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
