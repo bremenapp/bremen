@@ -3,7 +3,7 @@
 //! One connection serves sequential turns of an admitted attempt. Native command
 //! execution, hooks, plugins and delegation are disabled: their detached writers
 //! cannot yet be reconciled by this adapter. Independent checks belong to Sitta.
-mod files;
+use crate::file_tools as files;
 mod protocol;
 mod wire;
 

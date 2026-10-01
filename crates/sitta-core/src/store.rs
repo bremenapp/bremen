@@ -236,7 +236,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 3, "database requires a newer Sitta version");
+        ensure!(version <= 4, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -269,6 +269,9 @@ impl Store {
         if version < 3 {
             tx.execute_batch("CREATE TABLE provider_states(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
                 PRAGMA user_version=3;")?;
+        }
+        if version < 4 {
+            tx.execute_batch("CREATE TABLE provider_snapshots(provider TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(provider,account)); PRAGMA user_version=4;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -355,6 +358,31 @@ impl Store {
         Ok(policy)
     }
 
+    /// Account observations survive attempts. Merge under the write transaction
+    /// so concurrent connections cannot replace newer evidence with an older read.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn merge_provider_snapshot<T: Serialize + DeserializeOwned>(
+        &mut self,
+        provider: &str,
+        account: &str,
+        merge: impl FnOnce(Option<T>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT data FROM provider_snapshots WHERE provider=?1 AND account=?2",
+                params![provider, account],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let value = merge(raw.map(decode).transpose()?)?;
+        tx.execute("INSERT INTO provider_snapshots(provider,account,data) VALUES(?1,?2,?3) ON CONFLICT(provider,account) DO UPDATE SET data=excluded.data", params![provider,account,encode(&value)?])?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     /// Serialize a synchronous file tool with cancellation and persist its new
     /// checkpoint before acknowledging it. A failed commit never replays a write.
     #[cfg(target_os = "macos")]
@@ -391,7 +419,7 @@ impl Store {
                 .last_seq
                 .checked_add(1)
                 .context("event sequence overflow")?;
-            let entry = format!("Codex file change: {path}");
+            let entry = format!("{} file change: {path}", value.assignment.model.provider);
             if !previous.progress.completed.contains(&entry) {
                 previous.progress.completed.push(entry);
             }
@@ -675,6 +703,7 @@ impl Store {
                 usage.input_tokens,
                 usage.output_tokens,
                 usage.cached_input_tokens,
+                usage.cache_creation_input_tokens,
                 usage.reasoning_output_tokens
             ]
             .into_iter()
@@ -710,6 +739,10 @@ impl Store {
                 (old.input_tokens, usage.input_tokens),
                 (old.output_tokens, usage.output_tokens),
                 (old.cached_input_tokens, usage.cached_input_tokens),
+                (
+                    old.cache_creation_input_tokens,
+                    usage.cache_creation_input_tokens,
+                ),
                 (old.reasoning_output_tokens, usage.reasoning_output_tokens),
             ] {
                 ensure!(

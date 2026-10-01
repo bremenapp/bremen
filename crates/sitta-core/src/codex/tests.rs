@@ -531,7 +531,9 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
     let p = Project::new("old-version");
     p.store
         .db
-        .execute_batch("DROP TABLE provider_states; PRAGMA user_version=2;")
+        .execute_batch(
+            "DROP TABLE provider_snapshots; DROP TABLE provider_states; PRAGMA user_version=2;",
+        )
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
     assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);

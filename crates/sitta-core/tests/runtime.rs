@@ -88,6 +88,7 @@ fn usage(meter: &str, model: &str, input: i64, output: i64) -> Usage {
         input_tokens: Some(input),
         output_tokens: Some(output),
         cached_input_tokens: Some(input / 2),
+        cache_creation_input_tokens: None,
         reasoning_output_tokens: Some(0),
         cost: None,
         is_final: false,
