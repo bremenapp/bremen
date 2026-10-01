@@ -1,5 +1,5 @@
 use crate::{Assignment, Billing, ModelId};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -51,6 +51,11 @@ pub fn authorize(
         "API budget reservation is not implemented; paid execution is blocked"
     );
     ensure!(!assignment.role.trim().is_empty(), "role is required");
+    assignment
+        .selection
+        .as_ref()
+        .context("execution selection is missing; resolve model and effort before admission")?
+        .validate(&assignment.model)?;
     let matching: Vec<_> = policy
         .models
         .iter()

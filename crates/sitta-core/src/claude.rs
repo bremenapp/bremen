@@ -216,6 +216,20 @@ pub struct ClaudeDiscovery {
     pub quota: ClaudeQuota,
 }
 impl ClaudeDiscovery {
+    pub fn capabilities(&self) -> Vec<ModelCapabilities> {
+        self.models
+            .iter()
+            .map(|model| ModelCapabilities {
+                model: ModelId {
+                    provider: "anthropic".into(),
+                    account: self.account.clone(),
+                    product: "claude-code".into(),
+                    model: model.model.clone(),
+                },
+                effort: EffortSupport::Levels(model.efforts.clone()),
+            })
+            .collect()
+    }
     /// Reads metadata only. Account quota high-water marks persist across runs.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
         let spec = command(executable, None, None)?;
@@ -285,22 +299,17 @@ impl ClaudeAttempt {
     pub fn state(&self) -> &ClaudeState {
         &self.state
     }
-    pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery, effort: &str) -> Result<Self> {
+    pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let a = &attempt.assignment;
         ensure!(
             a.model.provider == "anthropic" && a.model.account == d.account,
             "Claude 연결 계정이 배정과 다릅니다"
         );
-        let model = d
-            .models
-            .iter()
-            .find(|m| m.model == a.model.model)
-            .context("Claude 모델 목록에 배정된 모델이 없습니다")?;
-        ensure!(
-            model.efforts.iter().any(|e| e == effort),
-            "Claude 추론 강도가 지원되지 않습니다"
-        );
+        let Effort::Level(effort) = a.selected_effort(&d.capabilities())? else {
+            anyhow::bail!("Claude 추론 강도를 먼저 배정해야 합니다");
+        };
+        let effort = effort.clone();
         let policy = store.admission_policy(id)?;
         d.quota.authorize(a, &policy, now()?)?;
         let hash = format!(
@@ -321,7 +330,11 @@ impl ClaudeAttempt {
         let mut running = RunningProcess::spawn(
             store,
             id,
-            command(&d.executable, Some((&model.model, effort)), Some(&session))?,
+            command(
+                &d.executable,
+                Some((&a.model.model, &effort)),
+                Some(&session),
+            )?,
         )?;
         let wire = Wire::new(
             running.take_stdin().context("Claude 입력이 없습니다")?,
@@ -351,7 +364,7 @@ impl ClaudeAttempt {
             },
             assignment: attempt.assignment,
             policy,
-            effort: effort.into(),
+            effort,
             events: VecDeque::new(),
             interrupt_id: None,
             pending_tools: BTreeMap::new(),

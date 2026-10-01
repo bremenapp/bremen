@@ -56,7 +56,7 @@ for line in sys.stdin:
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     elif method == 'model/list':
-        reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low'}]}],'nextCursor':None})
+        reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}],'nextCursor':None})
     elif method == 'config/read':
         reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
     elif method == 'thread/start':
@@ -67,6 +67,7 @@ for line in sys.stdin:
         reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
           'sandbox':{'type':'workspaceWrite' if p['sandbox']=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
+        (root/'turn-params').write_text(json.dumps(p))
         count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})

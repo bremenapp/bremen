@@ -7,6 +7,8 @@ quota_epoch_path=root/'quota-epoch'
 if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch=int(quota_epoch_path.read_text())
 session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
+effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
+if session!='metadata':(root/'launch-effort').write_text(effort)
 model='fixture-model';turn=0;active=False;turn_id=None
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
@@ -54,10 +56,10 @@ for line in sys.stdin:
   tool();continue
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
- if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low']} ]})
+ if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']} ]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
- elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low','advisor':None,'ultracode':False}})
+ elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':None,'ultracode':False}})
  elif name=='get_usage':
   if mode()=='cancel-race':
    (root/'quota-ready').touch()

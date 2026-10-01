@@ -104,6 +104,22 @@ impl Discovery {
                 account: self.account().into(),
                 model: client.model.clone(),
             },
+            selection: Some(ExecutionSelection {
+                preferences: ExecutionPreferences {
+                    model: Preference::Sitta,
+                    effort: if client.provider == Provider::Gemini {
+                        Preference::Sitta
+                    } else {
+                        Preference::Fixed("low".into())
+                    },
+                },
+                effort: if client.provider == Provider::Gemini {
+                    Effort::ModelDefined
+                } else {
+                    Effort::Level("low".into())
+                },
+                reason: "handoff fixture selects an explicit route".into(),
+            }),
             role: "implementation".into(),
             billing: Billing::Subscription,
             writes_workspace: true,
@@ -155,11 +171,9 @@ impl Discovery {
     }
     pub fn connect(&self, store: &mut Store, attempt: i64) -> Result<Session> {
         match self {
-            Self::Codex(d) => CodexAttempt::connect(store, attempt, d, "low").map(Session::Codex),
+            Self::Codex(d) => CodexAttempt::connect(store, attempt, d).map(Session::Codex),
             Self::Gemini(d) => GeminiAttempt::connect(store, attempt, d).map(Session::Gemini),
-            Self::Claude(d) => {
-                ClaudeAttempt::connect(store, attempt, d, "low").map(Session::Claude)
-            }
+            Self::Claude(d) => ClaudeAttempt::connect(store, attempt, d).map(Session::Claude),
         }
     }
 }

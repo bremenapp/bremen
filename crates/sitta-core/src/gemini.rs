@@ -84,6 +84,20 @@ pub struct GeminiDiscovery {
     pub quota: GeminiQuota,
 }
 impl GeminiDiscovery {
+    pub fn capabilities(&self) -> Vec<ModelCapabilities> {
+        self.models
+            .iter()
+            .map(|model| ModelCapabilities {
+                model: ModelId {
+                    provider: "google".into(),
+                    account: self.account.clone(),
+                    product: "antigravity-cli".into(),
+                    model: model.clone(),
+                },
+                effort: EffortSupport::ModelDefined,
+            })
+            .collect()
+    }
     /// Metadata only. Credentials stay in the official CLI and OS Keychain.
     pub fn read(store: &mut Store, executable: &Path) -> Result<Self> {
         let profile = Profile::new(executable)?;
@@ -118,6 +132,7 @@ impl GeminiAttempt {
     pub fn connect(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let assignment = attempt.assignment;
+        assignment.selected_effort(&discovery.capabilities())?;
         ensure!(
             assignment.model.account == discovery.account
                 && discovery.models.contains(&assignment.model.model),
