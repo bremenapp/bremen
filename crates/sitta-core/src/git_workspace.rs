@@ -1,5 +1,6 @@
-//! Independent Git snapshots for task workspaces. Source files and index are read
-//! without stashing, committing, checking out, or updating the source repository.
+//! Linked Git worktrees for tasks. Source files and index are read
+//! without stashing or changing its branch, index or working files. Worktree
+//! registration and baseline objects are stored in the shared repository.
 //! Git metadata operations share an inherited OS lock, including after host death.
 use crate::{store::*, *};
 use anyhow::{bail, ensure, Context, Result};
@@ -68,7 +69,7 @@ struct Capture {
 #[derive(Clone, Copy)]
 struct GitFiles<'a> {
     index: &'a Path,
-    objects: Option<&'a Path>,
+    objects: Option<(&'a Path, &'a Path)>,
 }
 fn alternate_path(path: &Path) -> Result<String> {
     let mut quoted = String::from("\"");
@@ -109,9 +110,9 @@ fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 
-// These plumbing commands never execute a project hook, filter, pager or diff
-// driver. Source-only queries retain standard ignore configuration. Managed
-// repositories use isolated configuration and never inherit Git environment overrides.
+// These operations never execute a project hook, filter, pager or diff driver.
+// Source queries and worktree registration retain standard ignore configuration.
+// Managed operations override unsafe settings and discard Git environment overrides.
 fn git(
     lock: &Lock,
     directory: &Path,
@@ -160,6 +161,11 @@ fn git(
         .current_dir(directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Linked worktrees read repository-local includes such as ~/shared.config.
+    // HOME enables path expansion without enabling global/system configuration.
+    if let Some(home_directory) = std::env::var_os("HOME") {
+        command.env("HOME", home_directory);
+    }
     if own_repo {
         command
             .arg("--git-dir")
@@ -168,22 +174,20 @@ fn git(
             .arg(directory);
     } else {
         // Standard global/system ignore rules are part of the source file list.
-        // These read-only commands do not run filters; hooks/fsmonitor are disabled.
+        // These operations do not run filters; hooks/fsmonitor are disabled.
         command
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("GIT_CONFIG_NOSYSTEM");
-        for name in ["HOME", "XDG_CONFIG_HOME"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
+        if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
+            command.env("XDG_CONFIG_HOME", config_directory);
         }
     }
     if let Some(files) = files {
         command.env("GIT_INDEX_FILE", files.index);
-        if let Some(objects) = files.objects {
+        if let Some((objects, repository_objects)) = files.objects {
             command.env("GIT_OBJECT_DIRECTORY", objects).env(
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                alternate_path(&directory.join(".git/objects"))?,
+                alternate_path(repository_objects)?,
             );
         }
     }
@@ -237,6 +241,45 @@ fn metadata(lock: &Lock, root: &Path, own: bool, values: &[&str]) -> Result<Vec<
     );
     Ok(out.bytes)
 }
+fn output_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let path = std::str::from_utf8(bytes)?
+        .strip_suffix('\n')
+        .context("invalid Git path response")?;
+    Ok(root.join(path).canonicalize()?)
+}
+fn git_path(lock: &Lock, root: &Path, own: bool, name: &str) -> Result<PathBuf> {
+    output_path(
+        root,
+        &metadata(lock, root, own, &["rev-parse", "--git-path", name])?,
+    )
+}
+fn regular_identity(path: &Path) -> Result<FileIdentity> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.is_file(), "Git connection is not a regular file");
+    Ok(FileIdentity {
+        device: meta.dev(),
+        inode: meta.ino(),
+    })
+}
+fn connection(path: &Path, base: &Path, prefix: &str) -> Result<PathBuf> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() <= 16384,
+        "invalid Git worktree connection"
+    );
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(base
+        .join(
+            text.strip_prefix(prefix)
+                .context("invalid Git worktree connection")?,
+        )
+        .canonicalize()?)
+}
 fn oid(bytes: &[u8]) -> Result<String> {
     let value = std::str::from_utf8(bytes)?.trim();
     ensure!(
@@ -278,14 +321,31 @@ fn validate(value: &GitWorkspace) -> Result<()> {
         identity(&value.directory)? == value.directory_identity,
         "managed workspace directory was replaced"
     );
+    let worktree = value.worktree.as_ref().context(
+        "legacy independent snapshot is retained for manual export; create a new Git task to continue"
+    )?;
+    let git_file = value.directory.join(".git");
     ensure!(
-        Some(identity(&value.directory.join(".git"))?) == value.git_identity,
-        "managed Git directory was replaced"
+        regular_identity(&git_file)? == worktree.git_file_identity
+            && Some(identity(&worktree.git_directory)?) == value.git_identity
+            && identity(&worktree.common_directory)? == worktree.common_identity
+            && connection(&git_file, &value.directory, "gitdir: ")? == worktree.git_directory
+            && connection(
+                &worktree.git_directory.join("gitdir"),
+                &worktree.git_directory,
+                ""
+            )? == git_file
+            && connection(
+                &worktree.git_directory.join("commondir"),
+                &worktree.git_directory,
+                ""
+            )? == worktree.common_directory,
+        "managed Git worktree connection was replaced"
     );
     let mut marker = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(value.directory.join(".git/sitta-owner"))?;
+        .open(worktree.git_directory.join("sitta-owner"))?;
     ensure!(
         marker.metadata()?.is_file() && marker.metadata()?.len() <= 128,
         "invalid managed Git ownership marker"
@@ -533,7 +593,7 @@ fn tree(
     root: &Path,
     paths: &[PathBuf],
     index: &Path,
-    objects: Option<&Path>,
+    objects: Option<(&Path, &Path)>,
 ) -> Result<String> {
     let files = Some(GitFiles { index, objects });
     git(
@@ -692,6 +752,7 @@ impl Store {
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,
             git_identity: None,
+            worktree: None,
             owner_token: token,
         };
         tx.execute(
@@ -712,6 +773,54 @@ impl Store {
         value: &mut GitWorkspace,
         selected: &[PathBuf],
     ) -> Result<()> {
+        let mut add = args(&[
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            "--lock",
+            "--reason",
+            "Sitta task",
+        ]);
+        add.push(value.directory.as_os_str().to_owned());
+        add.push(value.source_head.clone().into());
+        git(lock, &value.source, false, &add, None, None, 1024)?;
+        let git_directory = output_path(
+            &value.directory,
+            &metadata(
+                lock,
+                &value.directory,
+                true,
+                &["rev-parse", "--absolute-git-dir"],
+            )?,
+        )?;
+        let common_directory = output_path(
+            &value.directory,
+            &metadata(
+                lock,
+                &value.directory,
+                true,
+                &["rev-parse", "--git-common-dir"],
+            )?,
+        )?;
+        value.git_identity = Some(identity(&git_directory)?);
+        value.worktree = Some(GitWorktree {
+            common_identity: identity(&common_directory)?,
+            git_file_identity: regular_identity(&value.directory.join(".git"))?,
+            // Worktree-local refs are not retained by every supported Git GC.
+            // Git assigns a unique administrative name in the common repo.
+            baseline_ref: format!(
+                "refs/sitta/worktrees/{}/baseline",
+                git_directory
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .context("invalid Git worktree name")?
+            ),
+            git_directory: git_directory.clone(),
+            common_directory,
+        });
+        fs::write(git_directory.join("sitta-owner"), &value.owner_token)?;
+        save(&self.db, value)?;
         copy_files(&value.source, &value.directory, selected)?;
         #[cfg(test)]
         tests::after_copy(value);
@@ -727,18 +836,6 @@ impl Store {
                 )?)? == value.source_head,
             "source project changed during capture; partial workspace remains blocked"
         );
-        let empty = tempfile::tempdir()?;
-        let mut init = args(&[
-            "init",
-            "--quiet",
-            "--initial-branch=sitta",
-            "--object-format=sha1",
-            "--template",
-        ]);
-        init.push(empty.path().into());
-        git(lock, &value.directory, true, &init, None, None, 1024)?;
-        value.git_identity = Some(identity(&value.directory.join(".git"))?);
-        fs::write(value.directory.join(".git/sitta-owner"), &value.owner_token)?;
         let temporary =
             NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
         let index = temporary.path().to_path_buf();
@@ -748,7 +845,7 @@ impl Store {
             lock,
             &value.directory,
             true,
-            &args(&["commit-tree", &baseline_tree]),
+            &args(&["commit-tree", &baseline_tree, "-p", &value.source_head]),
             Some(b"Sitta task starting files\n"),
             None,
             1024,
@@ -758,7 +855,16 @@ impl Store {
             lock,
             &value.directory,
             true,
-            &args(&["update-ref", "refs/sitta/baseline", &commit]),
+            &args(&[
+                "update-ref",
+                &value
+                    .worktree
+                    .as_ref()
+                    .context("missing Git worktree")?
+                    .baseline_ref,
+                &commit,
+                "", // Do not overwrite a retained ref from a retired worktree.
+            ]),
             None,
             None,
             1024,
@@ -772,7 +878,7 @@ impl Store {
             None,
             1024,
         )?;
-        fs::copy(&index, value.directory.join(".git/index"))?;
+        fs::copy(&index, git_directory.join("index"))?;
         value.baseline_commit = Some(commit);
         value.initial_revision = Some(workspace_revision(&value.directory)?);
         value.phase = GitWorkspacePhase::Prepared;
@@ -860,12 +966,13 @@ impl Store {
         let index = temporary.path().to_path_buf();
         fs::remove_file(&index)?;
         let objects = tempfile::tempdir_in(self.path.parent().context("missing store directory")?)?;
+        let repository_objects = git_path(&lock, &value.directory, true, "objects")?;
         let current = tree(
             &lock,
             &value.directory,
             &selected,
             &index,
-            Some(objects.path()),
+            Some((objects.path(), &repository_objects)),
         )?;
         let baseline = value
             .baseline_commit
@@ -887,7 +994,7 @@ impl Store {
             None,
             Some(GitFiles {
                 index: &index,
-                objects: Some(objects.path()),
+                objects: Some((objects.path(), &repository_objects)),
             }),
             DIFF_LIMIT,
         )?;

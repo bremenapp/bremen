@@ -60,6 +60,14 @@ impl Project {
             .create_git_task("edit and check in isolation", &self.source)
             .unwrap()
     }
+    fn worktree(&self, id: i64) -> GitWorktree {
+        self.store
+            .git_workspace(id)
+            .unwrap()
+            .unwrap()
+            .worktree
+            .unwrap()
+    }
     fn reopen(&mut self) {
         self.store = Store::open(&self.store.path).unwrap();
     }
@@ -181,6 +189,68 @@ fn raw_line_endings_survive_attributes_and_source_filters_never_execute() {
         b"raw\r\nbytes\r\n"
     );
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+}
+
+#[test]
+fn managed_git_expands_home_includes_without_loading_global_config() {
+    // Give only the isolated child a fixture HOME; parallel tests retain the
+    // host environment. Reuse this test as the child entry point.
+    if std::env::var_os("SITTA_GIT_HOME_FIXTURE").is_none() {
+        let fixture_home = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
+                "--nocapture",
+            ])
+            .env("HOME", fixture_home.path())
+            .env("SITTA_GIT_HOME_FIXTURE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let fixture_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    fs::write(
+        fixture_home.join(".gitconfig"),
+        "[sitta]\n globalValue = must-not-load\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture_home.join("shared.config"),
+        "[sitta]\n localValue = included\n",
+    )
+    .unwrap();
+    let mut p = Project::new();
+    p.git(&["config", "include.path", "~/shared.config"]);
+    fs::write(p.source.join("tracked.txt"), "uncommitted source\n").unwrap();
+    let source_revision = workspace_revision(&p.source).unwrap();
+    let source_index = fs::read(p.source.join(".git/index")).unwrap();
+    let task = p.create();
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    p.reopen();
+    p.store.recover_git_workspace(task.id).unwrap();
+    let lock = Lock::acquire(&p.store).unwrap();
+    let settings = metadata(
+        &lock,
+        &task.workspace,
+        true,
+        &["config", "--get-regexp", "^sitta\\."],
+    )
+    .unwrap();
+    assert_eq!(settings, b"sitta.localvalue included\n");
+    drop(lock);
+    fs::write(task.workspace.join("tracked.txt"), "task edit\n").unwrap();
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+task edit")
+    );
+    assert_eq!(workspace_revision(&p.source).unwrap(), source_revision);
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
 }
 
 #[test]
@@ -349,21 +419,25 @@ fn large_diff_is_bounded_without_staging_or_changing_files() {
         .map(|i| format!("new content line {i:08}\n"))
         .collect::<String>();
     fs::write(task.workspace.join("large.txt"), &content).unwrap();
-    let index = fs::read(task.workspace.join(".git/index")).unwrap();
-    let objects = workspace_revision(&task.workspace.join(".git/objects")).unwrap();
+    let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
+    let objects =
+        workspace_revision(&p.worktree(task.id).common_directory.join("objects")).unwrap();
     let diff = p.store.git_diff(task.id).unwrap();
     assert!(diff.truncated);
     assert_eq!(diff.patch.len(), DIFF_LIMIT);
     assert!(diff.total_bytes > DIFF_LIMIT as u64);
     assert_eq!(
-        workspace_revision(&task.workspace.join(".git/objects")).unwrap(),
+        workspace_revision(&p.worktree(task.id).common_directory.join("objects")).unwrap(),
         objects
     );
     assert_eq!(
         fs::read_to_string(task.workspace.join("large.txt")).unwrap(),
         content
     );
-    assert_eq!(fs::read(task.workspace.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+        index
+    );
 }
 
 #[test]
@@ -609,12 +683,15 @@ fn file_directory_replacements_capture_and_diff_without_staging() {
         };
         let task = p.create();
         replace(&task.workspace);
-        let index = fs::read(task.workspace.join(".git/index")).unwrap();
+        let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
         let diff = p.store.git_diff(task.id).unwrap();
         let patch = String::from_utf8_lossy(&diff.patch);
         assert!(patch.contains("deleted file mode") && patch.contains("new file mode"));
         assert!(patch.contains("tracked.txt/child"));
-        assert_eq!(fs::read(task.workspace.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+            index
+        );
         replace(&p.source);
         let source_index = fs::read(p.source.join(".git/index")).unwrap();
         let source_revision = workspace_revision(&p.source).unwrap();
@@ -778,4 +855,221 @@ fn killed_host_keeps_lock_until_its_actual_git_child_exits() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn worktrees_share_history_but_keep_heads_indexes_and_baselines_separate() {
+    let mut p = Project::new();
+    p.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.test/project.git",
+    ]);
+    let original_head = p.git(&["rev-parse", "HEAD"]);
+    let original_index = fs::read(p.source.join(".git/index")).unwrap();
+    fs::write(p.source.join("tracked.txt"), "first starting files\n").unwrap();
+    let first = p.create();
+    fs::write(p.source.join("tracked.txt"), "second starting files\n").unwrap();
+    let second = p.create();
+    let a = p.store.git_workspace(first.id).unwrap().unwrap();
+    let b = p.store.git_workspace(second.id).unwrap().unwrap();
+    assert_ne!(a.baseline_commit, b.baseline_commit);
+    let aw = a.worktree.unwrap();
+    let bw = b.worktree.unwrap();
+    assert_eq!(
+        aw.common_directory,
+        p.source.join(".git").canonicalize().unwrap()
+    );
+    assert_eq!(aw.common_directory, bw.common_directory);
+    assert_ne!(aw.git_directory, bw.git_directory);
+    assert_ne!(aw.baseline_ref, bw.baseline_ref);
+    assert!(first.workspace.join(".git").is_file());
+    assert!(aw.git_directory.join("locked").is_file());
+    let list = String::from_utf8(p.git(&["worktree", "list", "--porcelain"])).unwrap();
+    assert!(list.contains(first.workspace.to_str().unwrap()));
+    assert!(list.contains(second.workspace.to_str().unwrap()));
+    assert_eq!(p.git(&["rev-parse", "HEAD"]), original_head);
+    assert_eq!(
+        fs::read(p.source.join(".git/index")).unwrap(),
+        original_index
+    );
+    let source = p.source.clone();
+    for (task, baseline) in [
+        (&first, a.baseline_commit.unwrap()),
+        (&second, b.baseline_commit.unwrap()),
+    ] {
+        p.source = task.workspace.clone();
+        assert_eq!(p.git(&["rev-parse", "HEAD^"]), original_head);
+        assert_eq!(
+            String::from_utf8(p.git(&["rev-parse", &p.worktree(task.id).baseline_ref]))
+                .unwrap()
+                .trim(),
+            baseline
+        );
+        assert_eq!(
+            p.git(&["remote", "get-url", "origin"]),
+            b"https://example.test/project.git\n"
+        );
+        assert!(
+            !fs::read_to_string(p.worktree(task.id).git_directory.join("HEAD"))
+                .unwrap()
+                .starts_with("ref:")
+        );
+    }
+    p.source = first.workspace.clone();
+    fs::write(first.workspace.join("tracked.txt"), "first task edit\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "task edit"]);
+    p.source = source;
+    assert_eq!(p.git(&["rev-parse", "HEAD"]), original_head);
+    assert_eq!(
+        fs::read(p.source.join(".git/index")).unwrap(),
+        original_index
+    );
+    assert!(p.store.git_diff(second.id).unwrap().patch.is_empty());
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(first.id).unwrap().patch)
+            .contains("+first task edit")
+    );
+    // The task-specific shared ref must keep its commit alive even when the task
+    // changes HEAD and shared repository maintenance expires all reflogs.
+    p.source = first.workspace.clone();
+    p.git(&[
+        "update-ref",
+        "HEAD",
+        std::str::from_utf8(&original_head).unwrap().trim(),
+    ]);
+    p.source = p.store.git_workspace(first.id).unwrap().unwrap().source;
+    p.git(&["reflog", "expire", "--expire=now", "--all"]);
+    p.git(&["gc", "--prune=now"]);
+    assert!(
+        String::from_utf8_lossy(&p.store.git_diff(first.id).unwrap().patch)
+            .contains("+first task edit")
+    );
+    p.reopen();
+    p.store.recover_git_workspace(first.id).unwrap();
+    p.store.recover_git_workspace(second.id).unwrap();
+}
+
+#[test]
+fn source_can_itself_be_a_linked_worktree() {
+    let mut p = Project::new();
+    let linked = p.root.path().join("existing-worktree");
+    p.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        linked.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let common = p.source.join(".git").canonicalize().unwrap();
+    p.source = linked;
+    fs::write(p.source.join("tracked.txt"), "linked source edit\n").unwrap();
+    let before = workspace_revision(&p.source).unwrap();
+    let task = p.create();
+    assert_eq!(p.worktree(task.id).common_directory, common);
+    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    p.reopen();
+    p.store.recover_git_workspace(task.id).unwrap();
+}
+
+#[test]
+fn replaced_worktree_connections_block_execution_and_recovery() {
+    for name in ["gitdir", "commondir", "admin"] {
+        let mut p = Project::new();
+        let first = p.create();
+        let second = p.create();
+        let a = p.worktree(first.id);
+        let b = p.worktree(second.id);
+        match name {
+            "gitdir" => fs::write(
+                a.git_directory.join("gitdir"),
+                second.workspace.join(".git").as_os_str().as_encoded_bytes(),
+            )
+            .unwrap(),
+            "commondir" => fs::write(
+                a.git_directory.join("commondir"),
+                p.root.path().as_os_str().as_encoded_bytes(),
+            )
+            .unwrap(),
+            _ => {
+                fs::rename(&a.git_directory, p.root.path().join("saved-admin")).unwrap();
+                fs::create_dir(&a.git_directory).unwrap();
+            }
+        }
+        p.reopen();
+        assert!(p.store.recover_git_workspace(first.id).is_err());
+        assert!(p.store.git_diff(first.id).is_err());
+        assert!(
+            RunningCommand::start(&mut p.store, first.id, request("pass"), &permission()).is_err()
+        );
+        assert!(b.git_directory.exists());
+        assert!(p.store.git_diff(second.id).unwrap().patch.is_empty());
+    }
+}
+
+#[test]
+fn v6_independent_snapshots_remain_readable_without_conversion() {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut running = RunningCommand::start(
+        &mut p.store,
+        task.id,
+        request("import time; time.sleep(60)"),
+        &permission(),
+    )
+    .unwrap();
+    // Recreate the old on-disk representation as well as its JSON record.
+    fs::remove_file(task.workspace.join(".git")).unwrap();
+    let source = std::mem::replace(&mut p.source, task.workspace.clone());
+    p.git(&["init", "--quiet", "--initial-branch=sitta"]);
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "legacy baseline"]);
+    let mut legacy = p.store.git_workspace(task.id).unwrap().unwrap();
+    legacy.baseline_commit = Some(oid(&p.git(&["rev-parse", "HEAD"])).unwrap());
+    legacy.git_identity = Some(identity(&task.workspace.join(".git")).unwrap());
+    fs::write(task.workspace.join(".git/sitta-owner"), &legacy.owner_token).unwrap();
+    p.source = source;
+    let mut value = serde_json::to_value(legacy).unwrap();
+    value.as_object_mut().unwrap().remove("worktree");
+    p.store
+        .db
+        .execute(
+            "UPDATE git_workspaces SET data=?1 WHERE task_id=?2",
+            params![value.to_string(), task.id],
+        )
+        .unwrap();
+    p.store.db.pragma_update(None, "user_version", 6).unwrap();
+    let before = workspace_revision(&task.workspace).unwrap();
+    p.reopen();
+    assert_eq!(
+        p.store
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+    assert!(p
+        .store
+        .git_workspace(task.id)
+        .unwrap()
+        .unwrap()
+        .worktree
+        .is_none());
+    assert!(p
+        .store
+        .recover_git_workspace(task.id)
+        .unwrap_err()
+        .to_string()
+        .contains("legacy independent"));
+    assert!(p.store.git_diff(task.id).is_err());
+    let id = running.id();
+    assert!(running.cancel(&mut p.store, proof(id)).is_err());
+    let stopped = p.store.command(id).unwrap();
+    assert_eq!(stopped.stop_requested, Some(Outcome::Cancelled));
+    assert_eq!(stopped.process.unwrap().phase, ProcessPhase::GroupStopped);
+    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
+    assert_eq!(p.create().state, TaskState::Ready);
 }

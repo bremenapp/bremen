@@ -172,6 +172,13 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
             .store
             .create_git_task("edit and verify a managed Git workspace", &source)?;
         p.workspace = p.task.workspace.clone();
+        assert!(p.workspace.join(".git").is_file());
+        assert!(p
+            .store
+            .git_workspace(p.task.id)?
+            .unwrap()
+            .worktree
+            .is_some());
         let client = p.fixture(provider)?;
         edit_fixture(&mut p, &client, 0)?;
         let expected = format!("|{}|{}", provider.name(), provider.name());

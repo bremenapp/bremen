@@ -58,8 +58,18 @@ pub enum GitWorkspacePhase {
     Ready,
 }
 
-/// An independent repository containing the task's captured starting files.
-/// This records provenance; it does not copy source history or share Git objects.
+/// Git's linked-worktree storage. HEAD and index are private; objects, ordinary
+/// refs, configuration and remotes are shared with the source repository.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GitWorktree {
+    pub git_directory: PathBuf,
+    pub common_directory: PathBuf,
+    pub common_identity: FileIdentity,
+    pub git_file_identity: FileIdentity,
+    pub baseline_ref: String,
+}
+
+/// A linked Git worktree containing the task's captured starting files.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitWorkspace {
     pub task_id: i64,
@@ -72,6 +82,9 @@ pub struct GitWorkspace {
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,
     pub git_identity: Option<FileIdentity>,
+    /// None for historical independent snapshots; retained without conversion.
+    #[serde(default)]
+    pub worktree: Option<GitWorktree>,
     pub owner_token: String,
 }
 
