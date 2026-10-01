@@ -40,6 +40,7 @@ pub struct ProcessCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub env: BTreeMap<OsString, OsString>,
+    pub env_remove: Vec<OsString>,
 }
 impl ProcessCommand {
     pub fn new(program: impl Into<PathBuf>) -> Self {
@@ -47,6 +48,7 @@ impl ProcessCommand {
             program: program.into(),
             args: Vec::new(),
             env: BTreeMap::new(),
+            env_remove: Vec::new(),
         }
     }
 }
@@ -295,7 +297,7 @@ fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStat
     store.save_process(record)
 }
 
-fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
+pub(crate) fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
     let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
     // WNOWAIT keeps the leader's PID allocated until its whole group is cleaned.
     // Reaping it during ordinary polling would lose our ownership anchor while
@@ -449,6 +451,9 @@ impl RunningProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for name in spec.env_remove {
+            command.env_remove(name);
+        }
         // Only async-signal-safe syscalls run between fork and exec. No Rust
         // allocation, SQLite, locks or logging is allowed inside this closure.
         unsafe {

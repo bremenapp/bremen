@@ -179,6 +179,48 @@ fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn put_provider_state(db: &Connection, value: &Attempt, data: &impl Serialize) -> Result<()> {
+    let id = value.id;
+    let next = serde_json::to_value(data)?;
+    let previous: Option<String> = db
+        .query_row(
+            "SELECT data FROM provider_states WHERE attempt_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let previous: serde_json::Value = previous.map(decode).transpose()?.unwrap_or_default();
+    let fields = [
+        "thread_id",
+        "turn_id",
+        "turn_status",
+        "protocol_failed",
+        "external_writers_possible",
+    ];
+    if fields
+        .iter()
+        .any(|field| previous.get(field) != next.get(field))
+    {
+        let summary: serde_json::Map<String, serde_json::Value> = fields
+            .into_iter()
+            .map(|field| {
+                (
+                    field.to_owned(),
+                    next.get(field).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        audit(db, value.task_id, Some(id), "provider_transition", &summary)?;
+    }
+    db.execute(
+        "INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)
+        ON CONFLICT(attempt_id) DO UPDATE SET data=excluded.data",
+        params![id, encode(data)?],
+    )?;
+    Ok(())
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     pub(crate) path: PathBuf,
@@ -194,7 +236,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 2, "database requires a newer Sitta version");
+        ensure!(version <= 3, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -223,6 +265,10 @@ impl Store {
         if version < 2 {
             tx.execute_batch("CREATE TABLE processes(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
                 PRAGMA user_version=2;")?;
+        }
+        if version < 3 {
+            tx.execute_batch("CREATE TABLE provider_states(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
+                PRAGMA user_version=3;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -273,6 +319,114 @@ impl Store {
             )
             .optional()?;
         raw.map(decode).transpose()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn provider_state<T: DeserializeOwned>(&self, id: i64) -> Result<Option<T>> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM provider_states WHERE attempt_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(decode).transpose()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn save_provider_state(&mut self, id: i64, data: &impl Serialize) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        ensure!(value.ended_ms.is_none(), "provider attempt already ended");
+        put_provider_state(&tx, &value, data)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn admission_policy(&self, id: i64) -> Result<Policy> {
+        let raw: String = self.db.query_row(
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind='admitted' ORDER BY id DESC LIMIT 1", [id], |r| r.get(0))?;
+        let (policy, _): (Policy, Vec<QuotaObservation>) = decode(raw)?;
+        Ok(policy)
+    }
+
+    /// Serialize a synchronous file tool with cancellation and persist its new
+    /// checkpoint before acknowledging it. A failed commit never replays a write.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn provider_file_tool<T>(
+        &mut self,
+        id: i64,
+        changed_path: Option<&str>,
+        execute: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        ensure!(
+            value.ended_ms.is_none() && value.stop_requested.is_none(),
+            "attempt cannot execute a file tool"
+        );
+        let task = task(&tx, value.task_id)?;
+        let mut previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        if changed_path.is_some() {
+            ensure!(
+                value.assignment.writes_workspace,
+                "workspace writing is not admitted"
+            );
+            ensure!(
+                workspace_revision(&task.workspace)? == previous.workspace_revision,
+                "workspace changed outside the saved checkpoint"
+            );
+        }
+        let result = execute(&task.workspace)?;
+        if let Some(path) = changed_path {
+            value.last_seq = value
+                .last_seq
+                .checked_add(1)
+                .context("event sequence overflow")?;
+            let entry = format!("Codex file change: {path}");
+            if !previous.progress.completed.contains(&entry) {
+                previous.progress.completed.push(entry);
+            }
+            checkpoint(&tx, &task, Some(&value), previous.progress)?;
+            save_attempt(&tx, &value)?;
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Serialize a model-turn submission with cancellation, as with process exec.
+    /// The intent is saved before sending; a commit failure must never replay it.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn activate_provider_turn<T>(
+        &mut self,
+        id: i64,
+        data: &impl Serialize,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        submit: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        ensure!(
+            value.ended_ms.is_none() && value.stop_requested.is_none(),
+            "attempt cannot start another provider turn"
+        );
+        authorize(policy, &value.assignment, observations, now()?)?;
+        put_provider_state(&tx, &value, data)?;
+        let result = submit()?;
+        tx.commit()?;
+        Ok(result)
     }
 
     #[cfg(target_os = "macos")]
