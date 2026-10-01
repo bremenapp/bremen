@@ -8,19 +8,19 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x53495454;
-fn encode(value: &impl Serialize) -> Result<String> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
-fn decode<T: DeserializeOwned>(value: String) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(value: String) -> Result<T> {
     Ok(serde_json::from_str(&value)?)
 }
-fn now() -> Result<i64> {
+pub(crate) fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .try_into()?)
 }
-fn task(db: &Connection, id: i64) -> Result<Task> {
+pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
     let (request, workspace, state): (String, String, String) = db.query_row(
         "SELECT request,workspace,state FROM tasks WHERE id=?1",
         [id],
@@ -46,7 +46,7 @@ fn last_attempt(db: &Connection, task: i64) -> Result<Option<Attempt>> {
         .optional()?;
     raw.map(decode).transpose()
 }
-fn latest_checkpoint(db: &Connection, task: i64) -> Result<Option<Checkpoint>> {
+pub(crate) fn latest_checkpoint(db: &Connection, task: i64) -> Result<Option<Checkpoint>> {
     let raw: Option<String> = db
         .query_row(
             "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -63,14 +63,14 @@ fn save_attempt(db: &Connection, value: &Attempt) -> Result<()> {
     )?;
     Ok(())
 }
-fn state(db: &Connection, id: i64, value: TaskState) -> Result<()> {
+pub(crate) fn state(db: &Connection, id: i64, value: TaskState) -> Result<()> {
     db.execute(
         "UPDATE tasks SET state=?2 WHERE id=?1",
         params![id, encode(&value)?],
     )?;
     Ok(())
 }
-fn audit(
+pub(crate) fn audit(
     db: &Connection,
     task: i64,
     run: Option<i64>,
@@ -83,7 +83,7 @@ fn audit(
     )?;
     Ok(())
 }
-fn checkpoint(
+pub(crate) fn checkpoint(
     db: &Connection,
     task: &Task,
     run: Option<&Attempt>,
@@ -113,12 +113,13 @@ fn checkpoint(
     )?;
     Ok(value)
 }
-fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
+pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
     ensure!(
         workspace.canonicalize()? == workspace,
         "workspace identity changed"
     );
-    let mut query = db.prepare("SELECT workspace FROM leases")?;
+    let mut query =
+        db.prepare("SELECT workspace FROM leases UNION ALL SELECT workspace FROM command_leases")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
     for path in paths {
         let path = PathBuf::from(path?);
@@ -221,6 +222,42 @@ fn put_provider_state(db: &Connection, value: &Attempt, data: &impl Serialize) -
     Ok(())
 }
 
+pub(crate) fn insert_verification(
+    db: &Connection,
+    id: i64,
+    verification: &Verification,
+) -> Result<i64> {
+    let task = task(db, id)?;
+    ensure!(
+        task.state == TaskState::Waiting,
+        "task is not awaiting independent verification"
+    );
+    workspace_free(db, &task.workspace)?;
+    let saved = latest_checkpoint(db, id)?.context("missing checkpoint")?;
+    ensure!(
+        saved.id == verification.checkpoint_id
+            && saved.workspace_revision == verification.workspace_revision
+            && workspace_revision(&task.workspace)? == saved.workspace_revision,
+        "verification does not match the current artifacts"
+    );
+    ensure!(
+        !verification.verifier.trim().is_empty()
+            && !verification.checks.is_empty()
+            && verification
+                .checks
+                .iter()
+                .all(|c| c.command.first().is_some_and(|s| !s.trim().is_empty())),
+        "independent verification evidence is missing"
+    );
+    db.execute(
+        "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
+        params![id, encode(verification)?],
+    )?;
+    let result = db.last_insert_rowid();
+    audit(db, id, None, "verified", &result)?;
+    Ok(result)
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     pub(crate) path: PathBuf,
@@ -236,7 +273,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 4, "database requires a newer Sitta version");
+        ensure!(version <= 5, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -272,6 +309,14 @@ impl Store {
         }
         if version < 4 {
             tx.execute_batch("CREATE TABLE provider_snapshots(provider TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(provider,account)); PRAGMA user_version=4;")?;
+        }
+        if version < 5 {
+            tx.execute_batch("CREATE TABLE commands(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+                CREATE INDEX commands_task ON commands(task_id,id);
+                CREATE TABLE command_leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),command_id INTEGER NOT NULL UNIQUE REFERENCES commands(id));
+                CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
+                ALTER TABLE verifications ADD COLUMN valid INTEGER NOT NULL DEFAULT 1;
+                PRAGMA user_version=5;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -469,7 +514,7 @@ impl Store {
             "attempt cannot launch"
         );
         let record = ProcessRecord {
-            attempt_id: id,
+            owner: ProcessOwner::Attempt { attempt_id: id },
             phase: ProcessPhase::Preparing,
             leader: None,
             members: Vec::new(),
@@ -487,10 +532,13 @@ impl Store {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn save_process(&mut self, record: &ProcessRecord) -> Result<()> {
+        let ProcessOwner::Attempt { attempt_id } = record.owner else {
+            return self.save_command_process(record);
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = attempt(&tx, record.attempt_id)?;
+        let value = attempt(&tx, attempt_id)?;
         owns_lease(&tx, &value)?;
         let old: ProcessRecord = decode(tx.query_row(
             "SELECT data FROM processes WHERE attempt_id=?1",
@@ -910,34 +958,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, id)?;
-        ensure!(
-            task.state == TaskState::Waiting,
-            "task is not awaiting independent verification"
-        );
-        workspace_free(&tx, &task.workspace)?;
-        let saved = latest_checkpoint(&tx, id)?.context("missing checkpoint")?;
-        ensure!(
-            saved.id == verification.checkpoint_id
-                && saved.workspace_revision == verification.workspace_revision
-                && workspace_revision(&task.workspace)? == saved.workspace_revision,
-            "verification does not match the current artifacts"
-        );
-        ensure!(
-            !verification.verifier.trim().is_empty()
-                && !verification.checks.is_empty()
-                && verification
-                    .checks
-                    .iter()
-                    .all(|c| c.command.first().is_some_and(|s| !s.trim().is_empty())),
-            "independent verification evidence is missing"
-        );
-        tx.execute(
-            "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
-            params![id, encode(&verification)?],
-        )?;
-        let result = tx.last_insert_rowid();
-        audit(&tx, id, None, "verified", &result)?;
+        let result = insert_verification(&tx, id, &verification)?;
         tx.commit()?;
         Ok(result)
     }
@@ -953,7 +974,7 @@ impl Store {
         );
         workspace_free(&tx, &task.workspace)?;
         let verification: Verification = decode(tx.query_row(
-            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2",
+            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1",
             params![verification_id, id],
             |r| r.get(0),
         )?)?;

@@ -65,14 +65,26 @@ pub struct ProviderStop {
     pub detail: String,
 }
 
-struct Claim {
+pub(crate) struct Claim {
     _file: File,
 }
 impl Claim {
     fn acquire(store: &Store, id: i64) -> Result<Self> {
-        store.attempt(id)?;
+        Self::acquire_owner(store, ProcessOwner::Attempt { attempt_id: id })
+    }
+    pub(crate) fn acquire_owner(store: &Store, owner: ProcessOwner) -> Result<Self> {
         let dir = store.path.with_extension("process-locks");
-        let workspace = store.task(store.attempt(id)?.task_id)?.workspace;
+        let (task_id, name) = match owner {
+            ProcessOwner::Attempt { attempt_id } => (
+                store.attempt(attempt_id)?.task_id,
+                format!("{attempt_id}.lock"),
+            ),
+            ProcessOwner::Command { command_id } => (
+                store.command(command_id)?.task_id,
+                format!("command-{command_id}.lock"),
+            ),
+        };
+        let workspace = store.task(task_id)?.workspace;
         fs::create_dir_all(&dir)?;
         ensure!(
             !dir.canonicalize()?.starts_with(&workspace),
@@ -85,7 +97,7 @@ impl Claim {
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(dir.join(format!("{id}.lock")))?;
+            .open(dir.join(name))?;
         // Never unlink lock files: replacing the inode would allow two owners.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("process is owned by another active supervisor");
@@ -434,10 +446,18 @@ fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
         external_writers_stopped: true,
         detail: "launch gate never reached exec; no command or provider work started".into(),
     };
-    if store.attempt(record.attempt_id)?.ended_ms.is_none() {
-        store.finish_attempt(record.attempt_id, Outcome::Failed, proof)
-    } else {
-        store.reconcile_stop(record.attempt_id, proof)
+    match record.owner {
+        ProcessOwner::Command { command_id } => {
+            store.finish_command(command_id, Outcome::Failed, proof)?;
+            Ok(())
+        }
+        ProcessOwner::Attempt { attempt_id } => {
+            if store.attempt(attempt_id)?.ended_ms.is_none() {
+                store.finish_attempt(attempt_id, Outcome::Failed, proof)
+            } else {
+                store.reconcile_stop(attempt_id, proof)
+            }
+        }
     }
 }
 
@@ -449,9 +469,15 @@ pub struct RunningProcess {
     claim: Option<Claim>,
 }
 impl RunningProcess {
+    fn attempt_id(&self) -> Result<i64> {
+        match self.record.owner {
+            ProcessOwner::Attempt { attempt_id } => Ok(attempt_id),
+            ProcessOwner::Command { .. } => bail!("local commands require command cleanup"),
+        }
+    }
     /// Persist cancellation before asking a provider with a signal-based protocol to stop.
     pub(crate) fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
-        store.request_stop(self.record.attempt_id, outcome)?;
+        store.request_stop(self.attempt_id()?, outcome)?;
         signal_group(&self.record, libc::SIGINT, self.child.as_ref())
     }
     pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
@@ -466,13 +492,45 @@ impl RunningProcess {
         spec: ProcessCommand,
         registered: impl FnOnce(&ProcessRecord),
     ) -> Result<Self> {
+        Self::spawn_owned_at_gate(
+            store,
+            ProcessOwner::Attempt { attempt_id: id },
+            spec,
+            registered,
+        )
+    }
+
+    pub(crate) fn spawn_command(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
+        Self::spawn_owned_at_gate(
+            store,
+            ProcessOwner::Command { command_id: id },
+            spec,
+            |_| {},
+        )
+    }
+
+    fn spawn_owned_at_gate(
+        store: &mut Store,
+        owner: ProcessOwner,
+        spec: ProcessCommand,
+        registered: impl FnOnce(&ProcessRecord),
+    ) -> Result<Self> {
         ensure!(
             spec.program.is_absolute(),
             "executable path must be absolute"
         );
-        let claim = Claim::acquire(store, id)?;
-        let mut record = store.prepare_process(id)?;
-        let workspace = store.task(store.attempt(id)?.task_id)?.workspace;
+        let claim = Claim::acquire_owner(store, owner)?;
+        let (mut record, task_id) = match owner {
+            ProcessOwner::Attempt { attempt_id } => (
+                store.prepare_process(attempt_id)?,
+                store.attempt(attempt_id)?.task_id,
+            ),
+            ProcessOwner::Command { command_id } => (
+                store.prepare_command_process(command_id)?,
+                store.command(command_id)?.task_id,
+            ),
+        };
+        let workspace = store.task(task_id)?.workspace;
         ensure!(
             workspace.canonicalize()? == workspace,
             "workspace identity changed"
@@ -555,10 +613,18 @@ impl RunningProcess {
             record.phase = ProcessPhase::Registered;
             store.save_process(&record)?;
             registered(&record);
-            store.activate_process(id, || {
+            let activate = || {
                 (&*parent).write_all(&[1])?;
                 Ok(())
-            })
+            };
+            match owner {
+                ProcessOwner::Attempt { attempt_id } => {
+                    store.activate_process(attempt_id, activate)
+                }
+                ProcessOwner::Command { command_id } => {
+                    store.activate_command_process(command_id, activate)
+                }
+            }
         })();
         // EOF aborts a pre-exec child even when registration/cancellation failed.
         let _ = parent.shutdown(Shutdown::Both);
@@ -573,7 +639,11 @@ impl RunningProcess {
                     claim: Some(claim),
                 };
                 activation?; // Drop cleans a child even if the activation commit failed.
-                running.record = store.process(id)?.context("missing process record")?;
+                running.record = match owner {
+                    ProcessOwner::Attempt { attempt_id } => store.process(attempt_id)?,
+                    ProcessOwner::Command { command_id } => store.command(command_id)?.process,
+                }
+                .context("missing process record")?;
                 Ok(running)
             }
             Err(error) => {
@@ -613,11 +683,12 @@ impl RunningProcess {
     /// Normal command exit is not task completion. Remaining group members are
     /// cleaned, and provider evidence determines whether the workspace can pass on.
     pub fn finish(mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        let id = self.attempt_id()?;
         let status = self.poll(store)?.context("command is still running")?;
         let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
-        let proof = evidence(self.record.attempt_id, owned, provider);
+        let proof = evidence(id, owned, provider);
         store.finish_attempt(
-            self.record.attempt_id,
+            id,
             if status.success() {
                 Outcome::Succeeded
             } else {
@@ -636,10 +707,11 @@ impl RunningProcess {
         outcome: Outcome,
         provider: ProviderStop,
     ) -> Result<StopEvidence> {
-        store.request_stop(self.record.attempt_id, outcome)?;
+        let id = self.attempt_id()?;
+        store.request_stop(id, outcome)?;
         let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
-        let proof = evidence(self.record.attempt_id, owned, provider);
-        let finished = store.finish_attempt(self.record.attempt_id, outcome, proof.clone());
+        let proof = evidence(id, owned, provider);
+        let finished = store.finish_attempt(id, outcome, proof.clone());
         if owned {
             self.child.take(); // cleanup has reaped the leader.
             self.claim.take();
@@ -647,6 +719,41 @@ impl RunningProcess {
         finished?;
         Ok(proof)
     }
+
+    /// Keeps the ownership claim until the command runner drains output and saves
+    /// its final result. A group exit alone cannot release the workspace lease.
+    pub(crate) fn cleanup_command(&mut self, store: &mut Store) -> Result<bool> {
+        ensure!(
+            matches!(self.record.owner, ProcessOwner::Command { .. }),
+            "expected a command process"
+        );
+        cleanup(store, &mut self.record, self.child.as_mut())
+    }
+}
+
+pub(crate) fn recover_command_group(store: &mut Store, id: i64) -> Result<(Claim, bool)> {
+    let claim = Claim::acquire_owner(store, ProcessOwner::Command { command_id: id })?;
+    let value = store.command(id)?;
+    ensure!(
+        !value.stop.as_ref().is_some_and(StopEvidence::confirmed),
+        "command already reconciled"
+    );
+    if value.stop_requested.is_none() {
+        store.request_command_stop(id, Outcome::Failed)?;
+    }
+    let Some(mut record) = value.process else {
+        return Ok((claim, true));
+    };
+    if matches!(
+        record.phase,
+        ProcessPhase::Preparing | ProcessPhase::NeverExecuted
+    ) {
+        record.phase = ProcessPhase::NeverExecuted;
+        store.save_process(&record)?;
+        return Ok((claim, true));
+    }
+    let stopped = cleanup(store, &mut record, None)?;
+    Ok((claim, stopped))
 }
 impl Drop for RunningProcess {
     fn drop(&mut self) {

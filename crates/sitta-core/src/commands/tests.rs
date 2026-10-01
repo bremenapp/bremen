@@ -1,0 +1,420 @@
+use super::*;
+use std::{fs, path::PathBuf, thread, time::Instant};
+use tempfile::TempDir;
+
+struct Project {
+    _root: TempDir,
+    store: Store,
+    task: Task,
+}
+impl Project {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let task = store
+            .create_task("run independent local checks", &workspace)
+            .unwrap();
+        Self {
+            _root: root,
+            store,
+            task,
+        }
+    }
+    fn reopen(&mut self) {
+        self.store = Store::open(&self.store.path).unwrap();
+    }
+    fn start(&mut self, script: &str) -> RunningCommand {
+        RunningCommand::start(
+            &mut self.store,
+            self.task.id,
+            command(script),
+            &permission(),
+        )
+        .unwrap()
+    }
+    fn run(&mut self, script: &str) -> CommandRun {
+        let mut running = self.start(script);
+        until(|| {
+            running
+                .poll(&mut self.store, Duration::from_millis(10))
+                .unwrap()
+        });
+        let id = running.id();
+        running.finish(&mut self.store, local_only(id)).unwrap()
+    }
+    fn verify(&mut self, ids: &[i64]) -> Result<i64> {
+        self.store
+            .record_command_verification(self.task.id, ids, "independent local test runner")
+    }
+}
+fn command(script: &str) -> CommandRequest {
+    CommandRequest {
+        program: PathBuf::from("/usr/bin/python3"),
+        args: vec!["-B".into(), "-c".into(), script.into()],
+        directory: PathBuf::from("."),
+    }
+}
+fn permission() -> CommandPermission {
+    CommandPermission {
+        policy_revision: "fixture-policy".into(),
+        allowed: true,
+        reason: "reviewed test invocation".into(),
+    }
+}
+fn local_only(id: i64) -> CommandStop {
+    CommandStop {
+        command_id: Some(id),
+        external_writers_stopped: true,
+        detail: "reviewed fixture does not detach children or delegate remote work".into(),
+    }
+}
+fn until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !condition() {
+        assert!(Instant::now() < deadline, "fixture did not settle");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn actual_exit_and_both_logs_survive_reopen_without_model_usage() {
+    let mut p = Project::new();
+    let run = p.run("import os; os.write(1,b'output\\xff'); os.write(2,b'diagnostic')");
+    assert_eq!(run.outcome, Some(Outcome::Succeeded));
+    assert_eq!(run.process.unwrap().exit_code, Some(0));
+    p.reopen();
+    for (stream, bytes) in [
+        (OutputStream::Stdout, b"output\xff".as_slice()),
+        (OutputStream::Stderr, b"diagnostic".as_slice()),
+    ] {
+        let log = p.store.command_output(run.id, stream).unwrap();
+        assert_eq!(log.bytes, bytes);
+        assert!(log.closed && !log.truncated());
+    }
+    let report = p.store.report(p.task.id).unwrap();
+    assert!(report.attempts.is_empty());
+    assert_eq!(report.tokens.input_tokens, None);
+    let verified = p.verify(&[run.id]).unwrap();
+    p.store.complete_task(p.task.id, verified).unwrap();
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Completed);
+}
+
+#[test]
+fn newer_failed_check_invalidates_a_pass_and_retry_uses_actual_results() {
+    let mut p = Project::new();
+    let pass = p.run("pass");
+    let old = p.verify(&[pass.id]).unwrap();
+    let fail = p.run("import sys; print('assertion failed', file=sys.stderr); sys.exit(7)");
+    p.reopen();
+    assert!(p.store.complete_task(p.task.id, old).is_err());
+    assert!(p.verify(&[pass.id]).is_err());
+    let failed = p.verify(&[fail.id]).unwrap();
+    assert!(p.store.complete_task(p.task.id, failed).is_err());
+    let retry = p.run("pass");
+    let mixed = p.verify(&[fail.id, retry.id]).unwrap();
+    assert!(p.store.complete_task(p.task.id, mixed).is_err());
+    let verified = p.verify(&[retry.id]).unwrap();
+    p.store.complete_task(p.task.id, verified).unwrap();
+}
+
+#[test]
+fn commands_that_change_artifacts_and_later_edits_cannot_reuse_verification() {
+    let mut p = Project::new();
+    let changed = p.run("from pathlib import Path; Path('result').write_text('first')");
+    assert!(p.verify(&[changed.id]).is_err());
+    let check = p.run("from pathlib import Path; assert Path('result').read_text() == 'first'");
+    let verified = p.verify(&[check.id]).unwrap();
+    fs::write(p.task.workspace.join("result"), "second").unwrap();
+    assert!(p.store.complete_task(p.task.id, verified).is_err());
+    assert!(p.verify(&[check.id]).is_err());
+    p.store
+        .reconcile_workspace(p.task.id, Progress::default())
+        .unwrap();
+    assert!(p.verify(&[check.id]).is_err());
+    let check = p.run("from pathlib import Path; assert Path('result').read_text() == 'second'");
+    let verified = p.verify(&[check.id]).unwrap();
+    p.store.complete_task(p.task.id, verified).unwrap();
+}
+
+#[test]
+fn missing_external_cleanup_blocks_reassignment_until_recovery() {
+    let mut p = Project::new();
+    let mut running = p.start("pass");
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let id = running.id();
+    let run = running
+        .finish(&mut p.store, CommandStop::default())
+        .unwrap();
+    assert!(!run.stop.unwrap().confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(
+        RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
+    );
+    p.reopen();
+    let run = recover(&mut p.store, id, local_only(id)).unwrap();
+    assert!(run.stop.unwrap().confirmed());
+    assert_eq!(run.outcome, Some(Outcome::Failed));
+    assert!(p.verify(&[id]).is_err());
+}
+
+#[test]
+fn concurrent_output_is_drained_and_retains_bounded_binary_tails() {
+    let mut p = Project::new();
+    let run = p.run("import os, threading\ndef emit(fd, byte):\n for _ in range(128): os.write(fd, byte * 8192)\na=threading.Thread(target=emit,args=(1,b'\\xff')); a.start(); emit(2,b'\\x00'); a.join()");
+    for (stream, byte) in [(OutputStream::Stdout, 255), (OutputStream::Stderr, 0)] {
+        let output = p.store.command_output(run.id, stream).unwrap();
+        assert_eq!(output.total_bytes, 1024 * 1024);
+        assert_eq!(output.bytes, vec![byte; crate::command_store::OUTPUT_LIMIT]);
+        assert!(output.closed && output.truncated());
+    }
+    let verified = p.verify(&[run.id]).unwrap();
+    p.store.complete_task(p.task.id, verified).unwrap();
+}
+
+#[test]
+fn failed_output_commit_keeps_consumed_bytes_for_retry() {
+    let mut p = Project::new();
+    let mut running =
+        p.start("import os; os.write(1,b'durable output'); os.write(2,b'error output')");
+    p.store.db.execute_batch("CREATE TRIGGER fail_output BEFORE UPDATE ON command_output BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END;").unwrap();
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .is_err()
+    });
+    assert!(
+        !p.store
+            .command_output(running.id(), OutputStream::Stdout)
+            .unwrap()
+            .closed
+    );
+    p.store
+        .db
+        .execute_batch("DROP TRIGGER fail_output")
+        .unwrap();
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let id = running.id();
+    running.finish(&mut p.store, local_only(id)).unwrap();
+    for (stream, bytes) in [
+        (OutputStream::Stdout, b"durable output".as_slice()),
+        (OutputStream::Stderr, b"error output".as_slice()),
+    ] {
+        let output = p.store.command_output(id, stream).unwrap();
+        assert_eq!(output.bytes, bytes);
+        assert_eq!(output.total_bytes, bytes.len() as i64);
+        assert!(output.closed);
+    }
+}
+
+const WRITER: &str = "import os, time\nfrom pathlib import Path\nif os.fork() == 0:\n while True:\n  with open('writes','a') as f: f.write('x')\n  time.sleep(0.01)\nprint('started',flush=True)\nwhile True: time.sleep(0.1)";
+
+#[test]
+fn external_cancellation_stops_children_and_requires_explicit_resume() {
+    let mut p = Project::new();
+    let mut running = p.start(WRITER);
+    until(|| p.task.workspace.join("writes").exists());
+    let id = running.id();
+    let mut other = Store::open(&p.store.path).unwrap();
+    assert!(recover(&mut other, id, local_only(id)).is_err());
+    other.request_command_stop(id, Outcome::Cancelled).unwrap();
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let run = running.finish(&mut p.store, local_only(id)).unwrap();
+    assert_eq!(run.outcome, Some(Outcome::Cancelled));
+    assert!(run.stop.unwrap().confirmed());
+    let before = fs::read(p.task.workspace.join("writes")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.task.workspace.join("writes")).unwrap());
+    assert!(RunningCommand::start(&mut other, p.task.id, command("pass"), &permission()).is_err());
+    assert!(p.verify(&[id]).is_err());
+    other.resume_task(p.task.id).unwrap();
+    let next = p.run("pass");
+    assert_eq!(next.outcome, Some(Outcome::Succeeded));
+}
+
+#[test]
+fn rejected_invocations_and_failed_exec_never_verify() {
+    let mut p = Project::new();
+    let mut denied = permission();
+    denied.allowed = false;
+    assert!(RunningCommand::start(&mut p.store, p.task.id, command("pass"), &denied).is_err());
+    for directory in ["../", "/tmp", ".git"] {
+        let mut request = command("pass");
+        request.directory = directory.into();
+        assert!(RunningCommand::start(&mut p.store, p.task.id, request, &permission()).is_err());
+    }
+    std::os::unix::fs::symlink(p._root.path(), p.task.workspace.join("outside")).unwrap();
+    let mut request = command("pass");
+    request.directory = "outside".into();
+    assert!(RunningCommand::start(&mut p.store, p.task.id, request, &permission()).is_err());
+    assert!(p.store.commands(p.task.id).unwrap().is_empty());
+    fs::create_dir(p.task.workspace.join(".git")).unwrap();
+    std::os::unix::fs::symlink(".git", p.task.workspace.join("git-alias")).unwrap();
+    let mut request = command("pass");
+    request.directory = "git-alias".into();
+    assert!(RunningCommand::start(&mut p.store, p.task.id, request, &permission()).is_err());
+    let mut request = command("pass");
+    request.program = p._root.path().join("missing-executable");
+    assert!(RunningCommand::start(&mut p.store, p.task.id, request, &permission()).is_err());
+    let run = p.store.commands(p.task.id).unwrap().pop().unwrap();
+    assert_eq!(run.process.unwrap().phase, ProcessPhase::NeverExecuted);
+    assert!(run.stop.unwrap().confirmed());
+    assert!(p.verify(&[run.id]).is_err());
+    assert_eq!(p.run("pass").outcome, Some(Outcome::Succeeded));
+}
+
+#[test]
+fn cancellation_commit_failure_retains_the_handle_and_running_writer() {
+    let mut p = Project::new();
+    let mut running = p.start(WRITER);
+    until(|| p.task.workspace.join("writes").exists());
+    let id = running.id();
+    p.store.db.execute_batch("CREATE TRIGGER fail_stop BEFORE UPDATE ON commands BEGIN SELECT RAISE(FAIL,'fixture storage failure'); END;").unwrap();
+    assert!(running.cancel(&mut p.store, local_only(id)).is_err());
+    assert!(p.store.command(id).unwrap().stop_requested.is_none());
+    let size = fs::metadata(p.task.workspace.join("writes")).unwrap().len();
+    until(|| fs::metadata(p.task.workspace.join("writes")).unwrap().len() > size);
+    assert!(recover(&mut p.store, id, local_only(id)).is_err());
+    p.store.db.execute_batch("DROP TRIGGER fail_stop").unwrap();
+    assert_eq!(
+        running
+            .cancel(&mut p.store, local_only(id))
+            .unwrap()
+            .outcome,
+        Some(Outcome::Cancelled)
+    );
+}
+
+#[test]
+fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
+    let mut p = Project::new();
+    let saved = p
+        .store
+        .reconcile_workspace(p.task.id, Progress::default())
+        .unwrap();
+    crate::store::state(&p.store.db, p.task.id, TaskState::Waiting).unwrap();
+    let verified = p
+        .store
+        .record_verification(
+            p.task.id,
+            Verification {
+                checkpoint_id: saved.id,
+                workspace_revision: saved.workspace_revision,
+                verifier: "legacy trusted external verifier".into(),
+                checks: vec![CheckResult {
+                    command: vec!["legacy-check".into()],
+                    exit_code: 0,
+                }],
+            },
+        )
+        .unwrap();
+    p.store.db.execute_batch("DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; PRAGMA user_version=4;").unwrap();
+    p.reopen();
+    assert!(p.store.commands(p.task.id).unwrap().is_empty());
+    p.store.complete_task(p.task.id, verified).unwrap();
+    let other_workspace = p._root.path().join("other");
+    fs::create_dir(&other_workspace).unwrap();
+    p.task = p
+        .store
+        .create_task("new task after migration", &other_workspace)
+        .unwrap();
+    let run = p.run("pass");
+    let verified = p.verify(&[run.id]).unwrap();
+    p.store.complete_task(p.task.id, verified).unwrap();
+    let old: ProcessRecord = serde_json::from_str(r#"{"attempt_id":42,"phase":"Preparing","leader":null,"members":[],"exit_code":null,"exit_signal":null}"#).unwrap();
+    assert_eq!(old.owner, ProcessOwner::Attempt { attempt_id: 42 });
+    assert_eq!(serde_json::to_value(old).unwrap()["attempt_id"], 42);
+}
+
+#[test]
+#[ignore = "subprocess fixture launched by the command crash test"]
+fn crash_host() {
+    let Ok(path) = std::env::var("SITTA_COMMAND_HOST_DB") else {
+        return;
+    };
+    let task = std::env::var("SITTA_COMMAND_HOST_TASK")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ready = std::env::var("SITTA_COMMAND_HOST_READY").unwrap();
+    let mut store = Store::open(&PathBuf::from(path)).unwrap();
+    let mut running =
+        RunningCommand::start(&mut store, task, command(WRITER), &permission()).unwrap();
+    until(|| {
+        running.poll(&mut store, Duration::from_millis(10)).unwrap();
+        !store
+            .command_output(running.id(), OutputStream::Stdout)
+            .unwrap()
+            .bytes
+            .is_empty()
+    });
+    fs::write(ready, running.id().to_string()).unwrap();
+    loop {
+        thread::park();
+    }
+}
+
+#[test]
+fn killed_host_retains_logs_and_recovers_without_replay_or_passing_evidence() {
+    use std::process::{Child, Command, Stdio};
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut p = Project::new();
+    let ready = p._root.path().join("ready");
+    let mut host = Host(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commands::tests::crash_host",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("SITTA_COMMAND_HOST_DB", &p.store.path)
+            .env("SITTA_COMMAND_HOST_TASK", p.task.id.to_string())
+            .env("SITTA_COMMAND_HOST_READY", &ready)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    until(|| ready.exists());
+    let id = fs::read_to_string(ready).unwrap().parse().unwrap();
+    assert!(recover(&mut p.store, id, local_only(id)).is_err());
+    host.0.kill().unwrap();
+    host.0.wait().unwrap();
+    p.reopen();
+    assert!(
+        RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
+    );
+    let recovered = recover(&mut p.store, id, local_only(id)).unwrap();
+    assert!(recovered.stop.unwrap().confirmed());
+    assert_eq!(recovered.outcome, Some(Outcome::Failed));
+    assert!(p.verify(&[id]).is_err());
+    let output = p.store.command_output(id, OutputStream::Stdout).unwrap();
+    assert_eq!(output.bytes, b"started\n");
+    assert!(!output.closed);
+    let before = fs::read(p.task.workspace.join("writes")).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(before, fs::read(p.task.workspace.join("writes")).unwrap());
+    assert_eq!(p.store.commands(p.task.id).unwrap().len(), 1);
+    assert_eq!(p.run("pass").outcome, Some(Outcome::Succeeded));
+}
