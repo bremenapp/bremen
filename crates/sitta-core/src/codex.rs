@@ -1,4 +1,4 @@
-//! Managed ChatGPT app-server adapter for the validated Codex 0.159.0 protocol.
+//! Managed ChatGPT app-server adapter for validated Codex 0.159.0 and 0.159.2.
 //!
 //! One connection serves sequential turns of an admitted attempt. Native command
 //! execution, hooks, plugins and delegation are disabled: their detached writers
@@ -24,7 +24,7 @@ use std::{
 };
 use wire::{Wire, RPC_WAIT};
 
-const CLI_VERSION: &str = "0.159.0";
+const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
 const DISABLED: &[&str] = &[
     "apps",
     "plugins",
@@ -276,7 +276,7 @@ impl CodexAttempt {
             wire,
             state: CodexState {
                 attempt_id: id,
-                cli_version: CLI_VERSION.into(),
+                cli_version: String::new(),
                 account: discovery.account.clone(),
                 thread_id: None,
                 turn_id: None,
@@ -362,10 +362,12 @@ impl CodexAttempt {
         let thread = response
             .get("thread")
             .context("Codex thread is unavailable")?;
+        let cli_version = text(thread, "cliVersion")?;
         ensure!(
-            text(thread, "cliVersion")? == CLI_VERSION,
+            CLI_VERSIONS.contains(&cli_version),
             "unsupported Codex CLI version; protocol validation required"
         );
+        this.state.cli_version = cli_version.into();
         this.bind_thread(text(thread, "id")?)?;
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;

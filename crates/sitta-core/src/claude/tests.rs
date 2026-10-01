@@ -2,77 +2,7 @@ use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
-const SERVER: &str = r#"#!/usr/bin/python3
-import json,sys,time,sqlite3,hashlib
-from pathlib import Path
-from datetime import datetime,timezone
-root=Path(__file__).parent
-session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
-model='fixture-model';turn=0;active=False;turn_id=None
-def mode():return (root/'mode').read_text()
-def send(v):print(json.dumps(v),flush=True)
-def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
-def quota():
- q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(int(time.time())+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(int(time.time())+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
- if mode()=='missing-extra':q.pop('extra_usage')
- if mode()=='missing-window':q.pop('seven_day')
- if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
- return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':q}
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
-def complete(error=False):
- global active
- active=False
- usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
- if mode()=='zero-error':
-  usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
- if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage})
-def tool():
- path=Path('result.txt');args={'path':'result.txt','content':str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
- send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
- send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_write_file','arguments':args}}}})
-for line in sys.stdin:
- m=json.loads(line)
- if m['type']=='control_response':
-  if m['response']['request_id'].startswith('tool-request-'):
-   (root/'tool-reply').write_text(json.dumps(m))
-   complete(mode()=='cancel-file')
-  continue
- if m['type']=='user':
-  turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
-  if mode()=='background':
-   send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
-  if mode() in ['hold','queued-cancel']:continue
-  if mode()=='cancel-file':continue
-  if mode()=='broken':print('not json',flush=True);continue
-  if mode()=='oversized':print('x'*(4*1024*1024+1),flush=True);continue
-  if mode()=='unsafe':
-   send({'type':'assistant','session_id':'foreign','message':{'content':[{'type':'tool_use','id':'bad','name':'Bash','input':{}}]}});continue
-  if mode()=='limited':
-   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':int(time.time())+3600},'seven_day':{'utilization':.2,'resetsAt':int(time.time())+604800}}}});continue
-  tool();continue
- r=m['request'];name=r['subtype'];i=m['request_id']
- if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
- if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low']} ]})
- elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
- elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
- elif name=='get_settings':reply(i,{'effective':{'disableAllHooks':True,'fastMode':False},'applied':{'model':model,'effort':'low','advisor':None,'ultracode':False}})
- elif name=='get_usage':
-  if mode()=='cancel-race':
-   (root/'quota-ready').touch()
-   while not (root/'quota-release').exists():time.sleep(.002)
-  reply(i,quota())
- elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
- elif name=='interrupt':
-  if active:
-   db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(root/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
-  reply(i,{'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
-  if mode()=='queued-cancel':active=False
-  if active:
-   if mode()=='cancel-file':tool()
-   else:complete(True)
- else:reply(i,{})
-"#;
+const SERVER: &str = include_str!("../../tests/support/claude.py");
 struct Project {
     root: TempDir,
     store: Store,

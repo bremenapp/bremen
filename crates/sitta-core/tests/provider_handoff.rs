@@ -1,0 +1,375 @@
+#![cfg(target_os = "macos")]
+
+mod support;
+
+use anyhow::{ensure, Context, Result};
+use serde_json::json;
+use sitta_core::*;
+use std::{collections::HashSet, fs, process::Command, time::Duration};
+use support::*;
+
+const LOCAL_WAIT: Duration = Duration::from_secs(10);
+
+fn assert_link(attempt: &Attempt, before: &Handoff) {
+    assert_eq!(attempt.task_id, before.task.id);
+    assert_eq!(
+        attempt.previous_attempt,
+        before.previous_attempt.as_ref().map(|a| a.id)
+    );
+    assert_eq!(
+        attempt.previous_seq,
+        before.previous_attempt.as_ref().map(|a| a.last_seq)
+    );
+    if let Some(checkpoint) = &before.checkpoint {
+        assert_eq!(attempt.input_checkpoint, Some(checkpoint.id));
+    }
+}
+
+fn assert_closed(p: &Project, attempt: i64) -> Result<()> {
+    let a = p.store.attempt(attempt)?;
+    assert!(a.ended_ms.is_some());
+    assert!(a.stop.as_ref().is_some_and(StopEvidence::confirmed));
+    assert_eq!(
+        p.store.process(attempt)?.unwrap().phase,
+        ProcessPhase::GroupStopped
+    );
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+    Ok(())
+}
+
+fn edit_fixture(p: &mut Project, client: &Client, stage: usize) -> Result<Attempt> {
+    let previous_content = fs::read_to_string(p.workspace.join("result.txt")).unwrap_or_default();
+    let before = p.store.handoff(p.task.id)?;
+    let d = client.discover(&mut p.store, &p.workspace)?;
+    let a = d.admit(&mut p.store, p.task.id, client)?;
+    assert_link(&a, &before);
+    let mut session = d.connect(&mut p.store, a.id)?;
+    session.start(&mut p.store, "Continue the saved file")?;
+    assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+    assert!(
+        d.admit(&mut p.store, p.task.id, client).is_err(),
+        "a terminal turn is not process cleanup"
+    );
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("result.txt"))?,
+        format!("{previous_content}|{}", client.provider.name())
+    );
+    let saved = p.save_progress(a.id, stage)?;
+    assert!(session.close(&mut p.store)?.confirmed());
+    drop(session);
+    assert_closed(p, a.id)?;
+    p.reopen()?;
+    let handoff = p.store.handoff(p.task.id)?;
+    let checkpoint = handoff.checkpoint.unwrap();
+    assert_eq!(checkpoint.workspace_revision, saved.workspace_revision);
+    assert_eq!(checkpoint.progress.completed, saved.progress.completed);
+    assert_eq!(checkpoint.progress.remaining, saved.progress.remaining);
+    assert_eq!(checkpoint.progress.constraints, saved.progress.constraints);
+    Ok(a)
+}
+
+#[test]
+fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reopen() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut edges = HashSet::new();
+    for (stage, provider) in ROUTE.into_iter().enumerate() {
+        let client = p.fixture(provider)?;
+        edit_fixture(&mut p, &client, stage)?;
+        if stage > 0 {
+            edges.insert((ROUTE[stage - 1], provider));
+        }
+    }
+    assert_eq!(edges.len(), 6);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 7);
+    assert_eq!(report.tokens.input_tokens, Some(1020));
+    assert_eq!(report.tokens.output_tokens, Some(100));
+    assert!(!report.tokens.incomplete);
+    assert!(report
+        .attempts
+        .iter()
+        .all(|r| r.usage.len() == 1 && r.usage[0].is_final));
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("result.txt"))?,
+        "|codex|gemini|claude|codex|claude|gemini|codex"
+    );
+    // Provider completion still requires an independent verifier to complete the task.
+    assert_eq!(report.task.state, TaskState::Waiting);
+    Ok(())
+}
+
+#[test]
+fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Result<()> {
+    for (i, source) in PROVIDERS.into_iter().enumerate() {
+        let mut p = Project::new()?;
+        let from = p.fixture(source)?;
+        let blocked = p.fixture(PROVIDERS[(i + 1) % 3])?;
+        let available = p.fixture(PROVIDERS[(i + 2) % 3])?;
+        let d = from.discover(&mut p.store, &p.workspace)?;
+        let a = d.admit(&mut p.store, p.task.id, &from)?;
+        let mut session = d.connect(&mut p.store, a.id)?;
+        session.start(&mut p.store, "Write the partial artifact")?;
+        assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        let initial_usage = p.store.report(p.task.id)?.attempts[0].usage[0].clone();
+        let content = fs::read_to_string(p.workspace.join("result.txt"))?;
+        p.save_progress(a.id, 0)?;
+        p.mode(source, "limited")?;
+        session.start(
+            &mut p.store,
+            "The provider reaches the fixture quota boundary",
+        )?;
+        session.wait(&mut p.store, LOCAL_WAIT)?;
+        assert_eq!(
+            p.store.attempt(a.id)?.stop_requested,
+            Some(Outcome::Fallback)
+        );
+        assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, content);
+        assert!(session.close(&mut p.store)?.confirmed());
+        drop(session);
+        p.reopen()?;
+        assert_closed(&p, a.id)?;
+        assert_eq!(p.store.attempt(a.id)?.outcome, Some(Outcome::Fallback));
+
+        p.mode(blocked.provider, "high")?;
+        let d = blocked.discover(&mut p.store, &p.workspace)?;
+        assert!(d.admit(&mut p.store, p.task.id, &blocked).is_err());
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        assert_eq!(
+            p.store.handoff(p.task.id)?.previous_attempt.unwrap().id,
+            a.id
+        );
+        edit_fixture(&mut p, &available, 1)?;
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 2);
+        let first = &report.attempts[0];
+        assert_eq!(first.attempt.outcome, Some(Outcome::Fallback));
+        assert!(first.usage[0].input_tokens >= initial_usage.input_tokens);
+        assert!(first.usage[0].output_tokens >= initial_usage.output_tokens);
+        let sum = report
+            .attempts
+            .iter()
+            .flat_map(|r| &r.usage)
+            .filter_map(|u| u.input_tokens)
+            .sum::<i64>();
+        assert_eq!(report.tokens.input_tokens, Some(sum));
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_blocks_other_providers_until_cleanup_and_explicit_resume() -> Result<()> {
+    for (i, source) in PROVIDERS.into_iter().enumerate() {
+        let mut p = Project::new()?;
+        let from = p.fixture(source)?;
+        let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+        let next_d = next.discover(&mut p.store, &p.workspace)?;
+        let d = from.discover(&mut p.store, &p.workspace)?;
+        let a = d.admit(&mut p.store, p.task.id, &from)?;
+        let mut session = d.connect(&mut p.store, a.id)?;
+        session.start(&mut p.store, "Save partial work")?;
+        assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        let content = fs::read_to_string(p.workspace.join("result.txt"))?;
+        p.save_progress(a.id, 0)?;
+        p.mode(source, "hold")?;
+        session.start(&mut p.store, "Wait for cancellation")?;
+        assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
+        session.interrupt(&mut p.store, Outcome::Cancelled)?;
+        assert_eq!(
+            p.store.attempt(a.id)?.stop_requested,
+            Some(Outcome::Cancelled)
+        );
+        assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
+        assert_eq!(
+            session.wait(&mut p.store, LOCAL_WAIT)?,
+            Terminal::Interrupted
+        );
+        assert!(session.close(&mut p.store)?.confirmed());
+        drop(session);
+        p.reopen()?;
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
+        assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, content);
+        p.store.resume_task(p.task.id)?; // Represents a new explicit user resume.
+        edit_fixture(&mut p, &next, 1)?;
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Cancelled));
+        assert!(!report.attempts[0].usage.is_empty());
+        assert!(
+            report.tokens.incomplete,
+            "new work cannot fill missing cancellation usage"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()> {
+    for (i, source) in PROVIDERS.into_iter().enumerate() {
+        let mut p = Project::new()?;
+        let from = p.fixture(source)?;
+        let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+        let d = from.discover(&mut p.store, &p.workspace)?;
+        let a = d.admit(&mut p.store, p.task.id, &from)?;
+        let mut session = d.connect(&mut p.store, a.id)?;
+        session.start(&mut p.store, "Save partial work")?;
+        assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        let content = fs::read_to_string(p.workspace.join("result.txt"))?;
+        p.mode(source, "unsafe")?;
+        session.start(&mut p.store, "Peer reports an unexpected writer")?;
+        let proof = if session.wait(&mut p.store, LOCAL_WAIT).is_err() {
+            session.abort(&mut p.store)?
+        } else {
+            session.close(&mut p.store)?
+        };
+        assert!(!proof.confirmed());
+        assert!(proof.owned_processes_stopped);
+        drop(session);
+        p.reopen()?;
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        let next_d = next.discover(&mut p.store, &p.workspace)?;
+        assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
+        assert!(p.store.resume_task(p.task.id).is_err());
+        assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, content);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        assert!(!report.attempts[0].usage.is_empty());
+        assert!(report.tokens.incomplete);
+    }
+    Ok(())
+}
+
+// Parse the generated Python without executing it. The expected expression is
+// built by the test, independently of each implementing model and its summary.
+fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
+    let script = "import ast,sys; from pathlib import Path; expected='def transform(x):\\n    return '+sys.argv[1]+'\\n'; assert ast.dump(ast.parse(Path('pipeline.py').read_text()))==ast.dump(ast.parse(expected))";
+    let output = Command::new("/usr/bin/python3")
+        .args(["-I", "-c", script, expression])
+        .current_dir(&p.workspace)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "independent pipeline AST comparison failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(CheckResult {
+        command: vec![
+            "/usr/bin/python3".into(),
+            "-I".into(),
+            "-c".into(),
+            script.into(),
+            expression.into(),
+        ],
+        exit_code: output
+            .status
+            .code()
+            .context("checker ended without an exit code")?,
+    })
+}
+
+#[test]
+fn independent_checker_rejects_changed_operations_and_side_effects() -> Result<()> {
+    let p = Project::new()?;
+    let path = p.workspace.join("pipeline.py");
+    fs::write(&path, "def transform(x):\n    return (x + 1) * 2\n")?;
+    verify_pipeline(&p, "(x + 1) * 2")?;
+    assert!(verify_pipeline(&p, "(x - 1) * 2").is_err());
+    fs::write(&path, "from pathlib import Path\nPath('must-not-exist').touch()\ndef transform(x):\n    return (x + 1) * 2\n")?;
+    assert!(verify_pipeline(&p, "(x + 1) * 2").is_err());
+    assert!(!p.workspace.join("must-not-exist").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires SITTA_{CODEX,GEMINI,CLAUDE}_{BIN,MODEL}; uses all three real subscriptions"]
+fn live_all_six_adapter_handoffs() -> Result<()> {
+    let mut p = Project::new()?;
+    // Fail before any provider call if a selected executable/model is missing.
+    let clients = PROVIDERS
+        .into_iter()
+        .map(Client::live)
+        .collect::<Result<Vec<_>>>()?;
+    let operations = [
+        ("+", 1),
+        ("*", 2),
+        ("-", 3),
+        ("+", 4),
+        ("*", 5),
+        ("-", 6),
+        ("+", 7),
+    ];
+    let mut expression = "x".to_string();
+    let run = (|| -> Result<()> {
+        // Check every required provider before spending the first model turn.
+        // Each attempt still refreshes admission evidence immediately before use.
+        for client in clients.iter().rev() {
+            client
+                .discover(&mut p.store, &p.workspace)
+                .with_context(|| format!("{} metadata preflight failed", client.provider.name()))?;
+        }
+        for (stage, provider) in ROUTE.into_iter().enumerate() {
+            p.reopen()?;
+            let before = p.store.handoff(p.task.id)?;
+            let client = clients.iter().find(|c| c.provider == provider).unwrap();
+            eprintln!("handoff live: stage {stage}, {} discovery", provider.name());
+            let d = client.discover(&mut p.store, &p.workspace)?;
+            let a = d.admit(&mut p.store, p.task.id, client)?;
+            assert_link(&a, &before);
+            let mut session = d.connect(&mut p.store, a.id)?;
+            let (operator, number) = operations[stage];
+            let instruction = if stage == 0 {
+                "Create pipeline.py with exactly one function transform(x) returning x + 1. Use normal Python formatting.".to_string()
+            } else {
+                format!("Read pipeline.py with sitta_read_file. In transform(x), wrap the existing return expression in parentheses, then apply {operator} {number}. Preserve the existing expression exactly inside the parentheses. Use the returned SHA-256 when replacing the file.")
+            };
+            let prompt = format!("Continue Sitta task {} at stage {stage}. Saved handoff: {}\n{instruction}\nUse only Sitta file tools, or structured file actions through finish when required by this adapter. Do not run commands, delegate, create tests or other files. Keep the final summary brief.", p.task.id, serde_json::to_string(&before)?);
+            session.start(&mut p.store, &prompt)?;
+            assert_eq!(
+                session.wait(&mut p.store, Duration::from_secs(180))?,
+                Terminal::Completed
+            );
+            expression = format!("({expression}) {operator} {number}");
+            let verified_revision = workspace_revision(&p.workspace)?;
+            let check = verify_pipeline(&p, &expression)?;
+            assert_eq!(workspace_revision(&p.workspace)?, verified_revision);
+            p.save_progress(a.id, stage)?;
+            assert!(session.close(&mut p.store)?.confirmed());
+            drop(session);
+            assert_closed(&p, a.id)?;
+            let cp = p.store.handoff(p.task.id)?.checkpoint.unwrap();
+            assert_eq!(cp.workspace_revision, verified_revision);
+            let report = p.store.report(p.task.id)?;
+            let current = report.attempts.last().unwrap();
+            ensure!(
+                !current.usage.is_empty() && current.usage.iter().all(|u| u.is_final),
+                "handoff usage is incomplete"
+            );
+            eprintln!(
+                "handoff live: {}",
+                json!({"stage":stage,"provider":provider.name(),"attempt":a.id,"previous_attempt":a.previous_attempt,"input_checkpoint":a.input_checkpoint,"usage":current.usage})
+            );
+            if stage == ROUTE.len() - 1 {
+                let verified = p.store.record_verification(
+                    p.task.id,
+                    Verification {
+                        checkpoint_id: cp.id,
+                        workspace_revision: cp.workspace_revision,
+                        verifier: "independent pipeline AST comparison".into(),
+                        checks: vec![check],
+                    },
+                )?;
+                p.store.complete_task(p.task.id, verified)?;
+            }
+        }
+        p.reopen()?;
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.task.state, TaskState::Completed);
+        assert_eq!(report.attempts.len(), 7);
+        assert!(!report.tokens.incomplete);
+        Ok(())
+    })();
+    // Include partial reported usage on failure; do not present it as zero.
+    if let Ok(report) = p.store.report(p.task.id) {
+        eprintln!("handoff live report: {}", serde_json::to_string(&report)?);
+    }
+    run
+}

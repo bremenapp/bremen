@@ -6,7 +6,7 @@ Sitta is being designed to let you focus on the task while your chosen models pl
 
 ## Status
 
-Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex, Claude Code and Antigravity for file work using existing subscriptions. The product adapters have real subscription tests for sequential edits, independent artifact checks and cancellation. Earlier experiments passed Codex-to-Gemini handoff across processes; handoff between all three product adapters is next. Independent command verification, Git integration and the desktop app remain planned. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
+Sitta is in early development. `sitta-core` stores tasks, enforces assignment and handoff conditions, supervises macOS process groups, and connects to Codex, Claude Code and Antigravity for file work using existing subscriptions. The product adapters have real subscription tests for sequential edits, independent artifact checks and cancellation. Offline handoff tests cover all six provider directions and failure conditions. The current real-subscription handoff run passed Codex→Gemini, then stopped when Claude returned no quota data; the full three-provider run remains unverified. Independent command verification, Git integration and the desktop app remain planned. Provider quota propagation and precise spending cutoffs remain limited by the official interfaces.
 
 ## Development documents
 
@@ -48,7 +48,7 @@ The caller supplies trusted policy and independently obtained test results. The 
 
 ### Codex adapter
 
-[`codex`](crates/sitta-core/src/codex.rs) supports the validated Codex CLI 0.159.0 app-server protocol and its managed ChatGPT login. Discovery reads account identity, available models and reported quota windows. Each admitted attempt owns one process/thread, reused for sequential turns; each new turn refreshes quota and checks cancellation before submission. Only the `codex` product bucket is mapped. Missing required windows, new unmapped buckets, account changes and unsupported versions block work. The adapter does not invent a five-hour window when the provider reports only a weekly window. Provider-internal calls and delayed quota updates prevent a precise per-call spending cutoff.
+[`codex`](crates/sitta-core/src/codex.rs) supports Codex CLI 0.159.0 and 0.159.2 with the validated app-server protocol and managed ChatGPT login. It records the observed CLI version; other versions require validation. Discovery reads account identity, available models and reported quota windows. Each admitted attempt owns one process/thread, reused for sequential turns; each new turn refreshes quota and checks cancellation before submission. Only the `codex` product bucket is mapped. Missing required windows, new unmapped buckets, account changes and unsupported versions block work. The adapter does not invent a five-hour window when the provider reports only a weekly window. Provider-internal calls and delayed quota updates prevent a precise per-call spending cutoff.
 
 Native shell, delegation, plugins, hooks, external notifications and MCP servers are disabled per process and checked before the first turn. Native file access is read-only; writes go through Sitta. The internal dynamic-tool host stays enabled. Sitta's synchronous tools read or replace UTF-8 files up to 256 KiB in existing workspace directories, reject symlinks, parent traversal and `.git` paths, and check the previous file hash before replacement. New files honor the caller's umask; replacements retain their mode. Writes are serialized with cancellation and checkpoint storage. These checks do not exclude concurrent edits by another application or replace Git isolation. Commands, directory creation, deletion, binary files and interactive approvals are not supported yet.
 
@@ -96,6 +96,21 @@ SITTA_GEMINI_BIN=/absolute/path/to/agy SITTA_GEMINI_MODEL=gemini-3.8-flash-low \
 ```
 
 This opt-in test consumes subscription usage in a temporary project. Its policy and deadlines bound the fixture, not product tasks. See [the observed results](docs/integration-notes.md#제품-gemini-어댑터-검증).
+
+### Provider handoff tests
+
+[`provider_handoff`](crates/sitta-core/tests/provider_handoff.rs) exercises the three product adapters through child-process protocol peers. The default suite checks all six directed transitions, database reopen, file and checkpoint continuity, per-attempt usage, quota fallback, explicit resume after cancellation, and blocked reassignment when provider cleanup is unconfirmed. Codex and Claude reuse their existing Python peers; the Gemini peer is compiled with the macOS Command Line Tools so its real executable sandbox remains enabled. These peers make no model calls.
+
+The opt-in test checks metadata from all three providers before the first model request, then uses seven fresh provider processes in this order: Codex → Gemini → Claude → Codex → Claude → Gemini → Codex. Each extends the same Python expression through Sitta file tools. The caller reopens the database between attempts, checks the generated AST without executing it, and binds final verification to the checked workspace revision. See [observed results and remaining validation](docs/integration-notes.md#세-제품-어댑터의-인계-검증).
+
+```sh
+SITTA_CODEX_BIN=/absolute/path/to/codex SITTA_CODEX_MODEL=gpt-6-astra \
+SITTA_GEMINI_BIN=/absolute/path/to/agy SITTA_GEMINI_MODEL=gemini-3.8-flash-low \
+SITTA_CLAUDE_BIN=/absolute/path/to/claude SITTA_CLAUDE_MODEL=claude-sonnet-5-5 \
+  cargo test --workspace --locked --test provider_handoff live_all_six_adapter_handoffs -- --ignored --nocapture
+```
+
+This test consumes all three subscriptions. Its fixed route, 80% admission caps and deadlines belong to the fixture; they do not select models or limit tasks in the product. It checks explicit handoff, not automatic scheduling or host-crash recovery.
 
 ## Name
 

@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+import json, os, sys, time, sqlite3, hashlib
+from pathlib import Path
+root = Path(__file__).parent
+thread_id = 'fixture-thread'
+turn = None
+count = 0
+status = 'idle'
+def mode():
+    p = root / 'mode'
+    return p.read_text() if p.exists() else ''
+def send(v): print(json.dumps(v), flush=True)
+def reply(i, v): send({'id':i, 'result':v})
+def notify(method, params): send({'method':method, 'params':params})
+def usage(n, tid=None):
+    notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
+      'tokenUsage':{'total':{'inputTokens':n,'outputTokens':n//10,'cachedInputTokens':n//5,'reasoningOutputTokens':n//20,'totalTokens':n+n//10},'last':{}}})
+def complete(state):
+    global status
+    status = 'idle'
+    notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
+features = {}
+for i, arg in enumerate(sys.argv[:-1]):
+    if arg == '--disable': features[sys.argv[i+1]] = False
+    if arg == '--enable': features[sys.argv[i+1]] = True
+mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
+for line in sys.stdin:
+    message = json.loads(line)
+    if 'method' not in message:
+        if message.get('id') == 'file-request':
+            (root/'file-result').write_text(json.dumps(message['result']))
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
+            if mode() != 'no-usage':
+                usage(count*100)
+                usage(count*100)
+            usage(900000, 'stale-turn')
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':'done','phase':'final_answer'}})
+            complete('completed')
+            if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
+        continue
+    method = message['method']; p = message.get('params',{}); i = message.get('id')
+    if method == 'initialized': continue
+    if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
+    if method == 'initialize': reply(i, {'userAgent':'fixture'})
+    elif method == 'account/read':
+        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
+    elif method == 'account/rateLimits/read':
+        if mode() == 'cancel-before-submit':
+            (root/'quota-ready').touch()
+            while not (root/'quota-release').exists(): time.sleep(.001)
+        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode()=='quota-high' else 10,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}
+        if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
+        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':True,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+    elif method == 'model/list':
+        reply(i, {'data':[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low'}]}],'nextCursor':None})
+    elif method == 'config/read':
+        reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
+    elif method == 'thread/start':
+        (root/'thread-params').write_text(json.dumps(p))
+        version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.0')
+        t = {'id':thread_id,'cliVersion':version}
+        notify('thread/started', {'thread':t})
+        reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
+          'sandbox':{'type':'workspaceWrite' if p['sandbox']=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
+    elif method == 'turn/start':
+        count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
+        with open(root/'turn-requests','a') as f: f.write(turn+'\n')
+        notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if mode() != 'early-events': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if count == 2 and mode() in ['stale-start','stale-completed','foreign-start']:
+            notify('item/completed' if mode()=='stale-completed' else 'item/started', {
+              'threadId':'unexpected-thread' if mode()=='foreign-start' else thread_id,
+              'turnId':'turn-1','item':{'type':'mcpToolCall' if mode()=='stale-completed' else 'commandExecution','id':'unsafe-old-item'}})
+            complete('completed')
+            continue
+        if mode() == 'malformed': print('{not json', flush=True); continue
+        if mode() == 'oversized': print('x'*(4*1024*1024+1), flush=True); continue
+        if mode() in ['command','native-file']:
+            notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution' if mode()=='command' else 'fileChange','id':'unsafe-command'}})
+            continue
+        if mode() == 'quota-event':
+            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':int(time.time())+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':int(time.time())+604800}}})
+            continue
+        if mode() == 'empty-quota-event':
+            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'unmapped-product','primary':None,'secondary':None}})
+            continue
+        if mode() == 'hold': usage(100); continue
+        if mode() == 'request': send({'id':'server-request','method':'item/permissions/requestApproval','params':{'threadId':thread_id,'turnId':turn}})
+        notify('turn/plan/updated', {'threadId':thread_id,'turnId':turn,'plan':[{'step':'Change fixture file','status':'completed'}]})
+        path = Path('owned.txt' if mode()=='file-tool' else 'result.txt')
+        expected = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
+        send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':{'path':str(path),'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else ('product tool' if mode()=='file-tool' else str(count)),'expected_sha256':expected}}})
+    elif method == 'turn/interrupt':
+        db = sqlite3.connect(root/'tasks.sqlite')
+        saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+        (root/'cancel-observed').write_text(str(saved['stop_requested']))
+        reply(i,{})
+        complete('interrupted')
+    elif method == 'thread/backgroundTerminals/clean': reply(i,{})
+    elif method == 'thread/backgroundTerminals/list':
+        reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else [],'nextCursor':None})
+    elif method == 'thread/read': reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
+    else: send({'id':i,'error':{'code':-32601,'message':'unsupported fixture RPC'}})
+if mode() == 'late-usage': usage(350)
+if mode() == 'late-command': notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution','id':'late-command'}})

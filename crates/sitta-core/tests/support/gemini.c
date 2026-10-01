@@ -1,0 +1,125 @@
+/* Offline protocol peer. Native code lets the real Gemini sandbox stay enabled.
+ * This does not implement a model or contact a provider. Only ASCII fixture
+ * strings are decoded; production framing and file tools remain in sitta-core. */
+#include <ctype.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char mode_path[PATH_MAX], mode[64], marker[PATH_MAX];
+static const char *schema;
+static unsigned turn;
+
+static void read_mode(void) {
+    FILE *f = fopen(mode_path, "r");
+    mode[0] = '\0';
+    if (f) { (void)fgets(mode, sizeof(mode), f); fclose(f); }
+}
+
+static int field(const char *json, const char *name, char *out, size_t size) {
+    char key[80];
+    snprintf(key, sizeof(key), "\"%s\"", name);
+    const char *p = strstr(json, key);
+    out[0] = '\0';
+    if (!p) return 0;
+    p += strlen(key);
+    while (isspace((unsigned char)*p)) p++;
+    if (*p++ != ':') return 0;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p++ != '"') return 0;
+    size_t n = 0;
+    while (*p && *p != '"' && n + 1 < size) {
+        char c = *p++;
+        if (c == '\\') {
+            c = *p++;
+            if (c == 'n') c = '\n';
+            else if (c != '\\' && c != '"') return 0;
+        }
+        out[n++] = c;
+    }
+    out[n] = '\0';
+    return *p == '"';
+}
+
+static void result(const char *status, const char *actions) {
+    printf("{\"event\":\"result\",\"result\":{\"conversation_id\":\"fixture-session\","
+           "\"status\":\"%s\",\"num_turns\":%u,\"json_schema\":%s,"
+           "\"structured_output\":{\"actions\":%s,\"summary\":\"fixture\"},"
+           "\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u,"
+           "\"cache_read_tokens\":0,\"thinking_tokens\":0,\"total_tokens\":%u}}}\n",
+           status, turn, schema, actions, turn * 100, turn * 10, turn * 110);
+}
+
+int main(int argc, char **argv) {
+    const char *root = NULL, *prompt = NULL;
+    snprintf(mode_path, sizeof(mode_path), "%s", argv[0]);
+    char *slash = strrchr(mode_path, '/');
+    if (!slash) return 2;
+    *slash = '\0';
+    strlcat(mode_path, "/mode", sizeof(mode_path));
+    read_mode();
+    setvbuf(stdout, NULL, _IONBF, 0);
+    for (int i = 1; i < argc; i++) {
+        if (!strncmp(argv[i], "--gemini_dir=", 13)) root = argv[i] + 13;
+        if (!strcmp(argv[i], "--version")) { puts("1.2.14"); return 0; }
+        if (!strcmp(argv[i], "--json-schema") && i + 1 < argc) schema = argv[++i];
+        if (!strcmp(argv[i], "-p") && i + 1 < argc) prompt = argv[++i];
+    }
+    if (!root) return 2;
+    snprintf(marker, sizeof(marker), "%s/quota-high", root);
+    fputs("I1001 00:00:00.000001 123 server_oauth.go:198] applyAuthResult: email=fixture@example.test, authMethod=consumer, quotaProject=\n", stderr);
+    if (!strcmp(argv[argc - 1], "models")) { puts("gemini-fixture\tOffline fixture"); return 0; }
+    if (prompt && !strcmp(prompt, "/config")) {
+        puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":false,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}");
+        return 0;
+    }
+    if (prompt && !strcmp(prompt, "/usage")) {
+        const double left = !strcmp(mode, "high") || !access(marker, F_OK) ? .1 : .9;
+        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":%.1f,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}\n", left);
+        return 0;
+    }
+    if (!schema) return 2;
+    sigset_t mask;
+    sigemptyset(&mask); sigaddset(&mask, SIGINT);
+    if (sigprocmask(SIG_BLOCK, &mask, NULL)) return 2;
+    printf("{\"event\":\"init\",\"conversation_id\":\"fixture-session\",\"init\":{\"model\":\"gemini-fixture\",\"agent\":\"sitta\",\"permission_mode\":\"strict\",\"cwd\":\"%s/workspace\",\"json_schema\":%s}}\n", root, schema);
+    char *line = NULL;
+    size_t capacity = 0;
+    while (getline(&line, &capacity, stdin) >= 0) {
+        turn++;
+        read_mode();
+        if (!strcmp(mode, "unsafe")) {
+            puts("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"fixture-session\",\"step_type\":\"command\",\"tool_name\":\"execute\"}}");
+            continue;
+        }
+        if (!strcmp(mode, "hold")) {
+            puts("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"fixture-session\",\"step_type\":\"agent_response\",\"text_delta\":\"waiting\"}}");
+            int signal;
+            if (sigwait(&mask, &signal)) return 2;
+            result("INTERRUPTED", "[]");
+            continue;
+        }
+        if (!strcmp(mode, "limited")) {
+            FILE *f = fopen(marker, "w");
+            if (!f) return 2;
+            fclose(f);
+        }
+        if (turn == 1 || !strcmp(mode, "limited")) {
+            result("SUCCESS", "[{\"name\":\"sitta_read_file\",\"path\":\"result.txt\",\"content\":null,\"expected_sha256\":null}]");
+        } else if (turn == 2) {
+            char message[16384], content[256], hash[80], actions[1024], expected[84];
+            if (!field(line, "content", message, sizeof(message))) return 2;
+            field(message, "content", content, sizeof(content));
+            if (field(message, "sha256", hash, sizeof(hash))) snprintf(expected, sizeof(expected), "\"%s\"", hash);
+            else strlcpy(expected, "null", sizeof(expected));
+            for (const char *p = content; *p; p++) if (!isalpha((unsigned char)*p) && *p != '|') return 2;
+            snprintf(actions, sizeof(actions), "[{\"name\":\"sitta_write_file\",\"path\":\"result.txt\",\"content\":\"%s|gemini\",\"expected_sha256\":%s}]", content, expected);
+            result("SUCCESS", actions);
+        } else result("SUCCESS", "[]");
+    }
+    free(line);
+    return 0;
+}
