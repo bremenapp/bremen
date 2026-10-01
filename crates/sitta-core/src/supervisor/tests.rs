@@ -177,6 +177,43 @@ fn stop_cleans_signal_resistant_children_before_releasing_workspace() {
 }
 
 #[test]
+fn signal_permission_error_requires_fresh_group_termination() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import sys; sys.stdin.read()"),
+    )
+    .unwrap();
+    let leader = running.record.leader.as_ref().unwrap().clone();
+    assert!(signal_error(
+        &leader,
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EPERM)
+    )
+    .is_err());
+    drop(running.take_stdin());
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    // The unreaped child keeps the group identity pinned through this check.
+    signal_error(
+        &leader,
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EPERM),
+    )
+    .unwrap();
+    assert!(signal_error(
+        &leader,
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EINVAL)
+    )
+    .is_err());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+}
+
+#[test]
 fn normal_exit_drains_both_streams_and_requires_independent_completion() {
     let mut p = Project::new();
     let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command(

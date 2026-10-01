@@ -269,7 +269,7 @@ fn refresh(
     }
     Ok(members)
 }
-fn signal_group(record: &ProcessRecord, signal: i32) -> Result<()> {
+fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> Result<()> {
     let leader = record.leader.as_ref().context("missing group identity")?;
     // Recheck an observed member immediately before signalling. If all vanished,
     // let the caller obtain a new empty-group observation instead of signalling.
@@ -286,12 +286,33 @@ fn signal_group(record: &ProcessRecord, signal: i32) -> Result<()> {
         return Ok(());
     }
     if unsafe { libc::kill(-leader.pid, signal) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(error.into());
-        }
+        signal_error(leader, child, io::Error::last_os_error())?;
     }
     Ok(())
+}
+fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Error) -> Result<()> {
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    // XNU can return EPERM for a group whose last live member just exited:
+    // killpg1 filters out zombies and finds nobody eligible for the signal.
+    // Only fresh, repeated termination evidence permits continuing cleanup;
+    // a live or unobservable member still propagates the permission failure.
+    if error.raw_os_error() == Some(libc::EPERM) {
+        let terminal = if let Some(child) = child {
+            ensure!(
+                child.id() as i32 == leader.pid,
+                "owned child identity differs"
+            );
+            peek_exit(child)?.is_some()
+        } else {
+            false
+        };
+        if group_stopped(leader.pid, &group(leader.pid)?, terminal.then_some(leader))? {
+            return Ok(());
+        }
+    }
+    Err(error).context("cannot signal owned process group")
 }
 fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStatus) -> Result<()> {
     record.exit_code = status.code();
@@ -340,10 +361,10 @@ fn cleanup(
     }
     for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
         refresh(store, record, child.as_deref())?;
-        signal_group(record, signal)?;
+        signal_group(record, signal, child.as_deref())?;
         // A stopped process cannot handle SIGTERM until resumed.
         if signal == libc::SIGTERM {
-            signal_group(record, libc::SIGCONT)?;
+            signal_group(record, libc::SIGCONT, child.as_deref())?;
         }
         let deadline = Instant::now() + wait;
         loop {
@@ -421,7 +442,7 @@ impl RunningProcess {
     /// Persist cancellation before asking a provider with a signal-based protocol to stop.
     pub(crate) fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         store.request_stop(self.record.attempt_id, outcome)?;
-        signal_group(&self.record, libc::SIGINT)
+        signal_group(&self.record, libc::SIGINT, self.child.as_ref())
     }
     pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
         Self::spawn_at_gate(store, id, spec, |_| {})
@@ -627,7 +648,7 @@ impl Drop for RunningProcess {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
             } else {
-                let _ = signal_group(&self.record, libc::SIGKILL);
+                let _ = signal_group(&self.record, libc::SIGKILL, None);
             }
         }
         if let Some(mut child) = self.child.take() {
