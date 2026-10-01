@@ -5,6 +5,8 @@
 //! durable transitions. The macOS supervisor manages owned local processes;
 //! provider authentication, remote cleanup, and independent verification remain
 //! adapter responsibilities.
+#[cfg(target_os = "macos")]
+pub mod codex;
 mod model;
 mod policy;
 mod store;
