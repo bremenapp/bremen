@@ -321,7 +321,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
             },
         )
         .unwrap();
-    p.store.db.execute_batch("DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; PRAGMA user_version=4;").unwrap();
+    p.store.db.execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; PRAGMA user_version=4;").unwrap();
     p.reopen();
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
     p.store.complete_task(p.task.id, verified).unwrap();

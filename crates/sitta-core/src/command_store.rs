@@ -252,6 +252,7 @@ impl Store {
             "command cannot launch"
         );
         let task = task(&tx, value.task_id)?;
+        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         ensure!(
             task.workspace.canonicalize()? == task.workspace
                 && task
@@ -367,6 +368,7 @@ impl Store {
         value.outcome = Some(value.stop_requested.or(value.outcome).unwrap_or(outcome));
         value.stop = Some(stop.clone());
         if stop.confirmed() {
+            crate::git_workspace::validate_managed(&tx, &task.workspace)?;
             ensure!(
                 value.process.as_ref().is_none_or(|p| matches!(
                     p.phase,

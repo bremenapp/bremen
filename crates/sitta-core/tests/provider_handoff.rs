@@ -137,6 +137,41 @@ fn edit_fixture(p: &mut Project, client: &Client, stage: usize) -> Result<Attemp
 fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<()> {
     for provider in PROVIDERS {
         let mut p = Project::new()?;
+        let source = p.workspace.clone();
+        for arguments in [
+            vec!["init", "--quiet", "--initial-branch=main"],
+            vec!["commit", "--quiet", "--allow-empty", "-m", "fixture"],
+        ] {
+            let output = Command::new("/usr/bin/git")
+                .current_dir(&source)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgSign=false",
+                ])
+                .args(arguments)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "Git fixture setup failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        fs::write(source.join("original.txt"), "uncommitted user file")?;
+        let source_revision = workspace_revision(&source)?;
+        p.task = p
+            .store
+            .create_git_task("edit and verify a managed Git workspace", &source)?;
+        p.workspace = p.task.workspace.clone();
         let client = p.fixture(provider)?;
         edit_fixture(&mut p, &client, 0)?;
         let expected = format!("|{}|{}", provider.name(), provider.name());
@@ -228,6 +263,15 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.attempts.len(), 2);
         assert!(report.attempts.iter().all(|a| a.usage.len() == 1));
+        p.reopen()?;
+        assert_eq!(
+            p.store.recover_git_workspace(p.task.id)?.directory,
+            p.workspace
+        );
+        let diff = p.store.git_diff(p.task.id)?;
+        assert!(String::from_utf8_lossy(&diff.patch).contains("result.txt"));
+        assert_eq!(workspace_revision(&source)?, source_revision);
+        assert!(!source.join("result.txt").exists());
     }
     Ok(())
 }

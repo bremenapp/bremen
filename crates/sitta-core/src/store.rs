@@ -89,6 +89,8 @@ pub(crate) fn checkpoint(
     run: Option<&Attempt>,
     progress: Progress,
 ) -> Result<Checkpoint> {
+    #[cfg(target_os = "macos")]
+    crate::git_workspace::validate_managed(db, &task.workspace)?;
     ensure!(
         task.workspace.canonicalize()? == task.workspace,
         "workspace identity changed"
@@ -114,6 +116,8 @@ pub(crate) fn checkpoint(
     Ok(value)
 }
 pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    crate::git_workspace::validate_managed(db, workspace)?;
     ensure!(
         workspace.canonicalize()? == workspace,
         "workspace identity changed"
@@ -273,7 +277,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 5, "database requires a newer Sitta version");
+        ensure!(version <= 6, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -317,6 +321,9 @@ impl Store {
                 CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
                 ALTER TABLE verifications ADD COLUMN valid INTEGER NOT NULL DEFAULT 1;
                 PRAGMA user_version=5;")?;
+        }
+        if version < 6 {
+            tx.execute_batch("CREATE TABLE git_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=6;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -448,6 +455,7 @@ impl Store {
         );
         let task = task(&tx, value.task_id)?;
         let mut previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         if changed_path.is_some() {
             ensure!(
                 value.assignment.writes_workspace,
@@ -495,6 +503,7 @@ impl Store {
             value.ended_ms.is_none() && value.stop_requested.is_none(),
             "attempt cannot start another provider turn"
         );
+        crate::git_workspace::validate_managed(&tx, &task(&tx, value.task_id)?.workspace)?;
         authorize(policy, &value.assignment, observations, now()?)?;
         put_provider_state(&tx, &value, data)?;
         let result = submit()?;
@@ -599,6 +608,7 @@ impl Store {
         )?;
         let (policy, observations): (Policy, Vec<QuotaObservation>) = decode(admission)?;
         let task = task(&tx, value.task_id)?;
+        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         let input: Checkpoint = decode(tx.query_row(
             "SELECT data FROM checkpoints WHERE id=?1",
             [value.input_checkpoint.context("missing input checkpoint")?],
