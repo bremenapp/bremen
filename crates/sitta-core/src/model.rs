@@ -21,6 +21,10 @@ pub struct Assignment {
     /// None preserves historical records; new execution requires a resolved selection.
     #[serde(default)]
     pub selection: Option<crate::ExecutionSelection>,
+    /// Filled from the task's pinned team on admission. None is retained for
+    /// historical unbound tasks; callers may supply a revision to reject drift.
+    #[serde(default)]
+    pub team: Option<crate::TeamExecution>,
     pub role: String,
     pub billing: Billing,
     pub writes_workspace: bool,
@@ -43,6 +47,9 @@ pub struct Task {
     pub request: String,
     pub workspace: PathBuf,
     pub state: TaskState,
+    /// Historical tasks remain unbound until a team is explicitly selected.
+    #[serde(default)]
+    pub team: Option<crate::TeamRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +165,8 @@ pub struct Checkpoint {
     pub created_ms: i64,
     pub workspace_revision: String,
     pub progress: Progress,
+    #[serde(default)]
+    pub team: Option<crate::TeamRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +238,9 @@ pub struct Handoff {
     pub task: Task,
     pub checkpoint: Option<Checkpoint>,
     pub previous_attempt: Option<Attempt>,
+    /// Load shared configuration once for the handoff, not into every event.
+    #[serde(default)]
+    pub team: Option<crate::TeamRevision>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

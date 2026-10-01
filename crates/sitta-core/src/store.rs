@@ -21,16 +21,23 @@ pub(crate) fn now() -> Result<i64> {
         .try_into()?)
 }
 pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
-    let (request, workspace, state): (String, String, String) = db.query_row(
-        "SELECT request,workspace,state FROM tasks WHERE id=?1",
+    let (request, workspace, state, team): (String, String, String, Option<TeamRef>) = db.query_row(
+        "SELECT t.request,t.workspace,t.state,s.team_id,s.revision FROM tasks t LEFT JOIN task_teams s ON s.task_id=t.id WHERE t.id=?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| {
+            let team = match r.get::<_, Option<i64>>(3)? {
+                Some(id) => Some(TeamRef { id, revision: r.get(4)? }),
+                None => None,
+            };
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, team))
+        },
     )?;
     Ok(Task {
         id,
         request,
         workspace: workspace.into(),
         state: decode(state)?,
+        team,
     })
 }
 fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
@@ -108,6 +115,7 @@ pub(crate) fn checkpoint(
         created_ms: now()?,
         workspace_revision: revision,
         progress,
+        team: task.team,
     };
     db.execute(
         "UPDATE checkpoints SET data=?2 WHERE id=?1",
@@ -277,7 +285,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 8, "database requires a newer Sitta version");
+        ensure!(version <= 9, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -330,6 +338,9 @@ impl Store {
             // and files intact, but prevent older binaries from resuming new tasks.
             tx.pragma_update(None, "user_version", 8)?;
         }
+        if version < 9 {
+            crate::teams::migrate(&tx)?;
+        }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -342,6 +353,17 @@ impl Store {
     }
 
     pub fn create_task(&mut self, request: &str, workspace: &Path) -> Result<Task> {
+        self.create_task_with_team(request, workspace, None)
+    }
+
+    /// Select a team at creation; None uses the current default in the same
+    /// transaction. The task pins that revision even if the team is later edited.
+    pub fn create_task_with_team(
+        &mut self,
+        request: &str,
+        workspace: &Path,
+        team: Option<i64>,
+    ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         let workspace = workspace.canonicalize()?;
         ensure!(workspace.is_dir(), "workspace is not a directory");
@@ -353,11 +375,14 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let reference = crate::teams::choose(&tx, team)?;
         tx.execute(
             "INSERT INTO tasks(request,workspace,state) VALUES(?1,?2,?3)",
             params![request, path, encode(&TaskState::Ready)?],
         )?;
-        let value = task(&tx, tx.last_insert_rowid())?;
+        let id = tx.last_insert_rowid();
+        crate::teams::attach(&tx, id, reference)?;
+        let value = task(&tx, id)?;
         audit(&tx, value.id, None, "created", &value)?;
         tx.commit()?;
         Ok(value)
@@ -637,10 +662,16 @@ impl Store {
     }
     pub fn handoff(&self, id: i64) -> Result<Handoff> {
         let tx = self.db.unchecked_transaction()?;
+        let task = task(&tx, id)?;
+        let team = task
+            .team
+            .map(|reference| crate::teams::revision(&tx, reference))
+            .transpose()?;
         Ok(Handoff {
-            task: task(&tx, id)?,
+            task,
             checkpoint: latest_checkpoint(&tx, id)?,
             previous_attempt: last_attempt(&tx, id)?,
+            team,
         })
     }
     pub fn checkpoint(&self, id: i64) -> Result<Checkpoint> {
@@ -655,7 +686,7 @@ impl Store {
     pub fn start_attempt(
         &mut self,
         task_id: i64,
-        assignment: Assignment,
+        mut assignment: Assignment,
         policy: &Policy,
         observations: &[QuotaObservation],
         reason: &str,
@@ -666,6 +697,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
+        crate::teams::bind_assignment(&tx, &task, &mut assignment)?;
         ensure!(
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "task cannot be assigned in this state"

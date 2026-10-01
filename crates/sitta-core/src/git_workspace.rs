@@ -656,6 +656,17 @@ impl Store {
         source: &Path,
         base: &str,
     ) -> Result<Task> {
+        self.create_git_task_with_team(request, source, base, None)
+    }
+
+    /// Start from a chosen commit with an explicit team, or the current default.
+    pub fn create_git_task_with_team(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        team: Option<i64>,
+    ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         let source = source.canonicalize()?;
         ensure!(
@@ -715,6 +726,10 @@ impl Store {
             !manager.starts_with(&source),
             "managed workspaces must be outside the source project"
         );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let reference = crate::teams::choose(&tx, team)?;
         let directory = tempfile::Builder::new()
             .prefix("task-")
             .tempdir_in(&manager)?
@@ -725,14 +740,12 @@ impl Store {
             .to_str()
             .context("invalid workspace name")?
             .to_owned();
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO tasks(request,workspace,state) VALUES(?1,?2,?3)",
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();
+        crate::teams::attach(&tx, id, reference)?;
         let mut value = GitWorkspace {
             task_id: id,
             source,

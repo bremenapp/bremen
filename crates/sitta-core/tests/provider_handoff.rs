@@ -46,6 +46,60 @@ fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
 }
 
 #[test]
+fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let client = p.fixture(provider)?;
+        let d = client.discover(&mut p.store, &p.workspace)?;
+        let proposal = d.assignment(&client);
+        let config = TeamConfig::recommended(
+            format!("{} team", provider.name()),
+            &[TeamRecommendation {
+                target: RecommendationTarget::Role("implementation".into()),
+                model: proposal.model.clone(),
+                effort: proposal.selection.as_ref().unwrap().effort.clone(),
+            }],
+            &capabilities(&d),
+        )?;
+        let team = p.store.create_team(config)?;
+        p.store.select_task_team(p.task.id, team.reference.id)?;
+        let admitted = d.admit(&mut p.store, p.task.id, &client)?;
+        assert_eq!(
+            admitted.assignment.team.as_ref().unwrap().team,
+            team.reference
+        );
+        assert_eq!(
+            admitted
+                .assignment
+                .selection
+                .as_ref()
+                .unwrap()
+                .preferences
+                .model,
+            Preference::Fixed(proposal.model)
+        );
+        let mut session = d.connect(&mut p.store, admitted.id)?;
+        session.start(&mut p.store, "Use the selected team configuration")?;
+        assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        assert!(session.close(&mut p.store)?.confirmed());
+        assert_closed(&p, admitted.id)?;
+        p.reopen()?;
+        assert_eq!(p.store.handoff(p.task.id)?.team.unwrap(), team);
+        assert_eq!(
+            p.store.report(p.task.id)?.attempts[0]
+                .attempt
+                .assignment
+                .team
+                .as_ref()
+                .unwrap()
+                .team,
+            team.reference
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()> {
     for provider in [Provider::Codex, Provider::Claude] {
         let mut p = Project::new()?;

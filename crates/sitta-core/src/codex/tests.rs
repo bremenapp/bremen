@@ -94,6 +94,7 @@ impl Project {
                         reason: "fixture execution selection".into(),
                     }),
                     role: "implementation".into(),
+                    team: None,
                     billing: Billing::Subscription,
                     writes_workspace: true,
                 },
@@ -502,6 +503,7 @@ fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
 #[test]
 fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
     let p = Project::new("old-version");
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
         .execute_batch(
@@ -561,6 +563,7 @@ fn live_subscription_edit_reuse_and_cancel() {
                 reason: "fixture execution selection".into(),
             }),
             role: "implementation".into(),
+            team: None,
             billing: Billing::Subscription,
             writes_workspace: true,
         };

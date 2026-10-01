@@ -58,6 +58,7 @@ impl Project {
                         reason: "fixture execution selection".into(),
                     }),
                     role: "implementation".into(),
+                    team: None,
                     billing: Billing::Subscription,
                     writes_workspace: true,
                 },
@@ -337,6 +338,7 @@ fn missing_extra_usage_expires_instead_of_becoming_disabled() {
 #[test]
 fn v3_migration_preserves_tasks_and_new_account_snapshots() {
     let p = Project::new();
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
         .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; PRAGMA user_version=3;")
@@ -410,6 +412,7 @@ fn live_subscription_edit_reuse_and_cancel() {
                 reason: "fixture execution selection".into(),
             }),
             role: "implementation".into(),
+            team: None,
             billing: Billing::Subscription,
             writes_workspace: true,
         };
@@ -851,6 +854,7 @@ fn live_subscription_quota_admission() {
             reason: "fixture execution selection".into(),
         }),
         role: "implementation".into(),
+        team: None,
         billing: Billing::Subscription,
         writes_workspace: true,
     };

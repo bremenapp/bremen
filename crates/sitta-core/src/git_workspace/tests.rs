@@ -155,6 +155,38 @@ fn dirty_source_index_files_and_ignored_data_are_preserved() {
 }
 
 #[test]
+fn git_task_creation_pins_the_selected_team_without_changing_the_default() {
+    let mut p = Project::new();
+    let initial = p.store.default_team().unwrap();
+    let selected = p
+        .store
+        .copy_team(initial.reference, "Project team")
+        .unwrap();
+    let before = p.git(&["worktree", "list", "--porcelain"]);
+    assert!(p
+        .store
+        .create_git_task_with_team("invalid team", &p.source, "HEAD", Some(-1))
+        .is_err());
+    assert_eq!(p.git(&["worktree", "list", "--porcelain"]), before);
+    let task = p
+        .store
+        .create_git_task_with_team(
+            "selected team",
+            &p.source,
+            "HEAD",
+            Some(selected.reference.id),
+        )
+        .unwrap();
+    assert_eq!(task.team, Some(selected.reference));
+    assert_eq!(p.store.default_team().unwrap(), initial);
+    p.store.delete_team(selected.reference, None).unwrap();
+    p.reopen();
+    p.store.recover_git_workspace(task.id).unwrap();
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    assert_eq!(p.store.handoff(task.id).unwrap().team.unwrap(), selected);
+}
+
+#[test]
 fn native_checkout_and_diff_handle_attributes_without_running_extensions() {
     let mut p = Project::new();
     fs::write(
@@ -646,6 +678,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
         &permission(),
     )
     .unwrap();
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
         .execute_batch("DROP TABLE git_workspaces; PRAGMA user_version=5;")
@@ -1138,6 +1171,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             params![value.to_string(), task.id],
         )
         .unwrap();
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store.db.pragma_update(None, "user_version", 6).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();
@@ -1146,7 +1180,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert!(p
         .store
@@ -1240,6 +1274,7 @@ fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
             params![raw, task.id],
         )
         .unwrap();
+    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store.db.pragma_update(None, "user_version", 7).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();

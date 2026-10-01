@@ -26,10 +26,12 @@ mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
+mod teams;
 mod workspace;
 
 pub use model::*;
 pub use policy::*;
 pub use selection::*;
 pub use store::Store;
+pub use teams::*;
 pub use workspace::workspace_revision;
