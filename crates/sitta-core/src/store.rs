@@ -350,7 +350,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 11, "database requires a newer Sitta version");
+        ensure!(version <= 12, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -413,6 +413,9 @@ impl Store {
             // Assessments can complete without commands. Older runtimes must not
             // reopen these workflows and apply their command-only contract.
             tx.pragma_update(None, "user_version", 11)?;
+        }
+        if version < 12 {
+            tx.execute_batch("CREATE TABLE task_plans(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=12;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -827,6 +830,7 @@ impl Store {
             input_checkpoint: Some(input.id),
         };
         save_attempt(&tx, &value)?;
+        crate::task_plan::invalidate_role(&tx, task_id, &value.assignment.role)?;
         tx.execute(
             "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
             params![task.workspace.to_str(), task_id, value.id],
@@ -1234,6 +1238,7 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
             && verification.checks.iter().all(|c| c.exit_code == 0),
         "verification failed"
     );
+    crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
     Ok(())

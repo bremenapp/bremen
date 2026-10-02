@@ -120,8 +120,78 @@ fn request(
         purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
     }
 }
-fn decision(action: flow::Action) -> String {
+fn start(
+    p: &mut Project,
+    initial: flow::ModelRequest,
+    roles: &[flow::ModelRequest],
+) -> Result<flow::Workflow> {
+    let team = p.store.default_team()?;
+    let mut config = team.config;
+    config.preferences = ExecutionPreferences {
+        model: Preference::Fixed(initial.model.clone()),
+        effort: Preference::Fixed(initial.effort.clone()),
+    };
+    for request in std::iter::once(&initial).chain(roles) {
+        let role = config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == request.role)
+            .unwrap();
+        role.kind = if request.purpose == flow::Purpose::Review {
+            RoleKind::Review
+        } else {
+            RoleKind::Work
+        };
+        role.execution.model = Some(Preference::Fixed(request.model.clone()));
+        role.execution.effort = Some(Preference::Fixed(request.effort.clone()));
+        role.required = true;
+    }
+    let saved = p.store.update_team(team.reference, config)?;
+    p.store.select_task_team(p.task.id, saved.reference.id)?;
+    p.store.start_workflow(p.task.id, initial)
+}
+
+fn decision(p: &Project, action: flow::Action) -> String {
+    let flow = p.store.workflow(p.task.id).unwrap().unwrap();
+    let active = match &flow.action {
+        flow::Action::Model { request } => request,
+        _ => &flow.source,
+    };
+    let team = p.store.team_revision(flow.team).unwrap();
+    let existing = p.store.task_plan(p.task.id).unwrap();
+    let plan = existing.is_none().then(|| TaskPlan {
+        responsibilities: team
+            .config
+            .roles
+            .iter()
+            .filter(|r| r.required || r.id == active.role)
+            .map(|r| RoleResponsibility {
+                role: r.id.clone(),
+                scope: "Inspect or repair the fixture API".into(),
+                acceptance: "Greeting shape and trimming satisfy the request".into(),
+            })
+            .collect(),
+        omitted: team
+            .config
+            .roles
+            .iter()
+            .filter(|r| !r.required && r.id != active.role)
+            .map(|r| OmittedRole {
+                role: r.id.clone(),
+                reason: "Not needed for this fixture's scope".into(),
+            })
+            .collect(),
+        reason: "Fixture responsibilities for the selected team".into(),
+    });
+    let contribution = Some(Assessment {
+        summary: "Fixture role inspected its scope".into(),
+        evidence: "Inspected the temporary API source; executable checks are proposed separately"
+            .into(),
+        limitations: vec![],
+    });
     serde_json::to_string(&flow::Decision {
+        plan,
+        contribution,
         progress: Progress {
             completed: vec!["inspected API".into()],
             remaining: vec!["independent verification".into()],
@@ -199,15 +269,18 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         let initial = request(&catalog, writer, "orchestrator", flow::Purpose::Work);
         let repair = request(&catalog, writer, "implementation", flow::Purpose::Work);
         let review = request(&catalog, reviewer, "verification", flow::Purpose::Review);
-        p.store.start_workflow(p.task.id, initial)?;
+        start(&mut p, initial, &[repair.clone(), review.clone()])?;
         let mut host = Host::new();
         for contents in [BAD, GOOD] {
             response(
                 &p,
                 writer,
-                &decision(flow::Action::Model {
-                    request: review.clone(),
-                }),
+                &decision(
+                    &p,
+                    flow::Action::Model {
+                        request: review.clone(),
+                    },
+                ),
                 Some(contents),
             )?;
             assert_eq!(
@@ -225,14 +298,18 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
             response(
                 &p,
                 reviewer,
-                &decision(flow::Action::Check {
-                    commands: if contents == GOOD {
-                        vec![check(), check()]
-                    } else {
-                        vec![check()]
+                &decision(
+                    &p,
+                    flow::Action::Check {
+                        on_success: None,
+                        commands: if contents == GOOD {
+                            vec![check(), check()]
+                        } else {
+                            vec![check()]
+                        },
+                        on_failure: repair.clone(),
                     },
-                    on_failure: repair.clone(),
-                }),
+                ),
                 None,
             )?;
             assert_eq!(
@@ -301,7 +378,7 @@ fn all_providers_can_complete_with_attributed_assessment_without_review_or_comma
         let mut p = Project::new()?;
         let (clients, catalog, policy) = setup(&mut p)?;
         let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
-        p.store.start_workflow(p.task.id, initial)?;
+        start(&mut p, initial, &[])?;
         let assessment = Assessment {
             summary: "Updated the API example".into(),
             evidence: "Compared api.py with the requested greeting example; the dictionary shape and whitespace trimming match. This fixture exercises source inspection, not an API test.".into(),
@@ -310,9 +387,12 @@ fn all_providers_can_complete_with_attributed_assessment_without_review_or_comma
         response(
             &p,
             provider,
-            &decision(flow::Action::Complete {
-                assessment: assessment.clone(),
-            }),
+            &decision(
+                &p,
+                flow::Action::Complete {
+                    assessment: assessment.clone(),
+                },
+            ),
             Some(GOOD),
         )?;
         let mut host = Host::new();
@@ -381,7 +461,7 @@ fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_resul
             .reconcile_workspace(p.task.id, Progress::default())?;
         let (clients, catalog, policy) = setup(&mut p)?;
         let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
-        p.store.start_workflow(p.task.id, initial.clone())?;
+        start(&mut p, initial.clone(), &[])?;
         let mut host = Host::new();
         // Deliberately write inside the ignored cache; inherited Python settings
         // cannot turn this into a test that accidentally produces no output.
@@ -389,10 +469,14 @@ fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_resul
         response(
             &p,
             provider,
-            &decision(flow::Action::Check {
-                commands: vec![host.command.clone()],
-                on_failure: initial,
-            }),
+            &decision(
+                &p,
+                flow::Action::Check {
+                    on_success: None,
+                    commands: vec![host.command.clone()],
+                    on_failure: initial,
+                },
+            ),
             Some(GOOD),
         )?;
         assert_eq!(
@@ -445,17 +529,20 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
             "orchestrator",
             flow::Purpose::Work,
         );
-        p.store.start_workflow(p.task.id, initial)?;
+        start(&mut p, initial, &[])?;
         response(
             &p,
             Provider::Codex,
-            &decision(flow::Action::Complete {
-                assessment: Assessment {
-                    summary: "Edited source".into(),
-                    evidence: "Compared api.py with the requested example".into(),
-                    limitations: vec![],
+            &decision(
+                &p,
+                flow::Action::Complete {
+                    assessment: Assessment {
+                        summary: "Edited source".into(),
+                        evidence: "Compared api.py with the requested example".into(),
+                        limitations: vec![],
+                    },
                 },
-            }),
+            ),
             Some(GOOD),
         )?;
         let mut host = Host::new();
@@ -525,13 +612,16 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
         "orchestrator",
         flow::Purpose::Work,
     );
-    p.store.start_workflow(p.task.id, first)?;
+    start(&mut p, first, &[])?;
     response(
         &p,
         Provider::Claude,
-        &decision(flow::Action::Ask {
-            question: "Which endpoint?".into(),
-        }),
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Which endpoint?".into(),
+            },
+        ),
         None,
     )?;
     let mut host = Host::new();
@@ -555,9 +645,12 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
     response(
         &p,
         Provider::Claude,
-        &decision(flow::Action::Ask {
-            question: "Saved".into(),
-        }),
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Saved".into(),
+            },
+        ),
         None,
     )?;
     flow::advance(
@@ -590,11 +683,11 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
             "orchestrator",
             flow::Purpose::Work,
         );
-        p.store.start_workflow(p.task.id, first.clone())?;
+        start(&mut p, first.clone(), &[])?;
         let text = match invalid {
-            "empty-check" => decision(flow::Action::Check { commands: vec![], on_failure: first.clone() }),
-            "empty-assessment" => decision(flow::Action::Complete { assessment: Assessment { summary: "Done".into(), evidence: " ".into(), limitations: vec![] } }),
-            "unknown-role" => { let mut wrong = first; wrong.role = "unknown".into(); decision(flow::Action::Model { request: wrong }) },
+            "empty-check" => decision(&p, flow::Action::Check { on_success: None, commands: vec![], on_failure: first.clone() }),
+            "empty-assessment" => decision(&p, flow::Action::Complete { assessment: Assessment { summary: "Done".into(), evidence: " ".into(), limitations: vec![] } }),
+            "unknown-role" => { let mut wrong = first; wrong.role = "unknown".into(); decision(&p, flow::Action::Model { request: wrong }) },
             "forged-permission" => "{\"progress\":{\"completed\":[],\"remaining\":[],\"constraints\":[]},\"action\":{\"kind\":\"ask\",\"question\":\"ok\",\"permission\":true}}".into(),
             _ => "finished!".into(),
         };
@@ -623,14 +716,18 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         "orchestrator",
         flow::Purpose::Review,
     );
-    p.store.start_workflow(p.task.id, first.clone())?;
+    start(&mut p, first.clone(), &[])?;
     response(
         &p,
         Provider::Codex,
-        &decision(flow::Action::Check {
-            commands: vec![check()],
-            on_failure: first,
-        }),
+        &decision(
+            &p,
+            flow::Action::Check {
+                on_success: None,
+                commands: vec![check()],
+                on_failure: first,
+            },
+        ),
         None,
     )?;
     let mut host = Host::new();
@@ -677,7 +774,7 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
         config.fallbacks = vec![TeamFallback {
             id: "gemini".into(),
             model: target.model,
-            effort: Preference::Sitta,
+            effort: Preference::Fixed(target.effort.clone()),
         }];
         let saved = p.store.update_team(team.reference, config)?;
         p.store.select_task_team(p.task.id, saved.reference.id)?;
@@ -692,14 +789,17 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
             effort: Effort::ModelDefined,
             reason: "continue on the configured available Gemini fallback".into(),
         }];
-        p.store.start_workflow(p.task.id, first.clone())?;
+        start(&mut p, first.clone(), &[])?;
         p.mode(Provider::Codex, mode)?;
         response(
             &p,
             Provider::Gemini,
-            &decision(flow::Action::Ask {
-                question: "continued".into(),
-            }),
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "continued".into(),
+                },
+            ),
             None,
         )?;
         let mut host = Host::new();
@@ -766,11 +866,15 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
         "orchestrator",
         flow::Purpose::Review,
     );
-    p.store.start_workflow(p.task.id, review.clone())?;
-    let proposal = decision(flow::Action::Check {
-        commands: vec![check()],
-        on_failure: review.clone(),
-    });
+    start(&mut p, review.clone(), &[])?;
+    let proposal = decision(
+        &p,
+        flow::Action::Check {
+            on_success: None,
+            commands: vec![check()],
+            on_failure: review.clone(),
+        },
+    );
     response(&p, Provider::Codex, &proposal, None)?;
     let mut host = Host::new();
     flow::advance(
@@ -847,9 +951,12 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
     response(
         &p,
         Provider::Codex,
-        &decision(flow::Action::Ask {
-            question: "replanned".into(),
-        }),
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "replanned".into(),
+            },
+        ),
         None,
     )?;
     assert_eq!(
@@ -874,13 +981,16 @@ fn review_sessions_cannot_write_through_any_provider() -> Result<()> {
         fs::write(p.workspace.join("api.py"), GOOD)?;
         let (clients, catalog, policy) = setup(&mut p)?;
         let review = request(&catalog, which, "orchestrator", flow::Purpose::Review);
-        p.store.start_workflow(p.task.id, review)?;
+        start(&mut p, review, &[])?;
         response(
             &p,
             which,
-            &decision(flow::Action::Ask {
-                question: "inspected".into(),
-            }),
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "inspected".into(),
+                },
+            ),
             Some(BAD),
         )?;
         let _ = flow::advance(
@@ -942,14 +1052,18 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
             "orchestrator",
             flow::Purpose::Review,
         );
-        p.store.start_workflow(p.task.id, review.clone())?;
+        start(&mut p, review.clone(), &[])?;
         response(
             &p,
             Provider::Codex,
-            &decision(flow::Action::Check {
-                commands: vec![check()],
-                on_failure: review,
-            }),
+            &decision(
+                &p,
+                flow::Action::Check {
+                    on_success: None,
+                    commands: vec![check()],
+                    on_failure: review,
+                },
+            ),
             None,
         )?;
         flow::advance(
@@ -1008,14 +1122,18 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
         "orchestrator",
         flow::Purpose::Review,
     );
-    p.store.start_workflow(p.task.id, review.clone())?;
+    start(&mut p, review.clone(), &[])?;
     response(
         &p,
         Provider::Codex,
-        &decision(flow::Action::Check {
-            commands: vec![check()],
-            on_failure: review.clone(),
-        }),
+        &decision(
+            &p,
+            flow::Action::Check {
+                on_success: None,
+                commands: vec![check()],
+                on_failure: review.clone(),
+            },
+        ),
         None,
     )?;
     flow::advance(
@@ -1066,7 +1184,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("DROP TABLE orchestrations; PRAGMA user_version=9;")?;
+    db.execute_batch("DROP TABLE task_plans; DROP TABLE orchestrations; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1081,7 +1199,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        11
+        12
     );
     Ok(())
 }
@@ -1119,7 +1237,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     git(&p, &["init", "-q"])?;
     git(&p, &["add", "api.py"])?;
     git(&p, &["commit", "-qm", "fixture"])?;
-    let instructions = format!("Fix api.py so greet strips surrounding whitespace before greeting. Preserve the existing single-function shape and dictionary response. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and propose exactly this command; no other command is authorized. No clarification is needed.", serde_json::to_string(&check())?);
+    let instructions = format!("Assign implementation and verification responsibilities. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. Preserve the existing single-function shape and dictionary response. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and propose exactly this command; no other command is authorized. No clarification is needed.", serde_json::to_string(&check())?);
     p.task = p.store.create_git_task(&instructions, &p.workspace)?;
     p.workspace = p.task.workspace.clone();
     let live = support::Client::live(Provider::Codex)?;
@@ -1158,7 +1276,12 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     first.effort = Effort::Level("low".into());
     first.instructions = instructions;
     first.reason = "explicit live fixture bootstrap; subsequent roles are model proposals".into();
-    p.store.start_workflow(p.task.id, first)?;
+    let mut implementation = first.clone();
+    implementation.role = "implementation".into();
+    let mut review = first.clone();
+    review.role = "verification".into();
+    review.purpose = flow::Purpose::Review;
+    start(&mut p, first, &[implementation, review])?;
     let clients = vec![flow::Client {
         provider: flow::Provider::Codex,
         executable: live.executable,
@@ -1206,6 +1329,16 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         String::from_utf8_lossy(&p.store.git_diff(p.task.id)?.patch).contains("strip"),
         "expected diff missing"
     );
+    let responsibilities = p
+        .store
+        .task_plan(p.task.id)?
+        .ok_or_else(|| anyhow::anyhow!("missing responsibility plan"))?;
+    ensure!(
+        ["orchestrator", "implementation", "verification"]
+            .iter()
+            .all(|role| responsibilities.evidence.iter().any(|e| e.role == *role)),
+        "assigned role evidence missing"
+    );
     println!(
         "completed: attempts={}, commands={}, tokens={:?}",
         report.attempts.len(),
@@ -1231,7 +1364,7 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
         config.fallbacks = vec![TeamFallback {
             id: "claude".into(),
             model: fallback.model.clone(),
-            effort: Preference::Sitta,
+            effort: Preference::Fixed(fallback.effort.clone()),
         }];
         let saved = p.store.update_team(team.reference, config)?;
         p.store.select_task_team(p.task.id, saved.reference.id)?;
@@ -1246,13 +1379,16 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
             effort: fallback.effort,
             reason: "configured fallback".into(),
         }];
-        p.store.start_workflow(p.task.id, first)?;
+        start(&mut p, first, &[])?;
         response(
             &p,
             Provider::Codex,
-            &decision(flow::Action::Ask {
-                question: "Which endpoint should be changed?".into(),
-            }),
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Which endpoint should be changed?".into(),
+                },
+            ),
             None,
         )?;
         let mut host = Host::new();
@@ -1275,9 +1411,12 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
         response(
             &p,
             Provider::Claude,
-            &decision(flow::Action::Ask {
-                question: "continued".into(),
-            }),
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "continued".into(),
+                },
+            ),
             None,
         )?;
         assert!(matches!(
@@ -1333,14 +1472,18 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         "implementation",
         flow::Purpose::Work,
     );
-    p.store.start_workflow(p.task.id, review)?;
+    start(&mut p, review, std::slice::from_ref(&repair))?;
     response(
         &p,
         Provider::Codex,
-        &decision(flow::Action::Check {
-            commands: vec![check()],
-            on_failure: repair,
-        }),
+        &decision(
+            &p,
+            flow::Action::Check {
+                on_success: None,
+                commands: vec![check()],
+                on_failure: repair,
+            },
+        ),
         None,
     )?;
     let mut host = Host::new();
@@ -1379,9 +1522,12 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
     response(
         &p,
         Provider::Claude,
-        &decision(flow::Action::Ask {
-            question: "repaired".into(),
-        }),
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "repaired".into(),
+            },
+        ),
         Some(GOOD),
     )?;
     assert_eq!(
@@ -1434,7 +1580,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
             "orchestrator",
             flow::Purpose::Work,
         );
-        p.store.start_workflow(p.task.id, initial.clone())?;
+        start(&mut p, initial.clone(), &[])?;
         let proposed = match action {
             "complete" => flow::Action::Complete {
                 assessment: Assessment {
@@ -1444,6 +1590,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
                 },
             },
             "check" => flow::Action::Check {
+                on_success: None,
                 commands: vec![check()],
                 on_failure: initial.clone(),
             },
@@ -1454,7 +1601,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
                 request: initial.clone(),
             },
         };
-        response(&p, Provider::Codex, &decision(proposed), Some(GOOD))?;
+        response(&p, Provider::Codex, &decision(&p, proposed), Some(GOOD))?;
         let mut host = Host::new();
         let status = flow::advance(
             &mut p.store,
@@ -1509,5 +1656,489 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
             .replan_workflow(p.task.id, initial, "user resumed with a new plan")?;
         assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result<()> {
+    for (index, reviewer) in PROVIDERS.into_iter().enumerate() {
+        let writer = PROVIDERS[(index + 1) % PROVIDERS.len()];
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(&catalog, writer, "orchestrator", flow::Purpose::Work);
+        let implementation = request(&catalog, writer, "implementation", flow::Purpose::Work);
+        let review = request(&catalog, reviewer, "verification", flow::Purpose::Review);
+        start(&mut p, initial, &[implementation.clone(), review.clone()])?;
+        let mut host = Host::new();
+        response(
+            &p,
+            writer,
+            &decision(
+                &p,
+                flow::Action::Model {
+                    request: implementation.clone(),
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        response(
+            &p,
+            writer,
+            &decision(
+                &p,
+                flow::Action::Check {
+                    commands: vec![check()],
+                    on_failure: implementation,
+                    on_success: Some(Box::new(review.clone())),
+                },
+            ),
+            Some(GOOD),
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        let checks = saved.verification.unwrap();
+        assert_eq!(
+            p.store.verification(p.task.id, checks)?.checks[0].exit_code,
+            0
+        );
+        let error = p.store.complete_task(p.task.id, checks).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("responsibility is unfinished: verification"),
+            "{error:#}"
+        );
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+        assert_eq!(p.store.task_plan(p.task.id)?.unwrap().evidence.len(), 2);
+        p.reopen()?;
+        response(&p, reviewer, &decision(&p, flow::Action::Complete { assessment: Assessment {
+            summary: "Verified API change".into(), evidence: "Inspected API source against the greeting requirement and the saved passing check".into(), limitations: vec![],
+        } }), None)?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let plan = p.store.task_plan(p.task.id)?.unwrap();
+        let evidence = plan
+            .evidence
+            .iter()
+            .find(|e| e.role == "verification")
+            .unwrap();
+        let actual = p.store.attempt(evidence.attempt_id)?;
+        assert_eq!(actual.assignment.model, review.model);
+        assert_eq!(actual.assignment.selection.unwrap().effort, review.effort);
+        assert!(!actual.assignment.writes_workspace);
+        if reviewer != Provider::Gemini {
+            let file = if reviewer == Provider::Codex {
+                "turn-params"
+            } else {
+                "submitted"
+            };
+            let submitted = fs::read_to_string(p.root.path().join(reviewer.name()).join(file))?;
+            assert!(
+                submitted.contains("verified_checks")
+                    && submitted.contains("supervised development checks")
+            );
+        }
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Completed
+        );
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
+        assert_eq!(p.store.commands(p.task.id)?.len(), 1);
+        assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    }
+    Ok(())
+}
+
+#[test]
+fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
+    for mode in ["replan", "finish", "model", "effort", "kind", "unassigned"] {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(
+            &catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let implementation = request(
+            &catalog,
+            Provider::Codex,
+            "implementation",
+            flow::Purpose::Work,
+        );
+        let review = request(
+            &catalog,
+            Provider::Claude,
+            "verification",
+            flow::Purpose::Review,
+        );
+        start(
+            &mut p,
+            initial.clone(),
+            &[implementation.clone(), review.clone()],
+        )?;
+        let mut host = Host::new();
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Model {
+                    request: implementation,
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let before = p.store.task_plan(p.task.id)?.unwrap();
+        let mut invalid: serde_json::Value =
+            serde_json::from_str(&decision(&p, flow::Action::Model { request: review }))?;
+        match mode {
+            "replan" => {
+                invalid["plan"] = serde_json::to_value(&before.plan)?;
+            }
+            "finish" => {
+                invalid["action"] = json!({"kind":"complete","assessment":{"summary":"Done","evidence":"My own tests passed","limitations":[]}});
+            }
+            "model" => {
+                invalid["action"]["request"]["model"] = serde_json::to_value(&initial.model)?;
+            }
+            "effort" => {
+                invalid["action"]["request"]["effort"] = json!({"kind":"level","value":"low"});
+            }
+            "kind" => {
+                invalid["action"]["request"]["purpose"] = json!("work");
+            }
+            _ => {
+                let mut unused = initial;
+                unused.role = "requirements".into();
+                invalid["action"]["request"] = serde_json::to_value(unused)?;
+            }
+        }
+        response(&p, Provider::Codex, &invalid.to_string(), Some(GOOD))?;
+        let status = flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host,
+        )?;
+        assert!(
+            matches!(status, flow::Status::Paused(_)),
+            "{mode}: {status:?}"
+        );
+        let after = p.store.task_plan(p.task.id)?.unwrap();
+        assert_eq!(before.plan, after.plan);
+        assert_eq!(before.revision, after.revision);
+        assert!(!after.evidence.iter().any(|e| e.role == "verification"));
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        assert!(p.store.commands(p.task.id)?.is_empty());
+    }
+    Ok(())
+}
+
+fn independent_command(p: &mut Project, program: &str) -> Result<CommandRun> {
+    let mut running = sitta_core::commands::RunningCommand::start(
+        &mut p.store,
+        p.task.id,
+        CommandRequest {
+            program: program.into(),
+            args: vec![],
+            directory: ".".into(),
+        },
+        &CommandPermission {
+            allowed: true,
+            policy_revision: "fixture".into(),
+            reason: "fixed test executable".into(),
+        },
+    )?;
+    while !running.poll(&mut p.store, std::time::Duration::from_millis(10))? {}
+    let id = running.id();
+    running.finish(
+        &mut p.store,
+        CommandStop {
+            command_id: Some(id),
+            external_writers_stopped: true,
+            detail: "true/false creates no detached or remote work".into(),
+        },
+    )
+}
+
+#[test]
+fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Result<()> {
+    for mode in ["files", "failed-check"] {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(
+            &catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let review = request(
+            &catalog,
+            Provider::Claude,
+            "verification",
+            flow::Purpose::Review,
+        );
+        start(&mut p, initial, std::slice::from_ref(&review))?;
+        let mut host = Host::new();
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Model {
+                    request: review.clone(),
+                },
+            ),
+            Some(GOOD),
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let completion = flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Reviewed fixture source".into(),
+                evidence: "Inspected the saved API and requirement".into(),
+                limitations: vec![],
+            },
+        };
+        response(
+            &p,
+            Provider::Claude,
+            &decision(&p, completion.clone()),
+            None,
+        )?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let old_review = p
+            .store
+            .task_plan(p.task.id)?
+            .unwrap()
+            .evidence
+            .into_iter()
+            .find(|e| e.role == "verification")
+            .unwrap()
+            .attempt_id;
+        if mode == "files" {
+            fs::write(
+                p.workspace.join("api.py"),
+                format!("{GOOD}\n# later change\n"),
+            )?;
+            p.store
+                .reconcile_workspace(p.task.id, Progress::default())?;
+        } else {
+            assert_eq!(
+                independent_command(&mut p, "/usr/bin/false")?.outcome,
+                Some(Outcome::Failed)
+            );
+        }
+        let checked = independent_command(&mut p, "/usr/bin/true")?;
+        let verified = p.store.record_command_verification(
+            p.task.id,
+            &[checked.id],
+            "independent fixture command",
+        )?;
+        p.reopen()?;
+        let error = p.store.complete_task(p.task.id, verified).unwrap_err();
+        assert!(error.to_string().contains("review"), "{mode}: {error:#}");
+        p.store.replan_workflow(
+            p.task.id,
+            review,
+            "review the current files and all later check results",
+        )?;
+        response(&p, Provider::Claude, &decision(&p, completion), None)?;
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Advanced
+        );
+        let new_review = p
+            .store
+            .task_plan(p.task.id)?
+            .unwrap()
+            .evidence
+            .into_iter()
+            .find(|e| e.role == "verification")
+            .unwrap()
+            .attempt_id;
+        assert_ne!(old_review, new_review);
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Completed
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_and_replanning(
+) -> Result<()> {
+    let mut p = Project::new()?;
+    let (clients, catalog, policy) = setup(&mut p)?;
+    let first = request(
+        &catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    assert!(p.store.start_workflow(p.task.id, first.clone()).is_err());
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    start(&mut p, first.clone(), &[])?;
+    let original_team = p.store.task(p.task.id)?.team.unwrap();
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE task_plans; PRAGMA user_version=11;")?;
+    let before: String = db.query_row(
+        "SELECT data FROM orchestrations WHERE task_id=?1",
+        [p.task.id],
+        |r| r.get(0),
+    )?;
+    p.reopen()?;
+    assert_eq!(p.store.task(p.task.id)?.team, Some(original_team));
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 0);
+    assert!(flow::advance(
+        &mut p.store,
+        p.task.id,
+        &clients,
+        &catalog,
+        &policy,
+        &mut Host::new()
+    )
+    .is_err());
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM orchestrations WHERE task_id=?1",
+            [p.task.id],
+            |r| r.get::<_, String>(0)
+        )?,
+        before
+    );
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    p.store
+        .replan_workflow(p.task.id, first, "explicitly adopt role responsibilities")?;
+    let pinned = p.store.team_revision(original_team)?;
+    let from_team =
+        flow::ModelRequest::configured(&pinned, "orchestrator", None, "inspect", "saved settings")?;
+    assert_eq!(
+        from_team.model,
+        p.store.workflow(p.task.id)?.unwrap().source.model
+    );
+    assert_eq!(
+        from_team.effort,
+        p.store.workflow(p.task.id)?.unwrap().source.effort
+    );
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Which endpoint?".into(),
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut Host::new()
+        )?,
+        flow::Status::AwaitingInput("Which endpoint?".into())
+    );
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
     Ok(())
 }

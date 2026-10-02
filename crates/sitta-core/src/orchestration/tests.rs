@@ -1,6 +1,58 @@
 use super::*;
 use tempfile::TempDir;
 
+fn finish_fixture_model(
+    store: &mut Store,
+    flow: &mut Workflow,
+    request: &ModelRequest,
+) -> Result<i64> {
+    let time = now()?;
+    let model = request.model.clone();
+    store.claim_workflow(flow)?;
+    let attempt = store.start_attempt(
+        flow.task_id,
+        request.assignment(flow.team),
+        &Policy {
+            revision: "fixture".into(),
+            models: vec![ModelPolicy {
+                model: model.clone(),
+                allow_workspace_write: false,
+                limits: vec![QuotaLimit {
+                    window: "fixture".into(),
+                    max_percent: 80.0,
+                    max_age_ms: 60_000,
+                }],
+            }],
+        },
+        &[QuotaObservation {
+            bucket: Bucket {
+                provider: model.provider,
+                account: model.account,
+                product: model.product,
+                window: "fixture".into(),
+            },
+            used_percent: 1.0,
+            observed_ms: time,
+            resets_ms: time + 60_000,
+        }],
+        "storage fixture",
+    )?;
+    flow.active = Some(ActiveStep::Model(attempt.id));
+    store.save_workflow(flow)?;
+    store.save_checkpoint(attempt.id, 1, Progress::default())?;
+    store.finish_attempt(
+        attempt.id,
+        Outcome::Succeeded,
+        StopEvidence {
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: true,
+            detail: "storage fixture never starts a provider".into(),
+        },
+    )?;
+    Ok(attempt.id)
+}
+
 struct CompletedCheck {
     _root: TempDir,
     store: Store,
@@ -30,16 +82,58 @@ impl CompletedCheck {
             instructions: "inspect then verify current files".into(),
             reason: "storage fixture".into(),
         };
+        let team = store.default_team()?;
+        let mut config = team.config;
+        config.preferences = ExecutionPreferences {
+            model: Preference::Fixed(request.model.clone()),
+            effort: Preference::Fixed(request.effort.clone()),
+        };
+        config.roles[0].kind = RoleKind::Review;
+        let configured = store.update_team(team.reference, config)?;
+        store.select_task_team(task.id, configured.reference.id)?;
         let mut flow = store.start_workflow(task.id, request.clone())?;
         let command = CommandRequest {
             program: "/usr/bin/true".into(),
             args: vec![],
             directory: ".".into(),
         };
-        flow.action = Action::Check {
-            commands: vec![command.clone()],
-            on_failure: request,
+        let attempt_id = finish_fixture_model(&mut store, &mut flow, &request)?;
+        let plan = TaskPlan {
+            responsibilities: vec![RoleResponsibility {
+                role: "orchestrator".into(),
+                scope: "inspect fixture".into(),
+                acceptance: "unchanged files".into(),
+            }],
+            omitted: configured
+                .config
+                .roles
+                .iter()
+                .filter(|r| r.id != "orchestrator")
+                .map(|r| OmittedRole {
+                    role: r.id.clone(),
+                    reason: "outside fixture scope".into(),
+                })
+                .collect(),
+            reason: "storage fixture".into(),
         };
+        store.accept_workflow_decision(
+            &mut flow,
+            attempt_id,
+            Decision {
+                plan: Some(plan),
+                contribution: Some(Assessment {
+                    summary: "Inspected".into(),
+                    evidence: "Empty fixture directory inspected".into(),
+                    limitations: vec![],
+                }),
+                progress: Progress::default(),
+                action: Action::Check {
+                    on_success: None,
+                    commands: vec![command.clone()],
+                    on_failure: request,
+                },
+            },
+        )?;
         store.claim_workflow(&mut flow)?;
         let mut running = RunningCommand::start_in_workflow(
             &mut store,
@@ -95,7 +189,6 @@ fn a_replanned_workflow_cannot_be_completed_by_previous_checks() -> Result<()> {
     // but its originating workflow has not yet committed completion.
     let mut other = Store::open(&fixture.store.path)?;
     let mut next = fixture.flow.source.clone();
-    next.purpose = Purpose::Work;
     next.instructions = "implement the newly requested change".into();
     other.replan_workflow(id, next, "user changed the plan after the check")?;
     let replanned = other.workflow(id)?.unwrap();
@@ -186,5 +279,58 @@ fn idle_cancellation_is_atomic_and_cannot_overwrite_another_dispatch() -> Result
     assert!(f.store.cancel_workflow(&mut idle).is_err());
     assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
     assert_eq!(f.store.workflow(id)?.unwrap().revision, dispatched.revision);
+    Ok(())
+}
+
+#[test]
+fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    let source = f.flow.source.clone();
+    f.store
+        .replan_workflow(id, source.clone(), "revisit scope")?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &source)?;
+    let before = f.store.task_plan(id)?.unwrap();
+    assert!(
+        before.evidence.is_empty(),
+        "a new role attempt supersedes its earlier result"
+    );
+    let mut proposal = before.plan.clone();
+    proposal.reason = "Updated scope requires a fresh decision".into();
+    proposal.responsibilities[0].scope = "New fixture scope".into();
+    let decision = Decision {
+        plan: Some(proposal),
+        contribution: Some(Assessment {
+            summary: "Inspected new scope".into(),
+            evidence: "Compared the empty fixture with the revised scope".into(),
+            limitations: vec![],
+        }),
+        progress: Progress::default(),
+        action: Action::Ask {
+            question: "Continue?".into(),
+        },
+    };
+    f.store.db.execute_batch("CREATE TRIGGER reject_decision BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(FAIL,'injected decision save failure'); END;")?;
+    let revision = f.flow.revision;
+    let events = f.store.events(id)?.len();
+    assert!(f
+        .store
+        .accept_workflow_decision(&mut f.flow, attempt, decision.clone())
+        .is_err());
+    assert_eq!(f.flow.revision, revision);
+    assert_eq!(f.store.workflow(id)?.unwrap().revision, revision);
+    assert_eq!(
+        serde_json::to_value(f.store.task_plan(id)?.unwrap())?,
+        serde_json::to_value(before)?
+    );
+    assert_eq!(f.store.events(id)?.len(), events);
+    f.store.db.execute_batch("DROP TRIGGER reject_decision")?;
+    f.store
+        .accept_workflow_decision(&mut f.flow, attempt, decision)?;
+    let accepted = f.store.task_plan(id)?.unwrap();
+    assert_eq!(accepted.evidence.len(), 1);
+    assert_eq!(accepted.evidence[0].attempt_id, attempt);
+    assert_eq!(accepted.plan.responsibilities[0].scope, "New fixture scope");
     Ok(())
 }

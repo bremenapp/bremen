@@ -1,0 +1,366 @@
+//! Role responsibilities and their attributed results. The model chooses scope;
+//! the store enforces team requirements, ownership and current review evidence.
+use crate::{store::*, *};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleResponsibility {
+    pub role: String,
+    pub scope: String,
+    pub acceptance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OmittedRole {
+    pub role: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPlan {
+    pub responsibilities: Vec<RoleResponsibility>,
+    pub omitted: Vec<OmittedRole>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoleEvidence {
+    pub role: String,
+    pub attempt_id: i64,
+    pub workspace_revision: String,
+    pub last_command: Option<i64>,
+    pub assessment: Assessment,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskPlanState {
+    pub team: TeamRef,
+    pub revision: i64,
+    pub plan: TaskPlan,
+    pub evidence: Vec<RoleEvidence>,
+}
+
+impl TaskPlan {
+    pub(crate) fn validate(&self, team: &TeamConfig) -> Result<()> {
+        ensure!(
+            !self.reason.trim().is_empty(),
+            "a task plan requires a reason"
+        );
+        ensure!(
+            !self.responsibilities.is_empty(),
+            "a task plan requires a responsibility"
+        );
+        let mut roles = HashSet::new();
+        for duty in &self.responsibilities {
+            team.role(&duty.role)?;
+            ensure!(roles.insert(&duty.role), "duplicate planned role");
+            ensure!(
+                !duty.scope.trim().is_empty() && !duty.acceptance.trim().is_empty(),
+                "a responsibility requires scope and acceptance criteria"
+            );
+            team.configured_execution(&duty.role, None, None)?;
+        }
+        for omitted in &self.omitted {
+            ensure!(
+                !team.role(&omitted.role)?.required,
+                "a required team role cannot be omitted"
+            );
+            ensure!(
+                roles.insert(&omitted.role),
+                "a role cannot be assigned and omitted"
+            );
+            ensure!(
+                !omitted.reason.trim().is_empty(),
+                "an omitted role requires a reason"
+            );
+        }
+        ensure!(
+            roles.len() == team.roles.len(),
+            "assign or explain omission of every team role"
+        );
+        Ok(())
+    }
+}
+
+pub(crate) fn read(db: &Connection, task_id: i64) -> Result<Option<TaskPlanState>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM task_plans WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(decode).transpose()
+}
+
+fn save(db: &Connection, task_id: i64, plan: &TaskPlanState) -> Result<()> {
+    db.execute("INSERT INTO task_plans VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data",
+        params![task_id, encode(plan)?])?;
+    Ok(())
+}
+
+pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result<()> {
+    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    // The orchestration role can be called to explain or amend a plan, including
+    // when it has no deliverable of its own in that plan.
+    if team.config.orchestrator.as_deref() == Some(role) {
+        return Ok(());
+    }
+    let state =
+        read(db, task.id)?.context("the orchestration role must assign responsibilities first")?;
+    ensure!(
+        Some(state.team) == task.team,
+        "team changed; replan responsibilities before execution"
+    );
+    ensure!(
+        state.plan.responsibilities.iter().any(|d| d.role == role),
+        "role has no responsibility in the current task plan"
+    );
+    Ok(())
+}
+
+/// Called in the same transaction that accepts a completed model decision.
+pub(crate) fn accept(
+    db: &Connection,
+    task: &Task,
+    attempt_id: i64,
+    saved: &Checkpoint,
+    proposal: Option<&TaskPlan>,
+    contribution: Option<&Assessment>,
+) -> Result<()> {
+    let attempt: Attempt = decode(db.query_row(
+        "SELECT data FROM attempts WHERE id=?1",
+        [attempt_id],
+        |r| r.get(0),
+    )?)?;
+    ensure!(
+        attempt.task_id == task.id
+            && attempt.outcome == Some(Outcome::Succeeded)
+            && attempt.stop_requested.is_none()
+            && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
+        "role evidence requires a successfully completed attempt"
+    );
+    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    ensure!(
+        attempt.assignment.team.as_ref().map(|t| t.team) == Some(team.reference),
+        "role evidence belongs to another team revision"
+    );
+    let mut current = read(db, task.id)?;
+    if let Some(proposal) = proposal {
+        ensure!(
+            team.config.orchestrator.as_deref() == Some(&attempt.assignment.role),
+            "only the team's orchestration role may change responsibilities"
+        );
+        proposal.validate(&team.config)?;
+        let revision = current
+            .as_ref()
+            .map_or(0, |p| p.revision)
+            .checked_add(1)
+            .context("task plan revision overflow")?;
+        current = Some(TaskPlanState {
+            team: team.reference,
+            revision,
+            plan: proposal.clone(),
+            evidence: vec![],
+        });
+        audit(
+            db,
+            task.id,
+            Some(attempt_id),
+            "responsibilities_planned",
+            &current,
+        )?;
+    }
+    if let Some(assessment) = contribution {
+        assessment.validate()?;
+        let current = current
+            .as_mut()
+            .context("assign responsibilities before reporting a role result")?;
+        ensure!(
+            current.team == team.reference,
+            "role result belongs to an old team plan"
+        );
+        let role = &attempt.assignment.role;
+        ensure!(
+            current
+                .plan
+                .responsibilities
+                .iter()
+                .any(|d| &d.role == role),
+            "role has no assigned responsibility"
+        );
+        ensure!(
+            saved.attempt_id == Some(attempt_id),
+            "role result does not match the model checkpoint"
+        );
+        let evidence = RoleEvidence {
+            role: role.clone(),
+            attempt_id,
+            workspace_revision: saved.workspace_revision.clone(),
+            last_command: db.query_row(
+                "SELECT max(id) FROM commands WHERE task_id=?1",
+                [task.id],
+                |r| r.get(0),
+            )?,
+            assessment: assessment.clone(),
+        };
+        current.evidence.retain(|e| &e.role != role);
+        audit(
+            db,
+            task.id,
+            Some(attempt_id),
+            "responsibility_completed",
+            &evidence,
+        )?;
+        current.evidence.push(evidence);
+    }
+    if let Some(current) = current {
+        save(db, task.id, &current)?;
+    }
+    Ok(())
+}
+
+/// A new attempt supersedes that role's previous result even if it later fails.
+pub(crate) fn invalidate_role(db: &Connection, task_id: i64, role: &str) -> Result<()> {
+    if let Some(mut current) = read(db, task_id)? {
+        let previous = current.evidence.len();
+        current.evidence.retain(|e| e.role != role);
+        if previous != current.evidence.len() {
+            save(db, task_id, &current)?;
+        }
+    }
+    Ok(())
+}
+
+/// This also guards the lower-level completion API; calling complete_task cannot
+/// bypass responsibilities that an orchestrated task has already accepted.
+pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> Result<()> {
+    let orchestrated: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
+        [task.id],
+        |r| r.get(0),
+    )?;
+    let Some(current) = read(db, task.id)? else {
+        ensure!(!orchestrated, "the task has no responsibility plan");
+        if let Some(team) = task.team {
+            ensure!(
+                !crate::teams::revision(db, team)?
+                    .config
+                    .roles
+                    .iter()
+                    .any(|r| r.required),
+                "required team roles need a recorded responsibility plan"
+            );
+        }
+        return Ok(());
+    };
+    ensure!(
+        Some(current.team) == task.team,
+        "task plan belongs to another team revision"
+    );
+    let team = crate::teams::revision(db, current.team)?;
+    for duty in &current.plan.responsibilities {
+        let result = current
+            .evidence
+            .iter()
+            .find(|r| r.role == duty.role)
+            .with_context(|| format!("responsibility is unfinished: {}", duty.role))?;
+        if team.config.role(&duty.role)?.kind == RoleKind::Review {
+            ensure!(
+                result.workspace_revision == revision,
+                "reviewed artifacts changed; repeat the assigned review"
+            );
+            let mut query = db.prepare("SELECT data FROM commands WHERE task_id=?1 AND id>?2")?;
+            let runs = query
+                .query_map(params![task.id, result.last_command.unwrap_or(0)], |r| {
+                    r.get::<_, String>(0)
+                })?;
+            for raw in runs {
+                let run: CommandRun = decode(raw?)?;
+                ensure!(
+                    run.outcome == Some(Outcome::Succeeded)
+                        && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                        && run.final_revision.as_ref() == Some(&run.input_revision),
+                    "a later command requires renewed review"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn task_plan(&self, task_id: i64) -> Result<Option<TaskPlanState>> {
+        read(&self.db, task_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_custom_roles_cannot_be_omitted_and_optional_ones_need_reasons() -> Result<()> {
+        let model = ModelId {
+            provider: "fixture".into(),
+            account: "local".into(),
+            product: "fixture".into(),
+            model: "fixture".into(),
+        };
+        let mut team = TeamConfig::recommended(
+            "Fixture",
+            &[TeamRecommendation {
+                target: RecommendationTarget::Team,
+                model: model.clone(),
+                effort: Effort::ModelDefined,
+            }],
+            &[ModelCapabilities {
+                model,
+                effort: EffortSupport::ModelDefined,
+            }],
+        )?;
+        team.roles.push(TeamRole {
+            id: "compatibility".into(),
+            name: "Compatibility".into(),
+            kind: RoleKind::Review,
+            required: true,
+            instructions: "Check existing callers".into(),
+            execution: ExecutionOverrides::default(),
+            functions: vec![],
+        });
+        let duty = |role: &str| RoleResponsibility {
+            role: role.into(),
+            scope: "Request scope".into(),
+            acceptance: "Acceptance criteria".into(),
+        };
+        let mut plan = TaskPlan {
+            responsibilities: vec![duty("orchestrator")],
+            omitted: team
+                .roles
+                .iter()
+                .filter(|r| r.id != "orchestrator")
+                .map(|r| OmittedRole {
+                    role: r.id.clone(),
+                    reason: "Outside this task".into(),
+                })
+                .collect(),
+            reason: "Task allocation".into(),
+        };
+        assert!(plan.validate(&team).is_err());
+        plan.omitted.retain(|r| r.role != "compatibility");
+        plan.responsibilities.push(duty("compatibility"));
+        plan.validate(&team)?;
+        plan.omitted[0].reason.clear();
+        assert!(plan.validate(&team).is_err());
+        plan.omitted[0].reason = "Not needed".into();
+        plan.responsibilities.push(duty("compatibility"));
+        assert!(plan.validate(&team).is_err());
+        Ok(())
+    }
+}
