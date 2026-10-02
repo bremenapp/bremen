@@ -9,8 +9,7 @@ use std::{
     path::Path,
 };
 
-const READ_LIMIT: usize = 4 * 1024 * 1024;
-const LINE_LIMIT: usize = READ_LIMIT;
+const LINE_LIMIT: usize = 4 * 1024 * 1024;
 
 // Ignore content, tool arguments and all other fields during deserialization.
 #[derive(Deserialize)]
@@ -53,66 +52,80 @@ impl Transcript {
         let Ok(mut file) = File::open(path) else {
             return Vec::new();
         };
-        let result = (|| -> std::io::Result<Vec<u8>> {
-            let length = file.metadata()?.len();
-            if length < self.offset || length - self.offset > READ_LIMIT as u64 {
-                // A replaced/truncated log or an excessive display tail cannot
-                // be assigned safely. It must not fail the provider execution.
-                self.disabled = true;
-                return Ok(Vec::new());
-            }
-            file.seek(SeekFrom::Start(self.offset))?;
-            let mut bytes = Vec::new();
-            file.take(READ_LIMIT as u64).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })();
-        let Ok(bytes) = result else { return Vec::new() };
-        self.offset += bytes.len() as u64;
+        let Ok(length) = file.metadata().map(|m| m.len()) else {
+            return Vec::new();
+        };
+        if length < self.offset {
+            self.disabled = true;
+            self.pending = Vec::new();
+            return Vec::new();
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        // Bound buffering per record, not the combined input/output of a turn.
+        // Snapshot the end so concurrent appends cannot prolong this read.
+        let mut tail = file.take(length - self.offset);
+        let mut chunk = [0; 8192];
         let mut events = Vec::new();
-        for byte in bytes {
-            if byte != b'\n' {
-                if self.pending.len() == LINE_LIMIT {
+        while !self.disabled {
+            let count = match tail.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => count,
+            };
+            self.offset += count as u64;
+            for byte in &chunk[..count] {
+                if *byte != b'\n' {
+                    if self.pending.len() == LINE_LIMIT {
+                        self.disabled = true;
+                        break;
+                    }
+                    self.pending.push(*byte);
+                    continue;
+                }
+                let row = serde_json::from_slice::<Step>(&self.pending);
+                self.pending.clear();
+                let Ok(row) = row else {
+                    self.disabled = true;
+                    break;
+                };
+                let step = row.step_index;
+                // Do not reinterpret rewritten steps as new turns or display them twice.
+                if step != self.last_step.map_or(0, |previous| previous + 1)
+                    || !matches!(row.status.as_str(), "DONE" | "ERROR")
+                {
                     self.disabled = true;
                     break;
                 }
-                self.pending.push(byte);
-                continue;
+                self.last_step = Some(step);
+                if row.source == "USER_EXPLICIT" && row.kind == "USER_INPUT" {
+                    self.turn += 1;
+                }
+                if self.turn != turn
+                    || row.source != "MODEL"
+                    || row.kind != "PLANNER_RESPONSE"
+                    || row.status != "DONE"
+                {
+                    continue;
+                }
+                let Some(thinking) = row.thinking.as_deref().filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                if events.len() == 32 {
+                    self.disabled = true;
+                    break;
+                }
+                let mut content = ContentEvent::new(
+                    format!("{session}:{turn}"),
+                    format!("thinking:{step}"),
+                    ContentKind::Thinking,
+                    ContentOperation::Replace,
+                    thinking,
+                );
+                content.truncated |= row.truncated_fields.iter().any(|field| field == "thinking");
+                events.push(content);
             }
-            let row = serde_json::from_slice::<Step>(&self.pending);
-            self.pending.clear();
-            let Ok(row) = row else {
-                self.disabled = true;
-                break;
-            };
-            let step = row.step_index;
-            // Do not reinterpret rewritten steps as new turns or display them twice.
-            if step != self.last_step.map_or(0, |previous| previous + 1) || row.status != "DONE" {
-                self.disabled = true;
-                break;
-            }
-            self.last_step = Some(step);
-            if row.source == "USER_EXPLICIT" && row.kind == "USER_INPUT" {
-                self.turn += 1;
-            }
-            if self.turn != turn || row.source != "MODEL" || row.kind != "PLANNER_RESPONSE" {
-                continue;
-            }
-            let Some(thinking) = row.thinking.as_deref().filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            if events.len() == 32 {
-                self.disabled = true;
-                break;
-            }
-            let mut content = ContentEvent::new(
-                format!("{session}:{turn}"),
-                format!("thinking:{step}"),
-                ContentKind::Thinking,
-                ContentOperation::Replace,
-                thinking,
-            );
-            content.truncated |= row.truncated_fields.iter().any(|field| field == "thinking");
-            events.push(content);
         }
         if self.disabled {
             self.pending = Vec::new();
@@ -219,10 +232,86 @@ mod tests {
     }
 
     #[test]
+    fn large_valid_file_batches_preserve_current_and_later_thinking() {
+        let (root, path) = setup();
+        let replies: Vec<_> = (0..15)
+            .map(|i| json!({"action":i,"result":{"content":"a".repeat(256*1024),"sha256":"0".repeat(64)}}))
+            .collect();
+        let input = super::super::file_results(replies).unwrap();
+        crate::provider_io::JsonLines::validate_request(&super::super::user_message(&input))
+            .unwrap();
+        let actions: Vec<_> = (0..2)
+            .map(|i| json!({"name":"sitta_write_file","path":format!("file{i}.txt"),"content":"b".repeat(175000),"expected_sha256":"0".repeat(64)}))
+            .collect();
+        let output = json!({"actions":actions,"summary":"Edited two files."});
+        crate::provider_io::JsonLines::validate_request(&json!({"event":"result","result":{"structured_output":output,"response":output.to_string()}})).unwrap();
+        let mut user = row(0, "USER_EXPLICIT", "USER_INPUT", "");
+        user["content"] = input.into();
+        let mut thought = row(1, "MODEL", "PLANNER_RESPONSE", "검사 후 수정합니다.");
+        thought["tool_calls"] = json!([{"name":"finish","arguments":output}]);
+        append(&path, &[user, thought]);
+        assert!(fs::metadata(&path).unwrap().len() > 4 * 1024 * 1024);
+        let mut reader = Transcript::default();
+        let events = reader.read(root.path(), "session", 1);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "검사 후 수정합니다.");
+        assert!(reader.read(root.path(), "session", 1).is_empty());
+        append(
+            &path,
+            &[
+                row(2, "USER_EXPLICIT", "USER_INPUT", ""),
+                row(3, "MODEL", "PLANNER_RESPONSE", "다음 검사입니다."),
+            ],
+        );
+        let events = reader.read(root.path(), "session", 2);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "다음 검사입니다.");
+        assert_eq!(events[0].turn_id, "session:2");
+    }
+
+    #[test]
+    fn terminal_errors_preserve_recovery_and_next_turn_thinking() {
+        let (root, path) = setup();
+        let mut error = row(
+            2,
+            "MODEL",
+            "PLANNER_RESPONSE",
+            "failed thinking must stay hidden",
+        );
+        error["status"] = "ERROR".into();
+        append(
+            &path,
+            &[
+                row(0, "USER_EXPLICIT", "USER_INPUT", ""),
+                row(1, "MODEL", "PLANNER_RESPONSE", "첫 시도"),
+                error,
+                row(3, "MODEL", "PLANNER_RESPONSE", "복구 완료"),
+            ],
+        );
+        let mut reader = Transcript::default();
+        let events = reader.read(root.path(), "session", 1);
+        assert_eq!(
+            events.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            ["첫 시도", "복구 완료"]
+        );
+        append(
+            &path,
+            &[
+                row(4, "USER_EXPLICIT", "USER_INPUT", ""),
+                row(5, "MODEL", "PLANNER_RESPONSE", "다음 턴"),
+            ],
+        );
+        let events = reader.read(root.path(), "session", 2);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].text, "다음 턴");
+        assert_eq!(events[0].turn_id, "session:2");
+    }
+
+    #[test]
     fn invalid_or_excessive_transcripts_disable_only_display() {
         for invalid in [
             "{}\n".to_owned(),
-            "x".repeat(READ_LIMIT + 1),
+            "x".repeat(LINE_LIMIT + 1),
             format!("{}\n", row(2, "MODEL", "PLANNER_RESPONSE", "foreign")),
         ] {
             let (root, path) = setup();
