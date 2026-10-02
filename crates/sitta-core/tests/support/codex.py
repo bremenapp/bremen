@@ -25,6 +25,11 @@ def complete(state):
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def native_work(plan):
+    if plan.get('progress'):
+        for method in ['item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta']:
+            for source_thread, source_turn in [('foreign-thread', turn), (thread_id, 'stale-turn')]:
+                notify(method, {'threadId':source_thread,'turnId':source_turn,'itemId':'foreign','summaryIndex':0,'delta':'must not reach host'})
+        notify('item/reasoning/summaryTextDelta', {'threadId':thread_id,'turnId':turn,'itemId':'summary-'+turn,'summaryIndex':0,'delta':'fixture public summary'})
     write = plan.get('write')
     if write:
         path = Path(write['path'])
@@ -60,6 +65,8 @@ def native_work(plan):
                 notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
                 continue
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.stdout:
+            notify('item/commandExecution/outputDelta', {'threadId':thread_id,'turnId':turn,'itemId':item['id'],'delta':result.stdout[:1024]})
         item.update(status='completed' if result.returncode == 0 else 'failed',
                     exitCode=result.returncode, aggregatedOutput=result.stdout)
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})

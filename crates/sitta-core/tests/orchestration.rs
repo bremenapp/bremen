@@ -26,6 +26,7 @@ struct Host {
     cancel: bool,
     calls: usize,
     command: CommandRequest,
+    activity: Vec<String>,
 }
 impl Host {
     fn new() -> Self {
@@ -34,10 +35,46 @@ impl Host {
             cancel: false,
             calls: 0,
             command: check(),
+            activity: Vec::new(),
         }
     }
 }
 impl flow::Host for Host {
+    fn activity(&mut self, activity: flow::Activity<'_>) {
+        use flow::{Activity, ProviderEvent};
+        let label = match activity {
+            Activity::Preparing { task_id, .. } => format!("preparing:{task_id}"),
+            Activity::Assigned(a) => format!("assigned:{}", a.id),
+            Activity::Provider { attempt, event } => {
+                let detail = match event {
+                    ProviderEvent::Codex(codex::CodexEvent::ReasoningSummaryDelta {
+                        text, ..
+                    }) => format!("summary:{text}"),
+                    ProviderEvent::Codex(codex::CodexEvent::CommandOutputDelta {
+                        text, ..
+                    }) => format!("output:{text}"),
+                    ProviderEvent::Codex(_) => "codex".into(),
+                    ProviderEvent::Claude(_) => "claude".into(),
+                    ProviderEvent::Gemini(_) => "gemini".into(),
+                };
+                format!("provider:{}:{detail}", attempt.id)
+            }
+            Activity::Settling(a) => format!("settling:{}", a.id),
+            Activity::Stopped { attempt, evidence } => {
+                format!("stopped:{}:{}", attempt.id, evidence.confirmed())
+            }
+            Activity::Decision {
+                attempt_id,
+                continuing,
+                ..
+            } => format!("decision:{attempt_id}:{continuing}"),
+            Activity::CheckStarted(run) => format!("check-start:{}", run.id),
+            Activity::CheckFinished(run) => format!("check-finish:{}", run.id),
+            Activity::Status { status, .. } => format!("status:{status:?}"),
+        };
+        self.activity.push(label);
+    }
+
     fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
         self.calls += 1;
         Ok(CommandPermission {
@@ -657,6 +694,8 @@ fn valid_decision_json_in_nonfinal_messages_cannot_dispatch() -> Result<()> {
         assert!(p.store.task_plan(p.task.id)?.is_none());
         assert!(p.store.commands(p.task.id)?.is_empty());
         assert_eq!(host.calls, 0);
+        assert!(host.activity.iter().any(|e| e.starts_with("provider:")));
+        assert!(!host.activity.iter().any(|e| e.starts_with("decision:")));
 
         // The identical JSON is a valid decision when supplied as a final answer.
         p.store
@@ -1989,6 +2028,14 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     )?;
     let mut host = Host::new();
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    let decisions: Vec<_> = host
+        .activity
+        .iter()
+        .filter(|e| e.starts_with("decision:"))
+        .collect();
+    assert_eq!(decisions.len(), 2);
+    assert!(decisions[0].ends_with(":true"));
+    assert!(decisions[1].ends_with(":false"));
     let turns = fs::read_to_string(root.join("native-turns"))?
         .lines()
         .map(serde_json::from_str::<serde_json::Value>)
@@ -2032,6 +2079,17 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     // A host command temporarily needs the workspace; the next role call resumes
     // the same conversation while creating a new, separately attributed attempt.
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    let check_start = host
+        .activity
+        .iter()
+        .position(|e| e.starts_with("check-start:"))
+        .unwrap();
+    let check_finish = host
+        .activity
+        .iter()
+        .position(|e| e.starts_with("check-finish:"))
+        .unwrap();
+    assert!(check_start < check_finish);
     p.reopen()?;
     response(
         &p,
@@ -2248,10 +2306,12 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
     )?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute_batch("CREATE TRIGGER reject_continuation BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.source.instructions')='continuation rollback marker' BEGIN SELECT RAISE(FAIL,'injected continuation failure'); END;")?;
+    let mut host = Host::new();
     assert!(matches!(
-        models.advance(&mut p, &mut Host::new())?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::Paused(_)
     ));
+    assert!(!host.activity.iter().any(|e| e.starts_with("decision:")));
     p.reopen()?;
     assert!(p.store.task_plan(p.task.id)?.is_none());
     assert_ne!(
@@ -2270,5 +2330,67 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
         .as_ref()
         .unwrap()
         .confirmed());
+    Ok(())
+}
+
+#[test]
+fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let answer = decision(
+            &p,
+            flow::Action::Ask {
+                question: "fixture question".into(),
+            },
+        );
+        response(&p, which, &answer, None)?;
+        if matches!(which, Provider::Codex) {
+            fs::write(
+                p.root.path().join("codex/workflow.json"),
+                serde_json::to_vec(&json!({
+                    "text": answer, "progress": true,
+                    "native_commands": [["/usr/bin/printf", "native-progress"]]
+                }))?,
+            )?;
+        }
+        let mut host = Host::new();
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::AwaitingInput("fixture question".into())
+        );
+        let id = p.store.report(p.task.id)?.attempts[0].attempt.id;
+        let position = |prefix: &str| {
+            host.activity
+                .iter()
+                .position(|e| e.starts_with(prefix))
+                .unwrap()
+        };
+        assert!(position("preparing:") < position("assigned:"));
+        assert!(position("assigned:") < position("provider:"));
+        assert!(position("provider:") < position("settling:"));
+        assert!(position("settling:") < position("stopped:"));
+        assert!(position("stopped:") < position("decision:"));
+        assert!(position("decision:") < position("status:"));
+        assert!(!host
+            .activity
+            .iter()
+            .any(|e| e.contains("must not reach host")));
+        assert!(host.activity.contains(&format!("stopped:{id}:true")));
+        assert!(host.activity.contains(&format!("decision:{id}:false")));
+        assert!(host
+            .activity
+            .contains(&format!("provider:{id}:{}", which.name())));
+        if matches!(which, Provider::Codex) {
+            assert!(host
+                .activity
+                .contains(&format!("provider:{id}:summary:fixture public summary")));
+            assert!(host
+                .activity
+                .contains(&format!("provider:{id}:output:native-progress")));
+        }
+    }
     Ok(())
 }

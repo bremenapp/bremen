@@ -106,6 +106,7 @@ impl Session {
         &mut self,
         store: &mut Store,
         wait: Duration,
+        attempt: &Attempt,
         host: &mut impl Host,
     ) -> Result<(Option<String>, Option<Terminal>)> {
         macro_rules! terminal {
@@ -119,39 +120,66 @@ impl Session {
             };
         }
         match self {
-            Self::Codex(s) => match s.next_event(store, wait)? {
-                Some(CodexEvent::Approval(request)) => {
-                    let decision = host.codex_approval(&request)?;
-                    s.answer_approval(store, &request.request_id, decision)?;
-                    Ok((None, None))
+            Self::Codex(s) => {
+                let event = s.next_event(store, wait)?;
+                if let Some(event) = &event {
+                    host.activity(Activity::Provider {
+                        attempt,
+                        event: ProviderEvent::Codex(event),
+                    });
                 }
-                Some(CodexEvent::Message {
-                    text,
-                    complete: true,
-                    final_answer: true,
-                    ..
-                }) => Ok((Some(text), None)),
-                Some(CodexEvent::Turn { status, .. }) => Ok((None, terminal!(status, codex))),
-                _ => Ok((None, None)),
-            },
-            Self::Claude(s) => match s.next_event(store, wait)? {
-                Some(ClaudeEvent::FinalAnswer { text }) => Ok((Some(text), None)),
-                Some(ClaudeEvent::Turn { status, .. }) => Ok((None, terminal!(status, claude))),
-                _ => Ok((None, None)),
-            },
-            Self::Gemini(s) => match s.next_event(store, wait)? {
-                Some(GeminiEvent::Turn {
-                    needs_continuation: true,
-                    ..
-                }) => {
-                    s.continue_turn(store)?;
-                    Ok((None, None))
+                match event {
+                    Some(CodexEvent::Approval(request)) => {
+                        let decision = host.codex_approval(&request)?;
+                        s.answer_approval(store, &request.request_id, decision)?;
+                        Ok((None, None))
+                    }
+                    Some(CodexEvent::Message {
+                        text,
+                        complete: true,
+                        final_answer: true,
+                        ..
+                    }) => Ok((Some(text), None)),
+                    Some(CodexEvent::Turn { status, .. }) => Ok((None, terminal!(status, codex))),
+                    _ => Ok((None, None)),
                 }
-                Some(GeminiEvent::Turn {
-                    status, summary, ..
-                }) => Ok((Some(summary), terminal!(status, gemini))),
-                _ => Ok((None, None)),
-            },
+            }
+            Self::Claude(s) => {
+                let event = s.next_event(store, wait)?;
+                if let Some(event) = &event {
+                    host.activity(Activity::Provider {
+                        attempt,
+                        event: ProviderEvent::Claude(event),
+                    });
+                }
+                match event {
+                    Some(ClaudeEvent::FinalAnswer { text }) => Ok((Some(text), None)),
+                    Some(ClaudeEvent::Turn { status, .. }) => Ok((None, terminal!(status, claude))),
+                    _ => Ok((None, None)),
+                }
+            }
+            Self::Gemini(s) => {
+                let event = s.next_event(store, wait)?;
+                if let Some(event) = &event {
+                    host.activity(Activity::Provider {
+                        attempt,
+                        event: ProviderEvent::Gemini(event),
+                    });
+                }
+                match event {
+                    Some(GeminiEvent::Turn {
+                        needs_continuation: true,
+                        ..
+                    }) => {
+                        s.continue_turn(store)?;
+                        Ok((None, None))
+                    }
+                    Some(GeminiEvent::Turn {
+                        status, summary, ..
+                    }) => Ok((Some(summary), terminal!(status, gemini))),
+                    _ => Ok((None, None)),
+                }
+            }
         }
     }
     pub fn native(&self) -> bool {

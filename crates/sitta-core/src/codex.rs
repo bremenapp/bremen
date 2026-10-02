@@ -802,6 +802,8 @@ impl CodexAttempt {
                     | "thread/tokenUsage/updated"
                     | "turn/plan/updated"
                     | "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/commandExecution/outputDelta"
                     | "item/started"
                     | "item/completed"
             ) {
@@ -898,6 +900,36 @@ impl CodexAttempt {
                         .collect::<Result<_>>()?;
                     self.emit(CodexEvent::Plan(self.state.plan.clone()))?;
                     state_changed = true;
+                }
+                "item/reasoning/summaryTextDelta" | "item/commandExecution/outputDelta" => {
+                    if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
+                        || self.state.turn_status != Some(TurnStatus::Running)
+                    {
+                        return Ok(());
+                    }
+                    let delta = text(params, "delta")?;
+                    ensure!(
+                        delta.len() <= 64 * 1024,
+                        "Codex progress fragment exceeds size limit"
+                    );
+                    if !delta.is_empty() {
+                        let item_id = text(params, "itemId")?.into();
+                        self.emit(if method == "item/reasoning/summaryTextDelta" {
+                            CodexEvent::ReasoningSummaryDelta {
+                                item_id,
+                                summary_index: params
+                                    .get("summaryIndex")
+                                    .and_then(Value::as_i64)
+                                    .context("missing Codex summary index")?,
+                                text: delta.into(),
+                            }
+                        } else {
+                            CodexEvent::CommandOutputDelta {
+                                item_id,
+                                text: delta.into(),
+                            }
+                        })?;
+                    }
                 }
                 "item/agentMessage/delta" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()

@@ -3,6 +3,7 @@
 //! One `advance` executes a check batch or contiguous native work for one role.
 //! There is no task time/iteration cap,
 //! idle worker or model call merely to interpret another model's decision.
+mod activity;
 mod providers;
 mod storage;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
+pub use activity::{Activity, ProviderEvent};
 pub use providers::{Client, Provider};
 
 const DECISION_LIMIT: usize = 64 * 1024;
@@ -139,6 +141,10 @@ pub enum Active {
 /// Command authorization must cover the exact invocation; cleanup evidence must
 /// cover detached/remote work too. There is deliberately no permissive default.
 pub trait Host {
+    /// Observe progress without changing the execution result. Return promptly;
+    /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
+    /// This callback has no permission or cancellation semantics.
+    fn activity(&mut self, _activity: Activity<'_>) {}
     fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission>;
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
@@ -327,6 +333,10 @@ pub fn advance(
     );
     if host.cancelled(Active::Task(task_id))? {
         store.cancel_workflow(&mut flow)?;
+        host.activity(Activity::Status {
+            task_id,
+            status: &Status::Interrupted,
+        });
         return Ok(Status::Interrupted);
     }
     if let Action::Ask { question } = &flow.action {
@@ -347,14 +357,19 @@ pub fn advance(
             .map(|_| Status::Completed),
         Action::Ask { .. } => unreachable!(),
     };
-    match result {
-        Ok(status) => Ok(status),
+    let status = match result {
+        Ok(status) => status,
         Err(error) => {
             // Retain dispatch identity on any error. A failed save or uncertain
             // cleanup must never turn a possibly executed action into a retry.
-            Ok(Status::Paused(format!("{error:#}")))
+            Status::Paused(format!("{error:#}"))
         }
-    }
+    };
+    host.activity(Activity::Status {
+        task_id,
+        status: &status,
+    });
+    Ok(status)
 }
 
 fn model_candidates(
@@ -402,6 +417,10 @@ fn model_step(
     let mut candidates = model_candidates(&request, &team)?;
     let mut failures = Vec::new();
     'candidates: while let Some(candidate) = candidates.pop_front() {
+        host.activity(Activity::Preparing {
+            task_id: flow.task_id,
+            request: &candidate,
+        });
         let prepared = (|| -> Result<(Discovery, Assignment)> {
             let client = clients
                 .iter()
@@ -446,6 +465,7 @@ fn model_step(
                 revision: flow.revision,
             }),
         )?;
+        host.activity(Activity::Assigned(&attempt));
         flow.active = Some(ActiveStep::Model(attempt.id));
         flow.source = candidate.clone();
         store.save_workflow(flow)?;
@@ -475,7 +495,7 @@ fn model_step(
             }
         };
         loop {
-            let response = run_model(store, &mut session, attempt.id, &prompt, host);
+            let response = run_model(store, &mut session, &attempt, &prompt, host);
             let (terminal, text) = match response {
                 Ok(value) => value,
                 Err(error) => {
@@ -483,10 +503,12 @@ fn model_step(
                         // Admission failed before sending another turn. The last
                         // settled turn can close normally before configured fallback.
                         store.request_stop(attempt.id, Outcome::Fallback)?;
-                        ensure!(
-                            session.close(store)?.confirmed(),
-                            "provider cleanup remains unconfirmed"
-                        );
+                        let evidence = session.close(store)?;
+                        host.activity(Activity::Stopped {
+                            attempt: &attempt,
+                            evidence: &evidence,
+                        });
+                        ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
                         flow.active = Some(ActiveStep::Dispatching);
                         store.save_workflow(flow)?;
                         failures.push(format!("{}: {error:#}", flow.source.model.model));
@@ -505,6 +527,7 @@ fn model_step(
                     "model execution did not produce a completed decision"
                 ))
             };
+            host.activity(Activity::Settling(&attempt));
             if let Err(error) = session.settle(store, host) {
                 let _ = session.abort(store);
                 return Err(error);
@@ -542,6 +565,12 @@ fn model_step(
                     let _ = session.close(store);
                     return Err(error);
                 }
+                host.activity(Activity::Decision {
+                    task_id: flow.task_id,
+                    attempt_id: attempt.id,
+                    action: &flow.action,
+                    continuing: true,
+                });
                 candidates = model_candidates(&next, &team)?;
                 candidates.pop_front(); // This primary connection is already admitted.
                                         // The active conversation already has the request, team and work.
@@ -552,6 +581,10 @@ fn model_step(
                 continue;
             }
             let evidence = session.close(store)?;
+            host.activity(Activity::Stopped {
+                attempt: &attempt,
+                evidence: &evidence,
+            });
             ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 return Ok(Status::Interrupted);
@@ -566,6 +599,12 @@ fn model_step(
                 }
             };
             store.accept_workflow_decision(flow, attempt.id, input_command, decision)?;
+            host.activity(Activity::Decision {
+                task_id: flow.task_id,
+                attempt_id: attempt.id,
+                action: &flow.action,
+                continuing: false,
+            });
             return Ok(match &flow.action {
                 Action::Ask { question } => Status::AwaitingInput(question.clone()),
                 _ => Status::Advanced,
@@ -581,10 +620,11 @@ fn model_step(
 fn run_model(
     store: &mut Store,
     session: &mut Session,
-    id: i64,
+    attempt: &Attempt,
     prompt: &str,
     host: &mut impl Host,
 ) -> Result<(Terminal, String)> {
+    let id = attempt.id;
     if session.settled() && host.cancelled(Active::Model(id))? {
         session.interrupt(store)?;
         return Ok((Terminal::Interrupted, String::new()));
@@ -597,7 +637,7 @@ fn run_model(
             session.interrupt(store)?;
             stopping = true;
         }
-        let (text, terminal) = session.poll(store, POLL, host)?;
+        let (text, terminal) = session.poll(store, POLL, attempt, host)?;
         if let Some(text) = text {
             ensure!(
                 text.len() <= DECISION_LIMIT,
@@ -636,12 +676,14 @@ fn check_step(
         let id = running.id();
         flow.active = Some(ActiveStep::Command(id));
         store.save_workflow(flow)?;
+        host.activity(Activity::CheckStarted(&store.command(id)?));
         loop {
             if host.cancelled(Active::Command(id))? {
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let evidence = host.command_stop(&store.command(id)?)?;
                 let run = running.cancel(store, evidence)?;
+                host.activity(Activity::CheckFinished(&run));
                 ensure!(
                     run.stop.as_ref().is_some_and(StopEvidence::confirmed),
                     "command cleanup remains unconfirmed"
@@ -654,6 +696,7 @@ fn check_step(
         }
         let external = host.command_stop(&store.command(id)?)?;
         let run = running.finish(store, external)?;
+        host.activity(Activity::CheckFinished(&run));
         ensure!(
             run.stop.as_ref().is_some_and(StopEvidence::confirmed),
             "command cleanup remains unconfirmed"
