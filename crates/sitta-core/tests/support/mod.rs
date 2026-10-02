@@ -172,7 +172,9 @@ impl Discovery {
     }
     pub fn connect(&self, store: &mut Store, attempt: i64) -> Result<Session> {
         match self {
-            Self::Codex(d) => CodexAttempt::connect(store, attempt, d).map(Session::Codex),
+            Self::Codex(d) => {
+                CodexAttempt::connect(store, attempt, d).map(|s| Session::Codex(Box::new(s)))
+            }
             Self::Gemini(d) => GeminiAttempt::connect(store, attempt, d).map(Session::Gemini),
             Self::Claude(d) => ClaudeAttempt::connect(store, attempt, d).map(Session::Claude),
         }
@@ -182,7 +184,7 @@ impl Discovery {
 // Test-only dispatch. The product does not need a new scheduler or model call
 // merely to prove that its existing adapters share the handoff contract.
 pub enum Session {
-    Codex(CodexAttempt),
+    Codex(Box<CodexAttempt>),
     Gemini(GeminiAttempt),
     Claude(ClaudeAttempt),
 }

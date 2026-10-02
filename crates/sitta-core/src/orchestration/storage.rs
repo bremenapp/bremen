@@ -260,6 +260,70 @@ impl Store {
         Ok(())
     }
 
+    /// Save a same-role continuation while the native connection still owns the
+    /// workspace. A continuing turn cannot certify its role as finished.
+    pub(crate) fn continue_workflow_decision(
+        &mut self,
+        flow: &mut Workflow,
+        attempt_id: i64,
+        input_command: Option<i64>,
+        decision: Decision,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, flow.task_id)?;
+        let owner = attempt(&tx, attempt_id)?;
+        owns_lease(&tx, &owner)?;
+        ensure!(
+            task.state == TaskState::Running && task.team == Some(flow.team),
+            "task cannot continue its native session"
+        );
+        let previous = read(&tx, task.id)?.context("workflow disappeared")?;
+        ensure!(
+            previous.revision == flow.revision
+                && matches!(previous.active, Some(ActiveStep::Model(id)) if id == attempt_id),
+            "model continuation belongs to another dispatch"
+        );
+        let current_command: Option<i64> = tx.query_row(
+            "SELECT max(id) FROM commands WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            current_command == input_command,
+            "commands changed after model input; inspect their results before continuing"
+        );
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing model checkpoint")?;
+        ensure!(
+            saved.attempt_id == Some(attempt_id)
+                && task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
+            "model continuation artifacts changed"
+        );
+        let Action::Model { request } = &decision.action else {
+            anyhow::bail!("continuation must request another model turn");
+        };
+        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        ensure!(
+            owner
+                .assignment
+                .same_execution(&request.assignment(flow.team)),
+            "native continuation changed execution settings"
+        );
+        crate::task_plan::continue_plan(&tx, &task, &owner, decision.plan.as_ref())?;
+        crate::task_plan::authorize_role(&tx, &task, &request.role)?;
+        let mut next = flow.clone();
+        next.source = request.clone();
+        next.action = decision.action;
+        next.feedback.clear();
+        next.verification = None;
+        next.checkpoint = Some(saved.id);
+        update(&tx, &mut next)?;
+        tx.commit()?;
+        *flow = next;
+        Ok(())
+    }
+
     pub(crate) fn continue_after_checks(
         &mut self,
         flow: &mut Workflow,

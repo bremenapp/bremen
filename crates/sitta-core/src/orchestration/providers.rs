@@ -68,14 +68,16 @@ impl Discovery {
     }
     pub fn connect(&self, store: &mut Store, id: i64) -> Result<Session> {
         match self {
-            Self::Codex(d) => CodexAttempt::connect(store, id, d).map(Session::Codex),
+            Self::Codex(d) => {
+                CodexAttempt::connect_native(store, id, d).map(|s| Session::Codex(Box::new(s)))
+            }
             Self::Claude(d) => ClaudeAttempt::connect(store, id, d).map(Session::Claude),
             Self::Gemini(d) => GeminiAttempt::connect(store, id, d).map(Session::Gemini),
         }
     }
 }
 pub(super) enum Session {
-    Codex(CodexAttempt),
+    Codex(Box<CodexAttempt>),
     Claude(ClaudeAttempt),
     Gemini(GeminiAttempt),
 }
@@ -104,6 +106,7 @@ impl Session {
         &mut self,
         store: &mut Store,
         wait: Duration,
+        host: &mut impl Host,
     ) -> Result<(Option<String>, Option<Terminal>)> {
         macro_rules! terminal {
             ($status:expr, $module:ident) => {
@@ -117,6 +120,11 @@ impl Session {
         }
         match self {
             Self::Codex(s) => match s.next_event(store, wait)? {
+                Some(CodexEvent::Approval(request)) => {
+                    let decision = host.codex_approval(&request)?;
+                    s.answer_approval(store, &request.request_id, decision)?;
+                    Ok((None, None))
+                }
                 Some(CodexEvent::Message {
                     text,
                     complete: true,
@@ -145,6 +153,32 @@ impl Session {
                 _ => Ok((None, None)),
             },
         }
+    }
+    pub fn native(&self) -> bool {
+        matches!(self, Self::Codex(s) if s.state().native_tools)
+    }
+    pub fn settled(&self) -> bool {
+        matches!(self, Self::Codex(s) if s.state().native_tools && !s.state().protocol_failed
+            && s.state().turn_id.is_some() && s.state().settled_turn == s.state().turn_id)
+    }
+    pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
+        if let Self::Codex(s) = self {
+            if s.state().native_tools {
+                let tools = s.settle_native(store)?;
+                let turn = s.state().turn_id.clone().context("missing native turn")?;
+                let receipt = if tools.iter().all(|r| {
+                    r.status == AgentToolStatus::Declined
+                        || !matches!(r.tool, AgentTool::Command { .. })
+                }) {
+                    AgentStop { attempt_id:s.state().attempt_id, turn_id:turn,
+                        external_writers_stopped:true, detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
+                } else {
+                    host.agent_stop(&store.attempt(s.state().attempt_id)?, &turn, &tools)?
+                };
+                s.confirm_native_stop(store, &receipt)?;
+            }
+        }
+        Ok(())
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         match self {

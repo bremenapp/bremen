@@ -36,6 +36,8 @@ pub struct RoleEvidence {
     pub workspace_revision: String,
     /// Last settled command included in the model input, not a later observation.
     pub last_command: Option<i64>,
+    #[serde(default)]
+    pub last_tool: Option<i64>,
     pub assessment: Assessment,
 }
 
@@ -125,28 +127,12 @@ pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result
     Ok(())
 }
 
-/// Called in the same transaction that accepts a completed model decision.
-pub(crate) fn accept(
+fn apply_plan(
     db: &Connection,
     task: &Task,
-    attempt_id: i64,
-    saved: &Checkpoint,
-    input_command: Option<i64>,
+    attempt: &Attempt,
     proposal: Option<&TaskPlan>,
-    contribution: Option<&Assessment>,
-) -> Result<()> {
-    let attempt: Attempt = decode(db.query_row(
-        "SELECT data FROM attempts WHERE id=?1",
-        [attempt_id],
-        |r| r.get(0),
-    )?)?;
-    ensure!(
-        attempt.task_id == task.id
-            && attempt.outcome == Some(Outcome::Succeeded)
-            && attempt.stop_requested.is_none()
-            && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
-        "role evidence requires a successfully completed attempt"
-    );
+) -> Result<Option<TaskPlanState>> {
     let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
     ensure!(
         attempt.assignment.team.as_ref().map(|t| t.team) == Some(team.reference),
@@ -173,11 +159,64 @@ pub(crate) fn accept(
         audit(
             db,
             task.id,
-            Some(attempt_id),
+            Some(attempt.id),
             "responsibilities_planned",
             &current,
         )?;
     }
+    Ok(current)
+}
+
+/// A continuing work turn may update its allocation, but its contribution is
+/// superseded by the next turn and must not become completion evidence.
+pub(crate) fn continue_plan(
+    db: &Connection,
+    task: &Task,
+    attempt: &Attempt,
+    proposal: Option<&TaskPlan>,
+) -> Result<()> {
+    ensure!(
+        attempt.task_id == task.id
+            && attempt.ended_ms.is_none()
+            && attempt.stop_requested.is_none(),
+        "attempt cannot continue its task plan"
+    );
+    if let Some(mut current) = apply_plan(db, task, attempt, proposal)? {
+        let previous = current.evidence.len();
+        current
+            .evidence
+            .retain(|e| e.role != attempt.assignment.role);
+        if proposal.is_some() || previous != current.evidence.len() {
+            save(db, task.id, &current)?;
+        }
+    }
+    Ok(())
+}
+
+/// Called in the same transaction that accepts a completed model decision.
+pub(crate) fn accept(
+    db: &Connection,
+    task: &Task,
+    attempt_id: i64,
+    saved: &Checkpoint,
+    input_command: Option<i64>,
+    proposal: Option<&TaskPlan>,
+    contribution: Option<&Assessment>,
+) -> Result<()> {
+    let attempt: Attempt = decode(db.query_row(
+        "SELECT data FROM attempts WHERE id=?1",
+        [attempt_id],
+        |r| r.get(0),
+    )?)?;
+    ensure!(
+        attempt.task_id == task.id
+            && attempt.outcome == Some(Outcome::Succeeded)
+            && attempt.stop_requested.is_none()
+            && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
+        "role evidence requires a successfully completed attempt"
+    );
+    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    let mut current = apply_plan(db, task, &attempt, proposal)?;
     if let Some(assessment) = contribution {
         assessment.validate()?;
         let current = current
@@ -205,6 +244,7 @@ pub(crate) fn accept(
             attempt_id,
             workspace_revision: saved.workspace_revision.clone(),
             last_command: input_command,
+            last_tool: crate::agent_tools::last_tool(db, task.id)?,
             assessment: assessment.clone(),
         };
         current.evidence.retain(|e| &e.role != role);
@@ -262,6 +302,7 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         "task plan belongs to another team revision"
     );
     let team = crate::teams::revision(db, current.team)?;
+    let last_tool = crate::agent_tools::last_tool(db, task.id)?;
     for duty in &current.plan.responsibilities {
         let result = current
             .evidence
@@ -269,6 +310,10 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
             .find(|r| r.role == duty.role)
             .with_context(|| format!("responsibility is unfinished: {}", duty.role))?;
         if team.config.role(&duty.role)?.kind == RoleKind::Review {
+            ensure!(
+                last_tool == result.last_tool,
+                "later native agent tools require renewed review"
+            );
             ensure!(
                 result.workspace_revision == revision,
                 "reviewed artifacts changed; repeat the assigned review"

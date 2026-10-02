@@ -29,6 +29,17 @@ pub struct Assignment {
     pub billing: Billing,
     pub writes_workspace: bool,
 }
+impl Assignment {
+    pub(crate) fn same_execution(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.role == other.role
+            && self.team == other.team
+            && self.billing == other.billing
+            && self.writes_workspace == other.writes_workspace
+            && self.selection.as_ref().map(|s| &s.effort)
+                == other.selection.as_ref().map(|s| &s.effort)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskState {

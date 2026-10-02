@@ -5,6 +5,7 @@
 //! and verification from actual local command results. The macOS supervisor
 //! manages owned processes; provider authentication and remote cleanup remain
 //! adapter responsibilities.
+mod agent_tools;
 #[cfg(target_os = "macos")]
 pub mod claude;
 #[cfg(target_os = "macos")]
@@ -32,6 +33,7 @@ mod task_plan;
 mod teams;
 mod workspace;
 
+pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
 pub use model::*;
 pub use policy::*;
 pub use selection::*;
