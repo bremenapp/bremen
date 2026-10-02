@@ -51,7 +51,7 @@ for line in sys.stdin:
   turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
   if mode()=='workflow':
    plan=json.loads((root/'workflow.json').read_text());final_answer=plan['text']
-   send({'type':'stream_event','session_id':session,'event':{'delta':{'text':'partial commentary is not a decision'}}})
+   if plan.get('interim'):send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}})
    if plan.get('write'):tool()
    else:complete()
    continue

@@ -354,8 +354,14 @@ mod tests {
         };
         assert!(plan.validate(&team).is_err());
         plan.omitted.retain(|r| r.role != "compatibility");
+        // A required role must not disappear from both lists either.
+        assert!(plan.validate(&team).is_err());
         plan.responsibilities.push(duty("compatibility"));
         plan.validate(&team)?;
+        // Optional roles also need an explicit omission reason.
+        let omitted = plan.omitted.pop().unwrap();
+        assert!(plan.validate(&team).is_err());
+        plan.omitted.push(omitted);
         plan.omitted[0].reason.clear();
         assert!(plan.validate(&team).is_err());
         plan.omitted[0].reason = "Not needed".into();

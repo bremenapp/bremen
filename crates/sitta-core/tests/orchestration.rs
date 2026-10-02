@@ -61,11 +61,28 @@ fn provider(value: Provider) -> flow::Provider {
         Provider::Gemini => flow::Provider::Gemini,
     }
 }
-fn setup(p: &mut Project) -> Result<(Vec<flow::Client>, Vec<ModelCapabilities>, Policy)> {
+struct Models {
+    clients: Vec<flow::Client>,
+    catalog: Vec<ModelCapabilities>,
+    policy: Policy,
+}
+impl Models {
+    fn advance(&self, p: &mut Project, host: &mut impl flow::Host) -> Result<flow::Status> {
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &self.clients,
+            &self.catalog,
+            &self.policy,
+            host,
+        )
+    }
+}
+fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
     let mut clients = Vec::new();
     let mut catalog = Vec::new();
     let mut policies = Vec::new();
-    for provider_id in PROVIDERS {
+    for &provider_id in providers {
         let client = p.fixture(provider_id)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let caps = match &d {
@@ -94,14 +111,14 @@ fn setup(p: &mut Project) -> Result<(Vec<flow::Client>, Vec<ModelCapabilities>, 
         });
         catalog.extend(caps);
     }
-    Ok((
+    Ok(Models {
         clients,
         catalog,
-        Policy {
+        policy: Policy {
             revision: "fixture".into(),
             models: policies,
         },
-    ))
+    })
 }
 fn request(
     catalog: &[ModelCapabilities],
@@ -265,10 +282,20 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
             &source,
         )?;
         p.workspace = p.task.workspace.clone();
-        let (clients, catalog, policy) = setup(&mut p)?;
-        let initial = request(&catalog, writer, "orchestrator", flow::Purpose::Work);
-        let repair = request(&catalog, writer, "implementation", flow::Purpose::Work);
-        let review = request(&catalog, reviewer, "verification", flow::Purpose::Review);
+        let models = setup(&mut p, &[writer, reviewer])?;
+        let initial = request(&models.catalog, writer, "orchestrator", flow::Purpose::Work);
+        let repair = request(
+            &models.catalog,
+            writer,
+            "implementation",
+            flow::Purpose::Work,
+        );
+        let review = request(
+            &models.catalog,
+            reviewer,
+            "verification",
+            flow::Purpose::Review,
+        );
         start(&mut p, initial, &[repair.clone(), review.clone()])?;
         let mut host = Host::new();
         for contents in [BAD, GOOD] {
@@ -283,17 +310,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 ),
                 Some(contents),
             )?;
-            assert_eq!(
-                flow::advance(
-                    &mut p.store,
-                    p.task.id,
-                    &clients,
-                    &catalog,
-                    &policy,
-                    &mut host
-                )?,
-                flow::Status::Advanced
-            );
+            assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
             response(
                 &p,
@@ -312,26 +329,9 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 ),
                 None,
             )?;
-            assert_eq!(
-                flow::advance(
-                    &mut p.store,
-                    p.task.id,
-                    &clients,
-                    &catalog,
-                    &policy,
-                    &mut host
-                )?,
-                flow::Status::Advanced
-            );
+            assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
-            let status = flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host,
-            )?;
+            let status = models.advance(&mut p, &mut host)?;
             assert_eq!(
                 status,
                 if contents == GOOD {
@@ -376,8 +376,13 @@ fn all_providers_can_complete_with_attributed_assessment_without_review_or_comma
 {
     for provider in PROVIDERS {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
-        let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
+        let models = setup(&mut p, &[provider])?;
+        let initial = request(
+            &models.catalog,
+            provider,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
         start(&mut p, initial, &[])?;
         let assessment = Assessment {
             summary: "Updated the API example".into(),
@@ -396,30 +401,10 @@ fn all_providers_can_complete_with_attributed_assessment_without_review_or_comma
             Some(GOOD),
         )?;
         let mut host = Host::new();
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         p.reopen()?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Completed
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         p.reopen()?;
         let saved = p.store.workflow(p.task.id)?.unwrap();
         let verified = p
@@ -459,8 +444,13 @@ fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_resul
         git(&p, &["commit", "-qm", "fixture"])?;
         p.store
             .reconcile_workspace(p.task.id, Progress::default())?;
-        let (clients, catalog, policy) = setup(&mut p)?;
-        let initial = request(&catalog, provider, "orchestrator", flow::Purpose::Work);
+        let models = setup(&mut p, &[provider])?;
+        let initial = request(
+            &models.catalog,
+            provider,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
         start(&mut p, initial.clone(), &[])?;
         let mut host = Host::new();
         // Deliberately write inside the ignored cache; inherited Python settings
@@ -479,28 +469,8 @@ fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_resul
             ),
             Some(GOOD),
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Completed
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         assert!(p.workspace.join("__pycache__/fixture.cache").is_file());
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
         let run = &p.store.commands(p.task.id)?[0];
@@ -522,9 +492,9 @@ fn work_models_can_check_directly_and_git_ignored_caches_do_not_invalidate_resul
 fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves() -> Result<()> {
     for mode in ["files", "checkpoint", "command", "save"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex])?;
         let initial = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
@@ -546,17 +516,7 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
             Some(GOOD),
         )?;
         let mut host = Host::new();
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let db = rusqlite::Connection::open(p.root.path().join("tasks.sqlite"))?;
         match mode {
             "files" => fs::write(p.workspace.join("api.py"), BAD)?,
@@ -573,14 +533,7 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
             }
             _ => db.execute_batch("CREATE TRIGGER reject_assessment BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.verification') IS NOT NULL BEGIN SELECT RAISE(FAIL,'injected completion save failure'); END;")?,
         }
-        let result = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host,
-        );
+        let result = models.advance(&mut p, &mut host);
         assert!(
             matches!(result, Err(_) | Ok(flow::Status::Paused(_))),
             "{mode}: {result:?}"
@@ -597,7 +550,7 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
 }
 
 #[test]
-fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -> Result<()> {
+fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     let mut p = Project::new()?;
     let team = p.store.default_team()?;
     let mut config = team.config;
@@ -605,9 +558,9 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
     p.store.select_task_team(p.task.id, updated.reference.id)?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Claude])?;
     let first = request(
-        &catalog,
+        &models.catalog,
         Provider::Claude,
         "orchestrator",
         flow::Purpose::Work,
@@ -626,14 +579,7 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
     )?;
     let mut host = Host::new();
     assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
     assert_eq!(host.calls, 0);
@@ -653,16 +599,66 @@ fn completed_decisions_use_team_context_and_partial_messages_cannot_dispatch() -
         ),
         None,
     )?;
-    flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut host,
-    )?;
+    models.advance(&mut p, &mut host)?;
     assert!(fs::read_to_string(p.root.path().join("claude/submitted"))?
         .contains("Use the greeting endpoint"));
+    Ok(())
+}
+
+#[test]
+fn valid_decision_json_in_nonfinal_messages_cannot_dispatch() -> Result<()> {
+    for (which, kind) in [
+        (Provider::Codex, "delta"),
+        (Provider::Codex, "commentary"),
+        (Provider::Claude, "delta"),
+    ] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first.clone(), &[])?;
+        let text = decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![check()],
+                on_failure: first.clone(),
+                on_success: None,
+            },
+        );
+        p.mode(which, "workflow")?;
+        fs::write(
+            p.root.path().join(which.name()).join("workflow.json"),
+            serde_json::to_vec(&json!({"text":null,"interim":text,"interim_kind":kind}))?,
+        )?;
+        let mut host = Host::new();
+        let status = models.advance(&mut p, &mut host)?;
+        let flow::Status::Paused(reason) = status else {
+            anyhow::bail!("{which:?}/{kind} dispatched an interim decision: {status:?}");
+        };
+        // The peer completed normally; rejection must come from the missing
+        // final decision, not an unrelated protocol, quota or setup failure.
+        assert!(
+            reason.contains("expected one complete decision JSON object"),
+            "{reason}"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        let attempt = &report.attempts[0].attempt;
+        assert_eq!(attempt.outcome, Some(Outcome::Succeeded));
+        assert!(attempt.stop.as_ref().unwrap().confirmed());
+        assert!(p.store.task_plan(p.task.id)?.is_none());
+        assert!(p.store.commands(p.task.id)?.is_empty());
+        assert_eq!(host.calls, 0);
+
+        // The identical JSON is a valid decision when supplied as a final answer.
+        p.store
+            .replan_workflow(p.task.id, first, "retry with a final answer")?;
+        response(&p, which, &text, None)?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert!(matches!(
+            p.store.workflow(p.task.id)?.unwrap().action,
+            flow::Action::Check { .. }
+        ));
+    }
     Ok(())
 }
 
@@ -676,9 +672,9 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         "malformed",
     ] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex])?;
         let first = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
@@ -694,14 +690,7 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         response(&p, Provider::Codex, &text, None)?;
         let mut host = Host::new();
         assert!(matches!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
+            models.advance(&mut p, &mut host)?,
             flow::Status::Paused(_)
         ));
         assert_eq!(host.calls, 0);
@@ -709,9 +698,9 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
     }
     let mut p = Project::new()?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
     let first = request(
-        &catalog,
+        &models.catalog,
         Provider::Codex,
         "orchestrator",
         flow::Purpose::Review,
@@ -731,27 +720,10 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         None,
     )?;
     let mut host = Host::new();
-    assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
-        flow::Status::Advanced
-    );
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     host.allow = false;
     assert!(matches!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::Paused(_)
     ));
     assert!(p.store.commands(p.task.id)?.is_empty());
@@ -762,9 +734,9 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
 fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() -> Result<()> {
     for mode in ["quota-high", "quota-event", "hold", "command"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
         let target = request(
-            &catalog,
+            &models.catalog,
             Provider::Gemini,
             "orchestrator",
             flow::Purpose::Work,
@@ -779,7 +751,7 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
         let saved = p.store.update_team(team.reference, config)?;
         p.store.select_task_team(p.task.id, saved.reference.id)?;
         let mut first = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
@@ -804,14 +776,7 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
         )?;
         let mut host = Host::new();
         host.cancel = mode == "hold";
-        let status = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host,
-        )?;
+        let status = models.advance(&mut p, &mut host)?;
         if mode == "command" {
             assert!(matches!(status, flow::Status::Paused(_)));
             assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
@@ -825,14 +790,7 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
                 .is_err());
             p.reopen()?;
             assert_eq!(
-                flow::advance(
-                    &mut p.store,
-                    p.task.id,
-                    &clients,
-                    &catalog,
-                    &policy,
-                    &mut host
-                )?,
+                models.advance(&mut p, &mut host)?,
                 flow::Status::Interrupted
             );
             p.store.resume_task(p.task.id)?;
@@ -859,9 +817,9 @@ fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() ->
 fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result<()> {
     let mut p = Project::new()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
     let review = request(
-        &catalog,
+        &models.catalog,
         Provider::Codex,
         "orchestrator",
         flow::Purpose::Review,
@@ -877,60 +835,23 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
     );
     response(&p, Provider::Codex, &proposal, None)?;
     let mut host = Host::new();
-    flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut host,
-    )?;
+    models.advance(&mut p, &mut host)?;
     p.store
         .reconcile_workspace(p.task.id, Progress::default())?;
-    assert!(flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut host
-    )
-    .is_err());
+    assert!(models.advance(&mut p, &mut host).is_err());
     assert_eq!(host.calls, 0);
     p.store
         .replan_workflow(p.task.id, review.clone(), "accept new checkpoint")?;
-    flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut host,
-    )?;
+    models.advance(&mut p, &mut host)?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute_batch("CREATE TRIGGER reject_workflow_command BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.active.Command') IS NOT NULL BEGIN SELECT RAISE(FAIL,'injected workflow save failure'); END;")?;
     assert!(matches!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::Paused(_)
     ));
     db.execute_batch("DROP TRIGGER reject_workflow_command;")?;
     p.reopen()?;
-    assert!(flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut host
-    )
-    .is_err());
+    assert!(models.advance(&mut p, &mut host).is_err());
     let runs = p.store.commands(p.task.id)?;
     assert_eq!(runs.len(), 1);
     let id = runs[0].id;
@@ -960,14 +881,7 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
         None,
     )?;
     assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::AwaitingInput("replanned".into())
     );
     assert_eq!(p.store.commands(p.task.id)?.len(), 1);
@@ -979,8 +893,13 @@ fn review_sessions_cannot_write_through_any_provider() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), GOOD)?;
-        let (clients, catalog, policy) = setup(&mut p)?;
-        let review = request(&catalog, which, "orchestrator", flow::Purpose::Review);
+        let models = setup(&mut p, &[which])?;
+        let review = request(
+            &models.catalog,
+            which,
+            "orchestrator",
+            flow::Purpose::Review,
+        );
         start(&mut p, review, &[])?;
         response(
             &p,
@@ -993,14 +912,7 @@ fn review_sessions_cannot_write_through_any_provider() -> Result<()> {
             ),
             Some(BAD),
         )?;
-        let _ = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut Host::new(),
-        )?;
+        let _ = models.advance(&mut p, &mut Host::new())?;
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
         assert!(
             !p.store.report(p.task.id)?.attempts[0]
@@ -1045,9 +957,9 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
     for replan in [false, true] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), GOOD)?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex])?;
         let review = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Review,
@@ -1066,28 +978,14 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
             ),
             None,
         )?;
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut Host::new(),
-        )?;
+        models.advance(&mut p, &mut Host::new())?;
         let mut host = RacingHost {
             db: p.db.clone(),
             task: p.task.id,
             replan,
         };
         assert!(matches!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
+            models.advance(&mut p, &mut host)?,
             flow::Status::Paused(_)
         ));
         assert!(p.store.commands(p.task.id)?.is_empty());
@@ -1115,9 +1013,9 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
     }
     let mut p = Project::new()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
     let review = request(
-        &catalog,
+        &models.catalog,
         Provider::Codex,
         "orchestrator",
         flow::Purpose::Review,
@@ -1136,23 +1034,9 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
         ),
         None,
     )?;
-    flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut UncertainHost,
-    )?;
+    models.advance(&mut p, &mut UncertainHost)?;
     assert!(matches!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut UncertainHost
-        )?,
+        models.advance(&mut p, &mut UncertainHost)?,
         flow::Status::Paused(_)
     ));
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
@@ -1352,9 +1236,9 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
 fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
     for failure in ["quota-high", "quota-event"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
         let fallback = request(
-            &catalog,
+            &models.catalog,
             Provider::Claude,
             "orchestrator",
             flow::Purpose::Work,
@@ -1369,7 +1253,7 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
         let saved = p.store.update_team(team.reference, config)?;
         p.store.select_task_team(p.task.id, saved.reference.id)?;
         let mut first = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
@@ -1393,14 +1277,7 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
         )?;
         let mut host = Host::new();
         assert!(matches!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
+            models.advance(&mut p, &mut host)?,
             flow::Status::AwaitingInput(_)
         ));
         p.store.answer_workflow(
@@ -1420,14 +1297,7 @@ fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
             None,
         )?;
         assert!(matches!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
+            models.advance(&mut p, &mut host)?,
             flow::Status::AwaitingInput(_)
         ));
         let submitted: serde_json::Value =
@@ -1459,15 +1329,15 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         p.workspace.join("api.py"),
         "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
     )?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
     let review = request(
-        &catalog,
+        &models.catalog,
         Provider::Codex,
         "orchestrator",
         flow::Purpose::Review,
     );
     let repair = request(
-        &catalog,
+        &models.catalog,
         Provider::Claude,
         "implementation",
         flow::Purpose::Work,
@@ -1487,28 +1357,8 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         None,
     )?;
     let mut host = Host::new();
-    assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
-        flow::Status::Advanced
-    );
-    assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
-        flow::Status::Advanced
-    );
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     p.reopen()?;
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert!(saved.active.is_none());
@@ -1531,14 +1381,7 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         Some(GOOD),
     )?;
     assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )?,
+        models.advance(&mut p, &mut host)?,
         flow::Status::AwaitingInput("repaired".into())
     );
     let submitted: serde_json::Value =
@@ -1573,9 +1416,9 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
     }
     for action in ["complete", "check", "ask", "model"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex])?;
         let initial = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
@@ -1603,27 +1446,13 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
         };
         response(&p, Provider::Codex, &decision(&p, proposed), Some(GOOD))?;
         let mut host = Host::new();
-        let status = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host,
-        )?;
+        let status = models.advance(&mut p, &mut host)?;
         assert!(matches!(
             status,
             flow::Status::Advanced | flow::Status::AwaitingInput(_)
         ));
         assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut CancelTask
-            )?,
+            models.advance(&mut p, &mut CancelTask)?,
             flow::Status::Interrupted
         );
         p.reopen()?;
@@ -1632,26 +1461,11 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
         assert!(p.store.commands(p.task.id)?.is_empty());
         assert!(p.store.workflow(p.task.id)?.unwrap().verification.is_none());
         assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
+            models.advance(&mut p, &mut host)?,
             flow::Status::Interrupted
         );
         p.store.resume_task(p.task.id)?;
-        assert!(flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host
-        )
-        .is_err());
+        assert!(models.advance(&mut p, &mut host).is_err());
         p.store
             .replan_workflow(p.task.id, initial, "user resumed with a new plan")?;
         assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
@@ -1664,10 +1478,20 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
     for (index, reviewer) in PROVIDERS.into_iter().enumerate() {
         let writer = PROVIDERS[(index + 1) % PROVIDERS.len()];
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
-        let initial = request(&catalog, writer, "orchestrator", flow::Purpose::Work);
-        let implementation = request(&catalog, writer, "implementation", flow::Purpose::Work);
-        let review = request(&catalog, reviewer, "verification", flow::Purpose::Review);
+        let models = setup(&mut p, &[writer, reviewer])?;
+        let initial = request(&models.catalog, writer, "orchestrator", flow::Purpose::Work);
+        let implementation = request(
+            &models.catalog,
+            writer,
+            "implementation",
+            flow::Purpose::Work,
+        );
+        let review = request(
+            &models.catalog,
+            reviewer,
+            "verification",
+            flow::Purpose::Review,
+        );
         start(&mut p, initial, &[implementation.clone(), review.clone()])?;
         let mut host = Host::new();
         response(
@@ -1681,17 +1505,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
             ),
             None,
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         response(
             &p,
             writer,
@@ -1705,28 +1519,8 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
             ),
             Some(GOOD),
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let saved = p.store.workflow(p.task.id)?.unwrap();
         let checks = saved.verification.unwrap();
         assert_eq!(
@@ -1746,17 +1540,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
         response(&p, reviewer, &decision(&p, flow::Action::Complete { assessment: Assessment {
             summary: "Verified API change".into(), evidence: "Inspected API source against the greeting requirement and the saved passing check".into(), limitations: vec![],
         } }), None)?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let plan = p.store.task_plan(p.task.id)?.unwrap();
         let evidence = plan
             .evidence
@@ -1779,17 +1563,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
                     && submitted.contains("supervised development checks")
             );
         }
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Completed
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
         assert_eq!(p.store.commands(p.task.id)?.len(), 1);
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
@@ -1801,21 +1575,21 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
 fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
     for mode in ["replan", "finish", "model", "effort", "kind", "unassigned"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
         let initial = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
         );
         let implementation = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "implementation",
             flow::Purpose::Work,
         );
         let review = request(
-            &catalog,
+            &models.catalog,
             Provider::Claude,
             "verification",
             flow::Purpose::Review,
@@ -1837,17 +1611,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             ),
             None,
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let before = p.store.task_plan(p.task.id)?.unwrap();
         let mut invalid: serde_json::Value =
             serde_json::from_str(&decision(&p, flow::Action::Model { request: review }))?;
@@ -1874,14 +1638,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             }
         }
         response(&p, Provider::Codex, &invalid.to_string(), Some(GOOD))?;
-        let status = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut host,
-        )?;
+        let status = models.advance(&mut p, &mut host)?;
         assert!(
             matches!(status, flow::Status::Paused(_)),
             "{mode}: {status:?}"
@@ -1927,15 +1684,15 @@ fn independent_command(p: &mut Project, program: &str) -> Result<CommandRun> {
 fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Result<()> {
     for mode in ["files", "failed-check"] {
         let mut p = Project::new()?;
-        let (clients, catalog, policy) = setup(&mut p)?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
         let initial = request(
-            &catalog,
+            &models.catalog,
             Provider::Codex,
             "orchestrator",
             flow::Purpose::Work,
         );
         let review = request(
-            &catalog,
+            &models.catalog,
             Provider::Claude,
             "verification",
             flow::Purpose::Review,
@@ -1953,17 +1710,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Res
             ),
             Some(GOOD),
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let completion = flow::Action::Complete {
             assessment: Assessment {
                 summary: "Reviewed fixture source".into(),
@@ -1977,17 +1724,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Res
             &decision(&p, completion.clone()),
             None,
         )?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let old_review = p
             .store
             .task_plan(p.task.id)?
@@ -2025,17 +1762,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Res
             "review the current files and all later check results",
         )?;
         response(&p, Provider::Claude, &decision(&p, completion), None)?;
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Advanced
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let new_review = p
             .store
             .task_plan(p.task.id)?
@@ -2046,17 +1773,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Res
             .unwrap()
             .attempt_id;
         assert_ne!(old_review, new_review);
-        assert_eq!(
-            flow::advance(
-                &mut p.store,
-                p.task.id,
-                &clients,
-                &catalog,
-                &policy,
-                &mut host
-            )?,
-            flow::Status::Completed
-        );
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
     }
     Ok(())
 }
@@ -2065,9 +1782,9 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_failed_checks() -> Res
 fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_and_replanning(
 ) -> Result<()> {
     let mut p = Project::new()?;
-    let (clients, catalog, policy) = setup(&mut p)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
     let first = request(
-        &catalog,
+        &models.catalog,
         Provider::Codex,
         "orchestrator",
         flow::Purpose::Work,
@@ -2086,15 +1803,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     p.reopen()?;
     assert_eq!(p.store.task(p.task.id)?.team, Some(original_team));
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 0);
-    assert!(flow::advance(
-        &mut p.store,
-        p.task.id,
-        &clients,
-        &catalog,
-        &policy,
-        &mut Host::new()
-    )
-    .is_err());
+    assert!(models.advance(&mut p, &mut Host::new()).is_err());
     assert_eq!(
         db.query_row(
             "SELECT data FROM orchestrations WHERE task_id=?1",
@@ -2129,14 +1838,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         None,
     )?;
     assert_eq!(
-        flow::advance(
-            &mut p.store,
-            p.task.id,
-            &clients,
-            &catalog,
-            &policy,
-            &mut Host::new()
-        )?,
+        models.advance(&mut p, &mut Host::new())?,
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
