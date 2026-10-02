@@ -34,6 +34,8 @@ pub struct ContentEvent {
     pub operation: ContentOperation,
     pub status: ContentStatus,
     pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
 }
 impl ContentEvent {
     pub(crate) fn new(
@@ -43,7 +45,7 @@ impl ContentEvent {
         operation: ContentOperation,
         text: impl Into<String>,
     ) -> Self {
-        Self {
+        let mut content = Self {
             turn_id: turn_id.into(),
             item_id: item_id.into(),
             kind,
@@ -54,7 +56,23 @@ impl ContentEvent {
             } else {
                 ContentStatus::Streaming
             },
-            text: text.into(),
+            text: String::new(),
+            truncated: false,
+        };
+        content.set_text(text.into());
+        content
+    }
+    pub(crate) fn set_text(&mut self, mut text: String) {
+        // Presentation bounds must not reject an otherwise valid provider turn.
+        let mut end = text.len().min(64 * 1024);
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
+        self.truncated = end < text.len();
+        text.truncate(end);
+        if self.truncated {
+            text.shrink_to_fit();
+        }
+        self.text = text;
     }
 }

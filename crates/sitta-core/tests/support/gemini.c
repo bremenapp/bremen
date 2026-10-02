@@ -63,7 +63,7 @@ static void result(const char *status, const char *actions) {
     if (!strcmp(mode, "workflow")) workflow_file("workflow-summary.json", summary, sizeof(summary), "\"fixture\"");
     printf("{\"event\":\"result\",\"result\":{\"conversation_id\":\"fixture-session\","
            "\"status\":\"%s\",\"num_turns\":%u,\"json_schema\":%s,"
-           "\"structured_output\":{\"actions\":%s,\"summary\":%s},"
+           "\"structured_output\":{\"actions\":%s,\"summary\":%s,\"progress\":\"File proposal prepared.\"},"
            "\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u,"
            "\"cache_read_tokens\":0,\"thinking_tokens\":0,\"total_tokens\":%u}}}\n",
            status, turn, schema, actions, summary, turn * 100, turn * 10, turn * 110);
@@ -113,6 +113,7 @@ int main(int argc, char **argv) {
         turn++;
         read_mode();
         if (!strcmp(mode, "workflow")) {
+            puts("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"fixture-session\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"<thinking>must not reach display</thinking> {control JSON}\"}}");
             char actions[131072];
             if (turn == 1) workflow_file("workflow-actions.json", actions, sizeof(actions), "[]");
             else strlcpy(actions, "[]", sizeof(actions));

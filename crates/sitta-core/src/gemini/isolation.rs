@@ -86,6 +86,7 @@ impl Profile {
             "Sitta owns the task, files, permissions and verification. You have only the finish tool. Call finish directly with the structured result; do not return prose first. ",
             "Propose file actions using the supplied sitta_read_file and sitta_write_file specifications. Sitta executes these actions and supplies their results in the next message. ",
             "Read before replacement and use the returned SHA-256. Set expected_sha256 to null for a new file. Do not execute commands, delegate, change settings or claim checks you did not run. ",
+            "For a file-action proposal, put a brief user-facing update in the optional progress field, in the user's language. It is displayed verbatim: exclude control JSON, tool arguments and private reasoning. Omit progress when actions is empty; summary carries the requested final response. ",
             "Return an empty actions array with a summary when the requested work is done.\n"))?;
         let sandbox = sandbox(&executable, &root)?;
         Ok(Self {

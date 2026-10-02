@@ -111,10 +111,6 @@ impl ClaudeAttempt {
         Ok(())
     }
     fn emit_thinking(&mut self, index: u32, operation: ContentOperation, text: &str) -> Result<()> {
-        ensure!(
-            text.len() <= 64 * 1024,
-            "Claude thinking exceeds display limit"
-        );
         if let (Some(message), Some(turn)) = (&self.display.message, &self.state.turn_id) {
             self.emit(ClaudeEvent::Content(ContentEvent::new(
                 turn,

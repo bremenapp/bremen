@@ -286,6 +286,12 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
         page.entries.last().unwrap().stream.as_ref().unwrap().status,
         ContentStatus::Complete
     );
+    let long = "한🙂".repeat(12000);
+    send(&mut store, ContentOperation::Replace, &long).unwrap();
+    let clipped = store.timeline(task.id, Some(&page.cursor), 200).unwrap();
+    let displayed: String = clipped.entries.iter().map(|e| e.text.as_str()).collect();
+    assert!(displayed.len() <= 64 * 1024 && long.starts_with(&displayed));
+    assert!(clipped.entries.iter().all(|e| e.truncated));
     send(&mut store, ContentOperation::Start, "").unwrap();
     send(
         &mut store,
@@ -300,4 +306,54 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
         ContentStatus::Interrupted
     );
     assert!(!page.capture_unfinished);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn restarting_capture_persists_interruption_of_saved_streams() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
+    use crate::orchestration::{Activity, ProviderEvent};
+    let (root, mut store, task) = project();
+    let attempt = observed_attempt(task.id);
+    store.begin_timeline_turn(task.id).unwrap();
+    let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+        "crashed-turn",
+        "thought",
+        ContentKind::Thinking,
+        ContentOperation::Append,
+        "saved prefix",
+    ));
+    store
+        .capture_activity(&Activity::Provider {
+            attempt: &attempt,
+            event: ProviderEvent::Codex(&event),
+        })
+        .unwrap();
+    store.flush_timeline().unwrap();
+    let before = store.timeline(task.id, None, 200).unwrap().cursor;
+    drop(store);
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    // A failed recovery transaction must preserve the retryable old boundary.
+    store.db.execute_batch("CREATE TRIGGER fail_gap BEFORE INSERT ON timeline_entries WHEN json_extract(NEW.data,'$.kind')='gap' BEGIN SELECT RAISE(FAIL,'injected gap failure'); END;").unwrap();
+    assert!(store.begin_timeline_turn(task.id).is_err());
+    assert_eq!(store.timeline(task.id, None, 200).unwrap().cursor, before);
+    store.db.execute_batch("DROP TRIGGER fail_gap").unwrap();
+    store.begin_timeline_turn(task.id).unwrap();
+    let page = store.timeline(task.id, Some(&before), 200).unwrap();
+    assert!(page.capture_unfinished);
+    let end = page.entries[0].stream.as_ref().unwrap();
+    assert_eq!(end.turn_id, "crashed-turn");
+    assert_eq!(end.operation, ContentOperation::End);
+    assert_eq!(end.status, ContentStatus::Interrupted);
+    assert_eq!(page.entries[1].kind, TimelineKind::Gap);
+    drop(store);
+    let reader = TimelineReader::open(&root.path().join("tasks.sqlite")).unwrap();
+    assert_eq!(
+        reader.page(task.id, Some(&before), 200).unwrap().entries[0]
+            .stream
+            .as_ref()
+            .unwrap()
+            .status,
+        ContentStatus::Interrupted
+    );
 }

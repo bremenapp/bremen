@@ -1033,11 +1033,7 @@ impl CodexAttempt {
                                         .iter()
                                         .map(|p| p.as_str().context("invalid Codex summary part"))
                                         .collect::<Result<Vec<_>>>()?;
-                                    ensure!(
-                                        parts.iter().map(|p| p.len()).sum::<usize>() <= 64 * 1024,
-                                        "Codex summary exceeds size limit"
-                                    );
-                                    content.text = parts.join("\n\n");
+                                    content.set_text(parts.join("\n\n"));
                                     content.operation = ContentOperation::Replace;
                                 }
                             }

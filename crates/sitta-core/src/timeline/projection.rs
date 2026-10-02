@@ -57,7 +57,7 @@ pub(crate) fn audit(
                 .transpose()?
                 .is_some_and(|s| s.provider == "google")
             {
-                e.detail = "현재 Gemini 연결은 사고 본문 표시를 지원하지 않습니다. 에이전트 응답과 작업 결과는 표시합니다.".into();
+                e.detail = "현재 Antigravity CLI는 사고 본문을 구분해 전달하지 않습니다. 파일 작업의 진행 설명과 최종 응답은 표시합니다.".into();
             }
             e
         }

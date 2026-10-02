@@ -68,3 +68,17 @@ test('empty completed thinking and end-only rows are hidden', () => {
   model.apply(page([event(1,'start'),event(2,'end'),event(3,'end','',{item:'never-seen'})]));
   assert.equal(model.blocks().length, 0);
 });
+test('a recovered interruption stays interrupted while the next turn streams, including replay', () => {
+  const old = [event(1,'start'),event(2,'append','saved before crash')];
+  const recovered = [event(3,'end','',{status:'interrupted'}),
+    {seq:4,kind:'gap',text:'previous capture interrupted'},
+    event(5,'start','',{turn:'new-turn'}),event(6,'append','new work',{turn:'new-turn'})];
+  const model = new TimelineModel();
+  model.apply(page(old, {task:{id:1,state:'Blocked'}}));
+  assert.equal(model.blocks()[0].status, 'interrupted');
+  model.apply(page(recovered));
+  const reopened = new TimelineModel(); reopened.apply(page([...old,...recovered]));
+  assert.deepEqual(model.blocks(), reopened.blocks());
+  assert.equal(model.blocks()[0].status, 'interrupted');
+  assert.equal(model.blocks().at(-1).status, 'streaming');
+});

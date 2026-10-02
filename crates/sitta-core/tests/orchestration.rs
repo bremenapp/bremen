@@ -414,6 +414,34 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         assert_eq!(commands[0].process.as_ref().unwrap().exit_code, Some(1));
         assert_eq!(commands[1].process.as_ref().unwrap().exit_code, Some(0));
         assert_eq!(commands[2].process.as_ref().unwrap().exit_code, Some(0));
+        if writer == Provider::Gemini {
+            let page = p.store.timeline(p.task.id, None, 200)?;
+            let progress: Vec<_> = page
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.kind == timeline::TimelineKind::Explanation
+                        && e.text == "File proposal prepared."
+                })
+                .collect();
+            assert_eq!(progress.len(), 2); // One per file-action proposal; not the final control turn.
+            assert!(progress
+                .iter()
+                .all(|e| e.source.as_ref().unwrap().provider == "google"
+                    && e.stream.as_ref().unwrap().status == content::ContentStatus::Complete));
+            assert!(!page.entries.iter().any(
+                |e| e.text.contains("must not reach display") || e.text.contains("\"action\"")
+            ));
+            assert!(
+                progress[0].seq
+                    < page
+                        .entries
+                        .iter()
+                        .find(|e| e.kind == timeline::TimelineKind::Answer)
+                        .unwrap()
+                        .seq
+            );
+        }
     }
     Ok(())
 }

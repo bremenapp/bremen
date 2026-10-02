@@ -973,3 +973,39 @@ fn thinking_blocks_keep_identity_and_exclude_signatures_redaction_and_stale_turn
     completed(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }
+
+#[test]
+fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
+    let mut p = Project::new();
+    p.mode("hold");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "long thinking fixture")
+        .unwrap();
+    let text = "한🙂".repeat(12000);
+    session
+        .handle(
+            &mut p.store,
+            json!({"type":"assistant","session_id":session.state.session_id,
+        "message":{"id":"long-thought","model":"fixture-model","content":[
+            {"type":"thinking","thinking":text,"signature":"not display content"}]}}),
+        )
+        .unwrap();
+    let content = session
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ClaudeEvent::Content(content) => Some(content),
+            _ => None,
+        })
+        .unwrap();
+    assert!(content.truncated);
+    assert!(content.text.len() <= 64 * 1024);
+    assert!(text.starts_with(&content.text));
+    assert_eq!(content.status, crate::content::ContentStatus::Complete);
+    assert!(!session.state.protocol_failed);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
+    session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}

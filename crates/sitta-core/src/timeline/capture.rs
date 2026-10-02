@@ -19,6 +19,38 @@ impl Default for Capture {
         }
     }
 }
+fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
+    // After a restart there is no in-memory active map. Fold the bounded journal
+    // before opening the next capture, and persist the missing interruption ends.
+    let mut open = BTreeMap::new();
+    let mut query =
+        db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")?;
+    for raw in query.query_map([task_id], |row| row.get::<_, String>(0))? {
+        let e: TimelineEntry = decode(raw?)?;
+        let Some(stream) = &e.stream else { continue };
+        let key = serde_json::to_string(&(
+            e.source.as_ref().map(|s| s.attempt_id),
+            &stream.turn_id,
+            &stream.item_id,
+            e.kind,
+        ))?;
+        if stream.status == ContentStatus::Streaming {
+            open.insert(key, e);
+        } else {
+            open.remove(&key);
+        }
+    }
+    drop(query);
+    for (_, mut e) in open {
+        e.text.clear();
+        e.at_ms = 0;
+        let stream = e.stream.as_mut().unwrap();
+        stream.operation = ContentOperation::End;
+        stream.status = ContentStatus::Interrupted;
+        append(db, task_id, e)?;
+    }
+    Ok(())
+}
 impl Store {
     pub(crate) fn begin_timeline_turn(&mut self, task_id: i64) -> Result<()> {
         self.finish_content(task_id, ContentStatus::Interrupted)?;
@@ -30,6 +62,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if open {
+            interrupt_saved_content(&tx, task_id)?;
             append(
                 &tx,
                 task_id,
@@ -85,6 +118,7 @@ impl Store {
         key: String,
         kind: TimelineKind,
         stream: TimelineStream,
+        truncated: bool,
         mut text: &str,
     ) -> Result<()> {
         while !text.is_empty() {
@@ -107,6 +141,7 @@ impl Store {
                 self.capture.pending = Some((a.task_id, key.clone(), e));
             }
             let (_, _, pending) = self.capture.pending.as_mut().unwrap();
+            pending.truncated |= truncated;
             let (part, more) = clip(text, TEXT_LIMIT - pending.text.len());
             text = &text[part.len()..];
             pending.text.push_str(&part);
@@ -143,6 +178,7 @@ impl Store {
             status: content.status,
         };
         let mut e = entry(kind, "");
+        e.truncated = content.truncated;
         e.source = Some(TimelineSource {
             attempt_id: a.id,
             role: a.assignment.role.clone(),
@@ -175,6 +211,7 @@ impl Store {
                 format!("{identity}:{}", content.part),
                 kind,
                 stream,
+                content.truncated,
                 &content.text,
             )?;
         } else {
@@ -260,7 +297,8 @@ impl Store {
                 use crate::codex::CodexEvent as C;
                 match event {
                     ProviderEvent::Codex(C::Content(content))
-                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Content(content)) => {
+                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Content(content))
+                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Content(content)) => {
                         self.capture_content(a, content)?;
                     }
                     ProviderEvent::Codex(C::Plan(plan)) => {
