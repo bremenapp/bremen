@@ -93,6 +93,16 @@ fn completed(s: &mut ClaudeAttempt, store: &mut Store) {
 
 #[test]
 fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
+    let launch = command(
+        Path::new("/fixture/claude"),
+        Some(("fixture-model", "high")),
+        None,
+    )
+    .unwrap();
+    assert!(launch
+        .args
+        .windows(2)
+        .any(|args| args == ["--thinking-display", "summarized"]));
     let mut p = Project::with_effort("high");
     assert_eq!(
         p.discovery.capabilities()[0].effort,
@@ -334,6 +344,61 @@ fn missing_extra_usage_expires_instead_of_becoming_disabled() {
         .authorize(&p.attempt.assignment, &p.policy, old + 60_001)
         .is_err());
     s.abort(&mut p.store, Outcome::Failed).unwrap();
+}
+
+#[test]
+fn subscription_rate_update_preserves_but_does_not_refresh_overage_evidence() {
+    let p = Project::new();
+    let old = p.discovery.quota.clone();
+    let at = old.overage.as_ref().unwrap().observed_ms;
+    let mut windows = serde_json::Map::new();
+    for o in &old.observations {
+        let name = if o.bucket.window == "300m" {
+            "five_hour"
+        } else {
+            "seven_day"
+        };
+        windows.insert(
+            name.into(),
+            json!({"utilization":o.used_percent / 100.0,"resetsAt":o.resets_ms / 1000}),
+        );
+    }
+    let update = json!({"status":"allowed_warning","rateLimitType":"seven_day","isUsingOverage":false,"unifiedWindows":windows});
+    let parsed = protocol::rate_event(&p.discovery.account, &update, at + 1).unwrap();
+    assert!(parsed.overage.is_none());
+    assert!(parsed
+        .authorize(&p.attempt.assignment, &p.policy, at + 1)
+        .is_err());
+    let merged = parsed.merge(Some(old.clone()), at + 1);
+    assert_eq!(merged.overage.as_ref().unwrap().observed_ms, at);
+    merged
+        .authorize(&p.attempt.assignment, &p.policy, at + 1)
+        .unwrap();
+    let expired = protocol::rate_event(&p.discovery.account, &update, at + 60_001)
+        .unwrap()
+        .merge(Some(old.clone()), at + 60_001);
+    assert!(expired
+        .authorize(&p.attempt.assignment, &p.policy, at + 60_001)
+        .is_err());
+    for change in [
+        json!({"isUsingOverage":true}),
+        json!({"overageInUse":true}),
+        json!({"overageStatus":"allowed"}),
+        json!({"overageStatus":"rejected","overageDisabledReason":"out_of_credits"}),
+        json!({"isUsingOverage":null}),
+    ] {
+        let mut rejected = update.clone();
+        rejected
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let q = protocol::rate_event(&p.discovery.account, &rejected, at + 1)
+            .unwrap()
+            .merge(Some(old.clone()), at + 1);
+        assert!(q
+            .authorize(&p.attempt.assignment, &p.policy, at + 1)
+            .is_err());
+    }
 }
 #[test]
 fn v3_migration_preserves_tasks_and_new_account_snapshots() {
@@ -931,6 +996,16 @@ fn thinking_blocks_keep_identity_and_exclude_signatures_redaction_and_stale_turn
         )
         .unwrap();
     session.handle(&mut p.store, stream(json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}))).unwrap();
+    session.handle(&mut p.store, json!({"type":"system","subtype":"thinking_tokens","session_id":sid,"user_message_uuid":turn,"estimated_tokens":50,"estimated_tokens_delta":50})).unwrap();
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
+    assert!(!session.state.external_writers_possible);
+    assert!(p
+        .store
+        .attempt(p.attempt.id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    assert!(session.state.usage.is_empty());
     session.handle(&mut p.store, stream(json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"visible thought"}}))).unwrap();
     session.handle(&mut p.store, stream(json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"hidden signature"}}))).unwrap();
     let mut stale = stream(

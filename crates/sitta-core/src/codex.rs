@@ -584,7 +584,7 @@ impl CodexAttempt {
             .context("Codex turn count overflow")?;
         let mut params = json!({"threadId":self.state.thread_id,
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
-            "effort":self.effort, "serviceTierForTurn":"default"});
+            "effort":self.effort, "summary":"auto", "serviceTierForTurn":"default"});
         if self.state.native_tools {
             let workspace = store.task(attempt.task_id)?.workspace;
             params["approvalPolicy"] = json!("on-request");
