@@ -65,7 +65,7 @@ pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
         team,
     })
 }
-fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
+pub(crate) fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
     decode(db.query_row("SELECT data FROM attempts WHERE id=?1", [id], |r| r.get(0))?)
 }
 fn last_attempt(db: &Connection, task: i64) -> Result<Option<Attempt>> {
@@ -181,7 +181,7 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
+pub(crate) fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
     let owner: Option<i64> = db
         .query_row(
             "SELECT attempt_id FROM leases WHERE task_id=?1",
@@ -350,7 +350,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 12, "database requires a newer Sitta version");
+        ensure!(version <= 13, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -416,6 +416,9 @@ impl Store {
         }
         if version < 12 {
             tx.execute_batch("CREATE TABLE task_plans(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=12;")?;
+        }
+        if version < 13 {
+            tx.execute_batch("CREATE TABLE agent_tools(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn_id TEXT NOT NULL,item_id TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(attempt_id,turn_id,item_id)); CREATE INDEX agent_tools_task ON agent_tools(task_id,id); PRAGMA user_version=13;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -600,6 +603,19 @@ impl Store {
         observations: &[QuotaObservation],
         submit: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        self.activate_provider_action(id, data, policy, observations, false, submit)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn activate_provider_action<T>(
+        &mut self,
+        id: i64,
+        data: &impl Serialize,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        check_artifacts: bool,
+        submit: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -609,7 +625,16 @@ impl Store {
             value.ended_ms.is_none() && value.stop_requested.is_none(),
             "attempt cannot start another provider turn"
         );
-        crate::git_workspace::validate_managed(&tx, &task(&tx, value.task_id)?.workspace)?;
+        let task = task(&tx, value.task_id)?;
+        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
+        if check_artifacts {
+            let saved =
+                latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
+            ensure!(
+                task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
+                "artifacts changed before native turn submission; reconcile before continuing"
+            );
+        }
         authorize(policy, &value.assignment, observations, now()?)?;
         put_provider_state(&tx, &value, data)?;
         let result = submit()?;

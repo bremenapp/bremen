@@ -66,7 +66,21 @@ pub struct ProviderStop {
 }
 
 pub(crate) struct Claim {
-    _file: File,
+    _file: Arc<ClaimFile>,
+}
+struct ClaimFile {
+    file: File,
+    owner_pid: u32,
+}
+impl Drop for ClaimFile {
+    fn drop(&mut self) {
+        // An unrelated fork may retain this descriptor until exec. Explicitly
+        // unlock after the final supervisor/startup-worker owner releases it.
+        // Host death skips Drop, preserving ownership for an unreaped child.
+        if std::process::id() == self.owner_pid {
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 impl Claim {
     fn acquire(store: &Store, id: i64) -> Result<Self> {
@@ -102,7 +116,12 @@ impl Claim {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("process is owned by another active supervisor");
         }
-        Ok(Self { _file: file })
+        Ok(Self {
+            _file: Arc::new(ClaimFile {
+                file,
+                owner_pid: std::process::id(),
+            }),
+        })
     }
 }
 
@@ -583,7 +602,7 @@ impl RunningProcess {
         let (send, receive) = mpsc::sync_channel(0);
         let worker_gate = Arc::clone(&parent);
         let worker_claim = Claim {
-            _file: claim._file.try_clone()?,
+            _file: Arc::clone(&claim._file),
         };
         thread::spawn(move || {
             // Keep the parent's FD number and ownership claim alive until spawn

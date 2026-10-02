@@ -1,9 +1,10 @@
 //! Managed ChatGPT app-server adapter for validated Codex 0.159.0 and 0.159.2.
 //!
-//! One connection serves sequential turns of an admitted attempt. Native command
-//! execution, hooks, plugins and delegation are disabled: their detached writers
-//! cannot yet be reconciled by this adapter. Independent checks belong to Sitta.
+//! One connection serves sequential turns of an admitted attempt. Orchestration
+//! uses native file/search/command tools and resumes a work role's saved thread.
+//! The legacy file-tool entry point remains available for existing callers.
 use crate::file_tools as files;
+mod native;
 mod protocol;
 mod wire;
 
@@ -12,6 +13,7 @@ use crate::{
     *,
 };
 use anyhow::{ensure, Context, Result};
+pub use native::{ApprovalDecision, CodexApproval};
 use protocol::text;
 pub use protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus};
 use serde_json::{json, Value};
@@ -46,6 +48,13 @@ const DISABLED: &[&str] = &[
     "code_mode_only",
     "daemon_auto_start",
 ];
+const NATIVE_FEATURES: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "shell_snapshot_v2",
+    "skill_search",
+];
 
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
@@ -54,7 +63,7 @@ fn now() -> Result<i64> {
         .try_into()?)
 }
 
-fn command(executable: &Path, mcp_names: &[String]) -> Result<ProcessCommand> {
+fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<ProcessCommand> {
     ensure!(
         executable.is_absolute(),
         "Codex executable must be an absolute path"
@@ -66,13 +75,33 @@ fn command(executable: &Path, mcp_names: &[String]) -> Result<ProcessCommand> {
     for value in [
         "forced_login_method=\"chatgpt\"",
         "model_provider=\"openai\"",
-        "web_search=\"disabled\"",
         "notify=[]",
     ] {
         spec.args.extend(["-c".into(), value.into()]);
     }
+    spec.args.extend([
+        "-c".into(),
+        if native {
+            "web_search=\"cached\""
+        } else {
+            "web_search=\"disabled\""
+        }
+        .into(),
+    ]);
     for feature in DISABLED {
-        spec.args.extend(["--disable".into(), (*feature).into()]);
+        let enabled = native && NATIVE_FEATURES.contains(feature);
+        spec.args.extend([
+            if enabled { "--enable" } else { "--disable" }.into(),
+            (*feature).into(),
+        ]);
+    }
+    if native {
+        for setting in [
+            "sandbox_workspace_write.writable_roots=[]",
+            "sandbox_workspace_write.network_access=false",
+        ] {
+            spec.args.extend(["-c".into(), setting.into()]);
+        }
     }
     spec.args
         .extend(["--enable".into(), "code_mode_host".into()]);
@@ -170,7 +199,7 @@ impl CodexDiscovery {
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
-        let spec = command(executable, &[])?;
+        let spec = command(executable, &[], false)?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
             .current_dir(workspace)
@@ -254,6 +283,8 @@ pub struct CodexAttempt {
     effort: String,
     events: VecDeque<CodexEvent>,
     interrupt_id: Option<u64>,
+    turn_started: bool,
+    approvals: Vec<CodexApproval>,
 }
 
 impl CodexAttempt {
@@ -265,7 +296,28 @@ impl CodexAttempt {
     }
 
     pub fn connect(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
+        Self::connect_with_tools(store, id, discovery, false)
+    }
+
+    /// Use Codex's own development tools within its workspace sandbox. Native
+    /// permission requests must be answered by the trusted host; cleanup requires
+    /// a fresh AgentStop receipt before another writer can own the workspace.
+    pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
+        Self::connect_with_tools(store, id, discovery, true)
+    }
+
+    fn connect_with_tools(
+        store: &mut Store,
+        id: i64,
+        discovery: &CodexDiscovery,
+        native: bool,
+    ) -> Result<Self> {
         let attempt = store.attempt(id)?;
+        let previous_thread = if native {
+            native::previous_thread(store, &attempt)?
+        } else {
+            None
+        };
         ensure!(
             attempt.assignment.model.provider == "openai"
                 && attempt.assignment.model.account == discovery.account,
@@ -285,7 +337,7 @@ impl CodexAttempt {
         let mut running = RunningProcess::spawn(
             store,
             id,
-            command(&discovery.executable, &discovery.mcp_names)?,
+            command(&discovery.executable, &discovery.mcp_names, native)?,
         )?;
         let wire = Wire::new(
             running.take_stdin().context("missing Codex input")?,
@@ -311,12 +363,21 @@ impl CodexAttempt {
                 background_cleaned: false,
                 turns_started: 0,
                 isolation_verified: false,
+                native_tools: native,
+                settled_turn: None,
+                resumed: previous_thread.is_some(),
+                usage_baseline: previous_thread
+                    .as_ref()
+                    .and_then(|s| s.conversation_usage.clone()),
+                conversation_usage: None,
             },
             assignment: attempt.assignment,
             policy,
             effort,
             events: VecDeque::new(),
             interrupt_id: None,
+            turn_started: false,
+            approvals: Vec::new(),
         };
         store.save_provider_state(id, &this.state)?;
         initialize(&mut this.wire)?;
@@ -331,7 +392,7 @@ impl CodexAttempt {
                     .get("features")
                     .and_then(|v| v.get(*feature))
                     .and_then(Value::as_bool)
-                    == Some(false),
+                    == Some(native && NATIVE_FEATURES.contains(feature)),
                 "Codex feature isolation was not applied: {feature}"
             );
         }
@@ -358,12 +419,33 @@ impl CodexAttempt {
             );
         }
         let workspace = store.task(attempt.task_id)?.workspace;
-        let response = this.rpc(store, "thread/start", json!({"model":this.assignment.model.model,
+        let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace, "ephemeral":true, "approvalPolicy":"never",
             "sandbox":"read-only",
             "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace],
             "dynamicTools":files::specs(),
-            "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."}))?;
+            "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."});
+        if native {
+            params["ephemeral"] = json!(false);
+            params["approvalPolicy"] = json!("on-request");
+            params["approvalsReviewer"] = json!("user");
+            params["sandbox"] = json!(if this.assignment.writes_workspace {
+                "workspace-write"
+            } else {
+                "read-only"
+            });
+            params.as_object_mut().unwrap().remove("dynamicTools");
+            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review role must remain read-only.");
+        }
+        let method = if let Some(previous) = &previous_thread {
+            params["threadId"] = json!(previous.thread_id);
+            params["excludeTurns"] = json!(true);
+            params.as_object_mut().unwrap().remove("ephemeral");
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let response = this.rpc(store, method, params)?;
         ensure!(
             text(&response, "model")? == this.assignment.model.model
                 && text(&response, "modelProvider")? == "openai",
@@ -377,9 +459,30 @@ impl CodexAttempt {
             .get("sandbox")
             .context("Codex sandbox is unavailable")?;
         ensure!(
-            text(sandbox, "type")? == "readOnly",
-            "Codex native tools must remain read-only"
+            text(sandbox, "type")?
+                == if native && this.assignment.writes_workspace {
+                    "workspaceWrite"
+                } else {
+                    "readOnly"
+                },
+            "Codex workspace permissions changed"
         );
+        if native {
+            ensure!(
+                sandbox.get("networkAccess").and_then(Value::as_bool) == Some(false),
+                "Codex network permission changed"
+            );
+            if let Some(roots) = sandbox.get("writableRoots").and_then(Value::as_array) {
+                for root in roots {
+                    ensure!(
+                        Path::new(root.as_str().context("invalid Codex writable root")?)
+                            .canonicalize()?
+                            .starts_with(&workspace),
+                        "Codex granted another writable root"
+                    );
+                }
+            }
+        }
         let thread = response
             .get("thread")
             .context("Codex thread is unavailable")?;
@@ -390,6 +493,12 @@ impl CodexAttempt {
         );
         this.state.cli_version = cli_version.into();
         this.bind_thread(text(thread, "id")?)?;
+        ensure!(
+            previous_thread
+                .as_ref()
+                .is_none_or(|previous| this.state.thread_id == previous.thread_id),
+            "Codex resumed another conversation"
+        );
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
         Ok(this)
@@ -448,6 +557,12 @@ impl CodexAttempt {
             !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
             "Codex turn cannot start"
         );
+        ensure!(
+            !self.state.native_tools
+                || self.state.turn_id.is_none()
+                || self.state.settled_turn == self.state.turn_id,
+            "previous native Codex turn requires confirmed writer termination"
+        );
         let attempt = store.attempt(self.state.attempt_id)?;
         ensure!(
             attempt.ended_ms.is_none() && attempt.stop_requested.is_none(),
@@ -459,20 +574,32 @@ impl CodexAttempt {
         self.state.usage_turn_id = None;
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.background_cleaned = false;
+        self.state.settled_turn = None;
         self.state.turns_started = self
             .state
             .turns_started
             .checked_add(1)
             .context("Codex turn count overflow")?;
-        let params = json!({"threadId":self.state.thread_id,
+        let mut params = json!({"threadId":self.state.thread_id,
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "serviceTierForTurn":"default"});
+        if self.state.native_tools {
+            let workspace = store.task(attempt.task_id)?.workspace;
+            params["approvalPolicy"] = json!("on-request");
+            params["approvalsReviewer"] = json!("user");
+            params["sandboxPolicy"] = if self.assignment.writes_workspace {
+                json!({"type":"workspaceWrite", "writableRoots":[workspace], "networkAccess":false})
+            } else {
+                json!({"type":"readOnly", "networkAccess":false})
+            };
+        }
         let mut sent = false;
-        let submitted = store.activate_provider_turn(
+        let submitted = store.activate_provider_action(
             attempt.id,
             &self.state,
             &self.policy,
             &self.state.quota.observations,
+            self.state.native_tools,
             || {
                 sent = true;
                 self.wire.request("turn/start", params)
@@ -483,6 +610,7 @@ impl CodexAttempt {
             store.save_provider_state(attempt.id, &self.state)?;
             return Err(submitted.err().context("provider turn was not submitted")?);
         }
+        self.turn_started = false;
         let response = submitted.and_then(|id| self.wait_response(store, id, "turn/start"));
         match response {
             Ok(value) => {
@@ -547,7 +675,19 @@ impl CodexAttempt {
     }
 
     fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
+        if self.state.native_tools
+            && value
+                .get("method")
+                .and_then(Value::as_str)
+                .is_some_and(native::approval_method)
+        {
+            return self.native_approval(store, value);
+        }
         if value.get("method").and_then(Value::as_str) == Some("item/tool/call") {
+            ensure!(
+                !self.state.native_tools,
+                "unexpected client tool in native Codex session"
+            );
             return self.file_tool(store, value);
         }
         if self.wire.deny_request(&value)? {
@@ -562,7 +702,16 @@ impl CodexAttempt {
                     && self.interrupt_id.is_some(),
                 "unexpected Codex response"
             );
-            wire::response(value, "turn/interrupt")?;
+            // A terminal event can win the race with an already-sent interrupt.
+            // This response never counts as termination: keep pumping until the
+            // matching turn/completed and normal cleanup evidence arrive.
+            let no_active_turn = value.pointer("/error/code").and_then(Value::as_i64)
+                == Some(-32600)
+                && value.pointer("/error/message").and_then(Value::as_str)
+                    == Some("no active turn to interrupt");
+            if !no_active_turn {
+                wire::response(value, "turn/interrupt")?;
+            }
             self.interrupt_id = None;
             return Ok(());
         }
@@ -578,12 +727,30 @@ impl CodexAttempt {
                     .and_then(Value::as_str)
                     .is_some_and(files::known),
                 "agentMessage" | "userMessage" | "reasoning" | "plan" | "contextCompaction" => true,
+                "commandExecution" | "fileChange" | "webSearch" | "imageView" | "sleep"
+                | "functionCallOutput" => self.state.native_tools,
                 _ => false,
             };
             if !permitted {
                 self.state.external_writers_possible = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return self.interrupt(store, Outcome::Fallback);
+            }
+            if self.state.native_tools
+                && matches!(text(item, "type")?, "commandExecution" | "fileChange")
+            {
+                let current = params.get("threadId").and_then(Value::as_str)
+                    == self.state.thread_id.as_deref()
+                    && params.get("turnId").and_then(Value::as_str)
+                        == self.state.turn_id.as_deref();
+                if !current
+                    || (method == "item/started"
+                        && self.state.turn_status != Some(TurnStatus::Running))
+                {
+                    self.state.external_writers_possible = true;
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    return self.interrupt(store, Outcome::Fallback);
+                }
             }
         }
         let mut state_changed = false;
@@ -641,6 +808,8 @@ impl CodexAttempt {
                     | "thread/tokenUsage/updated"
                     | "turn/plan/updated"
                     | "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/commandExecution/outputDelta"
                     | "item/started"
                     | "item/completed"
             ) {
@@ -669,6 +838,7 @@ impl CodexAttempt {
                         status,
                     })?;
                     if method == "turn/started" {
+                        self.turn_started = true;
                         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested
                         {
                             self.interrupt(store, outcome)?;
@@ -680,16 +850,28 @@ impl CodexAttempt {
                     {
                         return Ok(());
                     }
-                    let usage = protocol::usage(
-                        self.state
-                            .thread_id
-                            .as_deref()
-                            .context("missing Codex thread")?,
-                        &self.assignment.model.model,
-                        params
-                            .get("tokenUsage")
-                            .context("missing Codex usage event")?,
-                    )?;
+                    let thread = self
+                        .state
+                        .thread_id
+                        .as_deref()
+                        .context("missing Codex thread")?;
+                    let raw = params
+                        .get("tokenUsage")
+                        .context("missing Codex usage event")?;
+                    let usage = if self.state.native_tools {
+                        // `last` is one inference's usage, not all tool iterations.
+                        // Subtract only the saved conversation total before resume.
+                        let total = protocol::usage(thread, &self.assignment.model.model, raw)?;
+                        let usage = native::usage_since(
+                            &total,
+                            self.state.usage_baseline.as_ref(),
+                            self.state.resumed,
+                        )?;
+                        self.state.conversation_usage = Some(total);
+                        usage
+                    } else {
+                        protocol::usage(thread, &self.assignment.model.model, raw)?
+                    };
                     let seq = store
                         .attempt(self.state.attempt_id)?
                         .last_seq
@@ -725,6 +907,36 @@ impl CodexAttempt {
                     self.emit(CodexEvent::Plan(self.state.plan.clone()))?;
                     state_changed = true;
                 }
+                "item/reasoning/summaryTextDelta" | "item/commandExecution/outputDelta" => {
+                    if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
+                        || self.state.turn_status != Some(TurnStatus::Running)
+                    {
+                        return Ok(());
+                    }
+                    let delta = text(params, "delta")?;
+                    ensure!(
+                        delta.len() <= 64 * 1024,
+                        "Codex progress fragment exceeds size limit"
+                    );
+                    if !delta.is_empty() {
+                        let item_id = text(params, "itemId")?.into();
+                        self.emit(if method == "item/reasoning/summaryTextDelta" {
+                            CodexEvent::ReasoningSummaryDelta {
+                                item_id,
+                                summary_index: params
+                                    .get("summaryIndex")
+                                    .and_then(Value::as_i64)
+                                    .context("missing Codex summary index")?,
+                                text: delta.into(),
+                            }
+                        } else {
+                            CodexEvent::CommandOutputDelta {
+                                item_id,
+                                text: delta.into(),
+                            }
+                        })?;
+                    }
+                }
                 "item/agentMessage/delta" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
                     {
@@ -753,6 +965,30 @@ impl CodexAttempt {
                     let item = params.get("item").context("missing Codex item")?;
                     let id = text(item, "id")?;
                     match text(item, "type")? {
+                        "commandExecution" | "fileChange" if self.state.native_tools => {
+                            self.state.settled_turn = None;
+                            self.state.background_cleaned = false;
+                            let run = native::tool(
+                                self.state.attempt_id,
+                                self.state
+                                    .turn_id
+                                    .as_deref()
+                                    .context("missing Codex turn")?,
+                                item,
+                                method == "item/completed",
+                            )?;
+                            if matches!(run.tool, AgentTool::FileChange { .. })
+                                && run.status == AgentToolStatus::Completed
+                                && !self.assignment.writes_workspace
+                            {
+                                self.state.external_writers_possible = true;
+                                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                                anyhow::bail!("read-only Codex role changed files");
+                            }
+                            let run = store.record_agent_tool(run)?;
+                            self.emit(CodexEvent::Tool(run))?;
+                            state_changed = true;
+                        }
                         "agentMessage" if method == "item/completed" => {
                             let message = item
                                 .get("text")
@@ -841,7 +1077,12 @@ impl CodexAttempt {
     /// The acknowledgement is not completion; continue pumping to turn/completed.
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         store.request_stop(self.state.attempt_id, outcome)?;
-        if self.state.turn_status == Some(TurnStatus::Running) && self.interrupt_id.is_none() {
+        // turn/start can acknowledge a queued turn before it actually starts.
+        // Persist the stop now; turn/started sends its interrupt when addressable.
+        if self.turn_started
+            && self.state.turn_status == Some(TurnStatus::Running)
+            && self.interrupt_id.is_none()
+        {
             if let Some(turn) = &self.state.turn_id {
                 self.interrupt_id = Some(self.wire.request(
                     "turn/interrupt",
@@ -895,8 +1136,10 @@ impl CodexAttempt {
         let mut provider = ProviderStop { attempt_id:Some(self.state.attempt_id),
             provider_finished:idle && !self.state.protocol_failed,
             external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
-                && !self.state.external_writers_possible,
-            detail:"validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately".into() };
+                && !self.state.external_writers_possible
+                && (!self.state.native_tools || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id)),
+            detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
+                else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
         if (self.state.turns_started == 0
             || self.state.protocol_failed
             || matches!(
@@ -924,7 +1167,8 @@ impl CodexAttempt {
             {
                 provider.provider_finished &= !self.state.protocol_failed
                     && self.state.turn_status != Some(TurnStatus::Running);
-                provider.external_writers_stopped &= !self.state.external_writers_possible;
+                provider.external_writers_stopped &= !self.state.external_writers_possible
+                    && (!self.state.native_tools || self.state.settled_turn == self.state.turn_id);
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id
                     && provider.provider_finished

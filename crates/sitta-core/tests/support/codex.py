@@ -1,11 +1,13 @@
 #!/usr/bin/python3
-import json, os, sys, time, sqlite3, hashlib
+import json, os, sys, time, sqlite3, hashlib, subprocess, shlex
 from pathlib import Path
 root = Path(__file__).parent
 thread_id = 'fixture-thread'
 turn = None
 count = 0
 status = 'idle'
+native = False
+thread_params = {}
 quota_epoch_path = root / 'quota-epoch'
 if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch = int(quota_epoch_path.read_text())
@@ -22,6 +24,58 @@ def complete(state):
     global status
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
+def native_work(plan):
+    if plan.get('progress'):
+        for method in ['item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta']:
+            for source_thread, source_turn in [('foreign-thread', turn), (thread_id, 'stale-turn')]:
+                notify(method, {'threadId':source_thread,'turnId':source_turn,'itemId':'foreign','summaryIndex':0,'delta':'must not reach host'})
+        notify('item/reasoning/summaryTextDelta', {'threadId':thread_id,'turnId':turn,'itemId':'summary-'+turn,'summaryIndex':0,'delta':'fixture public summary'})
+    write = plan.get('write')
+    if write:
+        path = Path(write['path'])
+        item = {'type':'fileChange','id':'native-file-'+turn,'status':'inProgress',
+                'changes':[{'path':str(path.absolute()),'kind':{'type':'update'},'diff':''}]}
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
+        if thread_params['sandbox'] == 'workspace-write':
+            path.write_text(write['content']); item['status'] = 'completed'
+        else: item['status'] = 'declined'
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+    for index, command in enumerate(plan.get('native_commands', [])):
+        item = {'type':'commandExecution','id':turn+'-command-'+str(index),'status':'inProgress',
+                'command':shlex.join(command),'cwd':os.getcwd(),'aggregatedOutput':None,'exitCode':None}
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
+        if plan.get('approval'):
+            approval = plan['approval']
+            params = {'threadId':thread_id,'turnId':turn,'itemId':item['id'],
+                      'command':item['command'],'cwd':os.getcwd(),'reason':'fixture permission request'}
+            params.update(approval.get('params', {}))
+            send({'id':'native-approval','method':approval.get('method','item/commandExecution/requestApproval'),'params':params})
+            answer = json.loads(next(sys.stdin))
+            if answer.get('method') == 'turn/interrupt':
+                db = sqlite3.connect(root/'tasks.sqlite')
+                saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+                (root/'cancel-observed').write_text(str(saved['stop_requested']))
+                reply(answer['id'], {}); item['status'] = 'declined'
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+                complete('interrupted'); return
+            assert answer['id'] == 'native-approval'
+            (root/'native-approval-answer').write_text(json.dumps(answer))
+            if answer['result'].get('decision') != 'accept' and not answer['result'].get('permissions'):
+                item['status'] = 'declined'
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+                continue
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if result.stdout:
+            notify('item/commandExecution/outputDelta', {'threadId':thread_id,'turnId':turn,'itemId':item['id'],'delta':result.stdout[:1024]})
+        item.update(status='completed' if result.returncode == 0 else 'failed',
+                    exitCode=result.returncode, aggregatedOutput=result.stdout)
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+    if plan.get('next_quota') is not None: (root/'native-quota').write_text(str(plan['next_quota']))
+    usage(count*100)
+    if plan.get('text') is not None:
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
+    complete('completed')
+
 final_answer = "done"
 features = {}
 for i, arg in enumerate(sys.argv[:-1]):
@@ -53,6 +107,7 @@ for line in sys.stdin:
             (root/'quota-ready').touch()
             while not (root/'quota-release').exists(): time.sleep(.001)
         bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
+        if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
@@ -66,7 +121,19 @@ for line in sys.stdin:
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
-    elif method == 'thread/start':
+    elif method in ['thread/start', 'thread/resume']:
+        thread_params = p
+        native = 'dynamicTools' not in p
+        if native:
+            ledger = root/'native-threads.json'
+            threads = json.loads(ledger.read_text()) if ledger.exists() else {}
+            if method == 'thread/resume':
+                thread_id = p['threadId']; count = threads[thread_id]
+            else:
+                thread_id = 'fixture-native-'+str(len(threads)+1); threads[thread_id] = 0
+                ledger.write_text(json.dumps(threads))
+            with (root/'thread-requests').open('a') as log:
+                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid()})+'\n')
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.0')
         t = {'id':thread_id,'cliVersion':version}
@@ -76,17 +143,30 @@ for line in sys.stdin:
     elif method == 'turn/start':
         (root/'turn-params').write_text(json.dumps(p))
         count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
+        if native:
+            ledger = root/'native-threads.json'; threads = json.loads(ledger.read_text())
+            threads[thread_id] = count; ledger.write_text(json.dumps(threads))
+            with (root/'native-turns').open('a') as log:
+                log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
+        if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
-        if mode() != 'early-events': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if mode() not in ['early-events','start-reply-first']: reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if mode() == 'start-reply-first': continue
+        if mode() == 'terminal-interrupt-race': complete('completed'); continue
         if mode() == 'workflow':
             plan = json.loads((root/'workflow.json').read_text())
+            if isinstance(plan, list):
+                remaining = plan; plan = remaining.pop(0)
+                (root/'workflow.json').write_text(json.dumps(remaining))
             final_answer = plan['text']
             if plan.get('interim'):
                 if plan.get('interim_kind') == 'commentary':
                     notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'commentary-'+turn,'text':plan['interim'],'phase':'commentary'}})
                 else:
                     notify('item/agentMessage/delta', {'threadId':thread_id,'turnId':turn,'itemId':'delta-'+turn,'delta':plan['interim']})
+            if native:
+                native_work(plan); continue
             if not plan.get('write'):
                 usage(count*100)
                 if final_answer is not None:
@@ -124,6 +204,8 @@ for line in sys.stdin:
         db = sqlite3.connect(root/'tasks.sqlite')
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
+        if mode() == 'terminal-interrupt-race':
+            send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
         reply(i,{})
         complete('interrupted')
     elif method == 'thread/backgroundTerminals/clean': reply(i,{})

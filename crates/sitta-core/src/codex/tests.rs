@@ -334,6 +334,33 @@ fn cancellation_is_saved_before_rpc_and_partial_usage_survives() {
 }
 
 #[test]
+fn cancellation_handles_queued_starts_and_already_terminal_turns() {
+    for mode in ["start-reply-first", "terminal-interrupt-race"] {
+        let mut p = Project::new(mode);
+        let mut session = p.connect();
+        session
+            .start_turn(&mut p.store, "cancel this turn")
+            .unwrap();
+        session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+        assert_eq!(
+            p.store.attempt(p.attempt.id).unwrap().stop_requested,
+            Some(Outcome::Cancelled)
+        );
+        completed(&mut session, &mut p.store);
+        assert!(session.close(&mut p.store).unwrap().confirmed());
+        assert!(!session.state.protocol_failed);
+        assert_eq!(
+            p.store.task(p.task.id).unwrap().state,
+            TaskState::Interrupted
+        );
+        assert_eq!(
+            fs::read_to_string(p.root.path().join("cancel-observed")).unwrap(),
+            "Cancelled"
+        );
+    }
+}
+
+#[test]
 fn quota_is_refreshed_before_each_turn_and_events_interrupt_active_work() {
     let mut p = Project::new("");
     let mut session = p.connect();
@@ -521,6 +548,16 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
 #[test]
 #[ignore = "requires SITTA_CODEX_BIN and SITTA_CODEX_MODEL; uses a real ChatGPT subscription"]
 fn live_subscription_edit_reuse_and_cancel() {
+    live_edit_reuse_and_cancel(false);
+}
+
+#[test]
+#[ignore = "requires SITTA_CODEX_BIN and SITTA_CODEX_MODEL; uses a real ChatGPT subscription"]
+fn live_native_subscription_edit_tools_resume_and_cancel() {
+    live_edit_reuse_and_cancel(true);
+}
+
+fn live_edit_reuse_and_cancel(native: bool) {
     let executable =
         PathBuf::from(std::env::var_os("SITTA_CODEX_BIN").expect("set SITTA_CODEX_BIN explicitly"));
     let model_name = std::env::var("SITTA_CODEX_MODEL").expect("set SITTA_CODEX_MODEL explicitly");
@@ -600,20 +637,98 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Create and extend two pure arithmetic functions",
     );
-    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
+    let mut session =
+        CodexAttempt::connect_with_tools(&mut store, attempt.id, &discovery, native).unwrap();
     let pid = session.running.as_ref().unwrap().record().leader.clone();
-    for prompt in [
+    let prompts = if native {
+        [
+        "Use native apply_patch to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
+        "Use native apply_patch to add subtract(a, b), returning a - b, to arithmetic.py, keeping add(a, b) unchanged. Then run exactly /usr/bin/true with the native command tool. No other commands, delegation or files. Finish briefly.",
+    ]
+    } else {
+        [
         "Use sitta_write_file to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
         "Use sitta_read_file and sitta_write_file to add subtract(a, b), returning a - b, to arithmetic.py, keeping add(a, b) unchanged. Do not run commands, delegate or create other files. Finish briefly.",
-    ] {
+    ]
+    };
+    let settle = |session: &mut CodexAttempt, store: &mut Store| {
+        if native {
+            let tools = session.settle_native(store).unwrap();
+            for run in &tools {
+                if let AgentTool::Command {
+                    command, exit_code, ..
+                } = &run.tool
+                {
+                    // A literal true invocation cannot leave a detached writer.
+                    // Reject any extra shell syntax or different command.
+                    let parsed = Command::new("/usr/bin/python3").args(["-I", "-c",
+                        "import shlex,sys; a=shlex.split(sys.argv[1]); a=shlex.split(a[2]) if len(a)==3 and a[0] in ['/bin/zsh','/bin/bash','/bin/sh'] and a[1] in ['-lc','-c'] else a; assert a==['/usr/bin/true']"])
+                        .arg(command).status().unwrap();
+                    assert!(
+                        parsed.success(),
+                        "unexpected native fixture command: {command}"
+                    );
+                    assert_eq!(*exit_code, Some(0));
+                }
+            }
+            session.confirm_native_stop(store, &AgentStop { attempt_id:session.state.attempt_id,
+                turn_id:session.state.turn_id.clone().unwrap(), external_writers_stopped:true,
+                detail:"only synchronous native patches and a checked literal /usr/bin/true invocation ran".into() }).unwrap();
+            let seq = store.attempt(session.state.attempt_id).unwrap().last_seq + 1;
+            store
+                .save_checkpoint(session.state.attempt_id, seq, Progress::default())
+                .unwrap();
+        }
+    };
+    for prompt in prompts {
         eprintln!("live: start file-edit turn");
         session.start_turn(&mut store, prompt).unwrap();
         wait_turn(&mut session, &mut store);
         assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
+        settle(&mut session, &mut store);
     }
     assert_eq!(session.running.as_ref().unwrap().record().leader, pid);
     eprintln!("live: verify provider and process cleanup");
     assert!(session.close(&mut store).unwrap().confirmed());
+    if native {
+        let thread = session.state.thread_id.clone();
+        let baseline = session.state.conversation_usage.clone().unwrap();
+        let policy = store.admission_policy(attempt.id).unwrap();
+        store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
+        let resumed = store
+            .start_attempt(
+                task.id,
+                attempt.assignment.clone(),
+                &policy,
+                &discovery.quota.observations,
+                "resume the native role after database reopen",
+            )
+            .unwrap();
+        let mut session = CodexAttempt::connect_native(&mut store, resumed.id, &discovery).unwrap();
+        assert_eq!(session.state.thread_id, thread);
+        assert!(session.state.resumed);
+        session
+            .start_turn(
+                &mut store,
+                "Name the two functions you just created. Do not invoke tools or edit anything.",
+            )
+            .unwrap();
+        wait_turn(&mut session, &mut store);
+        settle(&mut session, &mut store);
+        assert!(session.close(&mut store).unwrap().confirmed());
+        let total = session.state.conversation_usage.as_ref().unwrap();
+        let report = store.report(task.id).unwrap();
+        assert_eq!(report.attempts.len(), 2);
+        assert_eq!(report.tokens.input_tokens, total.input_tokens);
+        assert!(total.input_tokens.unwrap() > baseline.input_tokens.unwrap());
+        assert!(store
+            .agent_tools(task.id, 0, 100)
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r.tool, AgentTool::Command { .. })));
+        eprintln!("live native: same process for two turns, resumed thread after reopen, no cumulative usage double count");
+    }
     let check = r#"import ast; from pathlib import Path; expected = 'def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n'; assert ast.dump(ast.parse(Path('arithmetic.py').read_text())) == ast.dump(ast.parse(expected))"#;
     // Parse, never execute, the generated file. The checker is independent of
     // the implementing model and rejects additional functions or side effects.
@@ -649,7 +764,7 @@ fn live_subscription_edit_reuse_and_cancel() {
     eprintln!(
         "live completed: {}",
         serde_json::to_string(&json!({"model":model_name,
-        "turns":2,"same_process":true,"state":report.task.state,"tokens":report.tokens,
+        "turns":if native { 3 } else { 2 },"same_process_first_two_turns":true,"state":report.task.state,"tokens":report.tokens,
         "meters":report.attempts[0].usage}))
         .unwrap()
     );
@@ -661,7 +776,8 @@ fn live_subscription_edit_reuse_and_cancel() {
         &discovery,
         "Verify cancellation of a provider turn",
     );
-    let mut session = CodexAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
+    let mut session =
+        CodexAttempt::connect_with_tools(&mut store, attempt.id, &discovery, native).unwrap();
     session
         .start_turn(
             &mut store,
@@ -670,6 +786,7 @@ fn live_subscription_edit_reuse_and_cancel() {
         .unwrap();
     session.interrupt(&mut store, Outcome::Cancelled).unwrap();
     wait_turn(&mut session, &mut store);
+    settle(&mut session, &mut store);
     assert!(session.close(&mut store).unwrap().confirmed());
     let report = store.report(task.id).unwrap();
     assert_eq!(report.task.state, TaskState::Interrupted);
@@ -1029,4 +1146,174 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
         .merge(Some(blocked), at + 604_800_001);
     assert!(clear.blocked_products.contains(&"unmapped".to_owned()));
     assert_eq!(clear.rejection_expires_ms, None);
+}
+
+#[test]
+fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
+    for mode in ["allow", "decline", "cancel", "review"] {
+        let mut p = Project::new("workflow");
+        if mode == "review" {
+            p.store
+                .finish_attempt(
+                    p.attempt.id,
+                    Outcome::Failed,
+                    StopEvidence {
+                        provider_finished: true,
+                        owned_processes_stopped: true,
+                        external_writers_stopped: true,
+                        detail: "unused fixture admission launched no process".into(),
+                    },
+                )
+                .unwrap();
+            let mut assignment = p.attempt.assignment.clone();
+            assignment.writes_workspace = false;
+            assignment.role = "verification".into();
+            p.attempt = p
+                .store
+                .start_attempt(
+                    p.task.id,
+                    assignment,
+                    &p.policy,
+                    &p.discovery.quota.observations,
+                    "read-only native fixture",
+                )
+                .unwrap();
+        }
+        fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
+            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('native-effect.txt').write_text('done'); print('한' * 6000)"]]
+        })).unwrap()).unwrap();
+        let mut session =
+            CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        session
+            .start_turn(&mut p.store, "native fixture permission boundary")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut approval_seen = false;
+        while session.state().turn_status == Some(TurnStatus::Running) {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::Approval(request)) = session
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                approval_seen = true;
+                assert_eq!(request.attempt_id, p.attempt.id);
+                assert_eq!(
+                    request.params["threadId"].as_str(),
+                    session.state().thread_id.as_deref()
+                );
+                if mode == "cancel" {
+                    p.store
+                        .request_stop(p.attempt.id, Outcome::Cancelled)
+                        .unwrap();
+                }
+                session
+                    .answer_approval(
+                        &mut p.store,
+                        &request.request_id,
+                        if mode == "decline" {
+                            ApprovalDecision::Decline
+                        } else {
+                            ApprovalDecision::Approve
+                        },
+                    )
+                    .unwrap();
+                assert!(session
+                    .answer_approval(&mut p.store, &request.request_id, ApprovalDecision::Approve)
+                    .is_err());
+            }
+        }
+        assert!(approval_seen);
+        let tools = session.settle_native(&mut p.store).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(
+            p.task.workspace.join("native-effect.txt").exists(),
+            mode == "allow"
+        );
+        if mode == "allow" {
+            assert!(
+                matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(0), output:Some(output), output_truncated:true, .. } if output.len() <= 16 * 1024)
+            );
+            assert_eq!(tools[0].status, AgentToolStatus::Completed);
+        } else {
+            assert_eq!(tools[0].status, AgentToolStatus::Declined);
+        }
+        let receipt = AgentStop {
+            attempt_id: p.attempt.id,
+            turn_id: session.state().turn_id.clone().unwrap(),
+            external_writers_stopped: true,
+            detail:
+                "fixed fixture script writes a local file and prints; it creates no detached work"
+                    .into(),
+        };
+        let mut stale = receipt.clone();
+        stale.turn_id = "another-turn".into();
+        assert!(session.confirm_native_stop(&mut p.store, &stale).is_err());
+        session.confirm_native_stop(&mut p.store, &receipt).unwrap();
+        assert!(session.close(&mut p.store).unwrap().confirmed());
+        if mode == "cancel" {
+            assert_eq!(
+                p.store.task(p.task.id).unwrap().state,
+                TaskState::Interrupted
+            );
+            assert_eq!(
+                fs::read_to_string(p.root.path().join("cancel-observed")).unwrap(),
+                "Cancelled"
+            );
+        }
+        let reopened = Store::open(&p.store.path).unwrap();
+        assert_eq!(reopened.agent_tools(p.task.id, 0, 10).unwrap(), tools);
+    }
+}
+
+#[test]
+fn native_continuation_requires_each_turn_stop_receipt() {
+    let mut p = Project::new("workflow");
+    fs::write(
+        p.root.path().join("workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"first", "native_commands":[["/usr/bin/true"]]},
+            {"text":"second"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut session =
+        CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    session.start_turn(&mut p.store, "run command").unwrap();
+    completed(&mut session, &mut p.store);
+    let first_turn = session.state.turn_id.clone().unwrap();
+    assert!(session
+        .start_turn(&mut p.store, "must not bypass settlement")
+        .unwrap_err()
+        .to_string()
+        .contains("requires confirmed writer termination"));
+    assert_eq!(session.state.turn_id.as_deref(), Some(first_turn.as_str()));
+    assert_eq!(session.state.turns_started, 1);
+    assert_eq!(session.settle_native(&mut p.store).unwrap().len(), 1);
+    assert!(session
+        .start_turn(&mut p.store, "provider cleanup alone is insufficient")
+        .is_err());
+    let mut receipt = AgentStop {
+        attempt_id: p.attempt.id,
+        turn_id: first_turn,
+        external_writers_stopped: false,
+        detail: "fixture command is a synchronous literal /usr/bin/true".into(),
+    };
+    assert!(session.confirm_native_stop(&mut p.store, &receipt).is_err());
+    assert!(session
+        .start_turn(&mut p.store, "unconfirmed receipt is insufficient")
+        .is_err());
+    receipt.external_writers_stopped = true;
+    session.confirm_native_stop(&mut p.store, &receipt).unwrap();
+    session
+        .start_turn(&mut p.store, "finish without commands")
+        .unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.settle_native(&mut p.store).unwrap().is_empty());
+    assert!(session.confirm_native_stop(&mut p.store, &receipt).is_err());
+    receipt.turn_id = session.state.turn_id.clone().unwrap();
+    session.confirm_native_stop(&mut p.store, &receipt).unwrap();
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(session.state.turns_started, 2);
 }

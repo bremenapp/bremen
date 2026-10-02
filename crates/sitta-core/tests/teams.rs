@@ -697,7 +697,7 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
-    db.execute_batch("DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
+    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
         UPDATE attempts SET data=json_remove(data,'$.assignment.team');
         UPDATE checkpoints SET data=json_remove(data,'$.team'); PRAGMA user_version=8;").unwrap();
     let original: String = db

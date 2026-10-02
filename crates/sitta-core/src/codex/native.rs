@@ -1,0 +1,362 @@
+use super::*;
+
+/// A native app-server request, with its complete permission context preserved
+/// for the trusted host. `params` is provider data, never authority to approve.
+#[derive(Clone, Debug)]
+pub struct CodexApproval {
+    pub request_id: Value,
+    pub attempt_id: i64,
+    pub method: String,
+    pub params: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// Accept the request with its provider-defined scope. Permission requests
+    /// are limited to the current turn; file grants can cover a requested root.
+    Approve,
+    Decline,
+    Cancel,
+}
+
+pub(super) fn approval_method(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+    )
+}
+
+fn bounded(value: &str, max: usize) -> String {
+    let mut end = value.len().min(max);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].into()
+}
+
+pub(super) fn tool(
+    attempt_id: i64,
+    turn_id: &str,
+    item: &Value,
+    completed: bool,
+) -> Result<AgentToolRun> {
+    let mut status = if completed {
+        match text(item, "status")? {
+            "completed" => AgentToolStatus::Completed,
+            "failed" => AgentToolStatus::Failed,
+            "declined" => AgentToolStatus::Declined,
+            _ => anyhow::bail!("invalid completed Codex tool status"),
+        }
+    } else {
+        ensure!(
+            text(item, "status")? == "inProgress",
+            "invalid started Codex tool status"
+        );
+        AgentToolStatus::Running
+    };
+    let tool = match text(item, "type")? {
+        "commandExecution" => {
+            let command = text(item, "command")?;
+            let directory = text(item, "cwd")?;
+            ensure!(
+                command.len() <= 64 * 1024 && directory.len() <= 8192,
+                "Codex command metadata is too large"
+            );
+            let exit_code = item
+                .get("exitCode")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_i64()
+                        .context("invalid Codex exit code")
+                        .and_then(|n| Ok(i32::try_from(n)?))
+                })
+                .transpose()?;
+            ensure!(
+                status != AgentToolStatus::Completed || exit_code.is_some(),
+                "Codex command completion has no exit code"
+            );
+            if status == AgentToolStatus::Completed && exit_code != Some(0) {
+                status = AgentToolStatus::Failed;
+            }
+            let output = item.get("aggregatedOutput").and_then(Value::as_str);
+            AgentTool::Command {
+                command: command.into(),
+                directory: directory.into(),
+                exit_code,
+                output: output.map(|s| bounded(s, 16 * 1024)),
+                output_truncated: output.is_some_and(|s| s.len() > 16 * 1024),
+            }
+        }
+        "fileChange" => {
+            let changes = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .context("missing Codex file changes")?;
+            ensure!(changes.len() <= 1024, "Codex file change list is too large");
+            let paths = changes
+                .iter()
+                .map(|change| {
+                    let path = text(change, "path")?;
+                    ensure!(path.len() <= 8192, "Codex file path is too large");
+                    Ok(path.to_string())
+                })
+                .collect::<Result<_>>()?;
+            ensure!(
+                changes
+                    .iter()
+                    .filter_map(|c| c.get("path").and_then(Value::as_str))
+                    .map(str::len)
+                    .sum::<usize>()
+                    <= 64 * 1024,
+                "Codex file change metadata is too large"
+            );
+            AgentTool::FileChange { paths }
+        }
+        _ => anyhow::bail!("unsupported Codex native tool record"),
+    };
+    Ok(AgentToolRun {
+        id: 0,
+        attempt_id,
+        turn_id: turn_id.into(),
+        item_id: text(item, "id")?.into(),
+        status,
+        tool,
+    })
+}
+
+pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<CodexState>> {
+    // Review runs always start independently. A work role may return to its own
+    // previous conversation after another role or a host command has finished.
+    if !owner.assignment.writes_workspace {
+        return Ok(None);
+    }
+    let mut query = store
+        .db
+        .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
+    let rows = query.query_map(rusqlite::params![owner.task_id, owner.id], |r| {
+        r.get::<_, String>(0)
+    })?;
+    for raw in rows {
+        let previous: Attempt = crate::store::decode(raw?)?;
+        if !owner.assignment.same_execution(&previous.assignment) {
+            continue;
+        }
+        if previous.outcome != Some(Outcome::Succeeded)
+            || !previous.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        {
+            return Ok(None);
+        }
+        let state: Option<CodexState> = store.provider_state(previous.id)?;
+        return Ok(state.filter(|s| {
+            s.native_tools
+                && !s.protocol_failed
+                && s.settled_turn.is_some()
+                && s.thread_id.is_some()
+        }));
+    }
+    Ok(None)
+}
+
+pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool) -> Result<Usage> {
+    let delta = |value: Option<i64>, before: Option<i64>| -> Result<Option<i64>> {
+        if !resumed {
+            return Ok(value);
+        }
+        match (value, before) {
+            (Some(value), Some(before)) => {
+                ensure!(
+                    value >= before,
+                    "resumed Codex usage regressed below its saved baseline"
+                );
+                Ok(Some(value - before))
+            }
+            _ => Ok(None),
+        }
+    };
+    let mut result = total.clone();
+    result.input_tokens = delta(total.input_tokens, baseline.and_then(|v| v.input_tokens))?;
+    result.output_tokens = delta(total.output_tokens, baseline.and_then(|v| v.output_tokens))?;
+    result.cached_input_tokens = delta(
+        total.cached_input_tokens,
+        baseline.and_then(|v| v.cached_input_tokens),
+    )?;
+    result.reasoning_output_tokens = delta(
+        total.reasoning_output_tokens,
+        baseline.and_then(|v| v.reasoning_output_tokens),
+    )?;
+    Ok(result)
+}
+
+impl CodexAttempt {
+    pub(super) fn native_approval(&mut self, store: &mut Store, value: Value) -> Result<()> {
+        let params = value
+            .get("params")
+            .context("missing Codex approval context")?;
+        let request_id = value
+            .get("id")
+            .filter(|v| v.is_string() || v.is_u64())
+            .context("invalid Codex approval ID")?;
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running)
+                && params.get("threadId").and_then(Value::as_str)
+                    == self.state.thread_id.as_deref()
+                && params.get("turnId").and_then(Value::as_str) == self.state.turn_id.as_deref(),
+            "Codex approval does not belong to the active turn"
+        );
+        ensure!(
+            self.approvals.len() < 64
+                && !self.approvals.iter().any(|a| &a.request_id == request_id),
+            "invalid pending Codex approval"
+        );
+        let request = CodexApproval {
+            request_id: request_id.clone(),
+            attempt_id: self.state.attempt_id,
+            method: text(&value, "method")?.into(),
+            params: params.clone(),
+        };
+        self.approvals.push(request.clone());
+        // Retain turn identity before handing the request to an external UI.
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.emit(CodexEvent::Approval(request))
+    }
+
+    /// Answer only the exact pending request. No persistent policy amendment or
+    /// session-wide command policy is inferred from a host decision.
+    pub fn answer_approval(
+        &mut self,
+        store: &mut Store,
+        request_id: &Value,
+        mut decision: ApprovalDecision,
+    ) -> Result<()> {
+        let index = self
+            .approvals
+            .iter()
+            .position(|r| &r.request_id == request_id)
+            .context("Codex approval is no longer pending")?;
+        let request = self.approvals[index].clone();
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running)
+                && request.params.get("turnId").and_then(Value::as_str)
+                    == self.state.turn_id.as_deref(),
+            "Codex approval turn ended"
+        );
+        if decision == ApprovalDecision::Cancel {
+            self.interrupt(store, Outcome::Cancelled)?;
+        }
+        if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
+            self.interrupt(store, outcome)?;
+            decision = ApprovalDecision::Cancel;
+        }
+        // An out-of-sandbox command could write even when its role is read-only.
+        // Native reads inside that sandbox need no exception approval.
+        if !self.assignment.writes_workspace && decision == ApprovalDecision::Approve {
+            decision = ApprovalDecision::Decline;
+        }
+        let result = if request.method == "item/permissions/requestApproval" {
+            json!({"permissions":if decision == ApprovalDecision::Approve {
+                request.params.get("permissions").cloned().context("missing requested Codex permissions")?
+            } else { json!({}) },"scope":"turn"})
+        } else {
+            json!({"decision":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" }})
+        };
+        let response = json!({"id":request_id,"result":result});
+        if decision == ApprovalDecision::Approve {
+            let state = self.state.clone();
+            store.activate_provider_turn(
+                state.attempt_id,
+                &state,
+                &self.policy,
+                &state.quota.observations,
+                || self.wire.send(&response),
+            )?;
+        } else {
+            self.wire.send(&response)?;
+        }
+        self.approvals.remove(index);
+        Ok(())
+    }
+
+    /// Observe the provider boundary while retaining its process and workspace
+    /// ownership. This is NOT StopEvidence and cannot release the lease.
+    pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
+        ensure!(
+            self.state.native_tools
+                && self.state.turn_status.is_some()
+                && self.state.turn_status != Some(TurnStatus::Running),
+            "native Codex turn is not terminal"
+        );
+        let thread = self
+            .state
+            .thread_id
+            .clone()
+            .context("missing Codex thread")?;
+        self.rpc(
+            store,
+            "thread/backgroundTerminals/clean",
+            json!({"threadId":thread}),
+        )?;
+        let terminals = self.rpc(
+            store,
+            "thread/backgroundTerminals/list",
+            json!({"threadId":thread,"limit":100}),
+        )?;
+        ensure!(
+            terminals
+                .get("data")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+                && terminals.get("nextCursor").is_none_or(Value::is_null),
+            "native Codex background work remains active"
+        );
+        let current = self.rpc(
+            store,
+            "thread/read",
+            json!({"threadId":thread,"includeTurns":false}),
+        )?;
+        ensure!(
+            current.pointer("/thread/id").and_then(Value::as_str) == Some(&thread)
+                && current
+                    .pointer("/thread/status/type")
+                    .and_then(Value::as_str)
+                    == Some("idle"),
+            "native Codex thread is not idle"
+        );
+        ensure!(
+            !self.state.protocol_failed
+                && !self.state.external_writers_possible
+                && self.approvals.is_empty(),
+            "native Codex activity remains unconfirmed"
+        );
+        let tools = store.agent_turn_tools(
+            self.state.attempt_id,
+            self.state
+                .turn_id
+                .as_deref()
+                .context("missing Codex turn")?,
+        )?;
+        ensure!(
+            tools.iter().all(|r| r.status != AgentToolStatus::Running),
+            "native Codex tool has no terminal result"
+        );
+        self.state.background_cleaned = true;
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        Ok(tools)
+    }
+
+    pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
+        ensure!(
+            self.state.native_tools
+                && self.state.background_cleaned
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && receipt.attempt_id == self.state.attempt_id
+                && Some(receipt.turn_id.as_str()) == self.state.turn_id.as_deref()
+                && receipt.external_writers_stopped
+                && !receipt.detail.trim().is_empty(),
+            "native Codex writer termination remains unconfirmed"
+        );
+        self.state.settled_turn = self.state.turn_id.clone();
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+}

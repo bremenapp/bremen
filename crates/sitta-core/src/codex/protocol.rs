@@ -327,10 +327,34 @@ pub struct CodexState {
     pub background_cleaned: bool,
     pub turns_started: u64,
     pub isolation_verified: bool,
+    #[serde(default)]
+    pub native_tools: bool,
+    /// A terminal turn with idle thread, empty background terminals and fresh
+    /// host evidence for writers outside the supervised process group.
+    #[serde(default)]
+    pub settled_turn: Option<String>,
+    #[serde(default)]
+    pub resumed: bool,
+    #[serde(default)]
+    pub usage_baseline: Option<Usage>,
+    #[serde(default)]
+    pub conversation_usage: Option<Usage>,
 }
 
 #[derive(Clone, Debug)]
 pub enum CodexEvent {
+    /// Provider-published summary text, not a complete internal reasoning trace.
+    ReasoningSummaryDelta {
+        item_id: String,
+        summary_index: i64,
+        text: String,
+    },
+    CommandOutputDelta {
+        item_id: String,
+        text: String,
+    },
+    Approval(super::native::CodexApproval),
+    Tool(crate::AgentToolRun),
     Message {
         item_id: String,
         text: String,

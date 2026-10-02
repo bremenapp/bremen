@@ -689,7 +689,7 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) fn remove_schema_for_legacy_fixture(db: &Connection) {
-    db.execute_batch("DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
+    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
     // Fixtures start on the current schema; old persisted JSON had no team fields.
     for table in ["attempts", "checkpoints"] {
         db.execute(
