@@ -182,15 +182,17 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
     use crate::orchestration::{Activity, ProviderEvent};
     let (_root, mut store, task) = project();
     // No provider process is needed to exercise presentation transport.
-    let attempt:Attempt=serde_json::from_value(serde_json::json!({"id":42,"task_id":task.id,"assignment":{"model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},"role":"review","billing":"Subscription","writes_workspace":false},"reason":"test capture","started_ms":0,"ended_ms":null,"last_seq":0,"stop_requested":null,"outcome":null,"stop":null,"previous_attempt":null,"previous_seq":null,"input_checkpoint":null})).unwrap();
+    let attempt = observed_attempt(task.id);
     let before = store.timeline(task.id, None, 10).unwrap().cursor;
     store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
     for _ in 0..100 {
-        let event = crate::codex::CodexEvent::ReasoningSummaryDelta {
-            item_id: "summary".into(),
-            summary_index: 0,
-            text: "한".into(),
-        };
+        let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
+            "turn",
+            "summary",
+            crate::content::ContentKind::Thinking,
+            crate::content::ContentOperation::Append,
+            "한",
+        ));
         store
             .capture_activity(&Activity::Provider {
                 attempt: &attempt,
@@ -204,11 +206,13 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
         .entries
         .is_empty());
     let text = "한".repeat(6000);
-    let event = crate::codex::CodexEvent::ReasoningSummaryDelta {
-        item_id: "summary".into(),
-        summary_index: 0,
-        text: text.clone(),
-    };
+    let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
+        "turn",
+        "summary",
+        crate::content::ContentKind::Thinking,
+        crate::content::ContentOperation::Append,
+        text.clone(),
+    ));
     store
         .capture_activity(&Activity::Provider {
             attempt: &attempt,
@@ -226,4 +230,74 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
             .collect::<String>(),
         format!("{}{text}", "한".repeat(100))
     );
+}
+
+#[cfg(target_os = "macos")]
+fn observed_attempt(task_id: i64) -> Attempt {
+    serde_json::from_value(serde_json::json!({"id":42,"task_id":task_id,"assignment":{"model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},"role":"review","billing":"Subscription","writes_workspace":false},"reason":"test capture","started_ms":0,"ended_ms":null,"last_seq":0,"stop_requested":null,"outcome":null,"stop":null,"previous_attempt":null,"previous_seq":null,"input_checkpoint":null})).unwrap()
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
+    use crate::orchestration::{Activity, ProviderEvent};
+    let (_root, mut store, task) = project();
+    let attempt = observed_attempt(task.id);
+    store.begin_timeline_turn(task.id).unwrap();
+    let send = |store: &mut Store, operation, text: &str| {
+        let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+            "turn-1",
+            "thought",
+            ContentKind::Thinking,
+            operation,
+            text,
+        ));
+        store.capture_activity(&Activity::Provider {
+            attempt: &attempt,
+            event: ProviderEvent::Codex(&event),
+        })
+    };
+    send(&mut store, ContentOperation::Start, "").unwrap();
+    send(&mut store, ContentOperation::Append, "streamed text").unwrap();
+    store.flush_timeline().unwrap();
+    let before = store.timeline(task.id, None, 200).unwrap().cursor;
+    store.db.execute_batch(&format!("CREATE TRIGGER fail_snapshot BEFORE INSERT ON timeline_entries WHEN NEW.seq={} BEGIN SELECT RAISE(FAIL,'injected snapshot failure'); END;", before.seq + 2)).unwrap();
+    let full = "한".repeat(7000);
+    assert!(send(&mut store, ContentOperation::Replace, &full).is_err());
+    assert_eq!(store.timeline(task.id, None, 200).unwrap().cursor, before);
+    store
+        .db
+        .execute_batch("DROP TRIGGER fail_snapshot")
+        .unwrap();
+    send(&mut store, ContentOperation::Replace, &full).unwrap();
+    let page = store.timeline(task.id, Some(&before), 200).unwrap();
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|e| e.text.as_str())
+            .collect::<String>(),
+        full
+    );
+    assert_eq!(
+        page.entries[0].stream.as_ref().unwrap().operation,
+        ContentOperation::Replace
+    );
+    assert_eq!(
+        page.entries.last().unwrap().stream.as_ref().unwrap().status,
+        ContentStatus::Complete
+    );
+    send(&mut store, ContentOperation::Start, "").unwrap();
+    send(
+        &mut store,
+        ContentOperation::Append,
+        "unfinished next block",
+    )
+    .unwrap();
+    store.end_timeline_turn(task.id).unwrap();
+    let page = store.timeline(task.id, Some(&page.cursor), 200).unwrap();
+    assert_eq!(
+        page.entries.last().unwrap().stream.as_ref().unwrap().status,
+        ContentStatus::Interrupted
+    );
+    assert!(!page.capture_unfinished);
 }

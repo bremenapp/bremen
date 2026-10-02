@@ -64,6 +64,19 @@ fn serve(stream: &mut TcpStream, reader: &TimelineReader, task_id: i64, host: &s
     if target == "/" {
         return reply(stream, 200, "text/html; charset=utf-8", HTML.as_bytes());
     }
+    if target == "/app.mjs" || target == "/model.mjs" {
+        let script = if target == "/app.mjs" {
+            include_str!("timeline/app.mjs")
+        } else {
+            include_str!("timeline/model.mjs")
+        };
+        return reply(
+            stream,
+            200,
+            "text/javascript; charset=utf-8",
+            script.as_bytes(),
+        );
+    }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let param = |name: &str| {
         query
@@ -117,7 +130,7 @@ fn reply(stream: &mut TcpStream, status: u16, kind: &str, body: &[u8]) -> Result
         403 => "Forbidden",
         _ => "Bad Request",
     };
-    write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",body.len())?;
+    write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",body.len())?;
     stream.write_all(body)?;
     Ok(())
 }

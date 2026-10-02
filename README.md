@@ -83,7 +83,11 @@ The live fixture's deadline, step bound and quota cap limit the test's subscript
 
 Task creation, admission, accepted decisions, native tool records, checks, cancellation and completion append presentation records inside their existing state transactions. A failed state commit cannot leave a successful handoff or completion in the journal. Preparing, cleanup observations, approval responses and paused errors are also recorded. These records describe the execution; displaying one cannot authorize work. Detailed tool/check/result views resolve references to existing records rather than duplicating their output.
 
-Provider text has distinct treatment. Codex's public reasoning summaries, completed commentary and command output can be displayed. Final model decisions and ambiguous Claude/Gemini response fragments are represented as response activity; raw control JSON is hidden. Accepted questions and handoffs come from the validated, committed decision. This does not reconstruct private reasoning or claim equal stream detail across providers.
+Provider-published thinking and user responses are separate content. Codex reasoning summaries, explicitly phased commentary and command output stream through `ContentEvent`; Claude thinking blocks consume `thinking_delta` and reconcile the completed thinking block. Signatures, redacted thinking and unavailable private reasoning are not displayed. The current Antigravity adapter has no verified thinking-text event; its assignment explains that limitation instead of inventing thinking text.
+
+A display block carries its attempt, turn and item identity, content part, append/replace operation and completion state. Journal records remain append-only; the viewer folds them into one block. Completed snapshots replace streamed parts, so replay does not duplicate content. Active thinking opens as it arrives, then folds on completion; an explicit user choice is retained during polling. An interrupted block stays marked incomplete. One display block retains at most 64 KiB, and a missing retained prefix is identified.
+
+`Decision.response` is a distinct user-facing string (up to 32 KiB), saved in the decision's state transaction and shown as the agent's answer. It appears after validation and commit, not token by token before an action is accepted. Legacy completion decisions without that field display their assessment. Final provider control text is never interpreted as commentary or an answer; the reader uses the declared response field. An answer is a model statement, not proof that a check passed or that the task completed. Codex commentary uses its explicit provider phase; Claude/Gemini unclassified text remains undisplayed. These display paths make no extra model requests.
 
 At most one 8 KiB stream chunk is buffered. The execution pump flushes after 200 ms, at the size boundary, and before transitions; UTF-8 chunks are split without dropping characters. There is no timer thread or per-character database write. Synchronous provider RPCs can delay flushing. A persisted capture marker exposes a potentially missing tail after abnormal exit; reopening does not invent or replay missing provider text. Storage failures can stop the execution path rather than silently certify a complete journal. A slow or disconnected viewer has no execution queue to block.
 
@@ -95,7 +99,7 @@ A first local timeline screen uses the real database through a read-only connect
 cargo run -p sitta-core --example timeline -- /absolute/path/tasks.sqlite TASK_ID
 ```
 
-Open the printed loopback URL. The screen shows Sitta/agent attribution, filters, expandable tool/check/results, saved task state and connection recovery. It refreshes once per second and keeps existing records when disconnected. Host checks and read-only SQLite access prevent the viewer from executing, approving or changing tasks. It is a development viewer, not the packaged desktop app or an approval interface. No web framework, external assets or additional model calls are required.
+Open the printed loopback URL. The screen shows thinking blocks followed by progress and agent answers, Sitta/agent attribution, filters, expandable tool/check/results, saved task state and connection recovery. It refreshes once per second and keeps existing records when disconnected. Host checks and read-only SQLite access prevent the viewer from executing, approving or changing tasks. It is a development viewer, not the packaged desktop app or an approval interface. No web framework, external assets or additional model calls are required.
 
 For a reproducible screen check without model usage, export the native orchestration fixture's real records to a **new** output path:
 
@@ -104,7 +108,7 @@ SITTA_TIMELINE_TEST_OUTPUT=/tmp/sitta-timeline.sqlite cargo test -p sitta-core -
 cargo run -p sitta-core --example timeline -- /tmp/sitta-timeline.sqlite 1
 ```
 
-The fixture exercises real local child processes through protocol peers; it does not represent a live provider or product quality evaluation. Tests cover transactional rollback, sequential replay, retention gaps, foreign/future cursors, read-only access, migration, unfinished capture and UTF-8 batching. Integration tests check provider attribution, hidden control responses, committed decisions and a native command failure → repair → checks → completion after reopen.
+The fixture exercises real local child processes through protocol peers; it does not represent a live provider or product quality evaluation. Tests cover transactional rollback, sequential replay, retention gaps, foreign/future cursors, read-only access, migration, unfinished capture and UTF-8 batching. Integration tests check provider attribution, hidden final control responses, committed answers and a native command failure → repair → checks → completion after reopen. `node --test crates/sitta-core/examples/timeline/model.test.mjs` checks block replacement, replay, turn isolation, retention gaps, interruption and Unicode limits with Node's built-in test runner; the viewer has no npm dependencies.
 
 ### Local commands and verification
 

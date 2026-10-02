@@ -50,7 +50,17 @@ pub(crate) fn audit(
                 .into();
             e
         }
-        "admitted" => entry(TimelineKind::Assignment, "담당 에이전트 배정"),
+        "admitted" => {
+            let mut e = entry(TimelineKind::Assignment, "담당 에이전트 배정");
+            if attempt_id
+                .map(|id| source(db, id))
+                .transpose()?
+                .is_some_and(|s| s.provider == "google")
+            {
+                e.detail = "현재 Gemini 연결은 사고 본문 표시를 지원하지 않습니다. 에이전트 응답과 작업 결과는 표시합니다.".into();
+            }
+            e
+        }
         "stop_requested" | "command_stop_requested" | "user_cancelled" => {
             entry(TimelineKind::Cleanup, "중단 요청 저장")
         }
@@ -86,7 +96,7 @@ pub(crate) fn audit(
             e
         }
         "stop_reconciled" => {
-            let evidence: StopEvidence = serde_json::from_value(raw)?;
+            let evidence: StopEvidence = serde_json::from_value(raw.clone())?;
             entry(
                 if evidence.confirmed() {
                     TimelineKind::Cleanup
@@ -108,7 +118,7 @@ pub(crate) fn audit(
             e
         }
         "command_process_transition" => {
-            let process: ProcessRecord = serde_json::from_value(raw)?;
+            let process: ProcessRecord = serde_json::from_value(raw.clone())?;
             if process.phase != ProcessPhase::Running {
                 return Ok(());
             }
@@ -120,7 +130,7 @@ pub(crate) fn audit(
             e
         }
         "command_admitted" | "command_ended" => {
-            let run: CommandRun = serde_json::from_value(raw)?;
+            let run: CommandRun = serde_json::from_value(raw.clone())?;
             let mut e = entry(
                 TimelineKind::Check,
                 if kind == "command_admitted" {
@@ -138,7 +148,7 @@ pub(crate) fn audit(
             e
         }
         "agent_tool" => {
-            let run: AgentToolRun = serde_json::from_value(raw)?;
+            let run: AgentToolRun = serde_json::from_value(raw.clone())?;
             let label = match run.status {
                 AgentToolStatus::Running => "실행 중",
                 AgentToolStatus::Completed => "완료",
@@ -195,5 +205,65 @@ pub(crate) fn audit(
     if let Some(id) = attempt_id {
         e.source = Some(source(db, id)?);
     }
-    append(db, task_id, e)
+    let response_source = e.source.clone();
+    append(db, task_id, e)?;
+    if kind == "decision_accepted" {
+        let legacy_answer = if raw["action"]["kind"] == "complete"
+            && raw.get("response").is_none_or(Value::is_null)
+        {
+            let assessment: Assessment =
+                serde_json::from_value(raw["action"]["assessment"].clone())?;
+            Some(format!(
+                "{}\n\n{}{}",
+                assessment.summary,
+                assessment.evidence,
+                if assessment.limitations.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n미확인 범위: {}", assessment.limitations.join("; "))
+                }
+            ))
+        } else {
+            None
+        };
+        if let Some(response) = raw
+            .get("response")
+            .and_then(Value::as_str)
+            .or(legacy_answer.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            // Split the response without clipping it. The common block identity
+            // lets readers reconstruct a long answer as one display item.
+            let seq: i64 = db.query_row(
+                "SELECT seq FROM timeline_heads WHERE task_id=?1",
+                [task_id],
+                |r| r.get(0),
+            )?;
+            let mut remaining = response;
+            let mut operation = crate::content::ContentOperation::Replace;
+            loop {
+                let (part, more) = clip(remaining, TEXT_LIMIT);
+                remaining = &remaining[part.len()..];
+                let mut answer = entry(TimelineKind::Answer, part);
+                answer.source = response_source.clone();
+                answer.stream = Some(TimelineStream {
+                    turn_id: format!("decision-{seq}"),
+                    item_id: "response".into(),
+                    part: 0,
+                    operation,
+                    status: if more {
+                        crate::content::ContentStatus::Streaming
+                    } else {
+                        crate::content::ContentStatus::Complete
+                    },
+                });
+                append(db, task_id, answer)?;
+                if !more {
+                    break;
+                }
+                operation = crate::content::ContentOperation::Append;
+            }
+        }
+    }
+    Ok(())
 }

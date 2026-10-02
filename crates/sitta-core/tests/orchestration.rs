@@ -253,6 +253,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     serde_json::to_string(&flow::Decision {
+        response: Some("사용자에게 전달할 응답입니다.".into()),
         plan,
         contribution,
         progress: Progress {
@@ -2332,7 +2333,10 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
         .timeline(p.task.id, None, 200)?
         .entries
         .iter()
-        .any(|e| e.kind == timeline::TimelineKind::Handoff));
+        .any(|e| matches!(
+            e.kind,
+            timeline::TimelineKind::Handoff | timeline::TimelineKind::Answer
+        )));
     p.reopen()?;
     assert!(p.store.task_plan(p.task.id)?.is_none());
     assert_ne!(
@@ -2377,6 +2381,12 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
                 }))?,
             )?;
         }
+        if matches!(which, Provider::Claude) {
+            fs::write(
+                p.root.path().join("claude/workflow.json"),
+                serde_json::to_vec(&json!({"text": answer, "progress": true}))?,
+            )?;
+        }
         let mut host = Host::new();
         assert_eq!(
             models.advance(&mut p, &mut host)?,
@@ -2411,16 +2421,49 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
             .iter()
             .any(|e| e.text.contains("\"progress\"") || e.text.contains("must not reach host")));
         assert!(!page.capture_unfinished);
+        assert!(page
+            .entries
+            .iter()
+            .any(|e| e.kind == timeline::TimelineKind::Answer
+                && e.text == "사용자에게 전달할 응답입니다."));
+        if matches!(which, Provider::Claude) {
+            let thinking = page
+                .entries
+                .iter()
+                .find(|e| e.kind == timeline::TimelineKind::Thinking && !e.text.is_empty())
+                .unwrap();
+            assert!(thinking.text.contains("요청한 변경"));
+            assert!(
+                thinking.seq
+                    < page
+                        .entries
+                        .iter()
+                        .find(|e| e.kind == timeline::TimelineKind::Answer)
+                        .unwrap()
+                        .seq
+            );
+            assert!(page.entries.iter().any(|e| e
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.status == content::ContentStatus::Complete)));
+        }
         if matches!(which, Provider::Codex) {
             assert!(page
                 .entries
                 .iter()
-                .any(|e| e.kind == timeline::TimelineKind::Explanation
-                    && e.text == "fixture public summary"));
+                .any(|e| e.kind == timeline::TimelineKind::Thinking
+                    && e.text.contains("fixture public summary")));
             assert!(page
                 .entries
                 .iter()
                 .any(|e| e.kind == timeline::TimelineKind::Output && e.text == "native-progress"));
+            assert!(page
+                .entries
+                .iter()
+                .any(|e| e.kind == timeline::TimelineKind::Output
+                    && e.stream
+                        .as_ref()
+                        .is_some_and(|s| s.operation == content::ContentOperation::Start)));
         }
 
         assert!(host

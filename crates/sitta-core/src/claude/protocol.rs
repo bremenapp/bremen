@@ -469,6 +469,7 @@ pub struct ClaudeState {
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {
+    Content(crate::content::ContentEvent),
     /// The completed result body, separate from partial streaming text.
     FinalAnswer {
         text: String,

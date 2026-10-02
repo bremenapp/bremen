@@ -1,25 +1,27 @@
 use super::*;
+use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
 use crate::orchestration::{Activity, ProviderEvent, Status};
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 /// At most one 8 KiB stream chunk is pending. There is no subscriber queue and
 /// no background thread; the execution pump flushes on time, size and boundaries.
 pub(crate) struct Capture {
     pending: Option<(i64, String, TimelineEntry)>,
     pub(super) since: Instant,
-    response_seen: bool,
+    active: BTreeMap<String, (i64, TimelineEntry)>,
 }
 impl Default for Capture {
     fn default() -> Self {
         Self {
             pending: None,
             since: Instant::now(),
-            response_seen: false,
+            active: BTreeMap::new(),
         }
     }
 }
 impl Store {
     pub(crate) fn begin_timeline_turn(&mut self, task_id: i64) -> Result<()> {
+        self.finish_content(task_id, ContentStatus::Interrupted)?;
         self.flush_timeline()?;
         let tx = self.db.transaction()?;
         let open: bool = tx.query_row(
@@ -42,10 +44,11 @@ impl Store {
             [task_id],
         )?;
         tx.commit()?;
-        self.capture.response_seen = false;
+
         Ok(())
     }
     pub(crate) fn end_timeline_turn(&mut self, task_id: i64) -> Result<()> {
+        self.finish_content(task_id, ContentStatus::Interrupted)?;
         self.flush_timeline()?;
         self.db.execute(
             "UPDATE timeline_heads SET capture_open=0 WHERE task_id=?1",
@@ -81,6 +84,7 @@ impl Store {
         a: &Attempt,
         key: String,
         kind: TimelineKind,
+        stream: TimelineStream,
         mut text: &str,
     ) -> Result<()> {
         while !text.is_empty() {
@@ -92,6 +96,7 @@ impl Store {
             if !same {
                 self.flush_timeline()?;
                 let mut e = entry(kind, "");
+                e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
                     attempt_id: a.id,
                     role: a.assignment.role.clone(),
@@ -110,6 +115,121 @@ impl Store {
             } else {
                 self.flush_timeline_due()?;
             }
+        }
+        Ok(())
+    }
+    fn capture_content(&mut self, a: &Attempt, content: &ContentEvent) -> Result<()> {
+        ensure!(
+            !content.turn_id.is_empty()
+                && content.turn_id.len() <= 1024
+                && !content.item_id.is_empty()
+                && content.item_id.len() <= 1024
+                && content.part < 256
+                && content.text.len() <= 128 * 1024,
+            "invalid display content boundary"
+        );
+        let kind = match content.kind {
+            ContentKind::Thinking => TimelineKind::Thinking,
+            ContentKind::Commentary => TimelineKind::Explanation,
+            ContentKind::Output => TimelineKind::Output,
+        };
+        let identity =
+            serde_json::to_string(&(a.id, &content.turn_id, &content.item_id, content.kind))?;
+        let stream = TimelineStream {
+            turn_id: content.turn_id.clone(),
+            item_id: content.item_id.clone(),
+            part: content.part,
+            operation: content.operation,
+            status: content.status,
+        };
+        let mut e = entry(kind, "");
+        e.source = Some(TimelineSource {
+            attempt_id: a.id,
+            role: a.assignment.role.clone(),
+            provider: a.assignment.model.provider.clone(),
+            model: a.assignment.model.model.clone(),
+        });
+        e.stream = Some(stream.clone());
+        if content.operation == ContentOperation::Start
+            && self.capture.active.contains_key(&identity)
+        {
+            return Ok(());
+        }
+        if content.operation == ContentOperation::End
+            && !self.capture.active.contains_key(&identity)
+        {
+            return Ok(());
+        }
+        if content.status == ContentStatus::Streaming {
+            ensure!(
+                self.capture.active.contains_key(&identity) || self.capture.active.len() < 128,
+                "too many open display blocks"
+            );
+            self.capture
+                .active
+                .insert(identity.clone(), (a.task_id, e.clone()));
+        }
+        if content.operation == ContentOperation::Append {
+            self.stream_timeline(
+                a,
+                format!("{identity}:{}", content.part),
+                kind,
+                stream,
+                &content.text,
+            )?;
+        } else {
+            self.flush_timeline()?;
+            // A completed snapshot may exceed one journal entry. Commit the
+            // replacement and continuation chunks together so pages can replay
+            // the same block without duplicating the partial stream.
+            let tx = self.db.transaction()?;
+            let mut remaining = content.text.as_str();
+            loop {
+                let (part, more) = clip(remaining, TEXT_LIMIT);
+                remaining = &remaining[part.len()..];
+                e.text = part;
+                e.stream.as_mut().unwrap().status = if more {
+                    ContentStatus::Streaming
+                } else {
+                    content.status
+                };
+                append(&tx, a.task_id, e.clone())?;
+                if !more {
+                    break;
+                }
+                e.stream.as_mut().unwrap().operation = ContentOperation::Append;
+            }
+            tx.commit()?;
+        }
+        if content.status != ContentStatus::Streaming {
+            self.capture.active.remove(&identity);
+        }
+        Ok(())
+    }
+    fn finish_content(&mut self, task_id: i64, status: ContentStatus) -> Result<()> {
+        self.flush_timeline()?;
+        let keys: Vec<_> = self
+            .capture
+            .active
+            .iter()
+            .filter(|(_, (task, _))| *task == task_id)
+            .map(|(key, _)| key.clone())
+            .collect();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for key in &keys {
+            let (_, value) = &self.capture.active[key];
+            let mut e = value.clone();
+            let stream = e.stream.as_mut().unwrap();
+            stream.operation = ContentOperation::End;
+            stream.status = status;
+            append(&tx, task_id, e)?;
+        }
+        tx.commit()?;
+        for key in keys {
+            self.capture.active.remove(&key);
         }
         Ok(())
     }
@@ -139,32 +259,9 @@ impl Store {
             Activity::Provider { attempt: a, event } => {
                 use crate::codex::CodexEvent as C;
                 match event {
-                    ProviderEvent::Codex(C::ReasoningSummaryDelta {
-                        item_id,
-                        summary_index,
-                        text,
-                    }) => self.stream_timeline(
-                        a,
-                        format!("summary:{item_id}:{summary_index}"),
-                        TimelineKind::Explanation,
-                        text,
-                    )?,
-                    ProviderEvent::Codex(C::CommandOutputDelta { item_id, text }) => self
-                        .stream_timeline(
-                            a,
-                            format!("output:{item_id}"),
-                            TimelineKind::Output,
-                            text,
-                        )?,
-                    ProviderEvent::Codex(C::Message {
-                        text,
-                        complete: true,
-                        final_answer: false,
-                        ..
-                    }) if !text.trim_start().starts_with(['{', '[', '`']) => {
-                        let mut e = entry(TimelineKind::Explanation, text.clone());
-                        e.source = Some(source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
+                    ProviderEvent::Codex(C::Content(content))
+                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Content(content)) => {
+                        self.capture_content(a, content)?;
                     }
                     ProviderEvent::Codex(C::Plan(plan)) => {
                         let mut e = entry(TimelineKind::Explanation, "에이전트 작업 계획");
@@ -218,27 +315,42 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
-                    ProviderEvent::Codex(C::Message { .. })
+                    ProviderEvent::Codex(C::Turn { status, .. }) => {
+                        if *status != crate::codex::TurnStatus::Running {
+                            self.finish_content(
+                                a.task_id,
+                                if *status == crate::codex::TurnStatus::Completed {
+                                    ContentStatus::Complete
+                                } else {
+                                    ContentStatus::Interrupted
+                                },
+                            )?;
+                        }
+                    }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::Turn { status, .. }) => {
+                        if *status != crate::claude::TurnStatus::Running {
+                            self.finish_content(
+                                a.task_id,
+                                if *status == crate::claude::TurnStatus::Completed {
+                                    ContentStatus::Complete
+                                } else {
+                                    ContentStatus::Interrupted
+                                },
+                            )?;
+                        }
+                    }
+                    // Raw messages may contain Decision JSON. The validated
+                    // response field is published only in its commit transaction.
+                    ProviderEvent::Codex(
+                        C::Message { .. }
+                        | C::ReasoningSummaryDelta { .. }
+                        | C::CommandOutputDelta { .. },
+                    )
                     | ProviderEvent::Claude(
                         crate::claude::ClaudeEvent::Message { .. }
                         | crate::claude::ClaudeEvent::FinalAnswer { .. },
                     )
-                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Text(_)) => {
-                        // These streams may be partial Decision JSON. Do not
-                        // guess at JSON fragments or expose them as an answer.
-                        if !self.capture.response_seen {
-                            let mut e =
-                                entry(TimelineKind::Response, "다음 행동을 판단하는 응답 생성 중");
-                            e.source = Some(source(&self.db, a.id)?);
-                            self.observe_timeline(a.task_id, e)?;
-                            self.capture.response_seen = true;
-                        }
-                    }
-                    ProviderEvent::Codex(C::Turn { .. } | C::Tool(_))
-                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Turn { .. })
-                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Turn { .. }) => {
-                        self.flush_timeline()?
-                    }
+                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Text(_)) => {}
                     _ => self.flush_timeline_due()?,
                 }
             }

@@ -121,6 +121,7 @@ impl CompletedCheck {
             attempt_id,
             None,
             Decision {
+                response: None,
                 plan: Some(plan),
                 contribution: Some(Assessment {
                     summary: "Inspected".into(),
@@ -301,6 +302,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     proposal.reason = "Updated scope requires a fresh decision".into();
     proposal.responsibilities[0].scope = "New fixture scope".into();
     let decision = Decision {
+        response: None,
         plan: Some(proposal),
         contribution: Some(Assessment {
             summary: "Inspected new scope".into(),
@@ -386,6 +388,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             failed_check(&mut f.store, task_id)?;
         }
         let decision = Decision {
+            response: None,
             plan: None,
             contribution: Some(Assessment {
                 summary: "Reviewed".into(),

@@ -29,7 +29,15 @@ def native_work(plan):
         for method in ['item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta']:
             for source_thread, source_turn in [('foreign-thread', turn), (thread_id, 'stale-turn')]:
                 notify(method, {'threadId':source_thread,'turnId':source_turn,'itemId':'foreign','summaryIndex':0,'delta':'must not reach host'})
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'reasoning','id':'summary-'+turn,'summary':[]}})
         notify('item/reasoning/summaryTextDelta', {'threadId':thread_id,'turnId':turn,'itemId':'summary-'+turn,'summaryIndex':0,'delta':'fixture public summary'})
+        notify('item/reasoning/summaryPartAdded', {'threadId':thread_id,'turnId':turn,'itemId':'summary-'+turn,'summaryIndex':1})
+        notify('item/reasoning/summaryTextDelta', {'threadId':thread_id,'turnId':turn,'itemId':'summary-'+turn,'summaryIndex':1,'delta':'실패한 명령의 결과를 확인하고 수정한 뒤 다시 검사하겠습니다.'})
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'reasoning','id':'summary-'+turn,'summary':['fixture public summary','실패한 명령의 결과를 확인하고 수정한 뒤 다시 검사하겠습니다.']}})
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'comment-'+turn,'phase':'commentary','text':''}})
+        notify('item/agentMessage/delta', {'threadId':thread_id,'turnId':turn,'itemId':'comment-'+turn,'delta':'현재 파일과 검사 결과를 '})
+        notify('item/agentMessage/delta', {'threadId':thread_id,'turnId':turn,'itemId':'comment-'+turn,'delta':'확인하고 있습니다.'})
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'comment-'+turn,'phase':'commentary','text':'현재 파일과 검사 결과를 확인하고 있습니다.'}})
     write = plan.get('write')
     if write:
         path = Path(write['path'])

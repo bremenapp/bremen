@@ -42,6 +42,8 @@ pub enum TimelineKind {
     Task,
     Assignment,
     Explanation,
+    Thinking,
+    Answer,
     Output,
     Response,
     Tool,
@@ -62,8 +64,18 @@ pub enum TimelineReference {
     Verification(i64),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TimelineStream {
+    pub turn_id: String,
+    pub item_id: String,
+    pub part: u32,
+    pub operation: crate::content::ContentOperation,
+    pub status: crate::content::ContentStatus,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineEntry {
     pub seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<TimelineStream>,
     pub at_ms: i64,
     /// None means Sitta itself; provider activity carries its admitted identity.
     pub source: Option<TimelineSource>,
@@ -105,6 +117,7 @@ pub(crate) fn clip(value: &str, limit: usize) -> (String, bool) {
 pub(crate) fn entry(kind: TimelineKind, text: impl Into<String>) -> TimelineEntry {
     TimelineEntry {
         seq: 0,
+        stream: None,
         at_ms: 0,
         source: None,
         kind,

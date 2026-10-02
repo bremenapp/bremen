@@ -343,6 +343,7 @@ pub struct CodexState {
 
 #[derive(Clone, Debug)]
 pub enum CodexEvent {
+    Content(crate::content::ContentEvent),
     /// Provider-published summary text, not a complete internal reasoning trace.
     ReasoningSummaryDelta {
         item_id: String,

@@ -79,6 +79,10 @@ pub struct FallbackChoice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
+    /// User-facing prose, independent of the machine-readable action. Publish
+    /// only after the complete decision passes validation and commits.
+    #[serde(default)]
+    pub response: Option<String>,
     #[serde(default)]
     pub plan: Option<TaskPlan>,
     #[serde(default)]
@@ -296,6 +300,12 @@ impl Decision {
         );
         let decision: Self =
             serde_json::from_str(text).context("expected one complete decision JSON object")?;
+        if let Some(response) = &decision.response {
+            ensure!(
+                response.len() <= 32 * 1024 && !response.trim().is_empty(),
+                "user response is empty or too large"
+            );
+        }
         if let Some(plan) = &decision.plan {
             plan.validate(&team.config)?;
         }
@@ -839,8 +849,8 @@ Work toward the user's requested outcome. {tools} A work session may plan and im
 Before handing off, checking or completing, the orchestration role must provide a task plan assigning scope and acceptance criteria to each needed role, with a reason for each omitted role. Every team role must appear exactly once as assigned or omitted; required roles cannot be omitted. Use separately configured implementation and review roles when their scope applies; do not absorb another role's responsibility just because you can perform it. Explain optional omissions in the plan. The first call may both plan and do its own assigned work; no separate planning call is required. Only the orchestration role can change the plan, with a concrete reason. A replacement plan invalidates earlier role evidence, so do not repeat an unchanged plan.
 Report contribution only when your assigned responsibility is satisfied. It is attributed to your current role and attempt, never to another role. For a review, inspect the actual artifacts and requirements independently, use saved checks as evidence, and do not merely accept the implementer's claims. If you find a problem, omit contribution and hand back a focused repair request. A later repair that changes files makes previous review evidence stale; arrange renewed review of the changed scope and affected behavior. Development checks do not replace assigned independent review. A successful check may set on_success to the next assigned role; use null only when every responsibility is complete and the task can finish.
 Choose verification grounded in the user's request, team instructions and changes. A separate read-only review session is optional unless those instructions require it; either work or review sessions may propose checks directly. Use check for meaningful executable checks: the application authorizes and runs them and uses saved process results, not claimed exit codes. Failure returns those results to on_failure. Use complete for tasks where a grounded assessment is sufficient, such as comparing a document edit with the request. Give the delivered result, concrete evidence (including relevant artifacts and why further commands are unnecessary), and any limitations. An assessment is recorded as your judgment, not an independently observed test or UI check. Do not use it to conceal required work or failed checks. Never fabricate execution or verification evidence.
-Finish with ONE JSON object, no Markdown fence or prose. On Gemini, put that entire JSON object in the final structured_output.summary string with actions empty; use ordinary file action continuations first as needed. Do not emit the final decision until file work is finished.
-Decision shape: {{"progress":{{"completed":[],"remaining":[],"constraints":[]}},"plan":PLAN_OR_NULL,"contribution":ASSESSMENT_OR_NULL,"action":ACTION}}
+Use normal public commentary for brief progress updates when the provider has a separate commentary channel. Do not put Decision JSON or tool arguments in commentary. Include a response field containing the useful answer or update for the user, in the user's language; keep execution details in their structured fields. This text is shown as an agent response, not as proof of successful execution. For completion, provide a self-contained answer with the actual result and limitations. Do not describe private or unavailable reasoning. Finish with ONE JSON object, no Markdown fence or prose outside it. On Gemini, put that entire JSON object in the final structured_output.summary string with actions empty; use ordinary file action continuations first as needed. Do not emit the final decision until file work is finished.
+Decision shape: {{"response":"user-facing answer or update","progress":{{"completed":[],"remaining":[],"constraints":[]}},"plan":PLAN_OR_NULL,"contribution":ASSESSMENT_OR_NULL,"action":ACTION}}
 PLAN is {{"responsibilities":[{{"role":"team role ID","scope":"assigned work","acceptance":"how to know it is satisfied"}}],"omitted":[{{"role":"unused optional role ID","reason":"why unnecessary"}}],"reason":"why this allocation or change"}}.
 ASSESSMENT is {{"summary":"result for your assigned scope","evidence":"concrete inspected artifacts and results","limitations":[]}}. An omitted or unfinished role must not report a contribution.
 ACTION is one of:

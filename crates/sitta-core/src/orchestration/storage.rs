@@ -260,7 +260,7 @@ impl Store {
             flow.task_id,
             Some(attempt_id),
             "decision_accepted",
-            &json!({"action":next.action,"continuing":next.active.is_some()}),
+            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response}),
         )?;
         tx.commit()?;
         *flow = next;
@@ -331,7 +331,7 @@ impl Store {
             flow.task_id,
             Some(attempt_id),
             "decision_accepted",
-            &json!({"action":next.action,"continuing":next.active.is_some()}),
+            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response}),
         )?;
         tx.commit()?;
         *flow = next;
