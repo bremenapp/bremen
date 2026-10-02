@@ -57,7 +57,7 @@ Sitta의 실제 감독기·DB·파일 도구를 사용해 같은 프로세스에
 
 ## 제품 Gemini 어댑터 검증
 
-2026-10-01, [`gemini`](../crates/sitta-core/src/gemini.rs)를 Antigravity CLI 1.2.14의 개인 구독 경로에 연결했다. [공식 headless 프로토콜](https://antigravity.google/docs/cli/headless/)과 [custom agent의 도구 제한](https://antigravity.google/docs/subagents/)을 사용한다. ACP는 별도 인증 저장소와 한도 조회 부재 때문에 채택하지 않았다. Python SDK의 문서화된 인증은 API 키·Google Cloud이므로 이 구독 경로와 섞지 않는다.
+2026-10-01, [`gemini`](../crates/sitta-core/src/gemini.rs)를 Antigravity CLI 1.2.14의 개인 구독 경로에 연결했다. [공식 headless 프로토콜](https://antigravity.google/docs/cli/headless/)과 [custom agent의 도구 제한](https://antigravity.google/docs/subagents/)을 사용한다. 별도 배포되는 공식 Antigravity ACP 서버는 인증 저장소와 한도 조회의 차이 때문에 채택하지 않았다. 이후 사고 표시를 위한 대안과 재개 조건은 [ACP 재검토](#gemini-사고-표시를-위한-acp-재검토)에 둔다.
 
 실행별 임시 디렉터리를 `--gemini_dir`·`--app_data_dir`로 지정해 기존 Keychain 로그인은 공식 CLI가 처리하고 설정은 분리했다. 이 두 플래그는 설치된 1.2.14에서 확인한 비공개 호환성 의존성이다. CLI 시작 진단의 `applyAuthResult`에서 개인 인증과 계정 해시를 얻어 모델 목록·설정·한도 조회·실행 프로세스를 대조했다. 이메일·원문 진단·토큰은 DB에 저장하지 않으며 자격 증명 추출·복사를 하지 않는다. 진단 형식이 바뀌거나 계정이 없으면 호출을 막는다.
 
@@ -212,4 +212,21 @@ CPU 시간과 최대 RSS는 macOS `/usr/bin/time -l` 보고값이다. 최대 RSS
 
 2026-10-02 Gemini 표시 제약을 다시 조사했다. 설치된 버전과 최신 릴리스는 Antigravity CLI 1.2.14였다. [공식 headless 프로토콜](https://www.antigravity.google/docs/cli/headless/)의 `step_update.text_delta`에는 사고·진행 설명·최종 답변을 구분하는 phase가 없으며, `thinking_tokens`는 본문이 아닌 사용량이다. [SDK 사고 스트림](https://www.antigravity.google/docs/sdk/structured-output)은 별도로 제공되지만 [인증 안내](https://www.antigravity.google/docs/sdk/overview/)는 API 키 또는 Vertex를 사용한다. 현재 구독 로그인으로 대체할 수 있는 경로는 확인하지 못했다. 구독 경로를 유지하며 파일 제안에 선택적 `progress` 필드를 추가하고, 제어용 `summary`와 분리해 진행 설명을 표시한다. 파일 작업 사이의 설명이며 사고 본문이나 토큰 단위 스트림은 아니다.
 
-실제 `gemini-3.8-flash-high` 구독에서 임시 파일 읽기→합계 답변을 2턴으로 실행해 진행 설명 1개 수신·저장, 정답 21, 프로토콜 오류 없음과 정상 종료를 확인했다. 약 108초와 보고된 입력 7,338·출력 1,969토큰을 기록했다. 관측된 단계 유형은 `user_input`·`agent_response`·`finish`, 필드는 `conversation_id`·`duration_seconds`·`state`·`step_index`·`step_type`·`text_delta`·`usage`였고 사고 본문 필드는 없었다. 이 한 번의 결과를 모든 모델·상황의 프로토콜 보장으로 일반화하지 않는다. 사고 본문 표시의 해결에는 구독을 유지하는 상위 인터페이스 지원이 더 필요하다.
+실제 `gemini-3.8-flash-high` 구독에서 임시 파일 읽기→합계 답변을 2턴으로 실행해 진행 설명 1개 수신·저장, 정답 21, 프로토콜 오류 없음과 정상 종료를 확인했다. 약 108초와 보고된 입력 7,338·출력 1,969토큰을 기록했다. 관측된 단계 유형은 `user_input`·`agent_response`·`finish`, 필드는 `conversation_id`·`duration_seconds`·`state`·`step_index`·`step_type`·`text_delta`·`usage`였고 사고 본문 필드는 없었다. 이 한 번의 결과를 모든 모델·상황의 프로토콜 보장으로 일반화하지 않는다. 현재 CLI의 사고 본문 미지원과 대안의 전환 조건은 아래에 구분한다.
+
+### Gemini 사고 표시를 위한 ACP 재검토
+
+2026-10-02, 현재 구독을 유지하는 사고 표시 경로를 재검토했다. Gemini CLI와 Antigravity ACP는 별도 실행기다. [Google의 전환 안내](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals)는 2026-06-18부터 개인·Pro·Ultra 계정의 Gemini CLI 로그인을 종료했다고 명시한다. Gemini CLI에 사고 이벤트 코드가 남아 있다는 이유로 개인 구독의 대체 실행기로 추천하지 않는다. Standard·Enterprise는 이 종료 대상이 아니며 별도 제품 조건이다.
+
+| 경로 | 확인한 지원 | Sitta 적용 판단 |
+|---|---|---|
+| Antigravity CLI 1.2.14 | 개인 구독 실행, 계정·한도·크레딧 설정 조회, 누적 사용량, 파일 작업 사이의 진행 설명 | 현재 경로 유지. 구분된 사고 본문 이벤트는 미지원 |
+| Gemini CLI ACP | 사고 이벤트 구현 존재 | 개인 구독 로그인 종료로 현재 계정의 대체 경로에서 제외 |
+| 공식 Antigravity ACP 1.2.1 | 개인 구독 인증·모델 목록·세션 제어, 사고 이벤트 전달 구현 | 아래 한도·계정·사용량 조건이 충족될 때까지 제품 전환 보류 |
+| Antigravity Python SDK | 사고 스트림, API 키·Vertex 인증 | 현재 개인 구독의 대체 인증 경로는 확인되지 않음 |
+
+[Google의 Zed 연동 안내](https://www.antigravity.google/docs/ide/extensions/zed/)와 [공식 배포 항목](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json)을 따라 Antigravity ACP 1.2.1을 검사했다. 격리된 설정과 빈 작업 공간에서 기존 공식 개인 로그인으로 `initialize`·`session/new`를 실행해 Gemini 모델 11개와 모델·모드 설정을 받았다. 응답에는 계정 식별값·구독 한도·크레딧 설정이 없었고, 한도 조회 확장도 광고하지 않았다. 유휴 세션에 취소 알림을 보낸 뒤 stdin을 닫자 종료 코드 0으로 끝났으며 소유 프로세스 그룹이 남지 않았다. 모델 요청을 보내지 않았으므로 실제 사고 수신·생성 중 취소·사용량은 이 실험으로 검증하지 않았다. 재현 코드는 [보관 브랜치](https://github.com/getsitta/sitta/blob/archive/antigravity-acp-capabilities-2026-10-02/experiments/acp_capabilities.py)에 둔다.
+
+배포 바이너리에 포함된 구현에서는 `thinking_delta`를 `agent_thought_chunk`로 전달하지만, `session/prompt`는 `stopReason`만 반환하고 턴 사용량을 전달하지 않는다. CLI와 ACP의 인증 저장소도 다르다. CLI의 한도를 ACP 실행에 적용하려면 같은 계정이라는 근거가 필요하며, 모델 목록이 같다는 사실만으로 이를 보장할 수 없다. 이 확인은 1.2.1 구현 범위이며 이후 버전의 계약으로 간주하지 않는다.
+
+전환을 재개하려면 실행 계정에 귀속된 한도·리셋·추가 크레딧 상태와 턴 사용량을 공식 인터페이스로 받아야 한다. 그 조건을 충족한 뒤 사고 수신, 고정 모델 유지, 생성 중 취소, 파일 쓰기 종료와 재개를 실제 구독으로 검증한다. 현재는 CLI와 기존 진행 설명을 유지하고 사고 표시를 미해결로 남긴다. 계정 한도 확인을 생략하거나 토큰 수로 구독 잔량을 추정해 전환하지 않는다.
