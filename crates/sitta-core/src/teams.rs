@@ -17,7 +17,7 @@ pub struct TeamRef {
 pub struct TeamFallback {
     pub id: String,
     pub model: ModelId,
-    pub effort: Preference<String>,
+    pub effort: Preference<Effort>,
 }
 
 /// None inherits; Some(Sitta) explicitly requests automatic selection instead.
@@ -25,12 +25,26 @@ pub struct TeamFallback {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionOverrides {
     pub model: Option<Preference<ModelId>>,
-    pub effort: Option<Preference<String>>,
+    pub effort: Option<Preference<Effort>>,
     pub fallbacks: Option<Vec<TeamFallback>>,
+}
+
+/// Review roles run in a separate read-only attempt. Role names carry no authority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleKind {
+    #[default]
+    Work,
+    Review,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamRole {
+    #[serde(default)]
+    pub kind: RoleKind,
+    /// An explicit team requirement; optional roles may be omitted with a reason.
+    #[serde(default)]
+    pub required: bool,
     pub id: String,
     pub name: String,
     pub instructions: String,
@@ -111,7 +125,7 @@ fn preferences(value: &ExecutionPreferences) -> Result<()> {
     if let Preference::Fixed(model) = &value.model {
         model_identity(model)?;
     }
-    if let Preference::Fixed(effort) = &value.effort {
+    if let Preference::Fixed(Effort::Level(effort)) = &value.effort {
         nonempty(effort, "effort")?;
     }
     Ok(())
@@ -179,6 +193,8 @@ impl TeamConfig {
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
             ].into_iter().map(|(id, name, instructions)| TeamRole {
                 id: id.into(), name: name.into(), instructions: instructions.into(),
+                kind: if id == "verification" { RoleKind::Review } else { RoleKind::Work },
+                required: false,
                 execution: ExecutionOverrides::default(),
                 functions: vec!["align".into(), "expression".into()],
             }).collect(),
@@ -199,10 +215,7 @@ impl TeamConfig {
             targets.push(recommendation.target.clone());
             let choices = ExecutionPreferences {
                 model: Preference::Fixed(recommendation.model.clone()),
-                effort: match &recommendation.effort {
-                    Effort::Level(level) => Preference::Fixed(level.clone()),
-                    Effort::ModelDefined => Preference::Sitta,
-                },
+                effort: Preference::Fixed(recommendation.effort.clone()),
             };
             ExecutionSelection::resolve(
                 choices.clone(),
@@ -269,6 +282,29 @@ impl TeamConfig {
             ensure!(roles.contains(id), "orchestrator role is missing");
         }
         Ok(())
+    }
+
+    /// Resolve saved concrete values without model ranking or CLI defaults.
+    /// Legacy automatic preferences remain readable but need explicit configuration.
+    pub fn configured_execution(
+        &self,
+        role: &str,
+        function: Option<&str>,
+        fallback: Option<&str>,
+    ) -> Result<(ModelId, Effort)> {
+        let choices = self.execution_preferences(role, function, fallback)?;
+        let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
+        else {
+            anyhow::bail!("configure a concrete team model and effort before orchestration");
+        };
+        Ok((model, effort))
+    }
+
+    pub(crate) fn role(&self, id: &str) -> Result<&TeamRole> {
+        self.roles
+            .iter()
+            .find(|r| r.id == id)
+            .context("role is not in the selected team")
     }
 
     /// Resolve each field through function -> role -> team, then select only an
@@ -409,7 +445,29 @@ pub(crate) fn bind_assignment(
         binding.team == reference,
         "assignment uses a different team or configuration revision"
     );
-    let expected = revision(db, reference)?.config.execution_preferences(
+    let config = revision(db, reference)?.config;
+    let orchestrated: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
+        [task.id],
+        |r| r.get(0),
+    )?;
+    if orchestrated {
+        let (model, effort) = config.configured_execution(
+            &assignment.role,
+            binding.function.as_deref(),
+            binding.fallback.as_deref(),
+        )?;
+        ensure!(
+            assignment.model == model && selection.effort == effort,
+            "assignment changed the configured team execution"
+        );
+        crate::task_plan::authorize_role(db, task, &assignment.role)?;
+    }
+    ensure!(
+        config.role(&assignment.role)?.kind != RoleKind::Review || !assignment.writes_workspace,
+        "a review role cannot write the workspace"
+    );
+    let expected = config.execution_preferences(
         &assignment.role,
         binding.function.as_deref(),
         binding.fallback.as_deref(),
@@ -631,7 +689,7 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) fn remove_schema_for_legacy_fixture(db: &Connection) {
-    db.execute_batch("DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
+    db.execute_batch("DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
     // Fixtures start on the current schema; old persisted JSON had no team fields.
     for table in ["attempts", "checkpoints"] {
         db.execute(

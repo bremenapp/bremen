@@ -16,15 +16,52 @@ pub enum Preference<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionPreferences {
     pub model: Preference<ModelId>,
-    pub effort: Preference<String>,
+    pub effort: Preference<Effort>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Effort {
     Level(String),
     /// This adapter selects a model ID without an independent effort parameter.
     ModelDefined,
+}
+
+// Historical fixed effort preferences stored a level string. Keep them readable
+// while new records also represent model-defined effort as an explicit choice.
+impl<'de> Deserialize<'de> for Effort {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+        enum Current {
+            Level(String),
+            ModelDefined,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Compatible {
+            Current(Current),
+            Legacy(String),
+        }
+        Ok(match Compatible::deserialize(deserializer)? {
+            Compatible::Current(Current::Level(value)) | Compatible::Legacy(value) => {
+                Self::Level(value)
+            }
+            Compatible::Current(Current::ModelDefined) => Self::ModelDefined,
+        })
+    }
+}
+impl From<String> for Effort {
+    fn from(value: String) -> Self {
+        Self::Level(value)
+    }
+}
+impl From<&str> for Effort {
+    fn from(value: &str) -> Self {
+        Self::Level(value.into())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +163,7 @@ impl ExecutionSelection {
         }
         if let Preference::Fixed(requested) = &self.preferences.effort {
             ensure!(
-                self.effort == Effort::Level(requested.clone()),
+                &self.effort == requested,
                 "execution selection changed the fixed effort"
             );
         }

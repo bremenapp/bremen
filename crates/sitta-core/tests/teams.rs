@@ -193,6 +193,8 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
         role.functions.retain(|id| id != "expression");
     }
     edited.roles.push(TeamRole {
+        kind: RoleKind::Review,
+        required: false,
         id: "custom-review".into(),
         name: "내 리뷰".into(),
         instructions: "Review API behavior".into(),
@@ -212,6 +214,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     let custom = p.task("custom-role", Some(saved.reference.id));
     let mut requested = proposal("a");
     requested.role = "custom-review".into();
+    requested.writes_workspace = false;
     requested.selection.as_mut().unwrap().effort = Effort::Level("low".into());
     let run = start(&mut p.store, custom.id, requested).unwrap();
     assert_eq!(run.assignment.role, "custom-review");
@@ -694,7 +697,7 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
-    db.execute_batch("DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
+    db.execute_batch("DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
         UPDATE attempts SET data=json_remove(data,'$.assignment.team');
         UPDATE checkpoints SET data=json_remove(data,'$.team'); PRAGMA user_version=8;").unwrap();
     let original: String = db
@@ -720,4 +723,63 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
     let next = start(&mut p.store, task.id, proposal("a")).unwrap();
     assert_eq!(next.assignment.team.unwrap().team, selected.reference);
     assert!(p.store.attempt(run.id).unwrap().assignment.team.is_none());
+}
+
+#[test]
+fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
+    let mut p = Project::new();
+    let concrete = p.store.create_team(config("Model-defined", "b")).unwrap();
+    assert_eq!(
+        concrete
+            .config
+            .configured_execution("implementation", None, None)
+            .unwrap(),
+        (model("b"), Effort::ModelDefined)
+    );
+    let levels = p.store.create_team(config("Levels", "a")).unwrap();
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    db.execute("UPDATE team_revisions SET data=json_set(data,'$.preferences.effort.value','high') WHERE team_id=?1", [levels.reference.id]).unwrap();
+    let before: String = db
+        .query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1",
+            [levels.reference.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    p.reopen();
+    let historical = p.store.team_revision(levels.reference).unwrap();
+    assert_eq!(
+        historical
+            .config
+            .configured_execution("implementation", None, None)
+            .unwrap(),
+        (model("a"), Effort::Level("high".into()))
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1",
+            [levels.reference.id],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        before
+    );
+    let mut edited = historical.config;
+    edited.name = "User name retained with concrete execution".into();
+    let updated = p.store.update_team(levels.reference, edited).unwrap();
+    assert_eq!(
+        updated
+            .config
+            .configured_execution("implementation", None, None)
+            .unwrap(),
+        (model("a"), Effort::Level("high".into()))
+    );
+    assert_eq!(p.store.team_revision(concrete.reference).unwrap(), concrete);
+    assert!(p
+        .store
+        .default_team()
+        .unwrap()
+        .config
+        .configured_execution("orchestrator", None, None)
+        .is_err());
 }

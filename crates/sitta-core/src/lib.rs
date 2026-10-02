@@ -28,6 +28,7 @@ mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
+mod task_plan;
 mod teams;
 mod workspace;
 
@@ -35,5 +36,6 @@ pub use model::*;
 pub use policy::*;
 pub use selection::*;
 pub use store::Store;
+pub use task_plan::{OmittedRole, RoleEvidence, RoleResponsibility, TaskPlan, TaskPlanState};
 pub use teams::*;
 pub use workspace::workspace_revision;

@@ -80,6 +80,7 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
+            contract: 1,
             task_id,
             revision: 1,
             team: team.reference,
@@ -172,6 +173,133 @@ impl Store {
         Ok(())
     }
 
+    /// Accept a model decision, its plan and role evidence under one revision.
+    pub(crate) fn accept_workflow_decision(
+        &mut self,
+        flow: &mut Workflow,
+        attempt_id: i64,
+        input_command: Option<i64>,
+        decision: Decision,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, flow.task_id)?;
+        let previous = read(&tx, task.id)?.context("workflow disappeared")?;
+        ensure!(
+            previous.revision == flow.revision
+                && matches!(previous.active, Some(ActiveStep::Model(id)) if id == attempt_id),
+            "model decision belongs to another workflow dispatch"
+        );
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed during model execution"
+        );
+        let current_command: Option<i64> = tx.query_row(
+            "SELECT max(id) FROM commands WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            current_command == input_command,
+            "commands changed after model input; inspect their results before continuing"
+        );
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing model checkpoint")?;
+        let latest: i64 = tx.query_row(
+            "SELECT max(id) FROM attempts WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            saved.attempt_id == Some(attempt_id)
+                && latest == attempt_id
+                && task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
+            "model result was superseded or its artifacts changed"
+        );
+        crate::task_plan::accept(
+            &tx,
+            &task,
+            attempt_id,
+            &saved,
+            input_command,
+            decision.plan.as_ref(),
+            decision.contribution.as_ref(),
+        )?;
+        match &decision.action {
+            Action::Ask { .. } => {}
+            Action::Model { request } => {
+                crate::task_plan::authorize_role(&tx, &task, &request.role)?
+            }
+            Action::Check {
+                on_failure,
+                on_success,
+                ..
+            } => {
+                ensure!(
+                    crate::task_plan::read(&tx, task.id)?.is_some(),
+                    "assign responsibilities before checking"
+                );
+                crate::task_plan::authorize_role(&tx, &task, &on_failure.role)?;
+                if let Some(next) = on_success {
+                    crate::task_plan::authorize_role(&tx, &task, &next.role)?;
+                }
+            }
+            Action::Complete { .. } => {
+                crate::task_plan::ensure_complete(&tx, &task, &saved.workspace_revision)?;
+            }
+        }
+        let mut next = flow.clone();
+        next.action = decision.action;
+        next.active = None;
+        next.feedback.clear();
+        next.verification = None;
+        next.checkpoint = Some(saved.id);
+        update(&tx, &mut next)?;
+        tx.commit()?;
+        *flow = next;
+        Ok(())
+    }
+
+    pub(crate) fn continue_after_checks(
+        &mut self,
+        flow: &mut Workflow,
+        ids: &[i64],
+        request: ModelRequest,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, flow.task_id)?;
+        ensure!(task.team == Some(flow.team), "team changed during checks");
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing check checkpoint")?;
+        check_workflow_boundary(
+            &tx,
+            task.id,
+            saved.id,
+            Some(WorkflowBoundary {
+                checkpoint: flow.checkpoint,
+                revision: flow.revision,
+            }),
+        )?;
+        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        crate::task_plan::authorize_role(&tx, &task, &request.role)?;
+        let verified = crate::command_store::record_command_verification(
+            &tx,
+            task.id,
+            ids,
+            "supervised development checks",
+        )?;
+        let mut next = flow.clone();
+        next.action = Action::Model { request };
+        next.active = None;
+        next.verification = Some(verified);
+        next.feedback = "Development checks passed. Perform the assigned responsibility; these checks do not replace independent review.".into();
+        update(&tx, &mut next)?;
+        tx.commit()?;
+        *flow = next;
+        Ok(())
+    }
+
     /// Completion and its evidence belong to the same saved proposal. A new
     /// plan can win after command cleanup, but cannot be completed by this one.
     pub(super) fn complete_workflow(
@@ -251,6 +379,11 @@ impl Store {
         request.validate(&team)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+        if flow.team != team.reference {
+            tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task_id])?;
+        }
+        crate::task_plan::authorize_role(&tx, &task, &request.role)?;
+        flow.contract = 1;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
         flow.source = request.clone();
@@ -298,15 +431,25 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn last_workflow_command(&self, task_id: i64) -> Result<serde_json::Value> {
+    pub(crate) fn last_workflow_command(
+        &self,
+        task_id: i64,
+    ) -> Result<(Option<i64>, serde_json::Value)> {
         let id: Option<i64> = self.db.query_row(
             "SELECT max(id) FROM commands WHERE task_id=?1",
             [task_id],
             |r| r.get(0),
         )?;
         let Some(id) = id else {
-            return Ok(serde_json::Value::Null);
+            return Ok((None, serde_json::Value::Null));
         };
+        let run = self.command(id)?;
+        ensure!(
+            run.ended_ms.is_some()
+                && run.outcome.is_some()
+                && run.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "command results are not settled before model input"
+        );
         let tail = |stream| -> Result<serde_json::Value> {
             let value = self.command_output(id, stream)?;
             let start = value.bytes.len().saturating_sub(16 * 1024);
@@ -315,8 +458,9 @@ impl Store {
                 "total_bytes":value.total_bytes,"truncated":start > 0 || value.truncated(),"closed":value.closed}),
             )
         };
-        Ok(
-            json!({"run":self.command(id)?,"stdout":tail(OutputStream::Stdout)?,"stderr":tail(OutputStream::Stderr)?}),
-        )
+        Ok((
+            Some(id),
+            json!({"run":run,"stdout":tail(OutputStream::Stdout)?,"stderr":tail(OutputStream::Stderr)?}),
+        ))
     }
 }

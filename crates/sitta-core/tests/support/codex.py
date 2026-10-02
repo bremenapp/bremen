@@ -82,9 +82,15 @@ for line in sys.stdin:
         if mode() == 'workflow':
             plan = json.loads((root/'workflow.json').read_text())
             final_answer = plan['text']
+            if plan.get('interim'):
+                if plan.get('interim_kind') == 'commentary':
+                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'commentary-'+turn,'text':plan['interim'],'phase':'commentary'}})
+                else:
+                    notify('item/agentMessage/delta', {'threadId':thread_id,'turnId':turn,'itemId':'delta-'+turn,'delta':plan['interim']})
             if not plan.get('write'):
                 usage(count*100)
-                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':final_answer,'phase':'final_answer'}})
+                if final_answer is not None:
+                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':final_answer,'phase':'final_answer'}})
                 complete('completed'); continue
             args = plan['write']
             notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})

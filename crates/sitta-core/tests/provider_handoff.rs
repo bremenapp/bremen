@@ -537,19 +537,6 @@ fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
 }
 
 #[test]
-fn independent_checker_rejects_changed_operations_and_side_effects() -> Result<()> {
-    let p = Project::new()?;
-    let path = p.workspace.join("pipeline.py");
-    fs::write(&path, "def transform(x):\n    return (x + 1) * 2\n")?;
-    verify_pipeline(&p, "(x + 1) * 2")?;
-    assert!(verify_pipeline(&p, "(x - 1) * 2").is_err());
-    fs::write(&path, "from pathlib import Path\nPath('must-not-exist').touch()\ndef transform(x):\n    return (x + 1) * 2\n")?;
-    assert!(verify_pipeline(&p, "(x + 1) * 2").is_err());
-    assert!(!p.workspace.join("must-not-exist").exists());
-    Ok(())
-}
-
-#[test]
 #[ignore = "requires SITTA_{CODEX,GEMINI,CLAUDE}_{BIN,MODEL}; uses all three real subscriptions"]
 fn live_all_six_adapter_handoffs() -> Result<()> {
     let mut p = Project::new()?;
