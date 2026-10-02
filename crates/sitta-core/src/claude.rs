@@ -48,6 +48,8 @@ fn command(
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--thinking-display",
+        "summarized",
         "--tools",
         "",
         "--permission-mode",
@@ -657,6 +659,12 @@ impl ClaudeAttempt {
                 );
             }
             "status" | "compact_boundary" => {}
+            // Progress estimates are neither billable usage nor writer activity.
+            "thinking_tokens"
+                if v.get("estimated_tokens").and_then(Value::as_u64).is_some()
+                    && v.get("estimated_tokens_delta")
+                        .and_then(Value::as_u64)
+                        .is_some() => {}
             "session_state_changed"
                 if matches!(
                     v.get("state").and_then(Value::as_str),

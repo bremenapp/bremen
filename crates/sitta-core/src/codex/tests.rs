@@ -147,6 +147,7 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
         let sent: Value =
             serde_json::from_slice(&fs::read(p.root.path().join("turn-params")).unwrap()).unwrap();
         assert_eq!(sent["effort"], "high");
+        assert_eq!(sent["summary"], "auto");
         assert_eq!(sent["model"], p.attempt.assignment.model.model);
     }
     assert!(session.close(&mut reopened).unwrap().confirmed());

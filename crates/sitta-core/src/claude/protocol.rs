@@ -378,6 +378,12 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)
         && v.get("overageInUse")
             .is_none_or(|v| v.as_bool() == Some(false));
+    // Ordinary subscription updates can omit the overage configuration. Keep
+    // the previous evidence and its original expiry; non-use alone cannot
+    // establish that overage is disabled or refresh that authorization.
+    if not_using && v.get("overageStatus").is_none() && v.get("overageDisabledReason").is_none() {
+        return Ok(result);
+    }
     // Out-of-credit and temporary rejections are not proof that overage is off.
     let disabled = v.get("overageStatus").and_then(Value::as_str) == Some("rejected")
         && not_using
