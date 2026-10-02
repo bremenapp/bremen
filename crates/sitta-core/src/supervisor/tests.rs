@@ -784,7 +784,7 @@ fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; PRAGMA user_version=1;")
+        .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=1;")
         .unwrap();
     let mut migrated = p.reopen();
     assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);

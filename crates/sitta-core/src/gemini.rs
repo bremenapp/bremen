@@ -505,6 +505,15 @@ impl GeminiAttempt {
                     .is_none()
                 {
                     self.continuation = Some(file_results(replies)?);
+                    if let Some(progress) = proposal.progress.filter(|s| !s.trim().is_empty()) {
+                        self.emit(GeminiEvent::Content(crate::content::ContentEvent::new(
+                            format!("{}:{}", self.state.session_id, self.state.turns_started),
+                            "progress",
+                            crate::content::ContentKind::Commentary,
+                            crate::content::ContentOperation::Replace,
+                            progress,
+                        )))?;
+                    }
                 }
             }
         }

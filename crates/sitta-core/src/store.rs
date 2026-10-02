@@ -113,7 +113,7 @@ pub(crate) fn audit(
         "INSERT INTO events(task_id,attempt_id,at_ms,kind,data) VALUES(?1,?2,?3,?4,?5)",
         params![task, run, now()?, kind, encode(data)?],
     )?;
-    Ok(())
+    crate::timeline::audit(db, task, run, kind, data)
 }
 // Managed tasks retain their original comparison boundary even when commands
 // move HEAD or remove paths from the current index.
@@ -338,6 +338,8 @@ pub(crate) fn insert_verification(
 pub struct Store {
     pub(crate) db: Connection,
     pub(crate) path: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub(crate) capture: crate::timeline::Capture,
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -350,7 +352,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 13, "database requires a newer Sitta version");
+        ensure!(version <= 14, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -420,6 +422,9 @@ impl Store {
         if version < 13 {
             tx.execute_batch("CREATE TABLE agent_tools(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn_id TEXT NOT NULL,item_id TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(attempt_id,turn_id,item_id)); CREATE INDEX agent_tools_task ON agent_tools(task_id,id); PRAGMA user_version=13;")?;
         }
+        if version < 14 {
+            crate::timeline::migrate(&tx)?;
+        }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -428,6 +433,8 @@ impl Store {
         Ok(Self {
             db,
             path: path.canonicalize()?,
+            #[cfg(target_os = "macos")]
+            capture: crate::timeline::Capture::default(),
         })
     }
 

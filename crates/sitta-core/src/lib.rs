@@ -13,6 +13,7 @@ pub mod codex;
 mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
+pub mod content;
 #[cfg(target_os = "macos")]
 mod file_tools;
 #[cfg(target_os = "macos")]
@@ -31,6 +32,7 @@ mod store;
 pub mod supervisor;
 mod task_plan;
 mod teams;
+pub mod timeline;
 mod workspace;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};

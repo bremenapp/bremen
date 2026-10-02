@@ -19,6 +19,26 @@ use std::{path::PathBuf, time::Duration};
 pub use activity::{Activity, ProviderEvent};
 pub use providers::{Client, Provider};
 
+fn observe(store: &mut Store, host: &mut impl Host, activity: Activity<'_>) -> Result<()> {
+    store.capture_activity(&activity)?;
+    host.activity(activity);
+    Ok(())
+}
+
+fn candidate_failed(
+    store: &mut Store,
+    task_id: i64,
+    model: &str,
+    error: &anyhow::Error,
+) -> Result<()> {
+    let mut event = crate::timeline::entry(
+        crate::timeline::TimelineKind::Error,
+        "현재 후보로 작업을 이어갈 수 없음",
+    );
+    event.detail = format!("{model}: {error:#}");
+    store.observe_timeline(task_id, event)
+}
+
 const DECISION_LIMIT: usize = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 
@@ -59,6 +79,10 @@ pub struct FallbackChoice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
+    /// User-facing prose, independent of the machine-readable action. Publish
+    /// only after the complete decision passes validation and commits.
+    #[serde(default)]
+    pub response: Option<String>,
     #[serde(default)]
     pub plan: Option<TaskPlan>,
     #[serde(default)]
@@ -276,6 +300,12 @@ impl Decision {
         );
         let decision: Self =
             serde_json::from_str(text).context("expected one complete decision JSON object")?;
+        if let Some(response) = &decision.response {
+            ensure!(
+                response.len() <= 32 * 1024 && !response.trim().is_empty(),
+                "user response is empty or too large"
+            );
+        }
         if let Some(plan) = &decision.plan {
             plan.validate(&team.config)?;
         }
@@ -333,10 +363,14 @@ pub fn advance(
     );
     if host.cancelled(Active::Task(task_id))? {
         store.cancel_workflow(&mut flow)?;
-        host.activity(Activity::Status {
-            task_id,
-            status: &Status::Interrupted,
-        });
+        observe(
+            store,
+            host,
+            Activity::Status {
+                task_id,
+                status: &Status::Interrupted,
+            },
+        )?;
         return Ok(Status::Interrupted);
     }
     if let Action::Ask { question } = &flow.action {
@@ -365,10 +399,14 @@ pub fn advance(
             Status::Paused(format!("{error:#}"))
         }
     };
-    host.activity(Activity::Status {
-        task_id,
-        status: &status,
-    });
+    observe(
+        store,
+        host,
+        Activity::Status {
+            task_id,
+            status: &status,
+        },
+    )?;
     Ok(status)
 }
 
@@ -417,10 +455,14 @@ fn model_step(
     let mut candidates = model_candidates(&request, &team)?;
     let mut failures = Vec::new();
     'candidates: while let Some(candidate) = candidates.pop_front() {
-        host.activity(Activity::Preparing {
-            task_id: flow.task_id,
-            request: &candidate,
-        });
+        observe(
+            store,
+            host,
+            Activity::Preparing {
+                task_id: flow.task_id,
+                request: &candidate,
+            },
+        )?;
         let prepared = (|| -> Result<(Discovery, Assignment)> {
             let client = clients
                 .iter()
@@ -448,6 +490,7 @@ fn model_step(
         let (discovery, assignment) = match prepared {
             Ok(value) => value,
             Err(error) => {
+                candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                 failures.push(format!("{}: {error:#}", candidate.model.model));
                 continue;
             }
@@ -465,7 +508,7 @@ fn model_step(
                 revision: flow.revision,
             }),
         )?;
-        host.activity(Activity::Assigned(&attempt));
+        observe(store, host, Activity::Assigned(&attempt))?;
         flow.active = Some(ActiveStep::Model(attempt.id));
         flow.source = candidate.clone();
         store.save_workflow(flow)?;
@@ -486,6 +529,7 @@ fn model_step(
                     )?;
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
+                    candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", candidate.model.model));
                     continue;
                 }
@@ -504,13 +548,18 @@ fn model_step(
                         // settled turn can close normally before configured fallback.
                         store.request_stop(attempt.id, Outcome::Fallback)?;
                         let evidence = session.close(store)?;
-                        host.activity(Activity::Stopped {
-                            attempt: &attempt,
-                            evidence: &evidence,
-                        });
+                        observe(
+                            store,
+                            host,
+                            Activity::Stopped {
+                                attempt: &attempt,
+                                evidence: &evidence,
+                            },
+                        )?;
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
                         flow.active = Some(ActiveStep::Dispatching);
                         store.save_workflow(flow)?;
+                        candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                         failures.push(format!("{}: {error:#}", flow.source.model.model));
                         continue 'candidates;
                     }
@@ -527,7 +576,7 @@ fn model_step(
                     "model execution did not produce a completed decision"
                 ))
             };
-            host.activity(Activity::Settling(&attempt));
+            observe(store, host, Activity::Settling(&attempt))?;
             if let Err(error) = session.settle(store, host) {
                 let _ = session.abort(store);
                 return Err(error);
@@ -565,12 +614,16 @@ fn model_step(
                     let _ = session.close(store);
                     return Err(error);
                 }
-                host.activity(Activity::Decision {
-                    task_id: flow.task_id,
-                    attempt_id: attempt.id,
-                    action: &flow.action,
-                    continuing: true,
-                });
+                observe(
+                    store,
+                    host,
+                    Activity::Decision {
+                        task_id: flow.task_id,
+                        attempt_id: attempt.id,
+                        action: &flow.action,
+                        continuing: true,
+                    },
+                )?;
                 candidates = model_candidates(&next, &team)?;
                 candidates.pop_front(); // This primary connection is already admitted.
                                         // The active conversation already has the request, team and work.
@@ -581,10 +634,14 @@ fn model_step(
                 continue;
             }
             let evidence = session.close(store)?;
-            host.activity(Activity::Stopped {
-                attempt: &attempt,
-                evidence: &evidence,
-            });
+            observe(
+                store,
+                host,
+                Activity::Stopped {
+                    attempt: &attempt,
+                    evidence: &evidence,
+                },
+            )?;
             ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 return Ok(Status::Interrupted);
@@ -594,17 +651,22 @@ fn model_step(
                 Err(error) => {
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
+                    candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", flow.source.model.model));
                     continue 'candidates;
                 }
             };
             store.accept_workflow_decision(flow, attempt.id, input_command, decision)?;
-            host.activity(Activity::Decision {
-                task_id: flow.task_id,
-                attempt_id: attempt.id,
-                action: &flow.action,
-                continuing: false,
-            });
+            observe(
+                store,
+                host,
+                Activity::Decision {
+                    task_id: flow.task_id,
+                    attempt_id: attempt.id,
+                    action: &flow.action,
+                    continuing: false,
+                },
+            )?;
             return Ok(match &flow.action {
                 Action::Ask { question } => Status::AwaitingInput(question.clone()),
                 _ => Status::Advanced,
@@ -629,6 +691,7 @@ fn run_model(
         session.interrupt(store)?;
         return Ok((Terminal::Interrupted, String::new()));
     }
+    store.begin_timeline_turn(attempt.task_id)?;
     session.start(store, prompt)?;
     let mut final_text = String::new();
     let mut stopping = false;
@@ -637,6 +700,7 @@ fn run_model(
             session.interrupt(store)?;
             stopping = true;
         }
+        store.flush_timeline_due()?;
         let (text, terminal) = session.poll(store, POLL, attempt, host)?;
         if let Some(text) = text {
             ensure!(
@@ -646,6 +710,7 @@ fn run_model(
             final_text = text;
         }
         if let Some(terminal) = terminal {
+            store.end_timeline_turn(attempt.task_id)?;
             return Ok((terminal, final_text));
         }
     }
@@ -676,14 +741,15 @@ fn check_step(
         let id = running.id();
         flow.active = Some(ActiveStep::Command(id));
         store.save_workflow(flow)?;
-        host.activity(Activity::CheckStarted(&store.command(id)?));
+        let run = store.command(id)?;
+        observe(store, host, Activity::CheckStarted(&run))?;
         loop {
             if host.cancelled(Active::Command(id))? {
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let evidence = host.command_stop(&store.command(id)?)?;
                 let run = running.cancel(store, evidence)?;
-                host.activity(Activity::CheckFinished(&run));
+                observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
                     run.stop.as_ref().is_some_and(StopEvidence::confirmed),
                     "command cleanup remains unconfirmed"
@@ -696,7 +762,7 @@ fn check_step(
         }
         let external = host.command_stop(&store.command(id)?)?;
         let run = running.finish(store, external)?;
-        host.activity(Activity::CheckFinished(&run));
+        observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(
             run.stop.as_ref().is_some_and(StopEvidence::confirmed),
             "command cleanup remains unconfirmed"
@@ -783,8 +849,8 @@ Work toward the user's requested outcome. {tools} A work session may plan and im
 Before handing off, checking or completing, the orchestration role must provide a task plan assigning scope and acceptance criteria to each needed role, with a reason for each omitted role. Every team role must appear exactly once as assigned or omitted; required roles cannot be omitted. Use separately configured implementation and review roles when their scope applies; do not absorb another role's responsibility just because you can perform it. Explain optional omissions in the plan. The first call may both plan and do its own assigned work; no separate planning call is required. Only the orchestration role can change the plan, with a concrete reason. A replacement plan invalidates earlier role evidence, so do not repeat an unchanged plan.
 Report contribution only when your assigned responsibility is satisfied. It is attributed to your current role and attempt, never to another role. For a review, inspect the actual artifacts and requirements independently, use saved checks as evidence, and do not merely accept the implementer's claims. If you find a problem, omit contribution and hand back a focused repair request. A later repair that changes files makes previous review evidence stale; arrange renewed review of the changed scope and affected behavior. Development checks do not replace assigned independent review. A successful check may set on_success to the next assigned role; use null only when every responsibility is complete and the task can finish.
 Choose verification grounded in the user's request, team instructions and changes. A separate read-only review session is optional unless those instructions require it; either work or review sessions may propose checks directly. Use check for meaningful executable checks: the application authorizes and runs them and uses saved process results, not claimed exit codes. Failure returns those results to on_failure. Use complete for tasks where a grounded assessment is sufficient, such as comparing a document edit with the request. Give the delivered result, concrete evidence (including relevant artifacts and why further commands are unnecessary), and any limitations. An assessment is recorded as your judgment, not an independently observed test or UI check. Do not use it to conceal required work or failed checks. Never fabricate execution or verification evidence.
-Finish with ONE JSON object, no Markdown fence or prose. On Gemini, put that entire JSON object in the final structured_output.summary string with actions empty; use ordinary file action continuations first as needed. Do not emit the final decision until file work is finished.
-Decision shape: {{"progress":{{"completed":[],"remaining":[],"constraints":[]}},"plan":PLAN_OR_NULL,"contribution":ASSESSMENT_OR_NULL,"action":ACTION}}
+Use normal public commentary for brief progress updates when the provider has a separate commentary channel. Do not put Decision JSON or tool arguments in commentary. Include a response field containing the useful answer or update for the user, in the user's language; keep execution details in their structured fields. This text is shown as an agent response, not as proof of successful execution. For completion, provide a self-contained answer with the actual result and limitations. Do not describe private or unavailable reasoning. Finish with ONE JSON object, no Markdown fence or prose outside it. On Gemini, put that entire JSON object in the final structured_output.summary string with actions empty; use ordinary file action continuations first as needed. Do not emit the final decision until file work is finished.
+Decision shape: {{"response":"user-facing answer or update","progress":{{"completed":[],"remaining":[],"constraints":[]}},"plan":PLAN_OR_NULL,"contribution":ASSESSMENT_OR_NULL,"action":ACTION}}
 PLAN is {{"responsibilities":[{{"role":"team role ID","scope":"assigned work","acceptance":"how to know it is satisfied"}}],"omitted":[{{"role":"unused optional role ID","reason":"why unnecessary"}}],"reason":"why this allocation or change"}}.
 ASSESSMENT is {{"summary":"result for your assigned scope","evidence":"concrete inspected artifacts and results","limitations":[]}}. An omitted or unfinished role must not report a contribution.
 ACTION is one of:

@@ -57,9 +57,15 @@ impl Project {
         out.stdout
     }
     fn create(&mut self) -> Task {
-        self.store
+        let task = self
+            .store
             .create_git_task("edit and check in isolation", &self.source)
-            .unwrap()
+            .unwrap();
+        let page = self.store.timeline(task.id, None, 10).unwrap();
+        assert_eq!(page.entries.len(), 2);
+        assert!(!page.prior_history_unavailable);
+        assert_eq!(page.entries[0].detail, task.request);
+        task
     }
     fn worktree(&self, id: i64) -> GitWorktree {
         self.store
@@ -681,7 +687,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE git_workspaces; PRAGMA user_version=5;")
+        .execute_batch("DROP TABLE git_workspaces; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=5;")
         .unwrap();
     p.reopen();
     assert!(p.store.git_workspace(task.id).unwrap().is_none());
@@ -1167,6 +1173,12 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
+    p.store
+        .db
+        .execute_batch(
+            "DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta;",
+        )
+        .unwrap();
     p.store.db.pragma_update(None, "user_version", 6).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();
@@ -1175,7 +1187,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        13
+        14
     );
     assert!(p
         .store
@@ -1270,6 +1282,12 @@ fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
+    p.store
+        .db
+        .execute_batch(
+            "DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta;",
+        )
+        .unwrap();
     p.store.db.pragma_update(None, "user_version", 7).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();

@@ -280,13 +280,17 @@ pub(super) fn schema() -> Value {
             "name":{"type":"string","enum":["sitta_read_file","sitta_write_file"]},"path":{"type":"string"},
             "content":{"type":["string","null"]},"expected_sha256":{"type":["string","null"]}},
             "required":["name","path","content","expected_sha256"],"additionalProperties":false}},
-        "summary":{"type":"string"}},"required":["actions","summary"],"additionalProperties":false})
+        "summary":{"type":"string"},
+        "progress":{"type":"string","description":"Optional user-facing update for a file-action proposal, without control JSON or tool arguments."}},
+        "required":["actions","summary"],"additionalProperties":false})
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Proposal {
     pub actions: Vec<Action>,
     pub summary: String,
+    #[serde(default)]
+    pub progress: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -357,6 +361,7 @@ pub struct GeminiState {
 }
 #[derive(Clone, Debug)]
 pub enum GeminiEvent {
+    Content(crate::content::ContentEvent),
     Quota(GeminiQuota),
     Text(String),
     Usage(Usage),

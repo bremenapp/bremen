@@ -18,7 +18,7 @@ use protocol::text;
 pub use protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus};
 use serde_json::{json, Value};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -285,6 +285,7 @@ pub struct CodexAttempt {
     interrupt_id: Option<u64>,
     turn_started: bool,
     approvals: Vec<CodexApproval>,
+    commentary_items: HashSet<String>,
 }
 
 impl CodexAttempt {
@@ -378,6 +379,7 @@ impl CodexAttempt {
             interrupt_id: None,
             turn_started: false,
             approvals: Vec::new(),
+            commentary_items: HashSet::new(),
         };
         store.save_provider_state(id, &this.state)?;
         initialize(&mut this.wire)?;
@@ -809,6 +811,7 @@ impl CodexAttempt {
                     | "turn/plan/updated"
                     | "item/agentMessage/delta"
                     | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/summaryPartAdded"
                     | "item/commandExecution/outputDelta"
                     | "item/started"
                     | "item/completed"
@@ -826,6 +829,9 @@ impl CodexAttempt {
                         return Ok(());
                     }
                     self.bind_turn(id)?;
+                    if method == "turn/started" {
+                        self.commentary_items.clear();
+                    }
                     let status = protocol::turn_status(text(turn, "status")?)?;
                     ensure!(
                         (method == "turn/started") == (status == TurnStatus::Running),
@@ -919,7 +925,28 @@ impl CodexAttempt {
                         "Codex progress fragment exceeds size limit"
                     );
                     if !delta.is_empty() {
-                        let item_id = text(params, "itemId")?.into();
+                        let item_id = text(params, "itemId")?.to_owned();
+                        use crate::content::{ContentEvent, ContentKind, ContentOperation};
+                        let mut content = ContentEvent::new(
+                            self.state.turn_id.as_ref().unwrap(),
+                            &item_id,
+                            if method == "item/reasoning/summaryTextDelta" {
+                                ContentKind::Thinking
+                            } else {
+                                ContentKind::Output
+                            },
+                            ContentOperation::Append,
+                            delta,
+                        );
+                        if content.kind == ContentKind::Thinking {
+                            content.part = params
+                                .get("summaryIndex")
+                                .and_then(Value::as_u64)
+                                .filter(|n| *n < 256)
+                                .context("invalid Codex summary index")?
+                                as u32;
+                        }
+                        self.emit(CodexEvent::Content(content))?;
                         self.emit(if method == "item/reasoning/summaryTextDelta" {
                             CodexEvent::ReasoningSummaryDelta {
                                 item_id,
@@ -939,6 +966,7 @@ impl CodexAttempt {
                 }
                 "item/agentMessage/delta" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
+                        || self.state.turn_status != Some(TurnStatus::Running)
                     {
                         return Ok(());
                     }
@@ -950,8 +978,18 @@ impl CodexAttempt {
                         return Ok(());
                     }
                     ensure!(delta.len() <= 64 * 1024, "Codex message exceeds size limit");
+                    let item_id = text(params, "itemId")?;
+                    if self.commentary_items.contains(item_id) {
+                        self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
+                            self.state.turn_id.as_ref().unwrap(),
+                            item_id,
+                            crate::content::ContentKind::Commentary,
+                            crate::content::ContentOperation::Append,
+                            delta,
+                        )))?;
+                    }
                     self.emit(CodexEvent::Message {
-                        item_id: text(params, "itemId")?.into(),
+                        item_id: item_id.into(),
                         text: delta.into(),
                         complete: false,
                         final_answer: false,
@@ -964,7 +1002,62 @@ impl CodexAttempt {
                     }
                     let item = params.get("item").context("missing Codex item")?;
                     let id = text(item, "id")?;
+                    if matches!(text(item, "type")?, "reasoning" | "agentMessage")
+                        && self.state.turn_status != Some(TurnStatus::Running)
+                    {
+                        return Ok(());
+                    }
                     match text(item, "type")? {
+                        "reasoning" => {
+                            use crate::content::{ContentEvent, ContentKind, ContentOperation};
+                            let operation = if method == "item/started" {
+                                ContentOperation::Start
+                            } else {
+                                ContentOperation::End
+                            };
+                            let mut content = ContentEvent::new(
+                                self.state.turn_id.as_ref().unwrap(),
+                                id,
+                                ContentKind::Thinking,
+                                operation,
+                                "",
+                            );
+                            if method == "item/completed" {
+                                if let Some(parts) = item
+                                    .get("summary")
+                                    .and_then(Value::as_array)
+                                    .filter(|v| !v.is_empty())
+                                {
+                                    ensure!(parts.len() <= 256, "Codex summary has too many parts");
+                                    let parts = parts
+                                        .iter()
+                                        .map(|p| p.as_str().context("invalid Codex summary part"))
+                                        .collect::<Result<Vec<_>>>()?;
+                                    content.set_text(parts.join("\n\n"));
+                                    content.operation = ContentOperation::Replace;
+                                }
+                            }
+                            self.emit(CodexEvent::Content(content))?;
+                        }
+                        "agentMessage"
+                            if method == "item/started"
+                                && item.get("phase").and_then(Value::as_str)
+                                    == Some("commentary") =>
+                        {
+                            ensure!(
+                                self.commentary_items.len() < 128,
+                                "too many open Codex messages"
+                            );
+                            if self.commentary_items.insert(id.into()) {
+                                self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
+                                    self.state.turn_id.as_ref().unwrap(),
+                                    id,
+                                    crate::content::ContentKind::Commentary,
+                                    crate::content::ContentOperation::Start,
+                                    "",
+                                )))?;
+                            }
+                        }
                         "commandExecution" | "fileChange" if self.state.native_tools => {
                             self.state.settled_turn = None;
                             self.state.background_cleaned = false;
@@ -985,8 +1078,22 @@ impl CodexAttempt {
                                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                                 anyhow::bail!("read-only Codex role changed files");
                             }
+                            store.flush_timeline()?;
                             let run = store.record_agent_tool(run)?;
                             self.emit(CodexEvent::Tool(run))?;
+                            if text(item, "type")? == "commandExecution" {
+                                self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
+                                    self.state.turn_id.as_ref().unwrap(),
+                                    id,
+                                    crate::content::ContentKind::Output,
+                                    if method == "item/started" {
+                                        crate::content::ContentOperation::Start
+                                    } else {
+                                        crate::content::ContentOperation::End
+                                    },
+                                    "",
+                                )))?;
+                            }
                             state_changed = true;
                         }
                         "agentMessage" if method == "item/completed" => {
@@ -998,6 +1105,16 @@ impl CodexAttempt {
                                 message.len() <= 64 * 1024,
                                 "Codex message exceeds size limit"
                             );
+                            self.commentary_items.remove(id);
+                            if item.get("phase").and_then(Value::as_str) == Some("commentary") {
+                                self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
+                                    self.state.turn_id.as_ref().unwrap(),
+                                    id,
+                                    crate::content::ContentKind::Commentary,
+                                    crate::content::ContentOperation::Replace,
+                                    message,
+                                )))?;
+                            }
                             self.emit(CodexEvent::Message {
                                 item_id: id.into(),
                                 text: message.into(),

@@ -253,6 +253,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     serde_json::to_string(&flow::Decision {
+        response: Some("사용자에게 전달할 응답입니다.".into()),
         plan,
         contribution,
         progress: Progress {
@@ -413,6 +414,34 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         assert_eq!(commands[0].process.as_ref().unwrap().exit_code, Some(1));
         assert_eq!(commands[1].process.as_ref().unwrap().exit_code, Some(0));
         assert_eq!(commands[2].process.as_ref().unwrap().exit_code, Some(0));
+        if writer == Provider::Gemini {
+            let page = p.store.timeline(p.task.id, None, 200)?;
+            let progress: Vec<_> = page
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.kind == timeline::TimelineKind::Explanation
+                        && e.text == "File proposal prepared."
+                })
+                .collect();
+            assert_eq!(progress.len(), 2); // One per file-action proposal; not the final control turn.
+            assert!(progress
+                .iter()
+                .all(|e| e.source.as_ref().unwrap().provider == "google"
+                    && e.stream.as_ref().unwrap().status == content::ContentStatus::Complete));
+            assert!(!page.entries.iter().any(
+                |e| e.text.contains("must not reach display") || e.text.contains("\"action\"")
+            ));
+            assert!(
+                progress[0].seq
+                    < page
+                        .entries
+                        .iter()
+                        .find(|e| e.kind == timeline::TimelineKind::Answer)
+                        .unwrap()
+                        .seq
+            );
+        }
     }
     Ok(())
 }
@@ -1116,7 +1145,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; PRAGMA user_version=9;")?;
+    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1131,7 +1160,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        13
+        14
     );
     Ok(())
 }
@@ -1864,7 +1893,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; PRAGMA user_version=11;")?;
+    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
         [p.task.id],
@@ -2022,7 +2051,7 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     fs::write(
         root.join("workflow.json"),
         serde_json::to_vec(&json!([
-            {"text":first_decision,"write":{"path":"api.py","content":BAD},"native_commands":[command]},
+            {"text":first_decision,"progress":true,"write":{"path":"api.py","content":BAD},"native_commands":[command]},
             {"text":serde_json::to_string(&second)?,"write":{"path":"api.py","content":GOOD},"native_commands":[command]}
         ]))?,
     )?;
@@ -2121,6 +2150,21 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     assert!(!report.tokens.incomplete);
     assert_eq!(report.attempts[1].usage[0].input_tokens, Some(100));
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    let page = p.store.timeline(p.task.id, None, 200)?;
+    assert!(page
+        .entries
+        .iter()
+        .any(|e| e.kind == timeline::TimelineKind::Result));
+    assert!(page
+        .entries
+        .iter()
+        .any(|e| e.kind == timeline::TimelineKind::Tool));
+    assert!(!page.capture_unfinished);
+    // Optional export of this real protocol-fixture run for manual viewer QA.
+    if let Some(path) = std::env::var_os("SITTA_TIMELINE_TEST_OUTPUT") {
+        let db = rusqlite::Connection::open(&p.db)?;
+        db.execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])?;
+    }
     Ok(())
 }
 
@@ -2312,6 +2356,15 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
         flow::Status::Paused(_)
     ));
     assert!(!host.activity.iter().any(|e| e.starts_with("decision:")));
+    assert!(!p
+        .store
+        .timeline(p.task.id, None, 200)?
+        .entries
+        .iter()
+        .any(|e| matches!(
+            e.kind,
+            timeline::TimelineKind::Handoff | timeline::TimelineKind::Answer
+        )));
     p.reopen()?;
     assert!(p.store.task_plan(p.task.id)?.is_none());
     assert_ne!(
@@ -2356,6 +2409,12 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
                 }))?,
             )?;
         }
+        if matches!(which, Provider::Claude) {
+            fs::write(
+                p.root.path().join("claude/workflow.json"),
+                serde_json::to_vec(&json!({"text": answer, "progress": true}))?,
+            )?;
+        }
         let mut host = Host::new();
         assert_eq!(
             models.advance(&mut p, &mut host)?,
@@ -2380,6 +2439,61 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
             .any(|e| e.contains("must not reach host")));
         assert!(host.activity.contains(&format!("stopped:{id}:true")));
         assert!(host.activity.contains(&format!("decision:{id}:false")));
+        let page = p.store.timeline(p.task.id, None, 200)?;
+        assert!(page
+            .entries
+            .iter()
+            .any(|e| e.kind == timeline::TimelineKind::Waiting && e.text == "fixture question"));
+        assert!(!page
+            .entries
+            .iter()
+            .any(|e| e.text.contains("\"progress\"") || e.text.contains("must not reach host")));
+        assert!(!page.capture_unfinished);
+        assert!(page
+            .entries
+            .iter()
+            .any(|e| e.kind == timeline::TimelineKind::Answer
+                && e.text == "사용자에게 전달할 응답입니다."));
+        if matches!(which, Provider::Claude) {
+            let thinking = page
+                .entries
+                .iter()
+                .find(|e| e.kind == timeline::TimelineKind::Thinking && !e.text.is_empty())
+                .unwrap();
+            assert!(thinking.text.contains("요청한 변경"));
+            assert!(
+                thinking.seq
+                    < page
+                        .entries
+                        .iter()
+                        .find(|e| e.kind == timeline::TimelineKind::Answer)
+                        .unwrap()
+                        .seq
+            );
+            assert!(page.entries.iter().any(|e| e
+                .stream
+                .as_ref()
+                .is_some_and(|s| s.status == content::ContentStatus::Complete)));
+        }
+        if matches!(which, Provider::Codex) {
+            assert!(page
+                .entries
+                .iter()
+                .any(|e| e.kind == timeline::TimelineKind::Thinking
+                    && e.text.contains("fixture public summary")));
+            assert!(page
+                .entries
+                .iter()
+                .any(|e| e.kind == timeline::TimelineKind::Output && e.text == "native-progress"));
+            assert!(page
+                .entries
+                .iter()
+                .any(|e| e.kind == timeline::TimelineKind::Output
+                    && e.stream
+                        .as_ref()
+                        .is_some_and(|s| s.operation == content::ContentOperation::Start)));
+        }
+
         assert!(host
             .activity
             .contains(&format!("provider:{id}:{}", which.name())));

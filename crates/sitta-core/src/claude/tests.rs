@@ -341,7 +341,7 @@ fn v3_migration_preserves_tasks_and_new_account_snapshots() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; PRAGMA user_version=3;")
+        .execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=3;")
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
     assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);
@@ -910,4 +910,102 @@ fn model_fallback_settings_must_not_change_the_assignment() {
     value["effective"]["switchModelsOnFlag"] = false.into();
     value["effective"]["fallbackModel"] = json!(["another-model"]);
     assert!(validate_settings(&value, None).is_err());
+}
+
+#[test]
+fn thinking_blocks_keep_identity_and_exclude_signatures_redaction_and_stale_turns() {
+    use crate::content::{ContentOperation, ContentStatus};
+    let mut p = Project::new();
+    p.mode("hold");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "display protocol fixture")
+        .unwrap();
+    let turn = session.state.turn_id.clone().unwrap();
+    let sid = session.state.session_id.clone();
+    let stream = |event: Value| json!({"type":"stream_event","session_id":sid,"user_message_uuid":turn,"event":event});
+    session
+        .handle(
+            &mut p.store,
+            stream(json!({"type":"message_start","message":{"id":"message-1"}})),
+        )
+        .unwrap();
+    session.handle(&mut p.store, stream(json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}))).unwrap();
+    session.handle(&mut p.store, stream(json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"visible thought"}}))).unwrap();
+    session.handle(&mut p.store, stream(json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"hidden signature"}}))).unwrap();
+    let mut stale = stream(
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"wrong turn"}}),
+    );
+    stale["user_message_uuid"] = json!("another-turn");
+    session.handle(&mut p.store, stale).unwrap();
+    session.handle(&mut p.store, json!({"type":"assistant","session_id":sid,"message":{"id":"message-1","model":"fixture-model","content":[{"type":"thinking","thinking":"complete public thought","signature":"hidden signature"}]}})).unwrap();
+    session
+        .handle(
+            &mut p.store,
+            stream(json!({"type":"content_block_stop","index":0})),
+        )
+        .unwrap();
+    session.handle(&mut p.store, stream(json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"hidden redaction"}}))).unwrap();
+    session
+        .handle(
+            &mut p.store,
+            stream(json!({"type":"content_block_stop","index":1})),
+        )
+        .unwrap();
+    let contents: Vec<_> = session
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            ClaudeEvent::Content(content) => Some(content),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(contents.len(), 3);
+    assert!(contents
+        .iter()
+        .all(|c| c.turn_id == turn && c.item_id == "message-1:0"));
+    assert_eq!(contents[0].operation, ContentOperation::Start);
+    assert_eq!(contents[1].text, "visible thought");
+    assert_eq!(contents[2].text, "complete public thought");
+    assert_eq!(contents[2].operation, ContentOperation::Replace);
+    assert_eq!(contents[2].status, ContentStatus::Complete);
+    session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
+    let mut p = Project::new();
+    p.mode("hold");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "long thinking fixture")
+        .unwrap();
+    let text = "한🙂".repeat(12000);
+    session
+        .handle(
+            &mut p.store,
+            json!({"type":"assistant","session_id":session.state.session_id,
+        "message":{"id":"long-thought","model":"fixture-model","content":[
+            {"type":"thinking","thinking":text,"signature":"not display content"}]}}),
+        )
+        .unwrap();
+    let content = session
+        .events
+        .iter()
+        .find_map(|event| match event {
+            ClaudeEvent::Content(content) => Some(content),
+            _ => None,
+        })
+        .unwrap();
+    assert!(content.truncated);
+    assert!(content.text.len() <= 64 * 1024);
+    assert!(text.starts_with(&content.text));
+    assert_eq!(content.status, crate::content::ContentStatus::Complete);
+    assert!(!session.state.protocol_failed);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
+    session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
 }

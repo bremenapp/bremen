@@ -123,10 +123,14 @@ impl Session {
             Self::Codex(s) => {
                 let event = s.next_event(store, wait)?;
                 if let Some(event) = &event {
-                    host.activity(Activity::Provider {
-                        attempt,
-                        event: ProviderEvent::Codex(event),
-                    });
+                    observe(
+                        store,
+                        host,
+                        Activity::Provider {
+                            attempt,
+                            event: ProviderEvent::Codex(event),
+                        },
+                    )?;
                 }
                 match event {
                     Some(CodexEvent::Approval(request)) => {
@@ -147,10 +151,14 @@ impl Session {
             Self::Claude(s) => {
                 let event = s.next_event(store, wait)?;
                 if let Some(event) = &event {
-                    host.activity(Activity::Provider {
-                        attempt,
-                        event: ProviderEvent::Claude(event),
-                    });
+                    observe(
+                        store,
+                        host,
+                        Activity::Provider {
+                            attempt,
+                            event: ProviderEvent::Claude(event),
+                        },
+                    )?;
                 }
                 match event {
                     Some(ClaudeEvent::FinalAnswer { text }) => Ok((Some(text), None)),
@@ -161,10 +169,14 @@ impl Session {
             Self::Gemini(s) => {
                 let event = s.next_event(store, wait)?;
                 if let Some(event) = &event {
-                    host.activity(Activity::Provider {
-                        attempt,
-                        event: ProviderEvent::Gemini(event),
-                    });
+                    observe(
+                        store,
+                        host,
+                        Activity::Provider {
+                            attempt,
+                            event: ProviderEvent::Gemini(event),
+                        },
+                    )?;
                 }
                 match event {
                     Some(GeminiEvent::Turn {

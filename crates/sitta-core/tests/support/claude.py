@@ -51,6 +51,17 @@ for line in sys.stdin:
   turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
   if mode()=='workflow':
    plan=json.loads((root/'workflow.json').read_text());final_answer=plan['text']
+   if plan.get('progress'):
+    mid='thinking-'+str(turn)
+    def stream(event):send({'type':'stream_event','session_id':session,'user_message_uuid':turn_id,'event':event})
+    stream({'type':'message_start','message':{'id':mid}})
+    stream({'type':'content_block_start','index':0,'content_block':{'type':'thinking','thinking':''}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'thinking_delta','thinking':'요청한 변경을 검토하고 있습니다. '}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'thinking_delta','thinking':'검사 결과를 바탕으로 답변하겠습니다.'}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'signature_delta','signature':'must not reach host'}})
+    send({'type':'assistant','session_id':session,'message':{'id':mid,'model':model,'content':[{'type':'thinking','thinking':'요청한 변경을 검토하고 있습니다. 검사 결과를 바탕으로 답변하겠습니다.','signature':'must not reach host'}]}})
+    stream({'type':'content_block_stop','index':0})
+    stream({'type':'message_stop'})
    if plan.get('interim'):send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}})
    if plan.get('write'):tool()
    else:complete()

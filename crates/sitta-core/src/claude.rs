@@ -1,5 +1,6 @@
 //! File-only Claude Code subscription adapter. The pinned official CLI owns
 //! authentication; Sitta owns admission, file operations and stop evidence.
+mod display;
 mod protocol;
 mod wire;
 use crate::{
@@ -290,6 +291,7 @@ pub struct ClaudeAttempt {
     pending_tools: BTreeMap<String, (String, Value)>,
     last_result: Option<String>,
     seen_requests: VecDeque<String>,
+    display: display::DisplayState,
 }
 impl ClaudeAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<ClaudeState>> {
@@ -369,6 +371,7 @@ impl ClaudeAttempt {
             pending_tools: BTreeMap::new(),
             last_result: None,
             seen_requests: VecDeque::new(),
+            display: display::DisplayState::default(),
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
@@ -464,6 +467,7 @@ impl ClaudeAttempt {
             "Claude 턴을 시작할 수 없습니다"
         );
         self.refresh(store)?;
+        self.display = display::DisplayState::default();
         let previous = self.state.clone();
         self.state.turns_started = self
             .state
@@ -584,6 +588,7 @@ impl ClaudeAttempt {
             "result" => self.result(store, &value)?,
             "stream_event" => {
                 self.check_session(&value)?;
+                self.stream_display(&value)?;
                 if let Some(t) = value.pointer("/event/delta/text").and_then(Value::as_str) {
                     self.emit(ClaudeEvent::Message { text: t.into() })?;
                 }
@@ -701,6 +706,7 @@ impl ClaudeAttempt {
                 "Claude가 다른 모델로 응답했습니다"
             );
         }
+        self.completed_display(v)?;
         for b in blocks {
             if b.get("type").and_then(Value::as_str) == Some("tool_use") {
                 ensure!(
