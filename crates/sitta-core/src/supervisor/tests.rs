@@ -716,6 +716,67 @@ fn dropped_handle_requires_reconciliation_and_does_not_release_lease() {
 }
 
 #[test]
+fn completed_claim_unlocks_despite_an_unrelated_pre_exec_child() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "supervisor::tests::claim_inheritance_host",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "isolated fork fixture for supervisor claim lifetime"]
+fn claim_inheritance_host() {
+    struct ChildGuard {
+        pid: i32,
+        gate: UnixStream,
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.gate.write_all(&[1]);
+            unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
+        }
+    }
+    let p = Project::new();
+    let claim = Claim::acquire(&p.store, p.attempt.id).unwrap();
+    let worker = Claim {
+        _file: Arc::clone(&claim._file),
+    };
+    drop(claim);
+    assert!(
+        Claim::acquire(&p.store, p.attempt.id).is_err(),
+        "startup worker still owns the claim"
+    );
+    let (parent, child) = UnixStream::pair().unwrap();
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        unsafe {
+            libc::close(parent.as_raw_fd());
+            let mut byte = 0u8;
+            libc::read(child.as_raw_fd(), (&mut byte as *mut u8).cast(), 1);
+            libc::_exit(0);
+        }
+    }
+    let _child = ChildGuard { pid, gate: parent };
+    drop(child);
+    drop(worker);
+    assert!(
+        Claim::acquire(&p.store, p.attempt.id).is_ok(),
+        "completed owner must release despite an unrelated inherited descriptor"
+    );
+}
+
+#[test]
 fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     let p = Project::new();
     let id = p.attempt.id;
