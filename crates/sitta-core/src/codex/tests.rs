@@ -534,7 +534,7 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; PRAGMA user_version=2;",
+            "DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=2;",
         )
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
@@ -1190,12 +1190,16 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut approval_seen = false;
+        let mut resolved = Vec::new();
         while session.state().turn_status == Some(TurnStatus::Running) {
             assert!(Instant::now() < deadline);
-            if let Some(CodexEvent::Approval(request)) = session
+            let event = session
                 .next_event(&mut p.store, Duration::from_millis(10))
-                .unwrap()
-            {
+                .unwrap();
+            if let Some(CodexEvent::ApprovalResolved { decision, .. }) = &event {
+                resolved.push(*decision);
+            }
+            if let Some(CodexEvent::Approval(request)) = event {
                 approval_seen = true;
                 assert_eq!(request.attempt_id, p.attempt.id);
                 assert_eq!(
@@ -1224,6 +1228,14 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
             }
         }
         assert!(approval_seen);
+        assert_eq!(
+            resolved,
+            vec![match mode {
+                "allow" => ApprovalDecision::Approve,
+                "cancel" => ApprovalDecision::Cancel,
+                _ => ApprovalDecision::Decline,
+            }]
+        );
         let tools = session.settle_native(&mut p.store).unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(

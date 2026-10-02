@@ -354,6 +354,10 @@ pub enum CodexEvent {
         text: String,
     },
     Approval(super::native::CodexApproval),
+    ApprovalResolved {
+        request_id: Value,
+        decision: super::native::ApprovalDecision,
+    },
     Tool(crate::AgentToolRun),
     Message {
         item_id: String,

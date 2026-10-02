@@ -275,6 +275,10 @@ impl CodexAttempt {
             self.wire.send(&response)?;
         }
         self.approvals.remove(index);
+        self.emit(CodexEvent::ApprovalResolved {
+            request_id: request_id.clone(),
+            decision,
+        })?;
         Ok(())
     }
 

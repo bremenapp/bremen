@@ -172,6 +172,7 @@ impl Store {
             )?;
             run.id = tx.last_insert_rowid();
         }
+        crate::timeline::audit(&tx, owner.task_id, Some(owner.id), "agent_tool", &run)?;
         tx.commit()?;
         Ok(run)
     }

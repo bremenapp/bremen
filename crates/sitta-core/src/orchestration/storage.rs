@@ -255,6 +255,13 @@ impl Store {
         next.verification = None;
         next.checkpoint = Some(saved.id);
         update(&tx, &mut next)?;
+        crate::timeline::audit(
+            &tx,
+            flow.task_id,
+            Some(attempt_id),
+            "decision_accepted",
+            &json!({"action":next.action,"continuing":next.active.is_some()}),
+        )?;
         tx.commit()?;
         *flow = next;
         Ok(())
@@ -319,6 +326,13 @@ impl Store {
         next.verification = None;
         next.checkpoint = Some(saved.id);
         update(&tx, &mut next)?;
+        crate::timeline::audit(
+            &tx,
+            flow.task_id,
+            Some(attempt_id),
+            "decision_accepted",
+            &json!({"action":next.action,"continuing":next.active.is_some()}),
+        )?;
         tx.commit()?;
         *flow = next;
         Ok(())

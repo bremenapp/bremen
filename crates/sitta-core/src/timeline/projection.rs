@@ -1,0 +1,199 @@
+use super::*;
+use serde::Serialize;
+use serde_json::Value;
+
+pub(crate) fn audit(
+    db: &Connection,
+    task_id: i64,
+    attempt_id: Option<i64>,
+    kind: &str,
+    data: &impl Serialize,
+) -> Result<()> {
+    // Keep existing audit/tool/check records as the authority. The journal holds
+    // small presentation records and references, never another full raw log.
+    if !matches!(
+        kind,
+        "created"
+            | "git_workspace_preparing"
+            | "git_workspace_ready"
+            | "admitted"
+            | "ended"
+            | "stop_requested"
+            | "stop_reconciled"
+            | "completed"
+            | "user_cancelled"
+            | "user_resumed"
+            | "command_admitted"
+            | "command_ended"
+            | "command_process_transition"
+            | "command_stop_requested"
+            | "decision_accepted"
+            | "agent_tool"
+            | "workspace_reconciled"
+    ) {
+        return Ok(());
+    }
+    let raw = serde_json::to_value(data)?;
+    let mut e = match kind {
+        "git_workspace_preparing" => {
+            let mut e = entry(TimelineKind::Task, "작업 요청 · 작업 공간 준비");
+            e.detail = store::task(db, task_id)?.request;
+            e
+        }
+        "git_workspace_ready" => entry(TimelineKind::Task, "작업 공간 준비 완료"),
+        "created" => {
+            let mut e = entry(TimelineKind::Task, "작업 요청");
+            e.detail = raw
+                .get("request")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into();
+            e
+        }
+        "admitted" => entry(TimelineKind::Assignment, "담당 에이전트 배정"),
+        "stop_requested" | "command_stop_requested" | "user_cancelled" => {
+            entry(TimelineKind::Cleanup, "중단 요청 저장")
+        }
+        "user_resumed" => entry(TimelineKind::Task, "작업 재개"),
+        "workspace_reconciled" => entry(TimelineKind::Task, "현재 파일 상태 확인"),
+        "ended" => {
+            let evidence: StopEvidence = serde_json::from_value(raw[1].clone())?;
+            let mut e = entry(
+                if evidence.confirmed() {
+                    TimelineKind::Cleanup
+                } else {
+                    TimelineKind::Error
+                },
+                if evidence.confirmed() {
+                    "실행 종료 확인"
+                } else {
+                    "쓰기 종료 확인 필요"
+                },
+            );
+            let outcome: Outcome = serde_json::from_value(raw[0].clone())?;
+            e.detail = match outcome {
+                Outcome::Succeeded => "에이전트 실행이 정상 종료되었습니다.",
+                Outcome::Failed => "에이전트 실행이 실패했습니다.",
+                Outcome::Fallback => "다른 후보로 이어가기 위해 실행을 종료했습니다.",
+                Outcome::Cancelled => "실행이 취소되었습니다.",
+            }
+            .into();
+            if !evidence.confirmed() {
+                e.detail.push_str(
+                    " 파일 쓰기가 모두 멈췄는지 확인할 때까지 다음 실행을 시작할 수 없습니다.",
+                );
+            }
+            e
+        }
+        "stop_reconciled" => {
+            let evidence: StopEvidence = serde_json::from_value(raw)?;
+            entry(
+                if evidence.confirmed() {
+                    TimelineKind::Cleanup
+                } else {
+                    TimelineKind::Error
+                },
+                if evidence.confirmed() {
+                    "종료 상태 재확인"
+                } else {
+                    "종료 확인 필요"
+                },
+            )
+        }
+        "completed" => {
+            let mut e = entry(TimelineKind::Result, "작업 완료");
+            e.reference = Some(TimelineReference::Verification(
+                raw.as_i64().context("missing verification identity")?,
+            ));
+            e
+        }
+        "command_process_transition" => {
+            let process: ProcessRecord = serde_json::from_value(raw)?;
+            if process.phase != ProcessPhase::Running {
+                return Ok(());
+            }
+            let ProcessOwner::Command { command_id } = process.owner else {
+                anyhow::bail!("invalid command process identity")
+            };
+            let mut e = entry(TimelineKind::Check, "검사 시작");
+            e.reference = Some(TimelineReference::Command(command_id));
+            e
+        }
+        "command_admitted" | "command_ended" => {
+            let run: CommandRun = serde_json::from_value(raw)?;
+            let mut e = entry(
+                TimelineKind::Check,
+                if kind == "command_admitted" {
+                    "검사 준비"
+                } else if run.outcome == Some(Outcome::Succeeded)
+                    && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                {
+                    "검사 명령 정상 종료"
+                } else {
+                    "검사 실패 또는 중단"
+                },
+            );
+            e.reference = Some(TimelineReference::Command(run.id));
+            e.detail = run.request.program.to_string_lossy().into_owned();
+            e
+        }
+        "agent_tool" => {
+            let run: AgentToolRun = serde_json::from_value(raw)?;
+            let label = match run.status {
+                AgentToolStatus::Running => "실행 중",
+                AgentToolStatus::Completed => "완료",
+                AgentToolStatus::Failed => "실패",
+                AgentToolStatus::Declined => "거절",
+            };
+            let mut e = entry(
+                TimelineKind::Tool,
+                format!(
+                    "{} · {label}",
+                    if matches!(run.tool, AgentTool::Command { .. }) {
+                        "명령"
+                    } else {
+                        "파일 변경"
+                    }
+                ),
+            );
+            e.reference = Some(TimelineReference::Tool(run.id));
+            e
+        }
+        "decision_accepted" => {
+            let action = &raw["action"];
+            match action["kind"].as_str() {
+                Some("model") => {
+                    let mut e = entry(
+                        TimelineKind::Handoff,
+                        if raw["continuing"].as_bool() == Some(true) {
+                            "같은 에이전트가 계속 작업"
+                        } else {
+                            "다음 역할로 인계"
+                        },
+                    );
+                    e.detail = format!(
+                        "{} · {}",
+                        action["request"]["role"].as_str().unwrap_or_default(),
+                        action["request"]["reason"].as_str().unwrap_or_default()
+                    );
+                    e
+                }
+                Some("ask") => entry(
+                    TimelineKind::Waiting,
+                    action["question"].as_str().unwrap_or("사용자 답변 대기"),
+                ),
+                Some("check") => entry(TimelineKind::Handoff, "검사 실행 요청 수락"),
+                Some("complete") => entry(
+                    TimelineKind::Handoff,
+                    "완료 판단 수락 · 최종 상태 확인 대기",
+                ),
+                _ => anyhow::bail!("unknown accepted timeline action"),
+            }
+        }
+        _ => unreachable!(),
+    };
+    if let Some(id) = attempt_id {
+        e.source = Some(source(db, id)?);
+    }
+    append(db, task_id, e)
+}

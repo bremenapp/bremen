@@ -985,6 +985,7 @@ impl CodexAttempt {
                                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                                 anyhow::bail!("read-only Codex role changed files");
                             }
+                            store.flush_timeline()?;
                             let run = store.record_agent_tool(run)?;
                             self.emit(CodexEvent::Tool(run))?;
                             state_changed = true;

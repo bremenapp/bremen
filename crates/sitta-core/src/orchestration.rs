@@ -19,6 +19,26 @@ use std::{path::PathBuf, time::Duration};
 pub use activity::{Activity, ProviderEvent};
 pub use providers::{Client, Provider};
 
+fn observe(store: &mut Store, host: &mut impl Host, activity: Activity<'_>) -> Result<()> {
+    store.capture_activity(&activity)?;
+    host.activity(activity);
+    Ok(())
+}
+
+fn candidate_failed(
+    store: &mut Store,
+    task_id: i64,
+    model: &str,
+    error: &anyhow::Error,
+) -> Result<()> {
+    let mut event = crate::timeline::entry(
+        crate::timeline::TimelineKind::Error,
+        "현재 후보로 작업을 이어갈 수 없음",
+    );
+    event.detail = format!("{model}: {error:#}");
+    store.observe_timeline(task_id, event)
+}
+
 const DECISION_LIMIT: usize = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 
@@ -333,10 +353,14 @@ pub fn advance(
     );
     if host.cancelled(Active::Task(task_id))? {
         store.cancel_workflow(&mut flow)?;
-        host.activity(Activity::Status {
-            task_id,
-            status: &Status::Interrupted,
-        });
+        observe(
+            store,
+            host,
+            Activity::Status {
+                task_id,
+                status: &Status::Interrupted,
+            },
+        )?;
         return Ok(Status::Interrupted);
     }
     if let Action::Ask { question } = &flow.action {
@@ -365,10 +389,14 @@ pub fn advance(
             Status::Paused(format!("{error:#}"))
         }
     };
-    host.activity(Activity::Status {
-        task_id,
-        status: &status,
-    });
+    observe(
+        store,
+        host,
+        Activity::Status {
+            task_id,
+            status: &status,
+        },
+    )?;
     Ok(status)
 }
 
@@ -417,10 +445,14 @@ fn model_step(
     let mut candidates = model_candidates(&request, &team)?;
     let mut failures = Vec::new();
     'candidates: while let Some(candidate) = candidates.pop_front() {
-        host.activity(Activity::Preparing {
-            task_id: flow.task_id,
-            request: &candidate,
-        });
+        observe(
+            store,
+            host,
+            Activity::Preparing {
+                task_id: flow.task_id,
+                request: &candidate,
+            },
+        )?;
         let prepared = (|| -> Result<(Discovery, Assignment)> {
             let client = clients
                 .iter()
@@ -448,6 +480,7 @@ fn model_step(
         let (discovery, assignment) = match prepared {
             Ok(value) => value,
             Err(error) => {
+                candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                 failures.push(format!("{}: {error:#}", candidate.model.model));
                 continue;
             }
@@ -465,7 +498,7 @@ fn model_step(
                 revision: flow.revision,
             }),
         )?;
-        host.activity(Activity::Assigned(&attempt));
+        observe(store, host, Activity::Assigned(&attempt))?;
         flow.active = Some(ActiveStep::Model(attempt.id));
         flow.source = candidate.clone();
         store.save_workflow(flow)?;
@@ -486,6 +519,7 @@ fn model_step(
                     )?;
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
+                    candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", candidate.model.model));
                     continue;
                 }
@@ -504,13 +538,18 @@ fn model_step(
                         // settled turn can close normally before configured fallback.
                         store.request_stop(attempt.id, Outcome::Fallback)?;
                         let evidence = session.close(store)?;
-                        host.activity(Activity::Stopped {
-                            attempt: &attempt,
-                            evidence: &evidence,
-                        });
+                        observe(
+                            store,
+                            host,
+                            Activity::Stopped {
+                                attempt: &attempt,
+                                evidence: &evidence,
+                            },
+                        )?;
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
                         flow.active = Some(ActiveStep::Dispatching);
                         store.save_workflow(flow)?;
+                        candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                         failures.push(format!("{}: {error:#}", flow.source.model.model));
                         continue 'candidates;
                     }
@@ -527,7 +566,7 @@ fn model_step(
                     "model execution did not produce a completed decision"
                 ))
             };
-            host.activity(Activity::Settling(&attempt));
+            observe(store, host, Activity::Settling(&attempt))?;
             if let Err(error) = session.settle(store, host) {
                 let _ = session.abort(store);
                 return Err(error);
@@ -565,12 +604,16 @@ fn model_step(
                     let _ = session.close(store);
                     return Err(error);
                 }
-                host.activity(Activity::Decision {
-                    task_id: flow.task_id,
-                    attempt_id: attempt.id,
-                    action: &flow.action,
-                    continuing: true,
-                });
+                observe(
+                    store,
+                    host,
+                    Activity::Decision {
+                        task_id: flow.task_id,
+                        attempt_id: attempt.id,
+                        action: &flow.action,
+                        continuing: true,
+                    },
+                )?;
                 candidates = model_candidates(&next, &team)?;
                 candidates.pop_front(); // This primary connection is already admitted.
                                         // The active conversation already has the request, team and work.
@@ -581,10 +624,14 @@ fn model_step(
                 continue;
             }
             let evidence = session.close(store)?;
-            host.activity(Activity::Stopped {
-                attempt: &attempt,
-                evidence: &evidence,
-            });
+            observe(
+                store,
+                host,
+                Activity::Stopped {
+                    attempt: &attempt,
+                    evidence: &evidence,
+                },
+            )?;
             ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 return Ok(Status::Interrupted);
@@ -594,17 +641,22 @@ fn model_step(
                 Err(error) => {
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
+                    candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", flow.source.model.model));
                     continue 'candidates;
                 }
             };
             store.accept_workflow_decision(flow, attempt.id, input_command, decision)?;
-            host.activity(Activity::Decision {
-                task_id: flow.task_id,
-                attempt_id: attempt.id,
-                action: &flow.action,
-                continuing: false,
-            });
+            observe(
+                store,
+                host,
+                Activity::Decision {
+                    task_id: flow.task_id,
+                    attempt_id: attempt.id,
+                    action: &flow.action,
+                    continuing: false,
+                },
+            )?;
             return Ok(match &flow.action {
                 Action::Ask { question } => Status::AwaitingInput(question.clone()),
                 _ => Status::Advanced,
@@ -629,6 +681,7 @@ fn run_model(
         session.interrupt(store)?;
         return Ok((Terminal::Interrupted, String::new()));
     }
+    store.begin_timeline_turn(attempt.task_id)?;
     session.start(store, prompt)?;
     let mut final_text = String::new();
     let mut stopping = false;
@@ -637,6 +690,7 @@ fn run_model(
             session.interrupt(store)?;
             stopping = true;
         }
+        store.flush_timeline_due()?;
         let (text, terminal) = session.poll(store, POLL, attempt, host)?;
         if let Some(text) = text {
             ensure!(
@@ -646,6 +700,7 @@ fn run_model(
             final_text = text;
         }
         if let Some(terminal) = terminal {
+            store.end_timeline_turn(attempt.task_id)?;
             return Ok((terminal, final_text));
         }
     }
@@ -676,14 +731,15 @@ fn check_step(
         let id = running.id();
         flow.active = Some(ActiveStep::Command(id));
         store.save_workflow(flow)?;
-        host.activity(Activity::CheckStarted(&store.command(id)?));
+        let run = store.command(id)?;
+        observe(store, host, Activity::CheckStarted(&run))?;
         loop {
             if host.cancelled(Active::Command(id))? {
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let evidence = host.command_stop(&store.command(id)?)?;
                 let run = running.cancel(store, evidence)?;
-                host.activity(Activity::CheckFinished(&run));
+                observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
                     run.stop.as_ref().is_some_and(StopEvidence::confirmed),
                     "command cleanup remains unconfirmed"
@@ -696,7 +752,7 @@ fn check_step(
         }
         let external = host.command_stop(&store.command(id)?)?;
         let run = running.finish(store, external)?;
-        host.activity(Activity::CheckFinished(&run));
+        observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(
             run.stop.as_ref().is_some_and(StopEvidence::confirmed),
             "command cleanup remains unconfirmed"
