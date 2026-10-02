@@ -75,9 +75,6 @@ impl Store {
             "bootstrap must use the team's configured orchestration role"
         );
         bootstrap.validate(&team)?;
-        for role in team.config.roles.iter().filter(|r| r.required) {
-            team.config.configured_execution(&role.id, None, None)?;
-        }
         let saved = match latest_checkpoint(&tx, task_id)? {
             Some(saved) => saved,
             None => checkpoint(&tx, &task, None, Progress::default())?,
@@ -181,6 +178,7 @@ impl Store {
         &mut self,
         flow: &mut Workflow,
         attempt_id: i64,
+        input_command: Option<i64>,
         decision: Decision,
     ) -> Result<()> {
         let tx = self
@@ -196,6 +194,15 @@ impl Store {
         ensure!(
             task.team == Some(flow.team),
             "team changed during model execution"
+        );
+        let current_command: Option<i64> = tx.query_row(
+            "SELECT max(id) FROM commands WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            current_command == input_command,
+            "commands changed after model input; inspect their results before continuing"
         );
         let saved = latest_checkpoint(&tx, task.id)?.context("missing model checkpoint")?;
         let latest: i64 = tx.query_row(
@@ -214,6 +221,7 @@ impl Store {
             &task,
             attempt_id,
             &saved,
+            input_command,
             decision.plan.as_ref(),
             decision.contribution.as_ref(),
         )?;
@@ -423,15 +431,25 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn last_workflow_command(&self, task_id: i64) -> Result<serde_json::Value> {
+    pub(crate) fn last_workflow_command(
+        &self,
+        task_id: i64,
+    ) -> Result<(Option<i64>, serde_json::Value)> {
         let id: Option<i64> = self.db.query_row(
             "SELECT max(id) FROM commands WHERE task_id=?1",
             [task_id],
             |r| r.get(0),
         )?;
         let Some(id) = id else {
-            return Ok(serde_json::Value::Null);
+            return Ok((None, serde_json::Value::Null));
         };
+        let run = self.command(id)?;
+        ensure!(
+            run.ended_ms.is_some()
+                && run.outcome.is_some()
+                && run.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "command results are not settled before model input"
+        );
         let tail = |stream| -> Result<serde_json::Value> {
             let value = self.command_output(id, stream)?;
             let start = value.bytes.len().saturating_sub(16 * 1024);
@@ -440,8 +458,9 @@ impl Store {
                 "total_bytes":value.total_bytes,"truncated":start > 0 || value.truncated(),"closed":value.closed}),
             )
         };
-        Ok(
-            json!({"run":self.command(id)?,"stdout":tail(OutputStream::Stdout)?,"stderr":tail(OutputStream::Stderr)?}),
-        )
+        Ok((
+            Some(id),
+            json!({"run":run,"stdout":tail(OutputStream::Stdout)?,"stderr":tail(OutputStream::Stderr)?}),
+        ))
     }
 }

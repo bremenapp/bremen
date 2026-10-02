@@ -119,6 +119,7 @@ impl CompletedCheck {
         store.accept_workflow_decision(
             &mut flow,
             attempt_id,
+            None,
             Decision {
                 plan: Some(plan),
                 contribution: Some(Assessment {
@@ -316,7 +317,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     let events = f.store.events(id)?.len();
     assert!(f
         .store
-        .accept_workflow_decision(&mut f.flow, attempt, decision.clone())
+        .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision.clone())
         .is_err());
     assert_eq!(f.flow.revision, revision);
     assert_eq!(f.store.workflow(id)?.unwrap().revision, revision);
@@ -327,10 +328,105 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     assert_eq!(f.store.events(id)?.len(), events);
     f.store.db.execute_batch("DROP TRIGGER reject_decision")?;
     f.store
-        .accept_workflow_decision(&mut f.flow, attempt, decision)?;
+        .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision)?;
     let accepted = f.store.task_plan(id)?.unwrap();
     assert_eq!(accepted.evidence.len(), 1);
     assert_eq!(accepted.evidence[0].attempt_id, attempt);
     assert_eq!(accepted.plan.responsibilities[0].scope, "New fixture scope");
+    Ok(())
+}
+
+#[test]
+fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
+    fn failed_check(store: &mut Store, task_id: i64) -> Result<()> {
+        let mut running = RunningCommand::start(
+            store,
+            task_id,
+            CommandRequest {
+                program: "/usr/bin/false".into(),
+                args: vec![],
+                directory: ".".into(),
+            },
+            &CommandPermission {
+                allowed: true,
+                policy_revision: "fixture".into(),
+                reason: "intervening failed check".into(),
+            },
+        )?;
+        let command_id = running.id();
+        // A running command must not be frozen into model input as though its
+        // eventual result were already available under the same command ID.
+        let error = store.last_workflow_command(task_id).unwrap_err();
+        assert!(error.to_string().contains("not settled"), "{error:#}");
+        while !running.poll(store, POLL)? {}
+        let result = running.finish(
+            store,
+            CommandStop {
+                command_id: Some(command_id),
+                external_writers_stopped: true,
+                detail: "false creates no detached work".into(),
+            },
+        )?;
+        assert_eq!(result.outcome, Some(Outcome::Failed));
+        Ok(())
+    }
+    for before_admission in [true, false] {
+        let mut f = CompletedCheck::new()?;
+        let task_id = f.flow.task_id;
+        let source = f.flow.source.clone();
+        f.store
+            .replan_workflow(task_id, source.clone(), "review again")?;
+        f.flow = f.store.workflow(task_id)?.unwrap();
+        let (input_command, _) = f.store.last_workflow_command(task_id)?;
+        if before_admission {
+            failed_check(&mut f.store, task_id)?;
+        }
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &source)?;
+        if !before_admission {
+            failed_check(&mut f.store, task_id)?;
+        }
+        let decision = Decision {
+            plan: None,
+            contribution: Some(Assessment {
+                summary: "Reviewed".into(),
+                evidence: "Inspected the supplied artifacts and command results".into(),
+                limitations: vec![],
+            }),
+            progress: Progress::default(),
+            action: Action::Check {
+                commands: vec![CommandRequest {
+                    program: "/usr/bin/true".into(),
+                    args: vec![],
+                    directory: ".".into(),
+                }],
+                on_failure: source.clone(),
+                on_success: None,
+            },
+        };
+        let revision = f.flow.revision;
+        let error = f
+            .store
+            .accept_workflow_decision(&mut f.flow, attempt, input_command, decision.clone())
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("commands changed after model input"),
+            "{error:#}"
+        );
+        assert_eq!(f.store.workflow(task_id)?.unwrap().revision, revision);
+        assert!(f.store.task_plan(task_id)?.unwrap().evidence.is_empty());
+
+        f.store
+            .replan_workflow(task_id, source.clone(), "inspect the newer command result")?;
+        f.flow = f.store.workflow(task_id)?.unwrap();
+        let (input_command, _) = f.store.last_workflow_command(task_id)?;
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &source)?;
+        f.store
+            .accept_workflow_decision(&mut f.flow, attempt, input_command, decision)?;
+        let evidence = &f.store.task_plan(task_id)?.unwrap().evidence[0];
+        assert_eq!(evidence.attempt_id, attempt);
+        assert_eq!(evidence.last_command, input_command);
+    }
     Ok(())
 }

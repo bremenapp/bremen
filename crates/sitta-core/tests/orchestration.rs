@@ -1844,3 +1844,76 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
     Ok(())
 }
+
+#[test]
+fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> Result<()> {
+    for (function, required) in [(Some("align"), false), (Some("align"), true), (None, true)] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let mut first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let recommendations = function
+            .map(|id| TeamRecommendation {
+                target: RecommendationTarget::Function(id.into()),
+                model: first.model.clone(),
+                effort: first.effort.clone(),
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut config =
+            TeamConfig::recommended("Explicit execution", &recommendations, &models.catalog)?;
+        config.roles[0].required = required;
+        if function.is_none() {
+            config.fallbacks.push(TeamFallback {
+                id: "configured".into(),
+                model: first.model.clone(),
+                effort: Preference::Fixed(first.effort.clone()),
+            });
+            first.fallback = Some("configured".into());
+        }
+        let selected = p.store.create_team(config)?;
+        p.store.select_task_team(p.task.id, selected.reference.id)?;
+        if let Some(function) = function {
+            first = flow::ModelRequest::configured(
+                &selected,
+                "orchestrator",
+                Some(function),
+                "Inspect requested scope",
+                "explicit function configuration",
+            )?;
+        }
+        p.store.start_workflow(p.task.id, first.clone())?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Complete {
+                    assessment: Assessment {
+                        summary: "Inspected fixture".into(),
+                        evidence: "Empty fixture has no requested artifact changes".into(),
+                        limitations: vec![],
+                    },
+                },
+            ),
+            None,
+        )?;
+        let mut host = Host::new();
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+        assert_eq!(attempt.assignment.model, first.model);
+        assert_eq!(
+            attempt.assignment.selection.as_ref().unwrap().effort,
+            first.effort
+        );
+        let binding = attempt.assignment.team.as_ref().unwrap();
+        assert_eq!(binding.function.as_deref(), function);
+        assert_eq!(binding.fallback, first.fallback);
+    }
+    Ok(())
+}

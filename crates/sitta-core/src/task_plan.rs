@@ -34,6 +34,7 @@ pub struct RoleEvidence {
     pub role: String,
     pub attempt_id: i64,
     pub workspace_revision: String,
+    /// Last settled command included in the model input, not a later observation.
     pub last_command: Option<i64>,
     pub assessment: Assessment,
 }
@@ -64,7 +65,6 @@ impl TaskPlan {
                 !duty.scope.trim().is_empty() && !duty.acceptance.trim().is_empty(),
                 "a responsibility requires scope and acceptance criteria"
             );
-            team.configured_execution(&duty.role, None, None)?;
         }
         for omitted in &self.omitted {
             ensure!(
@@ -131,6 +131,7 @@ pub(crate) fn accept(
     task: &Task,
     attempt_id: i64,
     saved: &Checkpoint,
+    input_command: Option<i64>,
     proposal: Option<&TaskPlan>,
     contribution: Option<&Assessment>,
 ) -> Result<()> {
@@ -203,11 +204,7 @@ pub(crate) fn accept(
             role: role.clone(),
             attempt_id,
             workspace_revision: saved.workspace_revision.clone(),
-            last_command: db.query_row(
-                "SELECT max(id) FROM commands WHERE task_id=?1",
-                [task.id],
-                |r| r.get(0),
-            )?,
+            last_command: input_command,
             assessment: assessment.clone(),
         };
         current.evidence.retain(|e| &e.role != role);
