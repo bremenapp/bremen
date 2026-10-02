@@ -1265,3 +1265,55 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
         assert_eq!(reopened.agent_tools(p.task.id, 0, 10).unwrap(), tools);
     }
 }
+
+#[test]
+fn native_continuation_requires_each_turn_stop_receipt() {
+    let mut p = Project::new("workflow");
+    fs::write(
+        p.root.path().join("workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"first", "native_commands":[["/usr/bin/true"]]},
+            {"text":"second"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut session =
+        CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    session.start_turn(&mut p.store, "run command").unwrap();
+    completed(&mut session, &mut p.store);
+    let first_turn = session.state.turn_id.clone().unwrap();
+    assert!(session
+        .start_turn(&mut p.store, "must not bypass settlement")
+        .unwrap_err()
+        .to_string()
+        .contains("requires confirmed writer termination"));
+    assert_eq!(session.state.turn_id.as_deref(), Some(first_turn.as_str()));
+    assert_eq!(session.state.turns_started, 1);
+    assert_eq!(session.settle_native(&mut p.store).unwrap().len(), 1);
+    assert!(session
+        .start_turn(&mut p.store, "provider cleanup alone is insufficient")
+        .is_err());
+    let mut receipt = AgentStop {
+        attempt_id: p.attempt.id,
+        turn_id: first_turn,
+        external_writers_stopped: false,
+        detail: "fixture command is a synchronous literal /usr/bin/true".into(),
+    };
+    assert!(session.confirm_native_stop(&mut p.store, &receipt).is_err());
+    assert!(session
+        .start_turn(&mut p.store, "unconfirmed receipt is insufficient")
+        .is_err());
+    receipt.external_writers_stopped = true;
+    session.confirm_native_stop(&mut p.store, &receipt).unwrap();
+    session
+        .start_turn(&mut p.store, "finish without commands")
+        .unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.settle_native(&mut p.store).unwrap().is_empty());
+    assert!(session.confirm_native_stop(&mut p.store, &receipt).is_err());
+    receipt.turn_id = session.state.turn_id.clone().unwrap();
+    session.confirm_native_stop(&mut p.store, &receipt).unwrap();
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(session.state.turns_started, 2);
+}

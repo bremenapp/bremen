@@ -2394,3 +2394,110 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it() -> Result<()> {
+    for succeeds in [true, false] {
+        let mut p = Project::new()?;
+        fs::write(p.workspace.join("api.py"), GOOD)?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let team = p.store.default_team()?;
+        let mut config = team.config;
+        config.roles.push(TeamRole {
+            id: "security".into(),
+            name: "Security".into(),
+            kind: RoleKind::Review,
+            required: true,
+            instructions: "Inspect security independently".into(),
+            execution: ExecutionOverrides::default(),
+            functions: vec![],
+        });
+        p.store.update_team(team.reference, config)?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let review = request(
+            &models.catalog,
+            Provider::Codex,
+            "verification",
+            flow::Purpose::Review,
+        );
+        let security = request(
+            &models.catalog,
+            Provider::Codex,
+            "security",
+            flow::Purpose::Review,
+        );
+        start(&mut p, first, &[review.clone(), security.clone()])?;
+        let mut host = Host::new();
+        response(
+            &p,
+            Provider::Codex,
+            &decision(&p, flow::Action::Model { request: review }),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        let complete = flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Both reviews passed".into(),
+                evidence: "Both reviewers inspected api.py".into(),
+                limitations: vec![],
+            },
+        };
+        let root = p.root.path().join("codex");
+        fs::write(
+            root.join("workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, flow::Action::Model { request: security }),
+                "native_commands": [["/bin/cat", "api.py"]]
+            }))?,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        let before = p
+            .store
+            .handoff(p.task.id)?
+            .checkpoint
+            .unwrap()
+            .workspace_revision;
+        fs::write(
+            root.join("workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, complete), "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
+            }))?,
+        )?;
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(
+            p.store
+                .handoff(p.task.id)?
+                .checkpoint
+                .unwrap()
+                .workspace_revision,
+            before
+        );
+        assert!(p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .iter()
+            .skip(1)
+            .all(|a| !a.attempt.assignment.writes_workspace));
+        if succeeds {
+            assert_eq!(
+                status,
+                flow::Status::Advanced,
+                "read-only reviews of unchanged files should coexist"
+            );
+            p.reopen()?;
+            assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        } else {
+            assert!(
+                matches!(status, flow::Status::Paused(ref reason) if reason.contains("later native agent tools require renewed review")),
+                "{status:?}"
+            );
+        }
+    }
+    Ok(())
+}

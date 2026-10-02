@@ -302,7 +302,6 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         "task plan belongs to another team revision"
     );
     let team = crate::teams::revision(db, current.team)?;
-    let last_tool = crate::agent_tools::last_tool(db, task.id)?;
     for duty in &current.plan.responsibilities {
         let result = current
             .evidence
@@ -310,10 +309,34 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
             .find(|r| r.role == duty.role)
             .with_context(|| format!("responsibility is unfinished: {}", duty.role))?;
         if team.config.role(&duty.role)?.kind == RoleKind::Review {
-            ensure!(
-                last_tool == result.last_tool,
-                "later native agent tools require renewed review"
-            );
+            let mut tools = db.prepare(
+                "SELECT t.data,a.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2 ORDER BY t.id",
+            )?;
+            let rows = tools.query_map(params![task.id, result.last_tool.unwrap_or(0)], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (tool, owner) = row?;
+                let tool: AgentToolRun = decode(tool)?;
+                let owner: Attempt = decode(owner)?;
+                // A later reviewer may inspect the same artifacts without
+                // invalidating an earlier independent review. Writes, failed
+                // tools and unconfirmed attempts still require renewed review.
+                ensure!(
+                    !owner.assignment.writes_workspace
+                        && owner.outcome == Some(Outcome::Succeeded)
+                        && owner.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                        && tool.status == AgentToolStatus::Completed
+                        && matches!(
+                            tool.tool,
+                            AgentTool::Command {
+                                exit_code: Some(0),
+                                ..
+                            }
+                        ),
+                    "later native agent tools require renewed review"
+                );
+            }
             ensure!(
                 result.workspace_revision == revision,
                 "reviewed artifacts changed; repeat the assigned review"

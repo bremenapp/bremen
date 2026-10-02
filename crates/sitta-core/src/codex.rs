@@ -557,6 +557,12 @@ impl CodexAttempt {
             !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
             "Codex turn cannot start"
         );
+        ensure!(
+            !self.state.native_tools
+                || self.state.turn_id.is_none()
+                || self.state.settled_turn == self.state.turn_id,
+            "previous native Codex turn requires confirmed writer termination"
+        );
         let attempt = store.attempt(self.state.attempt_id)?;
         ensure!(
             attempt.ended_ms.is_none() && attempt.stop_requested.is_none(),
