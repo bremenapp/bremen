@@ -469,10 +469,23 @@ pub struct ClaudeState {
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {
-    Message { text: String },
+    /// The completed result body, separate from partial streaming text.
+    FinalAnswer {
+        text: String,
+    },
+    Message {
+        text: String,
+    },
     Quota(ClaudeQuota),
     Usage(Usage),
-    Turn { id: String, status: TurnStatus },
-    FileChange { paths: Vec<String> },
-    RequestDenied { method: String },
+    Turn {
+        id: String,
+        status: TurnStatus,
+    },
+    FileChange {
+        paths: Vec<String>,
+    },
+    RequestDenied {
+        method: String,
+    },
 }

@@ -8,6 +8,31 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x53495454;
+
+pub(crate) struct WorkflowBoundary {
+    pub checkpoint: Option<i64>,
+    pub revision: i64,
+}
+pub(crate) fn check_workflow_boundary(
+    db: &Connection,
+    task_id: i64,
+    checkpoint: i64,
+    boundary: Option<WorkflowBoundary>,
+) -> Result<()> {
+    if let Some(boundary) = boundary {
+        let revision: i64 = db.query_row(
+            "SELECT revision FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
+            "orchestration or checkpoint changed; reload before continuing"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
@@ -90,6 +115,20 @@ pub(crate) fn audit(
     )?;
     Ok(())
 }
+// Managed tasks retain their original comparison boundary even when commands
+// move HEAD or remove paths from the current index.
+pub(crate) fn task_workspace_revision(db: &Connection, workspace: &Path) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::git_workspace::revision(db, workspace)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = db;
+        workspace_revision(workspace)
+    }
+}
+
 pub(crate) fn checkpoint(
     db: &Connection,
     task: &Task,
@@ -102,7 +141,7 @@ pub(crate) fn checkpoint(
         task.workspace.canonicalize()? == task.workspace,
         "workspace identity changed"
     );
-    let revision = workspace_revision(&task.workspace)?;
+    let revision = task_workspace_revision(db, &task.workspace)?;
     db.execute(
         "INSERT INTO checkpoints(task_id,data) VALUES(?1,'{}')",
         [task.id],
@@ -242,25 +281,51 @@ pub(crate) fn insert_verification(
     let task = task(db, id)?;
     ensure!(
         task.state == TaskState::Waiting,
-        "task is not awaiting independent verification"
+        "task is not awaiting verification"
     );
     workspace_free(db, &task.workspace)?;
     let saved = latest_checkpoint(db, id)?.context("missing checkpoint")?;
     ensure!(
         saved.id == verification.checkpoint_id
             && saved.workspace_revision == verification.workspace_revision
-            && workspace_revision(&task.workspace)? == saved.workspace_revision,
+            && task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
         "verification does not match the current artifacts"
     );
     ensure!(
         !verification.verifier.trim().is_empty()
-            && !verification.checks.is_empty()
+            && (!verification.checks.is_empty() || verification.assessment.is_some())
             && verification
                 .checks
                 .iter()
                 .all(|c| c.command.first().is_some_and(|s| !s.trim().is_empty())),
-        "independent verification evidence is missing"
+        "verification evidence is missing"
     );
+    if let Some(evidence) = &verification.assessment {
+        evidence.assessment.validate()?;
+        let source = attempt(db, evidence.attempt_id)?;
+        ensure!(
+            source.task_id == id
+                && saved.attempt_id == Some(source.id)
+                && source.outcome == Some(Outcome::Succeeded)
+                && source.stop_requested.is_none()
+                && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "assessment must come from the completed attempt for this checkpoint"
+        );
+        let admitted: i64 = db.query_row(
+            "SELECT id FROM events WHERE task_id=?1 AND attempt_id=?2 AND kind='admitted' ORDER BY id DESC LIMIT 1",
+            params![id, source.id],
+            |r| r.get(0),
+        )?;
+        let newer_command: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND kind='command_admitted' AND id>?2)",
+            params![id, admitted],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !newer_command,
+            "commands ran after this assessment's model input; reassess their results"
+        );
+    }
     db.execute(
         "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
         params![id, encode(verification)?],
@@ -285,7 +350,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 9, "database requires a newer Sitta version");
+        ensure!(version <= 11, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -340,6 +405,14 @@ impl Store {
         }
         if version < 9 {
             crate::teams::migrate(&tx)?;
+        }
+        if version < 10 {
+            tx.execute_batch("CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL); PRAGMA user_version=10;")?;
+        }
+        if version < 11 {
+            // Assessments can complete without commands. Older runtimes must not
+            // reopen these workflows and apply their command-only contract.
+            tx.pragma_update(None, "user_version", 11)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -492,7 +565,7 @@ impl Store {
                 "workspace writing is not admitted"
             );
             ensure!(
-                workspace_revision(&task.workspace)? == previous.workspace_revision,
+                task_workspace_revision(&tx, &task.workspace)? == previous.workspace_revision,
                 "workspace changed outside the saved checkpoint"
             );
         }
@@ -646,7 +719,7 @@ impl Store {
         )?)?;
         ensure!(
             task.workspace.canonicalize()? == task.workspace
-                && workspace_revision(&task.workspace)? == input.workspace_revision,
+                && task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed before process activation"
         );
         authorize(&policy, &value.assignment, &observations, now()?)?;
@@ -686,10 +759,22 @@ impl Store {
     pub fn start_attempt(
         &mut self,
         task_id: i64,
+        assignment: Assignment,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        reason: &str,
+    ) -> Result<Attempt> {
+        self.start_attempt_in_workflow(task_id, assignment, policy, observations, reason, None)
+    }
+
+    pub(crate) fn start_attempt_in_workflow(
+        &mut self,
+        task_id: i64,
         mut assignment: Assignment,
         policy: &Policy,
         observations: &[QuotaObservation],
         reason: &str,
+        boundary: Option<WorkflowBoundary>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
         let tx = self
@@ -715,8 +800,9 @@ impl Store {
             Some(value) => value,
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
+        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
-            workspace_revision(&task.workspace)? == input.workspace_revision,
+            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         // A large workspace scan may outlive a previously fresh quota observation.
@@ -1010,43 +1096,21 @@ impl Store {
         Ok(result)
     }
 
+    /// Read recorded evidence without converting model assessments into command
+    /// results. Historical records can still be read after they are invalidated.
+    pub fn verification(&self, task_id: i64, verification_id: i64) -> Result<Verification> {
+        decode(self.db.query_row(
+            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2",
+            params![verification_id, task_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn complete_task(&mut self, id: i64, verification_id: i64) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, id)?;
-        ensure!(
-            task.state == TaskState::Waiting,
-            "task cannot complete in this state"
-        );
-        workspace_free(&tx, &task.workspace)?;
-        let verification: Verification = decode(tx.query_row(
-            "SELECT data FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1",
-            params![verification_id, id],
-            |r| r.get(0),
-        )?)?;
-        let latest: i64 = tx.query_row(
-            "SELECT max(id) FROM verifications WHERE task_id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            latest == verification_id,
-            "a newer verification supersedes this result"
-        );
-        let saved = latest_checkpoint(&tx, id)?.context("missing checkpoint")?;
-        ensure!(
-            saved.id == verification.checkpoint_id
-                && saved.workspace_revision == verification.workspace_revision
-                && workspace_revision(&task.workspace)? == saved.workspace_revision,
-            "verified artifacts changed"
-        );
-        ensure!(
-            !verification.checks.is_empty() && verification.checks.iter().all(|c| c.exit_code == 0),
-            "verification failed"
-        );
-        state(&tx, id, TaskState::Completed)?;
-        audit(&tx, id, None, "completed", &verification_id)?;
+        complete_task(&tx, id, verification_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -1135,4 +1199,42 @@ impl Store {
             })
             .collect()
     }
+}
+
+pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> Result<()> {
+    let task = task(db, id)?;
+    ensure!(
+        task.state == TaskState::Waiting,
+        "task cannot complete in this state"
+    );
+    workspace_free(db, &task.workspace)?;
+    let verification: Verification = decode(db.query_row(
+        "SELECT data FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1",
+        params![verification_id, id],
+        |r| r.get(0),
+    )?)?;
+    let latest: i64 = db.query_row(
+        "SELECT max(id) FROM verifications WHERE task_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        latest == verification_id,
+        "a newer verification supersedes this result"
+    );
+    let saved = latest_checkpoint(db, id)?.context("missing checkpoint")?;
+    ensure!(
+        saved.id == verification.checkpoint_id
+            && saved.workspace_revision == verification.workspace_revision
+            && task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
+        "verified artifacts changed"
+    );
+    ensure!(
+        (!verification.checks.is_empty() || verification.assessment.is_some())
+            && verification.checks.iter().all(|c| c.exit_code == 0),
+        "verification failed"
+    );
+    state(db, id, TaskState::Completed)?;
+    audit(db, id, None, "completed", &verification_id)?;
+    Ok(())
 }

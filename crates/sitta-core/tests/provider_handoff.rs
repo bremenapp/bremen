@@ -631,6 +631,7 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
                 let verified = p.store.record_verification(
                     p.task.id,
                     Verification {
+                        assessment: None,
                         checkpoint_id: cp.id,
                         workspace_revision: cp.workspace_revision,
                         verifier: "independent pipeline AST comparison".into(),

@@ -44,13 +44,29 @@ static int field(const char *json, const char *name, char *out, size_t size) {
     return *p == '"';
 }
 
+static void workflow_file(const char *name, char *out, size_t size, const char *fallback) {
+    char path[PATH_MAX];
+    strlcpy(path, mode_path, sizeof(path));
+    char *slash = strrchr(path, '/');
+    if (!slash) exit(2);
+    slash[1] = '\0';
+    strlcat(path, name, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (!f) { strlcpy(out, fallback, size); return; }
+    size_t n = fread(out, 1, size - 1, f);
+    out[n] = '\0'; fclose(f);
+}
+
 static void result(const char *status, const char *actions) {
+    char summary[131072];
+    strlcpy(summary, "\"fixture\"", sizeof(summary));
+    if (!strcmp(mode, "workflow")) workflow_file("workflow-summary.json", summary, sizeof(summary), "\"fixture\"");
     printf("{\"event\":\"result\",\"result\":{\"conversation_id\":\"fixture-session\","
            "\"status\":\"%s\",\"num_turns\":%u,\"json_schema\":%s,"
-           "\"structured_output\":{\"actions\":%s,\"summary\":\"fixture\"},"
+           "\"structured_output\":{\"actions\":%s,\"summary\":%s},"
            "\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u,"
            "\"cache_read_tokens\":0,\"thinking_tokens\":0,\"total_tokens\":%u}}}\n",
-           status, turn, schema, actions, turn * 100, turn * 10, turn * 110);
+           status, turn, schema, actions, summary, turn * 100, turn * 10, turn * 110);
 }
 
 int main(int argc, char **argv) {
@@ -96,6 +112,13 @@ int main(int argc, char **argv) {
     while (getline(&line, &capacity, stdin) >= 0) {
         turn++;
         read_mode();
+        if (!strcmp(mode, "workflow")) {
+            char actions[131072];
+            if (turn == 1) workflow_file("workflow-actions.json", actions, sizeof(actions), "[]");
+            else strlcpy(actions, "[]", sizeof(actions));
+            result("SUCCESS", actions);
+            continue;
+        }
         if (!strcmp(mode, "unsafe")) {
             puts("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"fixture-session\",\"step_type\":\"command\",\"tool_name\":\"execute\"}}");
             continue;

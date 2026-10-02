@@ -9,7 +9,7 @@ quota_epoch=int(quota_epoch_path.read_text())
 session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
 if session!='metadata':(root/'launch-effort').write_text(effort)
-model='fixture-model';turn=0;active=False;turn_id=None
+model='fixture-model';turn=0;active=False;turn_id=None;final_answer=''
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
@@ -34,9 +34,10 @@ def complete(error=False):
  if mode()=='zero-error':
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage})
+ send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
 def tool():
  path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
+ if mode()=='workflow':args=json.loads((root/'workflow.json').read_text())['write']
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
  send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_write_file','arguments':args}}}})
 for line in sys.stdin:
@@ -48,6 +49,12 @@ for line in sys.stdin:
   continue
  if m['type']=='user':
   turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  if mode()=='workflow':
+   plan=json.loads((root/'workflow.json').read_text());final_answer=plan['text']
+   send({'type':'stream_event','session_id':session,'event':{'delta':{'text':'partial commentary is not a decision'}}})
+   if plan.get('write'):tool()
+   else:complete()
+   continue
   if mode()=='background':
    send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
   if mode() in ['hold','queued-cancel']:continue

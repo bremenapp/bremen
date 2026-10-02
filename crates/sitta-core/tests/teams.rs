@@ -593,6 +593,7 @@ fn team_selection_keeps_progress_and_cancellation_and_invalidates_old_verificati
         .record_verification(
             task.id,
             Verification {
+                assessment: None,
                 checkpoint_id: checkpoint.id,
                 workspace_revision: checkpoint.workspace_revision.clone(),
                 verifier: "fixture".into(),
@@ -693,7 +694,7 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
-    db.execute_batch("DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
+    db.execute_batch("DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
         UPDATE attempts SET data=json_remove(data,'$.assignment.team');
         UPDATE checkpoints SET data=json_remove(data,'$.team'); PRAGMA user_version=8;").unwrap();
     let original: String = db

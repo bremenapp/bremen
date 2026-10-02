@@ -19,6 +19,8 @@ pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 mod model;
+#[cfg(target_os = "macos")]
+pub mod orchestration;
 mod policy;
 #[cfg(target_os = "macos")]
 mod provider_io;

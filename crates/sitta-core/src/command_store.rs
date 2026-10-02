@@ -72,6 +72,7 @@ impl Store {
         task_id: i64,
         request: CommandRequest,
         permission: &CommandPermission,
+        boundary: Option<WorkflowBoundary>,
     ) -> Result<CommandRun> {
         ensure!(permission.allowed, "command execution is not allowed");
         ensure!(
@@ -120,8 +121,9 @@ impl Store {
             Some(value) => value,
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
+        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
-            workspace_revision(&task.workspace)? == input.workspace_revision,
+            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         tx.execute(
@@ -260,7 +262,7 @@ impl Store {
                     .join(&value.request.directory)
                     .canonicalize()?
                     == value.working_directory
-                && workspace_revision(&task.workspace)? == value.input_revision,
+                && task_workspace_revision(&tx, &task.workspace)? == value.input_revision,
             "workspace changed before command activation"
         );
         let process = value
@@ -380,7 +382,7 @@ impl Store {
                 task.workspace.canonicalize()? == task.workspace,
                 "workspace identity changed"
             );
-            let revision = workspace_revision(&task.workspace)?;
+            let revision = task_workspace_revision(&tx, &task.workspace)?;
             let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
                 checkpoint(&tx, &task, None, previous.progress)?;
@@ -414,79 +416,89 @@ impl Store {
         command_ids: &[i64],
         verifier: &str,
     ) -> Result<i64> {
-        ensure!(
-            !command_ids.is_empty(),
-            "verification requires at least one command"
-        );
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let saved = latest_checkpoint(&tx, task_id)?.context("missing task checkpoint")?;
-        let latest: i64 = tx.query_row(
-            "SELECT max(id) FROM commands WHERE task_id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            command_ids.last() == Some(&latest)
-                && command_ids.windows(2).all(|ids| ids[0] < ids[1]),
-            "verification commands must be ordered, unique, and include the latest command"
-        );
-        let mut checks = Vec::new();
-        for id in command_ids {
-            let value = run(&tx, *id)?;
-            ensure!(
-                value.task_id == task_id
-                    && value.ended_ms.is_some()
-                    && value.stop_requested.is_none()
-                    && matches!(value.outcome, Some(Outcome::Succeeded | Outcome::Failed))
-                    && value.stop.as_ref().is_some_and(StopEvidence::confirmed),
-                "command did not finish with confirmed cleanup"
-            );
-            ensure!(
-                value.input_checkpoint == saved.id
-                    && value.input_revision == saved.workspace_revision
-                    && value.final_revision.as_ref() == Some(&saved.workspace_revision),
-                "command checked different artifacts or changed the workspace"
-            );
-            let process = value.process.context("command has no process evidence")?;
-            ensure!(
-                process.phase == ProcessPhase::GroupStopped && process.exit_signal.is_none(),
-                "command did not exit normally"
-            );
-            ensure!(
-                [OutputStream::Stdout, OutputStream::Stderr]
-                    .into_iter()
-                    .all(|stream| output(&tx, *id, stream).is_ok_and(|o| o.closed)),
-                "command output is incomplete"
-            );
-            let mut command = vec![value
-                .request
-                .program
-                .to_str()
-                .context("command path is not UTF-8")?
-                .to_owned()];
-            command.extend(value.request.args);
-            checks.push(CheckResult {
-                command,
-                exit_code: process.exit_code.context("command exit code is missing")?,
-            });
-        }
-        let verification = Verification {
-            checkpoint_id: saved.id,
-            workspace_revision: saved.workspace_revision,
-            verifier: verifier.into(),
-            checks,
-        };
-        let id = insert_verification(&tx, task_id, &verification)?;
-        audit(
-            &tx,
-            task_id,
-            None,
-            "verification_commands",
-            &(id, command_ids),
-        )?;
+        let id = record_command_verification(&tx, task_id, command_ids, verifier)?;
         tx.commit()?;
         Ok(id)
     }
+}
+
+pub(crate) fn record_command_verification(
+    db: &Connection,
+    task_id: i64,
+    command_ids: &[i64],
+    verifier: &str,
+) -> Result<i64> {
+    ensure!(
+        !command_ids.is_empty(),
+        "verification requires at least one command"
+    );
+    let saved = latest_checkpoint(db, task_id)?.context("missing task checkpoint")?;
+    let latest: i64 = db.query_row(
+        "SELECT max(id) FROM commands WHERE task_id=?1",
+        [task_id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        command_ids.last() == Some(&latest) && command_ids.windows(2).all(|ids| ids[0] < ids[1]),
+        "verification commands must be ordered, unique, and include the latest command"
+    );
+    let mut checks = Vec::new();
+    for id in command_ids {
+        let value = run(db, *id)?;
+        ensure!(
+            value.task_id == task_id
+                && value.ended_ms.is_some()
+                && value.stop_requested.is_none()
+                && matches!(value.outcome, Some(Outcome::Succeeded | Outcome::Failed))
+                && value.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "command did not finish with confirmed cleanup"
+        );
+        ensure!(
+            value.input_checkpoint == saved.id
+                && value.input_revision == saved.workspace_revision
+                && value.final_revision.as_ref() == Some(&saved.workspace_revision),
+            "command checked different artifacts or changed the workspace"
+        );
+        let process = value.process.context("command has no process evidence")?;
+        ensure!(
+            process.phase == ProcessPhase::GroupStopped && process.exit_signal.is_none(),
+            "command did not exit normally"
+        );
+        ensure!(
+            [OutputStream::Stdout, OutputStream::Stderr]
+                .into_iter()
+                .all(|stream| output(db, *id, stream).is_ok_and(|o| o.closed)),
+            "command output is incomplete"
+        );
+        let mut command = vec![value
+            .request
+            .program
+            .to_str()
+            .context("command path is not UTF-8")?
+            .to_owned()];
+        command.extend(value.request.args);
+        checks.push(CheckResult {
+            command,
+            exit_code: process.exit_code.context("command exit code is missing")?,
+        });
+    }
+    let verification = Verification {
+        assessment: None,
+        checkpoint_id: saved.id,
+        workspace_revision: saved.workspace_revision,
+        verifier: verifier.into(),
+        checks,
+    };
+    let id = insert_verification(db, task_id, &verification)?;
+    audit(
+        db,
+        task_id,
+        None,
+        "verification_commands",
+        &(id, command_ids),
+    )?;
+    Ok(id)
 }

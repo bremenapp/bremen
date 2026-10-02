@@ -150,6 +150,7 @@ fn local_command_gate_rechecks_cancellation_and_workspace_changes() {
                     allowed: true,
                     reason: "reviewed fixture".into(),
                 },
+                None,
             )
             .unwrap();
         let mut other = Store::open(&store.path).unwrap();

@@ -1,0 +1,322 @@
+use super::*;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+
+pub(super) enum Evidence<'a> {
+    Commands(&'a [i64]),
+    Assessment(&'a Assessment),
+}
+
+fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
+    let raw: Option<(i64, String)> = db
+        .query_row(
+            "SELECT revision,data FROM orchestrations WHERE task_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    raw.map(|(revision, data)| {
+        let mut value: Workflow = decode(data)?;
+        value.revision = revision;
+        Ok(value)
+    })
+    .transpose()
+}
+
+fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
+    let task = task(db, id)?;
+    ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
+        "stop and reconcile work, and explicitly resume cancellation before continuing orchestration");
+    workspace_free(db, &task.workspace)?;
+    Ok(task)
+}
+
+fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+    let next = flow
+        .revision
+        .checked_add(1)
+        .context("workflow revision overflow")?;
+    ensure!(
+        db.execute(
+            "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
+            params![flow.task_id, next, encode(flow)?, flow.revision]
+        )? == 1,
+        "orchestration changed; reload before dispatch"
+    );
+    flow.revision = next;
+    audit(
+        db,
+        flow.task_id,
+        None,
+        "orchestration_updated",
+        &json!({"revision":next,"active":flow.active}),
+    )?;
+    Ok(())
+}
+
+impl Store {
+    pub fn workflow(&self, task_id: i64) -> Result<Option<Workflow>> {
+        read(&self.db, task_id)
+    }
+
+    /// Start on the selected team's orchestration role. This stores a supported
+    /// host bootstrap choice; it does not invent a model or call one to choose it.
+    pub fn start_workflow(&mut self, task_id: i64, bootstrap: ModelRequest) -> Result<Workflow> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, task_id)?;
+        let team = crate::teams::revision(
+            &tx,
+            task.team
+                .context("select a team before starting orchestration")?,
+        )?;
+        ensure!(
+            team.config.orchestrator.as_deref() == Some(bootstrap.role.as_str()),
+            "bootstrap must use the team's configured orchestration role"
+        );
+        bootstrap.validate(&team)?;
+        let saved = match latest_checkpoint(&tx, task_id)? {
+            Some(saved) => saved,
+            None => checkpoint(&tx, &task, None, Progress::default())?,
+        };
+        let value = Workflow {
+            task_id,
+            revision: 1,
+            team: team.reference,
+            checkpoint: Some(saved.id),
+            action: Action::Model {
+                request: bootstrap.clone(),
+            },
+            source: bootstrap,
+            active: None,
+            feedback: String::new(),
+            verification: None,
+        };
+        tx.execute(
+            "INSERT INTO orchestrations VALUES(?1,1,?2)",
+            params![task_id, encode(&value)?],
+        )?;
+        audit(&tx, task_id, None, "orchestration_started", &value.team)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    /// Persist cancellation at an idle boundary. The revision claim prevents
+    /// cancelling a proposal another runner has already dispatched.
+    pub(crate) fn cancel_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        writable(&tx, flow.task_id)?;
+        let mut cancelled = flow.clone();
+        cancelled.active = Some(ActiveStep::Cancelled);
+        update(&tx, &mut cancelled)?;
+        state(&tx, flow.task_id, TaskState::Interrupted)?;
+        audit(&tx, flow.task_id, None, "user_cancelled", &())?;
+        tx.commit()?;
+        *flow = cancelled;
+        Ok(())
+    }
+
+    pub(crate) fn claim_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, flow.task_id)?;
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed; explicitly replan before continuing"
+        );
+        ensure!(
+            latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
+            "checkpoint changed; explicitly replan before continuing"
+        );
+        flow.active = Some(ActiveStep::Dispatching);
+        update(&tx, flow)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn save_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, flow.task_id)?;
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed during orchestration"
+        );
+        let saved = latest_checkpoint(&tx, task.id)?;
+        let previous = read(&tx, task.id)?.context("workflow disappeared")?;
+        if let Some(ActiveStep::Model(id)) = previous.active {
+            if !matches!(flow.active, Some(ActiveStep::Model(_))) {
+                ensure!(
+                    saved.as_ref().and_then(|c| c.attempt_id) == Some(id),
+                    "checkpoint changed after the model response; explicitly replan"
+                );
+                let latest: i64 = tx.query_row(
+                    "SELECT max(id) FROM attempts WHERE task_id=?1",
+                    [task.id],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    latest == id,
+                    "another model ran after this response; explicitly replan"
+                );
+                workspace_free(&tx, &task.workspace)?;
+            }
+        }
+        flow.checkpoint = saved.map(|c| c.id);
+        update(&tx, flow)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Completion and its evidence belong to the same saved proposal. A new
+    /// plan can win after command cleanup, but cannot be completed by this one.
+    pub(super) fn complete_workflow(
+        &mut self,
+        flow: &mut Workflow,
+        evidence: Evidence<'_>,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, flow.task_id)?;
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed during orchestration"
+        );
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        check_workflow_boundary(
+            &tx,
+            task.id,
+            saved.id,
+            Some(WorkflowBoundary {
+                checkpoint: flow.checkpoint,
+                revision: flow.revision,
+            }),
+        )?;
+        let verification = match evidence {
+            Evidence::Commands(ids) => crate::command_store::record_command_verification(
+                &tx,
+                task.id,
+                ids,
+                "supervised local commands",
+            )?,
+            Evidence::Assessment(assessment) => {
+                assessment.validate()?;
+                insert_verification(
+                    &tx,
+                    task.id,
+                    &Verification {
+                        checkpoint_id: saved.id,
+                        workspace_revision: saved.workspace_revision,
+                        verifier: "model assessment".into(),
+                        checks: vec![],
+                        assessment: Some(ModelAssessment {
+                            attempt_id: saved
+                                .attempt_id
+                                .context("assessment requires a model attempt")?,
+                            assessment: assessment.clone(),
+                        }),
+                    },
+                )?
+            }
+        };
+        complete_task(&tx, task.id, verification)?;
+        let mut completed = flow.clone();
+        completed.active = None;
+        completed.verification = Some(verification);
+        update(&tx, &mut completed)?;
+        tx.commit()?;
+        *flow = completed;
+        Ok(())
+    }
+
+    /// Explicit recovery after fresh process cleanup. Never replays an old model
+    /// turn or command. The next model inspects saved work and command results.
+    pub fn replan_workflow(
+        &mut self,
+        task_id: i64,
+        request: ModelRequest,
+        reason: &str,
+    ) -> Result<()> {
+        ensure!(!reason.trim().is_empty(), "replanning reason is required");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, task_id)?;
+        let team = crate::teams::revision(&tx, task.team.context("task has no team")?)?;
+        request.validate(&team)?;
+        let mut flow =
+            read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+        flow.team = team.reference;
+        flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
+        flow.source = request.clone();
+        flow.action = Action::Model { request };
+        flow.active = None;
+        flow.verification = None;
+        flow.feedback = format!("Explicit replanning: {reason}. Earlier actions may already have executed. Inspect saved artifacts and actual command results; do not replay them on assumption.");
+        ensure!(
+            flow.feedback.len() <= DECISION_LIMIT,
+            "replanning input exceeds the transport limit"
+        );
+        update(&tx, &mut flow)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn answer_workflow(&mut self, task_id: i64, answer: &str) -> Result<()> {
+        ensure!(
+            !answer.trim().is_empty() && answer.len() <= DECISION_LIMIT,
+            "answer is empty or too large"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, task_id)?;
+        let mut flow =
+            read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+        ensure!(
+            flow.active.is_none() && matches!(flow.action, Action::Ask { .. }),
+            "task is not awaiting an answer"
+        );
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed; explicitly replan"
+        );
+        let Action::Ask { question } = &flow.action else {
+            unreachable!()
+        };
+        flow.feedback = format!("Question: {question}\nUser answer: {answer}");
+        flow.action = Action::Model {
+            request: flow.source.clone(),
+        };
+        update(&tx, &mut flow)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn last_workflow_command(&self, task_id: i64) -> Result<serde_json::Value> {
+        let id: Option<i64> = self.db.query_row(
+            "SELECT max(id) FROM commands WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        let Some(id) = id else {
+            return Ok(serde_json::Value::Null);
+        };
+        let tail = |stream| -> Result<serde_json::Value> {
+            let value = self.command_output(id, stream)?;
+            let start = value.bytes.len().saturating_sub(16 * 1024);
+            Ok(
+                json!({"text":String::from_utf8_lossy(&value.bytes[start..]),
+                "total_bytes":value.total_bytes,"truncated":start > 0 || value.truncated(),"closed":value.closed}),
+            )
+        };
+        Ok(
+            json!({"run":self.command(id)?,"stdout":tail(OutputStream::Stdout)?,"stderr":tail(OutputStream::Stderr)?}),
+        )
+    }
+}

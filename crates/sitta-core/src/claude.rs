@@ -861,6 +861,15 @@ impl ClaudeAttempt {
         if failed || self.state.usage_turn_id != self.state.turn_id {
             self.state.usage_turn_id = None;
         }
+        if !failed && stop.is_none() {
+            if let Some(text) = v.get("result").and_then(Value::as_str) {
+                ensure!(
+                    text.len() <= 64 * 1024,
+                    "Claude final answer exceeds size limit"
+                );
+                self.emit(ClaudeEvent::FinalAnswer { text: text.into() })?;
+            }
+        }
         // Interrupted in-flight tool proposals never execute after the terminal result.
         self.pending_tools.clear();
         self.emit(ClaudeEvent::Turn {

@@ -205,13 +205,41 @@ pub struct CheckResult {
     pub exit_code: i32,
 }
 
-/// The execution layer runs these checks independently of the implementing model.
+/// The model's assessment of a task that does not need another executable check.
+/// This is attributed narrative evidence, never a process result or test pass.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assessment {
+    pub summary: String,
+    pub evidence: String,
+    pub limitations: Vec<String>,
+}
+impl Assessment {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.summary.trim().is_empty() && !self.evidence.trim().is_empty(),
+            "completion requires a result and task-specific evidence"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelAssessment {
+    pub attempt_id: i64,
+    pub assessment: Assessment,
+}
+
+/// Completion evidence bound to the current task artifacts. Command results and
+/// a model's assessment remain separate so callers cannot present one as the other.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Verification {
     pub checkpoint_id: i64,
     pub workspace_revision: String,
     pub verifier: String,
     pub checks: Vec<CheckResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assessment: Option<ModelAssessment>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

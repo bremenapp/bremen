@@ -402,6 +402,7 @@ impl Project {
             .checkpoint
             .unwrap();
         Verification {
+            assessment: None,
             checkpoint_id: checkpoint.id,
             workspace_revision: checkpoint.workspace_revision,
             verifier: "independent-command-runner".into(),
@@ -479,6 +480,7 @@ fn same_task_and_artifacts_survive_provider_handoff_and_reopen() {
         .record_verification(
             p.task.id,
             Verification {
+                assessment: None,
                 checkpoint_id: checkpoint.id,
                 workspace_revision: checkpoint.workspace_revision,
                 verifier: "separate test runner".into(),
@@ -906,9 +908,19 @@ fn storage_must_not_mutate_project_or_open_foreign_databases() {
 fn fingerprint_detects_names_deletions_and_symlinks_but_not_git_admin_changes() {
     use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
+    assert!(std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&p.workspace)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
     let initial = workspace_revision(&p.workspace).unwrap();
-    fs::create_dir(p.workspace.join(".git")).unwrap();
-    fs::write(p.workspace.join(".git/index"), "administrative change").unwrap();
+    fs::write(
+        p.workspace.join(".git/sitta-test-metadata"),
+        "administrative change",
+    )
+    .unwrap();
     assert_eq!(workspace_revision(&p.workspace).unwrap(), initial);
     fs::rename(
         p.workspace.join("source.txt"),
