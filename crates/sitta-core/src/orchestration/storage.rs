@@ -54,6 +54,47 @@ fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
 }
 
 impl Store {
+    /// Persist user cancellation for the current owner, or invalidate an idle
+    /// proposal atomically. It never supplies evidence that a writer stopped.
+    pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = task(&tx, task_id)?;
+        ensure!(
+            current.state != TaskState::Completed,
+            "completed task cannot be cancelled"
+        );
+        let attempt: Option<i64> = tx
+            .query_row(
+                "SELECT attempt_id FROM leases WHERE task_id=?1",
+                [task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let command: Option<i64> = tx
+            .query_row(
+                "SELECT command_id FROM command_leases WHERE task_id=?1",
+                [task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = attempt {
+            stop_attempt(&tx, id, Outcome::Cancelled)?;
+        } else if let Some(id) = command {
+            crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
+        } else {
+            workspace_free(&tx, &current.workspace)?;
+            let mut flow =
+                read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+            flow.active = Some(ActiveStep::Cancelled);
+            update(&tx, &mut flow)?;
+            state(&tx, task_id, TaskState::Interrupted)?;
+            audit(&tx, task_id, None, "user_cancelled", &())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn workflow(&self, task_id: i64) -> Result<Option<Workflow>> {
         read(&self.db, task_id)
     }
@@ -479,6 +520,16 @@ impl Store {
     }
 
     pub fn answer_workflow(&mut self, task_id: i64, answer: &str) -> Result<()> {
+        self.answer_workflow_at(task_id, None, answer)
+    }
+
+    /// Bind an answer to the question revision displayed by the application.
+    pub fn answer_workflow_at(
+        &mut self,
+        task_id: i64,
+        revision: Option<i64>,
+        answer: &str,
+    ) -> Result<()> {
         ensure!(
             !answer.trim().is_empty() && answer.len() <= DECISION_LIMIT,
             "answer is empty or too large"
@@ -489,6 +540,10 @@ impl Store {
         let task = writable(&tx, task_id)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+        ensure!(
+            revision.is_none_or(|r| r == flow.revision),
+            "question changed; reload before answering"
+        );
         ensure!(
             flow.active.is_none() && matches!(flow.action, Action::Ask { .. }),
             "task is not awaiting an answer"

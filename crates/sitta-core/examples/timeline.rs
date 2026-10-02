@@ -1,9 +1,15 @@
-//! A small, read-only viewer for the product journal. The execution host runs
-//! separately. Bind only to loopback; never expose this development viewer.
+//! Local task history, with optional explicit execution controls.
+//! Bind only to loopback; never expose this development host.
 use anyhow::{ensure, Context, Result};
-use sitta_core::timeline::{TimelineCursor, TimelineReader, TimelineReference};
+use sitta_core::{
+    interactive::{RuntimeConfig, TaskController},
+    timeline::{TimelineCursor, TimelineReader, TimelineReference},
+    Store,
+};
+#[path = "timeline/http.rs"]
+mod http;
 use std::{
-    io::{Read, Write},
+    io::Write,
     net::{TcpListener, TcpStream},
     path::Path,
     time::Duration,
@@ -11,22 +17,55 @@ use std::{
 
 const HTML: &str = include_str!("timeline/index.html");
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().collect();
+    let mut args: Vec<_> = std::env::args().collect();
+    let config = if let Some(index) = args.iter().position(|s| s == "--control") {
+        ensure!(
+            index >= 3 && index + 2 == args.len(),
+            "--control requires a final runtime JSON path"
+        );
+        let config: RuntimeConfig = serde_json::from_slice(&std::fs::read(&args[index + 1])?)?;
+        args.truncate(index);
+        Some(config)
+    } else {
+        None
+    };
     ensure!(
         args.len() == 3 || args.len() == 4,
-        "usage: timeline DATABASE TASK_ID [PORT]"
+        "usage: timeline DATABASE TASK_ID [PORT] [--control RUNTIME_JSON]"
     );
     let reader = TimelineReader::open(Path::new(&args[1]))?;
     let task_id: i64 = args[2].parse()?;
     reader.page(task_id, None, 1)?;
+    let mut control = config
+        .map(|config| -> Result<_> {
+            Ok(http::Control {
+                controller: TaskController::new(Path::new(&args[1]), task_id, config)?,
+                store: Store::open(Path::new(&args[1]))?,
+                token: http::token()?,
+            })
+        })
+        .transpose()?;
     let port: u16 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(0);
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let address = listener.local_addr()?;
-    eprintln!("Sitta timeline: http://{address}/  (read only; Ctrl-C to stop)");
+    eprintln!(
+        "Sitta timeline: http://{address}/  ({}; Ctrl-C to stop)",
+        if control.is_some() {
+            "execution controls enabled"
+        } else {
+            "read only"
+        }
+    );
     for connection in listener.incoming() {
         match connection {
             Ok(mut stream) => {
-                if let Err(error) = serve(&mut stream, &reader, task_id, &address.to_string()) {
+                if let Err(error) = serve(
+                    &mut stream,
+                    &reader,
+                    task_id,
+                    &address.to_string(),
+                    control.as_mut(),
+                ) {
                     eprintln!("timeline connection: {error:#}");
                 }
             }
@@ -35,38 +74,47 @@ fn main() -> Result<()> {
     }
     Ok(())
 }
-fn serve(stream: &mut TcpStream, reader: &TimelineReader, task_id: i64, host: &str) -> Result<()> {
+fn serve(
+    stream: &mut TcpStream,
+    reader: &TimelineReader,
+    task_id: i64,
+    host: &str,
+    control: Option<&mut http::Control>,
+) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = stream.read(&mut chunk)?;
-        ensure!(n > 0, "request ended early");
-        bytes.extend_from_slice(&chunk[..n]);
-        ensure!(bytes.len() <= 8192, "request headers too large");
+    let request = http::Request::read(stream)?;
+    if !request.allowed(host) {
+        return reply(stream, 403, "text/plain; charset=utf-8", b"Forbidden");
     }
-    let request = std::str::from_utf8(&bytes)?;
-    let mut lines = request.lines();
-    let first = lines.next().context("missing request")?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next().unwrap_or_default();
-    let target = parts.next().unwrap_or_default();
-    // Restrict Host as well as binding: a re-bound web origin must not read the DB.
-    let actual_host = lines.clone().find_map(|l| {
-        l.split_once(':')
-            .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
-            .map(|(_, v)| v.trim())
-    });
-    if method != "GET" || actual_host != Some(host) {
+    let target = request.target.as_str();
+    if target == "/api/control" {
+        return match http::control(&request, host, control) {
+            Ok(data) => reply(
+                stream,
+                200,
+                "application/json; charset=utf-8",
+                &serde_json::to_vec(&data)?,
+            ),
+            Err(error) => reply(
+                stream,
+                409,
+                "application/json; charset=utf-8",
+                &serde_json::to_vec(&serde_json::json!({"error":error.to_string()}))?,
+            ),
+        };
+    }
+    if request.method != "GET" {
         return reply(stream, 403, "text/plain; charset=utf-8", b"Forbidden");
     }
     if target == "/" {
         return reply(stream, 200, "text/html; charset=utf-8", HTML.as_bytes());
     }
-    if target == "/app.mjs" || target == "/model.mjs" {
+    if matches!(target, "/app.mjs" | "/model.mjs" | "/controls.mjs") {
         let script = if target == "/app.mjs" {
             include_str!("timeline/app.mjs")
+        } else if target == "/controls.mjs" {
+            include_str!("timeline/controls.mjs")
         } else {
             include_str!("timeline/model.mjs")
         };
@@ -128,6 +176,7 @@ fn reply(stream: &mut TcpStream, status: u16, kind: &str, body: &[u8]) -> Result
     let reason = match status {
         200 => "OK",
         403 => "Forbidden",
+        409 => "Conflict",
         _ => "Bad Request",
     };
     write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",body.len())?;

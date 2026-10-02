@@ -66,7 +66,7 @@ The trusted `Host` authorizes exact host command invocations, answers native Cod
 
 `Host::activity` receives live observations while `advance` runs: provider events attributed to their attempt/role/model and Sitta's preparation, admission, accepted decisions, settling, observed stop evidence, host check start/results and dispatch status. Codex also forwards public reasoning-summary and command-output deltas. Observers must return promptly and enqueue bounded presentation work; the callback grants no execution permission and does not return an execution error. Provider events retain their native types, including partial/final distinctions. Text can contain control JSON and must not be blindly rendered as a user answer. Decision notifications follow successful state commits. The callback remains live and borrowed. Orchestration now also records a bounded presentation journal, described below; consumers do not need to retain callback values to restore a timeline.
 
-This is a synchronous core API. The app supplies its outer loop, UI, permissions and cleanup evidence. Native Codex commands require `Host::agent_stop` to confirm that detached or remote writers have stopped; its default rejects missing evidence. `Host::codex_approval` defaults to decline. Subagents, the other adapters’ native tools and session continuity, product recommendation presets and publishing remain separate work. Context includes the selected team, role plan and results, saved handoff, model catalog, root entries, bounded latest host command output and the latest four native tool records with clipped previews; arbitrary large-repository workflows need further validation.
+This is a synchronous core API. The app supplies permissions and cleanup evidence. The optional single-task controller below supplies a worker loop and local controls. Native Codex commands require `Host::agent_stop` to confirm that detached or remote writers have stopped; its default rejects missing evidence. `Host::codex_approval` defaults to decline. Subagents, the other adapters’ native tools and session continuity, product recommendation presets and publishing remain separate work. Context includes the selected team, role plan and results, saved handoff, model catalog, root entries, bounded latest host command output and the latest four native tool records with clipped previews; arbitrary large-repository workflows need further validation.
 
 Default tests use all three protocol peers for planning, work, failed checks and repair, development-check handoff to a separately configured reviewer, optional review, assessment completion and database reopen. They exercise role/configuration overrides, stale review, cancellation, uncertain cleanup, atomic save failures and legacy migration. The opt-in Codex test exercises actual model decisions with explicit implementation/review roles and one independently authorized Python check:
 
@@ -101,7 +101,7 @@ A first local timeline screen uses the real database through a read-only connect
 cargo run -p sitta-core --example timeline -- /absolute/path/tasks.sqlite TASK_ID
 ```
 
-Open the printed loopback URL. The screen shows thinking blocks followed by progress and agent answers, Sitta/agent attribution, filters, expandable tool/check/results, saved task state and connection recovery. It refreshes once per second and keeps existing records when disconnected. Host checks and read-only SQLite access prevent the viewer from executing, approving or changing tasks. It is a development viewer, not the packaged desktop app or an approval interface. No web framework, external assets or additional model calls are required.
+Open the printed loopback URL. The screen shows thinking blocks followed by progress and agent answers, Sitta/agent attribution, filters, expandable tool/check/results, saved task state and connection recovery. It refreshes once per second and keeps existing records when disconnected. Without `--control`, Host checks and read-only SQLite access prevent the viewer from executing, approving or changing tasks. It is a development viewer, not the packaged desktop app. No web framework, external assets or additional model calls are required.
 
 For a reproducible screen check without model usage, export the native orchestration fixture's real records to a **new** output path:
 
@@ -111,6 +111,24 @@ cargo run -p sitta-core --example timeline -- /tmp/sitta-timeline.sqlite 1
 ```
 
 The fixture exercises real local child processes through protocol peers; it does not represent a live provider or product quality evaluation. Tests cover transactional rollback, sequential replay, retention gaps, foreign/future cursors, read-only access, migration, unfinished capture and UTF-8 batching. Integration tests check provider attribution, hidden final control responses, committed answers and a native command failure → repair → checks → completion after reopen. `node --test crates/sitta-core/examples/timeline/model.test.mjs` checks block replacement, replay, turn isolation, retention gaps, interruption and Unicode limits with Node's built-in test runner; the viewer has no npm dependencies.
+
+### Interactive task controls
+
+On macOS, `interactive::TaskController` runs one already prepared task with its saved team and workflow. Opening it or reading history does not start a provider. `Run` starts one worker that advances until completion, a question, cancellation or a blocked step. `Answer` resumes the displayed question. The host supplies `RuntimeConfig { clients, policy }`; each client's provider executable must have an absolute path. Configuration and executable paths are trusted host input, never browser input. This does not create tasks, configure accounts or recommend a team.
+
+The same development screen enables controls only with an explicit runtime JSON file serialized from that config:
+
+```sh
+cargo run -p sitta-core --example timeline -- /absolute/path/tasks.sqlite TASK_ID --control /absolute/path/runtime.json
+```
+
+The screen shows the exact local command or Codex approval request and waits for approval or rejection. Cleanup is a separate confirmation: the user must establish that any external or detached writers started by that command or turn have stopped. An unconfirmed answer preserves the workspace lease. A model's success claim, process exit or approval click does not substitute for cleanup evidence.
+
+`Cancel` atomically saves cancellation for the current model/command owner or invalidates the idle proposal before acknowledging the click. It wakes pending approval with rejection and leaves cleanup available. Cancellation remains saved across reconnects; stale revisions, consumed request IDs and stale question answers are rejected. The UI disables actions while disconnected and never automatically retries a mutation after a lost response. An ordinary controller drop requests cancellation and wakes its worker. A forced process exit can leave unresolved work; reopening never releases its lease, repeats the old action or reconstructs an approval. Recovery and explicit replanning still use the core host APIs; there is no automatic resume button.
+
+The server binds to loopback and requires its exact Host. Mutations additionally require the same Origin, JSON, and a random token scoped to the current server process. Requests have bounded headers and bodies; duplicate headers and transfer encoding are rejected. Do not expose this development server remotely. It has no multi-user authentication or packaged desktop lifecycle.
+
+`cargo test -p sitta-core --test orchestration interactive::` covers local command and native Codex approvals, declines, cancellation during approval/cleanup, unconfirmed cleanup, controller closure, stale questions and persistence. `cargo test -p sitta-core --example timeline` checks HTTP framing and authorization. `node --test crates/sitta-core/examples/timeline/*.test.mjs` also checks draft preservation, disconnected controls and no approval replay after a lost response. For manual browser checks without provider usage, set `SITTA_CONTROL_TEST_OUTPUT` to a new JSON path when running `interactive::export_control_fixture_when_requested`; that file points to the prepared database and runtime config. Its temporary fixture directory is retained for the check and can be removed afterward.
 
 ### Local commands and verification
 

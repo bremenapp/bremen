@@ -343,6 +343,20 @@ pub fn advance(
     policy: &Policy,
     host: &mut impl Host,
 ) -> Result<Status> {
+    advance_at(store, task_id, clients, catalog, policy, host, None)
+}
+
+/// Start only the proposal revision shown to the caller. The normal claim also
+/// rejects changes between this read and admission.
+pub fn advance_at(
+    store: &mut Store,
+    task_id: i64,
+    clients: &[Client],
+    catalog: &[ModelCapabilities],
+    policy: &Policy,
+    host: &mut impl Host,
+    revision: Option<i64>,
+) -> Result<Status> {
     let task = store.task(task_id)?;
     if task.state == TaskState::Completed {
         return Ok(Status::Completed);
@@ -353,6 +367,10 @@ pub fn advance(
     let mut flow = store
         .workflow(task_id)?
         .context("task orchestration has not been initialized")?;
+    ensure!(
+        revision.is_none_or(|r| r == flow.revision),
+        "proposal changed; reload before starting"
+    );
     ensure!(
         flow.contract == 1,
         "saved workflow requires explicit replanning into role responsibilities"

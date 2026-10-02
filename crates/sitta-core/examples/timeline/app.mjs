@@ -1,3 +1,5 @@
+import {startControls} from './controls.mjs';
+startControls();
 import {TimelineModel} from './model.mjs';
 const $ = id => document.getElementById(id);
 const model = new TimelineModel();

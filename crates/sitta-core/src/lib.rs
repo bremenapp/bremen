@@ -20,6 +20,8 @@ mod file_tools;
 pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
+#[cfg(target_os = "macos")]
+pub mod interactive;
 mod model;
 #[cfg(target_os = "macos")]
 pub mod orchestration;

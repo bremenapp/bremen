@@ -2,7 +2,8 @@ use super::*;
 use crate::{claude::*, codex::*, gemini::*};
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Provider {
     Codex,
     Claude,
@@ -18,7 +19,8 @@ impl Provider {
         model.provider == provider && model.product == product
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Client {
     pub provider: Provider,
     pub executable: PathBuf,

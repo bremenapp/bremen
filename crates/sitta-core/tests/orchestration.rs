@@ -2615,3 +2615,6 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
     }
     Ok(())
 }
+
+#[path = "interactive/mod.rs"]
+mod interactive;
