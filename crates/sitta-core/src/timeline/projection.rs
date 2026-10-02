@@ -57,7 +57,7 @@ pub(crate) fn audit(
                 .transpose()?
                 .is_some_and(|s| s.provider == "google")
             {
-                e.detail = "현재 Antigravity CLI는 사고 본문을 구분해 전달하지 않습니다. 파일 작업의 진행 설명과 최종 응답은 표시합니다.".into();
+                e.detail = "Gemini 사고 기록은 각 모델 응답이 끝난 뒤 표시합니다. 파일 작업의 진행 설명과 최종 응답도 표시합니다.".into();
             }
             e
         }
