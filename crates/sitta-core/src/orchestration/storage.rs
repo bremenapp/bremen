@@ -101,6 +101,23 @@ impl Store {
         Ok(value)
     }
 
+    /// Persist cancellation at an idle boundary. The revision claim prevents
+    /// cancelling a proposal another runner has already dispatched.
+    pub(crate) fn cancel_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        writable(&tx, flow.task_id)?;
+        let mut cancelled = flow.clone();
+        cancelled.active = Some(ActiveStep::Cancelled);
+        update(&tx, &mut cancelled)?;
+        state(&tx, flow.task_id, TaskState::Interrupted)?;
+        audit(&tx, flow.task_id, None, "user_cancelled", &())?;
+        tx.commit()?;
+        *flow = cancelled;
+        Ok(())
+    }
+
     pub(crate) fn claim_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
         let tx = self
             .db

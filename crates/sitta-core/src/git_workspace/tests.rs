@@ -1321,3 +1321,61 @@ fn diff_keeps_binary_modes_literal_paths_and_staged_ignored_files() {
         index
     );
 }
+
+#[test]
+fn starting_files_remain_verified_after_committed_index_removal() {
+    for removal in ["none", "staged", "committed"] {
+        let mut p = Project::new();
+        fs::write(p.source.join(".gitignore"), "tracked.txt\ncache/\n").unwrap();
+        p.git(&["add", ".gitignore"]);
+        p.git(&["commit", "-qm", "ignore generated files"]);
+        let task = p.create();
+        p.source = task.workspace.clone();
+        if removal != "none" {
+            p.git(&["rm", "--cached", "tracked.txt"]);
+            if removal == "committed" {
+                p.git(&["commit", "-qm", "stop tracking source"]);
+            }
+        }
+        p.store
+            .reconcile_workspace(task.id, Progress::default())
+            .unwrap();
+        let checked = run(
+            &mut p.store,
+            task.id,
+            "from pathlib import Path; assert Path('tracked.txt').read_text() == 'base\\n'",
+        );
+        let verified = p
+            .store
+            .record_command_verification(task.id, &[checked.id], "fixture")
+            .unwrap();
+        let before = p.store.git_diff(task.id).unwrap();
+        fs::create_dir(task.workspace.join("cache")).unwrap();
+        fs::write(task.workspace.join("cache/output"), "generated").unwrap();
+        assert_eq!(
+            p.store.git_diff(task.id).unwrap().workspace_revision,
+            before.workspace_revision
+        );
+        fs::write(task.workspace.join("tracked.txt"), "broken\n").unwrap();
+        let after = p.store.git_diff(task.id).unwrap();
+        assert_ne!(
+            after.workspace_revision, before.workspace_revision,
+            "{removal}"
+        );
+        assert_ne!(after.patch, before.patch, "{removal}");
+        p.reopen();
+        assert!(
+            p.store.complete_task(task.id, verified).is_err(),
+            "{removal}"
+        );
+        assert!(p
+            .store
+            .record_command_verification(task.id, &[checked.id], "stale")
+            .is_err());
+        assert!(
+            RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err()
+        );
+        fs::write(task.workspace.join("tracked.txt"), "base\n").unwrap();
+        p.store.complete_task(task.id, verified).unwrap();
+    }
+}

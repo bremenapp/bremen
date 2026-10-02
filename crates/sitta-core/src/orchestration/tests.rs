@@ -160,3 +160,31 @@ fn workflow_save_failure_rolls_back_completion_and_verification() -> Result<()> 
     assert!(saved.verification.is_some());
     Ok(())
 }
+
+#[test]
+fn idle_cancellation_is_atomic_and_cannot_overwrite_another_dispatch() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .replan_workflow(id, f.flow.source.clone(), "new proposal")?;
+    let mut idle = f.store.workflow(id)?.unwrap();
+    let revision = idle.revision;
+    f.store.db.execute_batch("CREATE TRIGGER reject_cancel BEFORE UPDATE ON tasks WHEN NEW.state='\"Interrupted\"' BEGIN SELECT RAISE(FAIL,'injected cancellation save failure'); END;")?;
+    assert!(f.store.cancel_workflow(&mut idle).is_err());
+    assert_eq!(idle.revision, revision);
+    assert_eq!(f.store.workflow(id)?.unwrap().revision, revision);
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    assert!(!f
+        .store
+        .events(id)?
+        .iter()
+        .any(|e| e.kind == "user_cancelled"));
+    f.store.db.execute_batch("DROP TRIGGER reject_cancel")?;
+    let mut other = Store::open(&f.store.path)?;
+    let mut dispatched = other.workflow(id)?.unwrap();
+    other.claim_workflow(&mut dispatched)?;
+    assert!(f.store.cancel_workflow(&mut idle).is_err());
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    assert_eq!(f.store.workflow(id)?.unwrap().revision, dispatched.revision);
+    Ok(())
+}

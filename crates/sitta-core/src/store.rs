@@ -115,6 +115,20 @@ pub(crate) fn audit(
     )?;
     Ok(())
 }
+// Managed tasks retain their original comparison boundary even when commands
+// move HEAD or remove paths from the current index.
+pub(crate) fn task_workspace_revision(db: &Connection, workspace: &Path) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::git_workspace::revision(db, workspace)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = db;
+        workspace_revision(workspace)
+    }
+}
+
 pub(crate) fn checkpoint(
     db: &Connection,
     task: &Task,
@@ -127,7 +141,7 @@ pub(crate) fn checkpoint(
         task.workspace.canonicalize()? == task.workspace,
         "workspace identity changed"
     );
-    let revision = workspace_revision(&task.workspace)?;
+    let revision = task_workspace_revision(db, &task.workspace)?;
     db.execute(
         "INSERT INTO checkpoints(task_id,data) VALUES(?1,'{}')",
         [task.id],
@@ -274,7 +288,7 @@ pub(crate) fn insert_verification(
     ensure!(
         saved.id == verification.checkpoint_id
             && saved.workspace_revision == verification.workspace_revision
-            && workspace_revision(&task.workspace)? == saved.workspace_revision,
+            && task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
         "verification does not match the current artifacts"
     );
     ensure!(
@@ -551,7 +565,7 @@ impl Store {
                 "workspace writing is not admitted"
             );
             ensure!(
-                workspace_revision(&task.workspace)? == previous.workspace_revision,
+                task_workspace_revision(&tx, &task.workspace)? == previous.workspace_revision,
                 "workspace changed outside the saved checkpoint"
             );
         }
@@ -705,7 +719,7 @@ impl Store {
         )?)?;
         ensure!(
             task.workspace.canonicalize()? == task.workspace
-                && workspace_revision(&task.workspace)? == input.workspace_revision,
+                && task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed before process activation"
         );
         authorize(&policy, &value.assignment, &observations, now()?)?;
@@ -788,7 +802,7 @@ impl Store {
         };
         check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
-            workspace_revision(&task.workspace)? == input.workspace_revision,
+            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         // A large workspace scan may outlive a previously fresh quota observation.
@@ -1212,7 +1226,7 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
     ensure!(
         saved.id == verification.checkpoint_id
             && saved.workspace_revision == verification.workspace_revision
-            && workspace_revision(&task.workspace)? == saved.workspace_revision,
+            && task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
         "verified artifacts changed"
     );
     ensure!(

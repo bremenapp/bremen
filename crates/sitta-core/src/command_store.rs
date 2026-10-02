@@ -123,7 +123,7 @@ impl Store {
         };
         check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
-            workspace_revision(&task.workspace)? == input.workspace_revision,
+            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         tx.execute(
@@ -262,7 +262,7 @@ impl Store {
                     .join(&value.request.directory)
                     .canonicalize()?
                     == value.working_directory
-                && workspace_revision(&task.workspace)? == value.input_revision,
+                && task_workspace_revision(&tx, &task.workspace)? == value.input_revision,
             "workspace changed before command activation"
         );
         let process = value
@@ -382,7 +382,7 @@ impl Store {
                 task.workspace.canonicalize()? == task.workspace,
                 "workspace identity changed"
             );
-            let revision = workspace_revision(&task.workspace)?;
+            let revision = task_workspace_revision(&tx, &task.workspace)?;
             let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
                 checkpoint(&tx, &task, None, previous.progress)?;

@@ -50,8 +50,8 @@ impl flow::Host for Host {
         Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
             detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
     }
-    fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-        Ok(self.cancel)
+    fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+        Ok(self.cancel && !matches!(active, flow::Active::Task(_)))
     }
 }
 fn provider(value: Provider) -> flow::Provider {
@@ -1407,5 +1407,107 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
     assert_eq!(context["last_command"]["run"]["process"]["exit_signal"], 9);
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    Ok(())
+}
+
+#[test]
+fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
+    struct CancelTask;
+    impl flow::Host for CancelTask {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<CommandPermission> {
+            panic!("cancelled task must not request a command")
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            panic!("cancelled idle task has no command")
+        }
+        fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+            assert!(matches!(active, flow::Active::Task(_)));
+            Ok(true)
+        }
+    }
+    for action in ["complete", "check", "ask", "model"] {
+        let mut p = Project::new()?;
+        let (clients, catalog, policy) = setup(&mut p)?;
+        let initial = request(
+            &catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        p.store.start_workflow(p.task.id, initial.clone())?;
+        let proposed = match action {
+            "complete" => flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Updated example".into(),
+                    evidence: "Inspected saved source".into(),
+                    limitations: vec![],
+                },
+            },
+            "check" => flow::Action::Check {
+                commands: vec![check()],
+                on_failure: initial.clone(),
+            },
+            "ask" => flow::Action::Ask {
+                question: "Continue?".into(),
+            },
+            _ => flow::Action::Model {
+                request: initial.clone(),
+            },
+        };
+        response(&p, Provider::Codex, &decision(proposed), Some(GOOD))?;
+        let mut host = Host::new();
+        let status = flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host,
+        )?;
+        assert!(matches!(
+            status,
+            flow::Status::Advanced | flow::Status::AwaitingInput(_)
+        ));
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut CancelTask
+            )?,
+            flow::Status::Interrupted
+        );
+        p.reopen()?;
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        assert!(p.store.commands(p.task.id)?.is_empty());
+        assert!(p.store.workflow(p.task.id)?.unwrap().verification.is_none());
+        assert_eq!(
+            flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host
+            )?,
+            flow::Status::Interrupted
+        );
+        p.store.resume_task(p.task.id)?;
+        assert!(flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host
+        )
+        .is_err());
+        p.store
+            .replan_workflow(p.task.id, initial, "user resumed with a new plan")?;
+        assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    }
     Ok(())
 }

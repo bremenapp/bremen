@@ -44,7 +44,7 @@ fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
     Ok(command.output()?)
 }
 
-fn git_revision(workspace: &Path, hash: &mut Sha256) -> Result<()> {
+fn git_revision(workspace: &Path, baseline: Option<&str>, hash: &mut Sha256) -> Result<()> {
     let head = git(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     ensure!(
         head.status.success() || head.status.code() == Some(1),
@@ -66,8 +66,20 @@ fn git_revision(workspace: &Path, hash: &mut Sha256) -> Result<()> {
         result.status.success(),
         "cannot enumerate Git task artifacts"
     );
+    let mut entries = result.stdout;
+    // HEAD is already included above; only enumerate a distinct starting tree.
+    if let Some(baseline) =
+        baseline.filter(|b| head.stdout.strip_suffix(b"\n") != Some(b.as_bytes()))
+    {
+        let original = git(workspace, &["ls-tree", "-r", "--name-only", "-z", baseline])?;
+        ensure!(
+            original.status.success(),
+            "cannot enumerate starting Git artifacts"
+        );
+        entries.extend(original.stdout);
+    }
     let mut paths = BTreeSet::new();
-    for raw in result.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+    for raw in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         ensure!(
             !raw.ends_with(b"/"),
             "nested Git repositories are outside the artifact scope"
@@ -186,10 +198,14 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256) -> Result<()> {
 /// Symlink entries record their targets rather than hashing the target contents.
 /// External symlink target contents and `.git` metadata are outside this revision.
 pub fn workspace_revision(workspace: &Path) -> Result<String> {
+    revision_with_baseline(workspace, None)
+}
+
+pub(crate) fn revision_with_baseline(workspace: &Path, baseline: Option<&str>) -> Result<String> {
     ensure!(workspace.is_dir(), "workspace is not a directory");
     let mut hash = Sha256::new();
     if workspace.join(".git").try_exists()? {
-        git_revision(workspace, &mut hash).context("cannot fingerprint Git artifacts")?;
+        git_revision(workspace, baseline, &mut hash).context("cannot fingerprint Git artifacts")?;
     } else {
         walk(workspace, Path::new(""), &mut hash).context("cannot fingerprint workspace")?;
     }

@@ -85,6 +85,8 @@ pub enum Action {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ActiveStep {
     Dispatching,
+    /// Cancellation invalidates the saved proposal until explicit replanning.
+    Cancelled,
     Model(i64),
     Command(i64),
 }
@@ -115,6 +117,8 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Active {
+    /// An idle task boundary, before executing any saved proposal.
+    Task(i64),
     Model(i64),
     Command(i64),
 }
@@ -231,8 +235,12 @@ pub fn advance(
         .context("task orchestration has not been initialized")?;
     ensure!(
         flow.active.is_none(),
-        "previous dispatch requires confirmed cleanup and explicit replanning"
+        "previous action or cancellation requires explicit replanning after any required cleanup"
     );
+    if host.cancelled(Active::Task(task_id))? {
+        store.cancel_workflow(&mut flow)?;
+        return Ok(Status::Interrupted);
+    }
     if let Action::Ask { question } = &flow.action {
         return Ok(Status::AwaitingInput(question.clone()));
     }

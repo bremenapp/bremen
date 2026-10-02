@@ -328,6 +328,18 @@ fn load(db: &Connection, id: i64) -> Result<Option<GitWorkspace>> {
         .optional()?;
     raw.map(decode).transpose()
 }
+pub(crate) fn revision(db: &Connection, workspace: &Path) -> Result<String> {
+    let raw: Option<String> = db.query_row(
+        "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1",
+        [workspace.to_str()], |r| r.get(0),
+    ).optional()?;
+    let managed: Option<GitWorkspace> = raw.map(decode).transpose()?;
+    crate::workspace::revision_with_baseline(
+        workspace,
+        managed.as_ref().map(|v| v.source_head.as_str()),
+    )
+}
+
 fn save(db: &Connection, value: &GitWorkspace) -> Result<()> {
     db.execute(
         "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
@@ -829,7 +841,10 @@ impl Store {
         }
         #[cfg(test)]
         tests::after_checkout(value);
-        value.initial_revision = Some(workspace_revision(&value.directory)?);
+        value.initial_revision = Some(crate::workspace::revision_with_baseline(
+            &value.directory,
+            Some(&value.source_head),
+        )?);
         value.phase = GitWorkspacePhase::Prepared;
         save(&self.db, value)?;
         self.finalize_git(value)
@@ -837,7 +852,11 @@ impl Store {
     fn finalize_git(&mut self, value: &mut GitWorkspace) -> Result<()> {
         validate(value)?;
         ensure!(
-            value.initial_revision.as_ref() == Some(&workspace_revision(&value.directory)?),
+            value.initial_revision.as_ref()
+                == Some(&crate::workspace::revision_with_baseline(
+                    &value.directory,
+                    Some(&value.source_head)
+                )?),
             "prepared workspace changed before activation"
         );
         let tx = self
@@ -887,7 +906,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
         workspace_free(&tx, &value.directory)?;
-        let revision = workspace_revision(&value.directory)?;
+        let revision =
+            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
         let baseline = &value.source_head;
         let mut selected = paths(&lock, &value.directory, true)?;
         // A command may unstage a baseline file or change ignore rules. Its
@@ -918,7 +938,7 @@ impl Store {
             Some((objects.path(), &repository_objects)),
             &overrides,
         )?;
-        let baseline = value.source_head;
+        let baseline = value.source_head.clone();
         let mut diff = overrides;
         diff.extend(args(&[
             "diff",
@@ -943,7 +963,8 @@ impl Store {
             DIFF_LIMIT,
         )?;
         ensure!(
-            workspace_revision(&value.directory)? == revision,
+            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
+                == revision,
             "workspace changed while reading its diff"
         );
         tx.commit()?;
