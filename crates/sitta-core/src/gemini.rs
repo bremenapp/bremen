@@ -3,6 +3,7 @@
 //! and a macOS write/exec sandbox. It never runs in the task workspace.
 mod isolation;
 mod protocol;
+mod transcript;
 use crate::{
     file_tools as files,
     provider_io::{JsonLines, RPC_WAIT},
@@ -120,6 +121,7 @@ pub struct GeminiAttempt {
     state: GeminiState,
     events: VecDeque<GeminiEvent>,
     continuation: Option<String>,
+    transcript: transcript::Transcript,
 }
 impl GeminiAttempt {
     pub fn state(&self) -> &GeminiState {
@@ -191,6 +193,7 @@ impl GeminiAttempt {
             },
             events: VecDeque::new(),
             continuation: None,
+            transcript: transcript::Transcript::default(),
         };
         store.save_provider_state(id, &this.state)?;
         let deadline = Instant::now() + RPC_WAIT;
@@ -411,6 +414,13 @@ impl GeminiAttempt {
             "Gemini 종료 응답이 중복되거나 역행했습니다"
         );
         self.state.reported_turns = turns;
+        for content in self.transcript.read(
+            &self.profile.root,
+            &self.state.session_id,
+            self.state.turns_started,
+        ) {
+            self.emit(GeminiEvent::Content(content))?;
+        }
         if let Some(usage) =
             protocol::usage(&self.state.session_id, &self.assignment.model.model, v)?
         {

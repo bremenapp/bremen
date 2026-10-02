@@ -414,6 +414,7 @@ impl SessionFixture {
             state,
             events: VecDeque::new(),
             continuation: None,
+            transcript: transcript::Transcript::default(),
         };
         Self {
             _root: root,
@@ -716,4 +717,68 @@ fn oversized_local_submission_preserves_turn_state_and_pending_results() {
         .interrupt(&mut p.store, Outcome::Cancelled)
         .unwrap();
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
+    for valid in [true, false] {
+        let mut p = SessionFixture::new();
+        let path = p.session.profile.root.join(
+            "antigravity-cli/brain/fixture-session/.system_generated/logs/transcript_full.jsonl",
+        );
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = if valid {
+            concat!(
+                "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\"}\n",
+                "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"thinking\":\"검증할 조건을 정리합니다.\",\"content\":\"hidden control\"}\n"
+            )
+        } else {
+            "invalid display log\n"
+        };
+        fs::write(path, data).unwrap();
+        p.store.begin_timeline_turn(p.task.id).unwrap();
+        p.session
+            .handle(&mut p.store, SessionFixture::result(1, true))
+            .unwrap();
+        let attempt = p.store.attempt(p.session.state.attempt_id).unwrap();
+        let mut thinking = 0;
+        let mut ended = false;
+        while let Some(event) = p.session.events.pop_front() {
+            p.store
+                .capture_activity(&crate::orchestration::Activity::Provider {
+                    attempt: &attempt,
+                    event: crate::orchestration::ProviderEvent::Gemini(&event),
+                })
+                .unwrap();
+            match event {
+                GeminiEvent::Content(content) => {
+                    assert!(!ended);
+                    assert_eq!(content.kind, crate::content::ContentKind::Thinking);
+                    thinking += 1;
+                }
+                GeminiEvent::Turn { status, .. } => {
+                    assert_eq!(status, TurnStatus::Completed);
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(ended);
+        assert_eq!(thinking, usize::from(valid));
+        p.store.end_timeline_turn(p.task.id).unwrap();
+        let page = p.store.timeline(p.task.id, None, 100).unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .filter(|e| e.text == "검증할 조건을 정리합니다.")
+                .count(),
+            usize::from(valid)
+        );
+        assert!(!serde_json::to_string(&page)
+            .unwrap()
+            .contains("hidden control"));
+        assert!(!p.session.state.protocol_failed);
+        assert!(p.session.close(&mut p.store).unwrap().confirmed());
+        assert!(!p.store.report(p.task.id).unwrap().tokens.incomplete);
+    }
 }
