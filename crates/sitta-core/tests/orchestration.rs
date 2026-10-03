@@ -10,6 +10,8 @@ use support::{Project, Provider, PROVIDERS};
 
 const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
 const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
+#[path = "decision_repair/mod.rs"]
+mod decision_repair;
 fn check() -> CommandRequest {
     CommandRequest {
         program: "/usr/bin/python3".into(),
@@ -709,9 +711,16 @@ fn valid_decision_json_in_nonfinal_messages_cannot_dispatch() -> Result<()> {
         )?;
         let mut host = Host::new();
         let status = models.advance(&mut p, &mut host)?;
-        let flow::Status::Paused(reason) = status else {
+        let flow::Status::Advanced = status else {
             anyhow::bail!("{which:?}/{kind} dispatched an interim decision: {status:?}");
         };
+        let reason = p
+            .store
+            .workflow(p.task.id)?
+            .unwrap()
+            .decision_repair
+            .unwrap()
+            .reason;
         // The peer completed normally; rejection must come from the missing
         // final decision, not an unrelated protocol, quota or setup failure.
         assert!(
@@ -769,10 +778,24 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         };
         response(&p, Provider::Codex, &text, None)?;
         let mut host = Host::new();
-        assert!(matches!(
-            models.advance(&mut p, &mut host)?,
-            flow::Status::Paused(_)
-        ));
+        let status = models.advance(&mut p, &mut host)?;
+        if invalid == "unknown-role" {
+            assert!(matches!(status, flow::Status::Paused(_)));
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_none());
+        } else {
+            assert_eq!(status, flow::Status::Advanced);
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_some());
+        }
         assert_eq!(host.calls, 0);
         assert!(p.store.commands(p.task.id)?.is_empty());
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
@@ -1736,10 +1759,26 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
         }
         response(&p, Provider::Codex, &invalid.to_string(), Some(GOOD))?;
         let status = models.advance(&mut p, &mut host)?;
-        assert!(
-            matches!(status, flow::Status::Paused(_)),
-            "{mode}: {status:?}"
-        );
+        if mode == "finish" {
+            assert_eq!(status, flow::Status::Advanced);
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_some());
+        } else {
+            assert!(
+                matches!(status, flow::Status::Paused(_)),
+                "{mode}: {status:?}"
+            );
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_none());
+        }
         let after = p.store.task_plan(p.task.id)?.unwrap();
         assert_eq!(before.plan, after.plan);
         assert_eq!(before.revision, after.revision);
