@@ -2,8 +2,9 @@ use super::*;
 
 /// A native app-server request, with its complete permission context preserved
 /// for the trusted host. `params` is provider data, never authority to approve.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CodexApproval {
+    identity: String,
     pub request_id: Value,
     pub attempt_id: i64,
     pub method: String,
@@ -211,6 +212,7 @@ impl CodexAttempt {
             "invalid pending Codex approval"
         );
         let request = CodexApproval {
+            identity: crate::identity::fresh()?,
             request_id: request_id.clone(),
             attempt_id: self.state.attempt_id,
             method: text(&value, "method")?.into(),
@@ -222,19 +224,20 @@ impl CodexAttempt {
         self.emit(CodexEvent::Approval(request))
     }
 
-    /// Answer only the exact pending request. No persistent policy amendment or
-    /// session-wide command policy is inferred from a host decision.
+    /// Answer the complete request received from this connection, including its
+    /// opaque identity. Provider IDs and payloads may repeat; they alone cannot
+    /// authorize another request, turn or attempt. No persistent grant is added.
     pub fn answer_approval(
         &mut self,
         store: &mut Store,
-        request_id: &Value,
+        request: &CodexApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
         let index = self
             .approvals
             .iter()
-            .position(|r| &r.request_id == request_id)
-            .context("Codex approval is no longer pending")?;
+            .position(|pending| pending == request)
+            .context("Codex approval no longer belongs to this attempt, turn or request")?;
         let request = self.approvals[index].clone();
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
@@ -242,12 +245,11 @@ impl CodexAttempt {
                     == self.state.turn_id.as_deref(),
             "Codex approval turn ended"
         );
-        if decision == ApprovalDecision::Cancel {
-            self.interrupt(store, Outcome::Cancelled)?;
-        }
         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
+        } else if decision == ApprovalDecision::Cancel {
+            self.interrupt(store, Outcome::Cancelled)?;
         }
         // An out-of-sandbox command could write even when its role is read-only.
         // Native reads inside that sandbox need no exception approval.
@@ -261,7 +263,7 @@ impl CodexAttempt {
         } else {
             json!({"decision":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" }})
         };
-        let response = json!({"id":request_id,"result":result});
+        let response = json!({"id":request.request_id,"result":result});
         if decision == ApprovalDecision::Approve {
             let state = self.state.clone();
             store.activate_provider_turn(
@@ -276,7 +278,7 @@ impl CodexAttempt {
         }
         self.approvals.remove(index);
         self.emit(CodexEvent::ApprovalResolved {
-            request_id: request_id.clone(),
+            request_id: request.request_id.clone(),
             decision,
         })?;
         Ok(())

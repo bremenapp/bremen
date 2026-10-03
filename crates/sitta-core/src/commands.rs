@@ -184,16 +184,32 @@ impl RunningCommand {
         Ok(self.process.poll(store)?.is_some())
     }
 
-    fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {
-        let owned = self.process.cleanup_command(store)?;
-        // After cleanup only buffered data should remain. Bound draining so an
-        // unconfirmed detached writer cannot keep cleanup busy indefinitely.
+    /// Stop the owned process group and drain its final output before the host
+    /// waits for evidence about detached/remote writers. Retains the OS claim and
+    /// database lease; this observation is not permission to reuse the workspace.
+    /// A running command must first receive a durable stop request.
+    pub fn settle(&mut self, store: &mut Store) -> Result<CommandRun> {
+        ensure!(
+            self.poll(store, Duration::ZERO)?,
+            "command is still running"
+        );
+        ensure!(
+            self.process.cleanup_command(store)?,
+            "local command processes remain active"
+        );
+        // A detached writer can retain a pipe. Bounded draining leaves that
+        // stream incomplete until the host supplies fresh external cleanup.
         for _ in 0..8 {
             self.drain(store, Duration::ZERO)?;
             if self.stdout.reader.is_none() && self.stderr.reader.is_none() {
                 break;
             }
         }
+        store.command(self.id)
+    }
+
+    fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {
+        self.settle(store)?;
         let record = self.process.record();
         let exited = record.exit_code.is_some() || record.exit_signal.is_some();
         let outcome = if record.exit_code == Some(0) && record.exit_signal.is_none() {
@@ -203,7 +219,7 @@ impl RunningCommand {
         };
         let stop = proof(
             self.id,
-            owned,
+            true,
             exited && self.stdout.reader.is_none() && self.stderr.reader.is_none(),
             external,
         );

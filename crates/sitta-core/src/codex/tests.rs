@@ -1215,7 +1215,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 session
                     .answer_approval(
                         &mut p.store,
-                        &request.request_id,
+                        &request,
                         if mode == "decline" {
                             ApprovalDecision::Decline
                         } else {
@@ -1224,7 +1224,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                     )
                     .unwrap();
                 assert!(session
-                    .answer_approval(&mut p.store, &request.request_id, ApprovalDecision::Approve)
+                    .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
                     .is_err());
             }
         }
@@ -1329,4 +1329,83 @@ fn native_continuation_requires_each_turn_stop_receipt() {
     session.confirm_native_stop(&mut p.store, &receipt).unwrap();
     assert!(session.close(&mut p.store).unwrap().confirmed());
     assert_eq!(session.state.turns_started, 2);
+}
+
+#[test]
+fn approval_receipts_cannot_cross_requests_or_turns_with_reused_provider_ids() {
+    let mut p = Project::new("workflow");
+    fs::write(
+        p.root.path().join("workflow.json"),
+        serde_json::to_vec(&json!({
+            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "native_commands":[["/usr/bin/touch","first"],["/usr/bin/touch","second"]]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut session =
+        CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    let mut old: Option<CodexApproval> = None;
+    for turn in 0..2 {
+        session
+            .start_turn(&mut p.store, "exercise request identity")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut approvals = 0;
+        while session.state().turn_status == Some(TurnStatus::Running) {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::Approval(request)) = session
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                if let Some(previous) = &old {
+                    // This peer uses the same JSON-RPC request ID for every command.
+                    assert_eq!(previous.request_id, request.request_id);
+                    assert!(session
+                        .answer_approval(&mut p.store, previous, ApprovalDecision::Approve)
+                        .is_err());
+                    // Even an identical replacement payload must retain its own
+                    // opaque receipt, rather than reactivating a consumed one.
+                    let mut same_payload = previous.clone();
+                    same_payload.params = request.params.clone();
+                    assert!(session
+                        .answer_approval(&mut p.store, &same_payload, ApprovalDecision::Approve)
+                        .is_err());
+                }
+                let mut wrong_attempt = request.clone();
+                wrong_attempt.attempt_id += 1;
+                assert!(session
+                    .answer_approval(&mut p.store, &wrong_attempt, ApprovalDecision::Approve)
+                    .is_err());
+                session
+                    .answer_approval(&mut p.store, &request, ApprovalDecision::Decline)
+                    .unwrap();
+                old = Some(request);
+                approvals += 1;
+            }
+        }
+        assert_eq!(approvals, 2);
+        let tools = session.settle_native(&mut p.store).unwrap();
+        assert_eq!(tools.len(), 2);
+        assert!(tools
+            .iter()
+            .all(|tool| tool.status == AgentToolStatus::Declined));
+        session
+            .confirm_native_stop(
+                &mut p.store,
+                &AgentStop {
+                    attempt_id: p.attempt.id,
+                    turn_id: session.state().turn_id.clone().unwrap(),
+                    external_writers_stopped: true,
+                    detail: "all commands were denied before execution".into(),
+                },
+            )
+            .unwrap();
+        assert!(!p.task.workspace.join("first").exists());
+        assert!(!p.task.workspace.join("second").exists());
+        if turn == 0 {
+            assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Running);
+        }
+    }
+    assert!(session.close(&mut p.store).unwrap().confirmed());
 }

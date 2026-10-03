@@ -170,24 +170,29 @@ pub trait Host {
     /// This callback has no permission or cancellation semantics.
     fn activity(&mut self, _activity: Activity<'_>) {}
     fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission>;
+    /// Called only after local process cleanup, with the workspace still leased.
+    /// This may wait for fresh evidence about detached/remote writers.
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
     /// Native permission requests retain their provider context. Ordinary tools
-    /// inside the admitted workspace sandbox do not call this hook.
+    /// inside the admitted workspace sandbox do not call this hook. Return promptly
+    /// with None while input is pending so the core can still enforce cancellation.
     fn codex_approval(
         &mut self,
         _request: &crate::codex::CodexApproval,
-    ) -> Result<crate::codex::ApprovalDecision> {
-        Ok(crate::codex::ApprovalDecision::Decline)
+    ) -> Result<Option<crate::codex::ApprovalDecision>> {
+        Ok(Some(crate::codex::ApprovalDecision::Decline))
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal
-    /// cleanup. There is no permissive default for arbitrary native commands.
+    /// cleanup. Return promptly with None while user input is pending: the core
+    /// must remain able to cancel the live provider and its owned processes.
+    /// There is no permissive default for arbitrary native commands.
     fn agent_stop(
         &mut self,
         _attempt: &Attempt,
         _turn_id: &str,
         _tools: &[AgentToolRun],
-    ) -> Result<AgentStop> {
+    ) -> Result<Option<AgentStop>> {
         anyhow::bail!("the host must confirm native agent writer termination")
     }
 }
@@ -765,7 +770,8 @@ fn check_step(
             if host.cancelled(Active::Command(id))? {
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
-                let evidence = host.command_stop(&store.command(id)?)?;
+                let stopped = running.settle(store)?;
+                let evidence = host.command_stop(&stopped)?;
                 let run = running.cancel(store, evidence)?;
                 observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
@@ -778,7 +784,8 @@ fn check_step(
                 break;
             }
         }
-        let external = host.command_stop(&store.command(id)?)?;
+        let stopped = running.settle(store)?;
+        let external = host.command_stop(&stopped)?;
         let run = running.finish(store, external)?;
         observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(

@@ -4,7 +4,6 @@ use anyhow::{ensure, Context, Result};
 use sitta_core::{
     interactive::{RuntimeConfig, TaskController},
     timeline::{TimelineCursor, TimelineReader, TimelineReference},
-    Store,
 };
 #[path = "timeline/http.rs"]
 mod http;
@@ -40,7 +39,6 @@ fn main() -> Result<()> {
         .map(|config| -> Result<_> {
             Ok(http::Control {
                 controller: TaskController::new(Path::new(&args[1]), task_id, config)?,
-                store: Store::open(Path::new(&args[1]))?,
                 token: http::token()?,
             })
         })

@@ -92,9 +92,9 @@ impl flow::Host for Host {
         attempt: &Attempt,
         turn_id: &str,
         _: &[AgentToolRun],
-    ) -> Result<AgentStop> {
-        Ok(AgentStop { attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
-            detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() })
+    ) -> Result<Option<AgentStop>> {
+        Ok(Some(AgentStop { attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
+            detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
     }
     fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
         Ok(self.cancel && !matches!(active, flow::Active::Task(_)))
@@ -2190,14 +2190,14 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             attempt: &Attempt,
             turn: &str,
             _: &[AgentToolRun],
-        ) -> Result<AgentStop> {
+        ) -> Result<Option<AgentStop>> {
             self.stopped = true;
-            Ok(AgentStop {
+            Ok(Some(AgentStop {
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
                 external_writers_stopped: self.confirmed,
                 detail: "fixture process receipt".into(),
-            })
+            }))
         }
     }
     for confirmed in [true, false] {

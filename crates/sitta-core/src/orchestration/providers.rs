@@ -136,8 +136,18 @@ impl Session {
                 }
                 match event {
                     Some(CodexEvent::Approval(request)) => {
-                        let decision = host.codex_approval(&request)?;
-                        s.answer_approval(store, &request.request_id, decision)?;
+                        let decision = loop {
+                            if host.cancelled(Active::Model(attempt.id))?
+                                || store.attempt(attempt.id)?.stop_requested.is_some()
+                            {
+                                break ApprovalDecision::Cancel;
+                            }
+                            if let Some(decision) = host.codex_approval(&request)? {
+                                break decision;
+                            }
+                            std::thread::sleep(POLL);
+                        };
+                        s.answer_approval(store, &request, decision)?;
                         Ok((None, None))
                     }
                     Some(CodexEvent::Message {
@@ -204,6 +214,11 @@ impl Session {
             && s.state().turn_id.is_some() && s.state().settled_turn == s.state().turn_id)
     }
     pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
+        // Cancellation before another turn does not discard an already confirmed
+        // receipt. Final close still checks for late activity and physical cleanup.
+        if self.settled() {
+            return Ok(());
+        }
         if let Self::Codex(s) = self {
             if s.state().native_tools {
                 let tools = s.settle_native(store)?;
@@ -215,7 +230,19 @@ impl Session {
                     AgentStop { attempt_id:s.state().attempt_id, turn_id:turn,
                         external_writers_stopped:true, detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
                 } else {
-                    host.agent_stop(&store.attempt(s.state().attempt_id)?, &turn, &tools)?
+                    let attempt = store.attempt(s.state().attempt_id)?;
+                    loop {
+                        let cancelled = host.cancelled(Active::Model(attempt.id))?;
+                        let stop = store.attempt(attempt.id)?.stop_requested;
+                        if cancelled || stop.is_some() {
+                            s.interrupt(store, stop.unwrap_or(Outcome::Cancelled))?;
+                            anyhow::bail!("native cleanup cancelled; external writer termination remains unconfirmed");
+                        }
+                        if let Some(receipt) = host.agent_stop(&attempt, &turn, &tools)? {
+                            break receipt;
+                        }
+                        std::thread::sleep(POLL);
+                    }
                 };
                 s.confirm_native_stop(store, &receipt)?;
             }

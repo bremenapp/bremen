@@ -1,7 +1,7 @@
 // No action is retried: a lost response is resolved by reading current state.
 export function startControls() {
   const $ = id => document.getElementById(id);
-  let state, token, busy = false, online = false, timer, questionRevision;
+  let state, token, busy = false, online = false, timer, questionRevision, boundaryChanged = false;
   const labels = {
     command_permission: ['명령 실행 승인', '실행 파일·인자·작업 경로를 확인하세요. 이 명령 한 번에만 적용됩니다.'],
     codex_approval: ['Codex 요청 승인', '제공사가 요청한 권한과 범위를 확인하세요. 요청에 표시된 범위로 승인됩니다.'],
@@ -12,7 +12,8 @@ export function startControls() {
     if (!state) return;
     const prompt = state.pending, cleanup = prompt?.kind.endsWith('_cleanup');
     $('controls').hidden = false;
-    $('control-status').textContent = !online ? '실행기 연결이 끊겼습니다. 연결을 복구하고 있습니다.'
+    $('control-status').textContent = boundaryChanged ? '실행기가 바뀌었습니다. 화면을 새로고침해 작업을 다시 확인하세요.'
+      : !online ? '실행기 연결이 끊겼습니다. 연결을 복구하고 있습니다.'
       : state.cancelling && state.running ? '취소를 저장했습니다. 실행과 파일 쓰기의 종료를 확인하고 있습니다.'
       : state.running ? (prompt ? '사용자의 확인을 기다리고 있습니다.' : '작업을 실행하고 있습니다.')
       : state.status || (state.question ? '답변을 기다리고 있습니다.' : state.can_run ? '저장된 팀과 실행 정책으로 작업을 시작합니다.' : '지금 실행할 단계가 없습니다. 중단된 작업은 종료 확인과 재개가 필요합니다.');
@@ -42,23 +43,32 @@ export function startControls() {
   }
   async function poll() {
     clearTimeout(timer);
-    if (busy) return;
+    if (busy || boundaryChanged) return;
     let enabled = true;
     try {
       const response = await fetch('/api/control', {cache:'no-store'});
       if (!response.ok) throw Error();
       const data = await response.json();
       enabled = data.enabled;
-      if (!enabled) return;
-      // A restarted host invalidates pending actions and old input.
-      if (token !== data.token) questionRevision = undefined;
+      if (!enabled) {
+        if (state) { boundaryChanged = true; online = false; }
+        return;
+      }
+      // Keep the displayed task and its authority together. Never adopt another
+      // host/controller behind a page that still contains the previous journal.
+      if (boundaryChanged || (token && token !== data.token)
+          || (state && state.session !== data.state.session)) {
+        boundaryChanged = true;
+        online = false;
+        return;
+      }
       token = data.token;
       state = data.state;
       online = true;
     } catch { online = false; }
     finally {
       render();
-      if (enabled) timer = setTimeout(poll, 1000);
+      if (enabled && !boundaryChanged) timer = setTimeout(poll, 1000);
     }
   }
   async function send(action, fields = {}) {
@@ -66,7 +76,7 @@ export function startControls() {
     busy = true;
     clearTimeout(timer);
     $('control-error').hidden = true;
-    const payload = {action, revision:state.revision, ...fields};
+    const payload = {action, session:state.session, revision:state.revision, ...fields};
     render();
     try {
       const response = await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json', 'X-Sitta-Token':token}, body:JSON.stringify(payload)});

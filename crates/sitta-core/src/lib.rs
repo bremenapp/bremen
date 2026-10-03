@@ -21,6 +21,8 @@ pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]
+mod identity;
+#[cfg(target_os = "macos")]
 pub mod interactive;
 mod model;
 #[cfg(target_os = "macos")]

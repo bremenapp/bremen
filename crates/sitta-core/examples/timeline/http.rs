@@ -4,7 +4,6 @@ use std::{collections::HashMap, io::Read};
 
 pub struct Control {
     pub controller: TaskController,
-    pub store: Store,
     pub token: String,
 }
 pub fn token() -> Result<String> {
@@ -119,7 +118,7 @@ pub fn control(
         return match control {
             None => Ok(serde_json::json!({"enabled":false})),
             Some(control) => Ok(
-                serde_json::json!({"enabled":true,"token":control.token,"state":control.controller.snapshot(&control.store)?}),
+                serde_json::json!({"enabled":true,"token":control.token,"state":control.controller.snapshot()?}),
             ),
         };
     }
@@ -129,7 +128,7 @@ pub fn control(
         "요청을 확인할 수 없습니다. 화면을 새로고침하세요"
     );
     let action: Action = serde_json::from_slice(&request.body)?;
-    control.controller.apply(&mut control.store, action)?;
+    control.controller.apply(action)?;
     Ok(serde_json::json!({"ok":true}))
 }
 

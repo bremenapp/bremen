@@ -8,7 +8,7 @@ use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
 };
@@ -27,13 +27,16 @@ pub struct Prompt {
     pub detail: Value,
 }
 impl Prompt {
-    fn cleanup(&self) -> bool {
-        matches!(self.kind, "command_cleanup" | "agent_cleanup")
+    fn survives_cancel(&self) -> bool {
+        // Local commands have already stopped before this prompt. A native
+        // session is still owned and must be allowed to abort on cancellation.
+        self.kind == "command_cleanup"
     }
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
+    pub session: String,
     pub revision: u64,
     pub workflow_revision: i64,
     pub running: bool,
@@ -48,29 +51,41 @@ pub struct Snapshot {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Run {
+        session: String,
         revision: u64,
         workflow_revision: i64,
     },
     Answer {
+        session: String,
         revision: u64,
         workflow_revision: i64,
         answer: String,
     },
     Cancel {
+        session: String,
         revision: u64,
     },
     Respond {
+        session: String,
         revision: u64,
         request_id: u64,
         accept: bool,
     },
 }
 impl Action {
+    fn session(&self) -> &str {
+        match self {
+            Self::Run { session, .. }
+            | Self::Answer { session, .. }
+            | Self::Cancel { session, .. }
+            | Self::Respond { session, .. } => session,
+        }
+    }
     fn revision(&self) -> u64 {
         match self {
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
-            | Self::Cancel { revision }
+            | Self::Cancel { revision, .. }
             | Self::Respond { revision, .. } => *revision,
         }
     }
@@ -94,7 +109,8 @@ struct Shared {
 }
 
 pub struct TaskController {
-    path: PathBuf,
+    store: Store,
+    session: String,
     task_id: i64,
     config: RuntimeConfig,
     shared: Arc<Shared>,
@@ -113,14 +129,16 @@ impl TaskController {
             "실행 파일은 절대 경로여야 합니다"
         );
         Ok(Self {
-            path: path.canonicalize()?,
+            store,
+            session: crate::identity::fresh()?,
             task_id,
             config,
             shared: Arc::default(),
             worker: None,
         })
     }
-    pub fn snapshot(&self, store: &Store) -> Result<Snapshot> {
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let store = &self.store;
         let state = self.shared.state.lock().unwrap();
         let task = store.task(self.task_id)?;
         let flow = store
@@ -138,6 +156,7 @@ impl TaskController {
             None
         };
         Ok(Snapshot {
+            session: self.session.clone(),
             revision: state.revision,
             workflow_revision: flow.revision,
             running: state.running,
@@ -159,7 +178,12 @@ impl TaskController {
             question,
         })
     }
-    pub fn apply(&mut self, store: &mut Store, action: Action) -> Result<()> {
+    pub fn apply(&mut self, action: Action) -> Result<()> {
+        ensure!(
+            action.session() == self.session,
+            "이전 실행기의 요청입니다. 화면을 새로고침하세요"
+        );
+        let store = &mut self.store;
         let mut state = self.shared.state.lock().unwrap();
         ensure!(
             state.revision == action.revision(),
@@ -171,7 +195,7 @@ impl TaskController {
                 // Commit before acknowledging the click or waking the worker.
                 store.cancel_task(self.task_id)?;
                 state.cancelling = true;
-                if state.pending.as_ref().is_some_and(|p| !p.cleanup()) {
+                if state.pending.as_ref().is_some_and(|p| !p.survives_cancel()) {
                     state.pending = None;
                     state.answer = Some(false);
                 }
@@ -188,7 +212,7 @@ impl TaskController {
                     "이미 처리됐거나 다른 실행의 요청입니다"
                 );
                 ensure!(
-                    !state.cancelling || prompt.cleanup(),
+                    !state.cancelling || prompt.survives_cancel(),
                     "취소한 실행은 승인할 수 없습니다"
                 );
                 state.pending = None;
@@ -238,7 +262,7 @@ impl TaskController {
         state.answer = None;
         state.revision += 1;
         let (path, task_id, config, shared, revision) = (
-            self.path.clone(),
+            self.store.path.clone(),
             self.task_id,
             self.config.clone(),
             self.shared.clone(),
@@ -288,9 +312,7 @@ impl Drop for TaskController {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().unwrap();
         if state.running {
-            if let Ok(mut store) = Store::open(&self.path) {
-                let _ = store.cancel_task(self.task_id);
-            }
+            let _ = self.store.cancel_task(self.task_id);
         }
         state.closed = true;
         state.cancelling = true;
@@ -309,6 +331,7 @@ fn run(
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
+        provider_request: None,
     };
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
@@ -337,17 +360,17 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
+    provider_request: Option<u64>,
 }
 impl InteractiveHost {
-    fn ask(&self, kind: &'static str, detail: Value) -> Result<bool> {
+    fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
         ensure!(
             serde_json::to_vec(&detail)?.len() <= 256 * 1024,
             "요청이 표시 한도를 넘었습니다. 승인하지 않고 실행을 멈춥니다"
         );
         let mut state = self.shared.state.lock().unwrap();
-        let cleanup = matches!(kind, "command_cleanup" | "agent_cleanup");
-        if state.closed || (state.cancelling && !cleanup) {
-            return Ok(false);
+        if state.closed || (state.cancelling && kind != "command_cleanup") {
+            return Ok(None);
         }
         ensure!(
             state.pending.is_none() && state.answer.is_none(),
@@ -361,6 +384,38 @@ impl InteractiveHost {
         });
         state.revision += 1;
         self.shared.ready.notify_all();
+        Ok(Some(state.next_request))
+    }
+
+    fn poll_request(
+        &mut self,
+        kind: &'static str,
+        detail: impl FnOnce() -> Result<Value>,
+    ) -> Result<Option<bool>> {
+        if self.provider_request.is_none() {
+            self.provider_request = self.request(kind, detail()?)?;
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        let answer = if state.closed || state.cancelling {
+            false
+        } else if let Some(answer) = state.answer.take() {
+            answer
+        } else {
+            ensure!(
+                state.pending.as_ref().map(|p| p.id) == self.provider_request,
+                "입력 요청이 바뀌었습니다"
+            );
+            return Ok(None);
+        };
+        self.provider_request = None;
+        Ok(Some(answer))
+    }
+
+    fn ask(&self, kind: &'static str, detail: Value) -> Result<bool> {
+        if self.request(kind, detail)?.is_none() {
+            return Ok(false);
+        }
+        let mut state = self.shared.state.lock().unwrap();
         loop {
             if state.closed {
                 state.pending = None;
@@ -387,16 +442,18 @@ impl flow::Host for InteractiveHost {
             .into(),
         })
     }
-    fn codex_approval(&mut self, request: &CodexApproval) -> Result<ApprovalDecision> {
-        let accepted = self.ask("codex_approval", json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params}))?;
+    fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
+        let accepted = self.poll_request("codex_approval", || Ok(json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params})))?;
         if self.shared.state.lock().unwrap().cancelling {
-            return Ok(ApprovalDecision::Cancel);
+            return Ok(Some(ApprovalDecision::Cancel));
         }
-        Ok(if accepted {
-            ApprovalDecision::Approve
-        } else {
-            ApprovalDecision::Decline
-        })
+        Ok(accepted.map(|accepted| {
+            if accepted {
+                ApprovalDecision::Approve
+            } else {
+                ApprovalDecision::Decline
+            }
+        }))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;
@@ -416,12 +473,14 @@ impl flow::Host for InteractiveHost {
         attempt: &Attempt,
         turn: &str,
         tools: &[AgentToolRun],
-    ) -> Result<AgentStop> {
-        let confirmed = self.ask(
-            "agent_cleanup",
-            json!({"attempt_id":attempt.id,"turn_id":turn,"tools":tools}),
-        )?;
-        Ok(AgentStop {
+    ) -> Result<Option<AgentStop>> {
+        let Some(confirmed) = self.poll_request("agent_cleanup", || {
+            Ok(json!({"attempt_id":attempt.id,"turn_id":turn,"tools":tools}))
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(AgentStop {
             attempt_id: attempt.id,
             turn_id: turn.into(),
             external_writers_stopped: confirmed,
@@ -431,7 +490,7 @@ impl flow::Host for InteractiveHost {
                 "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
             }
             .into(),
-        })
+        }))
     }
     fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
         let state = self.shared.state.lock().unwrap();
