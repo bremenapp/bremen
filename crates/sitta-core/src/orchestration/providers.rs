@@ -382,7 +382,7 @@ impl Session {
         match self {
             Self::Codex { run, .. } => run.state().native_tools,
             Self::Claude { run, .. } => run.state().native_tools,
-            Self::Gemini { .. } => false,
+            Self::Gemini { run, .. } => run.state().native_tools,
         }
     }
     pub fn settled(&self) -> bool {

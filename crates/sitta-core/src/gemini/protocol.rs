@@ -373,6 +373,14 @@ pub struct GeminiState {
     pub fully_idle: bool,
     #[serde(default)]
     pub settled_turn: Option<String>,
+    #[serde(default)]
+    pub session_digest: Option<String>,
+    #[serde(default)]
+    pub conversation_usage: Option<Usage>,
+    #[serde(default)]
+    pub transcript_step: Option<u64>,
+    #[serde(default)]
+    pub last_tool_step: Option<u64>,
 }
 #[derive(Clone, Debug)]
 pub enum GeminiEvent {

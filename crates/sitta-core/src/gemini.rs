@@ -5,6 +5,7 @@ mod bridge;
 mod isolation;
 mod native;
 mod protocol;
+mod session;
 mod transcript;
 use crate::{
     file_tools as files,
@@ -123,6 +124,7 @@ pub struct GeminiAttempt {
     running: Option<RunningProcess>,
     wire: JsonLines,
     profile: Profile,
+    workspace: Option<session::Workspace>,
     assignment: Assignment,
     policy: Policy,
     state: GeminiState,
@@ -130,6 +132,7 @@ pub struct GeminiAttempt {
     continuation: Option<String>,
     transcript: transcript::Transcript,
     native: Option<native::NativeState>,
+    usage_baseline: Option<Usage>,
 }
 impl GeminiAttempt {
     pub fn state(&self) -> &GeminiState {
@@ -151,6 +154,11 @@ impl GeminiAttempt {
         native_tools: bool,
     ) -> Result<Self> {
         let attempt = store.attempt(id)?;
+        let previous = if native_tools {
+            session::previous(store, &attempt)?
+        } else {
+            None
+        };
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
         ensure!(
@@ -162,6 +170,16 @@ impl GeminiAttempt {
         discovery.quota.authorize(&assignment, &policy, now()?)?;
         let mut profile = Profile::new(&discovery.executable)?;
         profile.verify_version()?;
+        let workspace = if native_tools && assignment.writes_workspace {
+            let workspace = session::workspace(store, attempt.task_id)?;
+            profile.cwd = workspace.path.clone();
+            Some(workspace)
+        } else {
+            None
+        };
+        if let Some(state) = &previous {
+            session::restore(store, &profile, state)?;
+        }
         let native = if native_tools {
             let workspace = store.task(attempt.task_id)?.workspace;
             let bridge = profile.enable_native(
@@ -169,7 +187,12 @@ impl GeminiAttempt {
                 assignment.writes_workspace,
                 &discovery.account,
             )?;
-            Some(native::NativeState::new(bridge, workspace))
+            if assignment.writes_workspace {
+                profile.protect(&session::directory(store))?;
+            }
+            let mut native = native::NativeState::new(bridge, workspace);
+            native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
+            Some(native)
         } else {
             None
         };
@@ -197,6 +220,9 @@ impl GeminiAttempt {
             // blocked by the verified, immutable PreToolUse socket gate.
             args.push("--dangerously-skip-permissions".into());
         }
+        if let Some(state) = &previous {
+            args.extend(["--conversation".into(), state.session_id.clone()]);
+        }
         let mut running = RunningProcess::spawn(store, id, profile.command(&args))?;
         let mut wire = JsonLines::new(
             running.take_stdin().context("Gemini 입력이 없습니다")?,
@@ -210,6 +236,7 @@ impl GeminiAttempt {
             running: Some(running),
             wire,
             profile,
+            workspace,
             assignment,
             policy,
             state: GeminiState {
@@ -219,7 +246,7 @@ impl GeminiAttempt {
                 session_id: String::new(),
                 turn_status: None,
                 turns_started: 0,
-                reported_turns: 0,
+                reported_turns: previous.as_ref().map_or(0, |s| s.reported_turns),
                 quota,
                 usage: None,
                 usage_current: false,
@@ -229,10 +256,19 @@ impl GeminiAttempt {
                 turn_id: None,
                 fully_idle: false,
                 settled_turn: None,
+                session_digest: None,
+                conversation_usage: None,
+                transcript_step: None,
+                last_tool_step: None,
             },
             events: VecDeque::new(),
             continuation: None,
-            transcript: transcript::Transcript::default(),
+            transcript: previous
+                .as_ref()
+                .map_or_else(transcript::Transcript::default, |s| {
+                    transcript::Transcript::resume(s.transcript_step)
+                }),
+            usage_baseline: previous.as_ref().and_then(|s| s.conversation_usage.clone()),
             native,
         };
         store.save_provider_state(id, &this.state)?;
@@ -269,6 +305,12 @@ impl GeminiAttempt {
                         "Gemini 실행 설정이 적용되지 않았습니다"
                     );
                     this.state.session_id = text(&v, "conversation_id")?.into();
+                    ensure!(
+                        previous
+                            .as_ref()
+                            .is_none_or(|s| s.session_id == this.state.session_id),
+                        "Gemini가 요청한 대화를 재개하지 않았습니다"
+                    );
                 }
                 _ => {
                     anyhow::bail!("Gemini 초기화 전에 모델 실행이 감지됐습니다")
@@ -357,8 +399,8 @@ impl GeminiAttempt {
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_current = false;
         self.state.turn_id = Some(format!(
-            "{}:{}",
-            self.state.session_id, self.state.turns_started
+            "{}:{}:{}",
+            self.state.session_id, self.state.attempt_id, self.state.turns_started
         ));
         self.state.fully_idle = false;
         self.state.settled_turn = None;
@@ -459,12 +501,17 @@ impl GeminiAttempt {
                     self.native_step(store, step)?;
                     return store.save_provider_state(self.state.attempt_id, &self.state);
                 }
-                if self.native.is_some() && step["step_type"] == "checkpoint" {
+                if self.native.is_some()
+                    && matches!(
+                        step["step_type"].as_str(),
+                        Some("checkpoint" | "system_message")
+                    )
+                {
                     ensure!(
                         step.get("tool_name").is_none()
                             && step.get("tool_info").is_none()
                             && matches!(text(step, "state")?, "ACTIVE" | "DONE"),
-                        "Gemini 체크포인트 이벤트가 잘못됐습니다"
+                        "Gemini 내부 상태 이벤트가 잘못됐습니다"
                     );
                     return Ok(());
                 }
@@ -527,13 +574,18 @@ impl GeminiAttempt {
             "Gemini 종료 응답이 중복되거나 역행했습니다"
         );
         self.state.reported_turns = turns;
-        for content in self.transcript.read(
+        for mut content in self.transcript.read(
             &self.profile.root,
             &self.state.session_id,
             self.state.turns_started,
         ) {
+            if self.native.is_some() {
+                content.turn_id = self.state.turn_id.clone().unwrap();
+            }
             self.emit(GeminiEvent::Content(content))?;
         }
+        self.state.transcript_step = self.transcript.last_step();
+        self.state.last_tool_step = self.native.as_ref().and_then(|s| s.last_started);
         if let Some(usage) =
             protocol::usage(&self.state.session_id, &self.assignment.model.model, v)?
         {
@@ -542,6 +594,9 @@ impl GeminiAttempt {
                 || usage.input_tokens != Some(0)
                 || usage.output_tokens != Some(0)
             {
+                let total = usage;
+                let usage = session::usage_since(&total, self.usage_baseline.as_ref())?;
+                self.state.conversation_usage = Some(total);
                 let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
                 store.record_usage(self.state.attempt_id, seq, usage.clone())?;
                 self.emit(GeminiEvent::Usage(usage.clone()))?;
@@ -737,15 +792,43 @@ impl GeminiAttempt {
             }
         }
         store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.running.take().unwrap().finish(store, provider)
+        self.running
+            .take()
+            .unwrap()
+            .finish_with(store, provider, |store, outcome, evidence| {
+                if evidence.confirmed()
+                    && outcome == Outcome::Succeeded
+                    && self.state.native_tools
+                    && self.assignment.writes_workspace
+                    && self.state.usage_current
+                    && self.state.turn_status == Some(TurnStatus::Completed)
+                    && store
+                        .attempt(self.state.attempt_id)?
+                        .stop_requested
+                        .is_none()
+                {
+                    self.state.session_digest =
+                        Some(session::save(store, &self.profile, &self.state)?);
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                }
+                if evidence.owned_processes_stopped {
+                    self.workspace.take();
+                }
+                Ok(())
+            })
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
         self.fail(store)?;
         self.continuation.take();
-        self.running
+        let evidence = self
+            .running
             .as_mut()
             .context("Gemini 프로세스가 없습니다")?
-            .stop(store, outcome, ProviderStop::default())
+            .stop(store, outcome, ProviderStop::default())?;
+        if evidence.owned_processes_stopped {
+            self.workspace.take();
+        }
+        Ok(evidence)
     }
 }
 #[cfg(test)]

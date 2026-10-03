@@ -702,20 +702,29 @@ impl RunningProcess {
 
     /// Normal command exit is not task completion. Remaining group members are
     /// cleaned, and provider evidence determines whether the workspace can pass on.
-    pub fn finish(mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+    pub fn finish(self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        self.finish_with(store, provider, |_, _, _| Ok(()))
+    }
+
+    /// Save provider-owned conversation data after physical cleanup, while the
+    /// workspace lease still prevents a competing resume or reassignment.
+    pub(crate) fn finish_with(
+        mut self,
+        store: &mut Store,
+        provider: ProviderStop,
+        before_release: impl FnOnce(&mut Store, Outcome, &StopEvidence) -> Result<()>,
+    ) -> Result<StopEvidence> {
         let id = self.attempt_id()?;
         let status = self.poll(store)?.context("command is still running")?;
         let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
         let proof = evidence(id, owned, provider);
-        store.finish_attempt(
-            id,
-            if status.success() {
-                Outcome::Succeeded
-            } else {
-                Outcome::Failed
-            },
-            proof.clone(),
-        )?;
+        let outcome = if status.success() {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        before_release(store, outcome, &proof)?;
+        store.finish_attempt(id, outcome, proof.clone())?;
         Ok(proof)
     }
 

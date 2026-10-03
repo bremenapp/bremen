@@ -413,6 +413,10 @@ impl SessionFixture {
             turn_id: None,
             fully_idle: false,
             settled_turn: None,
+            session_digest: None,
+            conversation_usage: None,
+            transcript_step: None,
+            last_tool_step: None,
         };
         store
             .activate_provider_turn(attempt.id, &state, &p, &state.quota.observations, || Ok(()))
@@ -421,6 +425,7 @@ impl SessionFixture {
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
+            workspace: None,
             assignment: a,
             policy: p,
             state,
@@ -428,6 +433,7 @@ impl SessionFixture {
             continuation: None,
             transcript: transcript::Transcript::default(),
             native: None,
+            usage_baseline: None,
         };
         Self {
             _root: root,

@@ -31,7 +31,7 @@ pub(super) struct NativeState {
     tools: BTreeMap<u64, Tool>,
     waiting: Vec<(u64, Value)>,
     approvals: Vec<GeminiApproval>,
-    last_started: Option<u64>,
+    pub(super) last_started: Option<u64>,
     stop_seen: bool,
 }
 struct Tool {
@@ -63,6 +63,21 @@ impl NativeState {
         );
         self.stop_seen = false;
         Ok(())
+    }
+}
+
+// CLI 1.2.14 shortens long stream parameters to 512 characters plus an
+// ellipsis. The protected hook supplies the full arguments shown for approval.
+// A truncated stream value is only a prefix witness, never the executed input.
+fn parameter_matches(observed: &Value, full: &Value) -> bool {
+    if observed == full {
+        return true;
+    }
+    match (observed.as_str(), full.as_str()) {
+        (Some(short), Some(full)) if short.chars().count() == 513 => short
+            .strip_suffix('…')
+            .is_some_and(|prefix| full.starts_with(prefix) && full.len() > prefix.len()),
+        _ => false,
     }
 }
 
@@ -263,8 +278,10 @@ impl GeminiAttempt {
                 "Gemini 훅의 계정 실행·모델·작업 경로가 다릅니다"
             );
             if value.get("toolCall").is_none() {
+                // The pinned CLI starts this execution counter at 0 for every
+                // user turn. This gate never asks the Stop hook to continue.
                 ensure!(
-                    value["executionNum"].as_u64() == self.state.turns_started.checked_sub(1)
+                    value["executionNum"].as_u64() == Some(0)
                         && value["fullyIdle"].is_boolean()
                         && value["terminationReason"].is_string(),
                     "Gemini 종료 훅을 확인할 수 없습니다"
@@ -315,7 +332,7 @@ impl GeminiAttempt {
                         .as_object()
                         .unwrap()
                         .iter()
-                        .all(|(k, v)| input.get(k) == Some(v)),
+                        .all(|(k, v)| input.get(k).is_some_and(|full| parameter_matches(v, full))),
                 "Gemini 도구와 승인 인수가 다르거나 중복됐습니다"
             );
             tool.input = Some(input.clone());
@@ -531,5 +548,29 @@ impl GeminiAttempt {
         );
         self.state.settled_turn = self.state.turn_id.clone();
         store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_truncation_is_only_a_prefix_witness_for_full_hook_input() {
+        let prefix = "한".repeat(512);
+        assert!(parameter_matches(
+            &json!(format!("{prefix}…")),
+            &json!(format!("{prefix}full tail"))
+        ));
+        assert!(!parameter_matches(
+            &json!(format!("{prefix}…")),
+            &json!(format!("changed {prefix}"))
+        ));
+        assert!(!parameter_matches(&json!("short…"), &json!("shorter")));
+        assert!(!parameter_matches(
+            &json!(format!("{prefix}…")),
+            &json!(prefix)
+        ));
+        assert!(parameter_matches(&json!("literal…"), &json!("literal…")));
     }
 }

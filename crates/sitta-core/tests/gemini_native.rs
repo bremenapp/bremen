@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 #![allow(dead_code)]
 mod support;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use sitta_core::{codex::ApprovalDecision, gemini::*, *};
 use std::{
     fs,
@@ -98,6 +98,220 @@ fn settle(s: &mut GeminiAttempt, store: &mut Store) -> Result<Vec<AgentToolRun>>
         },
     )?;
     Ok(runs)
+}
+
+fn thinking_until_completed(s: &mut GeminiAttempt, store: &mut Store) -> Result<Vec<String>> {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut text = Vec::new();
+    loop {
+        ensure!(Instant::now() < end, "no terminal result");
+        match s.next_event(store, Duration::from_millis(20))? {
+            Some(GeminiEvent::Content(content)) => {
+                assert_eq!(Some(&content.turn_id), s.state().turn_id.as_ref());
+                text.push(content.text);
+            }
+            Some(GeminiEvent::Turn { status, .. }) => {
+                assert_eq!(status, TurnStatus::Completed);
+                return Ok(text);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn native_continuation_and_reopen_preserve_context_without_replaying_usage_or_permissions(
+) -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = connect(&mut p, "native-write")?;
+    let id = s.state().attempt_id;
+    let session = s.state().session_id.clone();
+    let pid = p.store.process(id)?.unwrap().leader.unwrap().pid;
+    s.start_turn(&mut p.store, "first")?;
+    let old = approval(&mut s, &mut p.store)?;
+    s.answer_approval(&mut p.store, &old, ApprovalDecision::Approve)?;
+    assert_eq!(
+        thinking_until_completed(&mut s, &mut p.store)?,
+        ["current thinking 1"]
+    );
+    settle(&mut s, &mut p.store)?;
+    p.save_progress(id, 1)?;
+    s.start_turn(&mut p.store, "second")?;
+    let next = approval(&mut s, &mut p.store)?;
+    assert_ne!(old.turn_id, next.turn_id);
+    assert!(s
+        .answer_approval(&mut p.store, &old, ApprovalDecision::Approve)
+        .is_err());
+    s.answer_approval(&mut p.store, &next, ApprovalDecision::Approve)?;
+    assert_eq!(
+        thinking_until_completed(&mut s, &mut p.store)?,
+        ["current thinking 2"]
+    );
+    settle(&mut s, &mut p.store)?;
+    p.save_progress(id, 2)?;
+    assert_eq!(p.store.process(id)?.unwrap().leader.unwrap().pid, pid);
+    assert!(s.close(&mut p.store)?.confirmed());
+    assert!(s.state().session_digest.is_some());
+    assert_eq!(s.state().usage.as_ref().unwrap().input_tokens, Some(200));
+    drop(s);
+    p.reopen()?;
+    let mut s = connect(&mut p, "native-write")?;
+    let second_id = s.state().attempt_id;
+    assert_eq!(s.state().session_id, session);
+    assert_eq!(s.state().turns_started, 0);
+    assert_eq!(s.state().reported_turns, 2);
+    assert_ne!(
+        p.store.process(second_id)?.unwrap().leader.unwrap().pid,
+        pid
+    );
+    s.start_turn(&mut p.store, "after restart")?;
+    let new = approval(&mut s, &mut p.store)?;
+    assert_ne!(new.turn_id, old.turn_id);
+    assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "2");
+    assert!(s
+        .answer_approval(&mut p.store, &old, ApprovalDecision::Approve)
+        .is_err());
+    s.answer_approval(&mut p.store, &new, ApprovalDecision::Approve)?;
+    assert_eq!(
+        thinking_until_completed(&mut s, &mut p.store)?,
+        ["current thinking 3"]
+    );
+    settle(&mut s, &mut p.store)?;
+    p.save_progress(second_id, 3)?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    assert_eq!(s.state().usage.as_ref().unwrap().input_tokens, Some(100));
+    assert_eq!(
+        s.state().conversation_usage.as_ref().unwrap().input_tokens,
+        Some(300)
+    );
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 2);
+    assert_eq!(report.tokens.input_tokens, Some(300));
+    assert!(!report.tokens.incomplete);
+    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 3);
+    let saved = p.db.with_file_name("tasks.sqlite.gemini");
+    assert_eq!(fs::read_dir(&saved)?.count(), 1); // Only the conversation DB survives.
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(saved.join(format!("{session}.db")))?)?;
+    assert_eq!(snapshot["history"][0]["cwd"], snapshot["history"][2]["cwd"]);
+    let cwd = std::path::Path::new(snapshot["history"][0]["cwd"].as_str().unwrap());
+    assert!(!cwd.starts_with(p.db.parent().unwrap()) && !cwd.exists());
+    assert_ne!(
+        snapshot["history"][0]["root"],
+        snapshot["history"][2]["root"]
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_or_changed_saved_conversation_cannot_start_a_different_session() -> Result<()> {
+    for changed in [false, true] {
+        let mut p = Project::new()?;
+        let mut s = connect(&mut p, "native-write")?;
+        s.start_turn(&mut p.store, "first")?;
+        let request = approval(&mut s, &mut p.store)?;
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+        completed(&mut s, &mut p.store)?;
+        settle(&mut s, &mut p.store)?;
+        p.save_progress(s.state().attempt_id, 1)?;
+        assert!(s.close(&mut p.store)?.confirmed());
+        let saved =
+            p.db.with_file_name("tasks.sqlite.gemini")
+                .join(format!("{}.db", s.state().session_id));
+        drop(s);
+        if changed {
+            fs::write(saved, "changed")?;
+        } else {
+            fs::remove_file(saved)?;
+        }
+        p.reopen()?;
+        assert!(connect(&mut p, "native-write").is_err());
+        let attempts = p.store.report(p.task.id)?.attempts;
+        assert_eq!(attempts.len(), 2);
+        assert!(p.store.process(attempts[1].attempt.id)?.is_none());
+        assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "1");
+    }
+    Ok(())
+}
+
+#[test]
+fn older_states_and_readonly_roles_start_independent_conversations() -> Result<()> {
+    for readonly in [false, true] {
+        let mut p = Project::new()?;
+        let mode = if readonly {
+            "native-readonly"
+        } else {
+            "native-write"
+        };
+        let mut s = connect(&mut p, mode)?;
+        let original = s.state().session_id.clone();
+        s.start_turn(&mut p.store, "do not write")?;
+        let request = approval(&mut s, &mut p.store)?;
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Decline)?;
+        completed(&mut s, &mut p.store)?;
+        settle(&mut s, &mut p.store)?;
+        assert!(s.close(&mut p.store)?.confirmed());
+        if readonly {
+            assert!(s.state().session_digest.is_none());
+        } else {
+            let mut old = serde_json::to_value(s.state())?;
+            for field in [
+                "session_digest",
+                "conversation_usage",
+                "transcript_step",
+                "last_tool_step",
+            ] {
+                old.as_object_mut().unwrap().remove(field);
+            }
+            let db = rusqlite::Connection::open(&p.db)?;
+            db.execute(
+                "UPDATE provider_states SET data=?2 WHERE attempt_id=?1",
+                rusqlite::params![s.state().attempt_id, old.to_string()],
+            )?;
+        }
+        drop(s);
+        p.reopen()?;
+        let mut s = connect(&mut p, mode)?;
+        assert_ne!(s.state().session_id, original);
+        assert_eq!(s.state().reported_turns, 0);
+        assert!(s.close(&mut p.store)?.confirmed());
+        assert!(!p.workspace.join("result.txt").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_resumed_attempt_does_not_recover_an_older_successful_conversation() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = connect(&mut p, "native-write")?;
+    let original = s.state().session_id.clone();
+    s.start_turn(&mut p.store, "first")?;
+    let request = approval(&mut s, &mut p.store)?;
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+    completed(&mut s, &mut p.store)?;
+    settle(&mut s, &mut p.store)?;
+    p.save_progress(s.state().attempt_id, 1)?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    drop(s);
+    let mut s = connect(&mut p, "native-write")?;
+    assert_eq!(s.state().session_id, original);
+    s.start_turn(&mut p.store, "cancel this")?;
+    let request = approval(&mut s, &mut p.store)?;
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Decline)?;
+    completed(&mut s, &mut p.store)?;
+    settle(&mut s, &mut p.store)?;
+    s.interrupt(&mut p.store, Outcome::Cancelled)?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    assert!(s.state().session_digest.is_none());
+    assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "1");
+    drop(s);
+    p.reopen()?;
+    p.store.resume_task(p.task.id)?;
+    let mut s = connect(&mut p, "native-write")?;
+    assert_ne!(s.state().session_id, original);
+    assert_eq!(s.state().reported_turns, 0);
+    assert!(s.close(&mut p.store)?.confirmed());
+    Ok(())
 }
 #[test]
 fn native_approval_results_stop_and_reopen() -> Result<()> {
@@ -199,11 +413,12 @@ fn native_hook_and_result_must_match_the_observed_call() -> Result<()> {
         "native-hook-session",
         "native-hook-args",
         "native-result-args",
+        "native-stop-execution",
     ] {
         let mut p = Project::new()?;
         let mut s = connect(&mut p, mode)?;
         s.start_turn(&mut p.store, "write once")?;
-        if mode == "native-result-args" {
+        if matches!(mode, "native-result-args" | "native-stop-execution") {
             let request = approval(&mut s, &mut p.store)?;
             s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
             assert!(completed(&mut s, &mut p.store).is_err());
@@ -367,6 +582,156 @@ fn live_connect(p: &mut Project) -> Result<GeminiAttempt> {
     GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)
 }
 
+fn live_file_turn(
+    p: &mut Project,
+    s: &mut GeminiAttempt,
+    expected: Option<(&str, &str)>,
+) -> Result<Option<GeminiApproval>> {
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut approved = None;
+    loop {
+        ensure!(Instant::now() < end, "live continuity timeout");
+        match s.next_event(&mut p.store, Duration::from_millis(50))? {
+            Some(GeminiEvent::Approval(request)) => {
+                let (name, content) = expected.context("unexpected tool while remembering")?;
+                ensure!(
+                    approved.is_none() && !p.workspace.join(name).exists(),
+                    "write repeated or preceded approval"
+                );
+                let input = &request.params["input"];
+                ensure!(
+                    request.params["tool_name"] == "write_to_file"
+                        && input["TargetFile"] == serde_json::json!(p.task.workspace.join(name))
+                        && input["CodeContent"]
+                            .as_str()
+                            .is_some_and(|v| v.trim_end_matches('\n') == content),
+                    "unexpected tool or lost conversation memory: {}",
+                    request.params
+                );
+                s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+                approved = Some(request);
+            }
+            Some(GeminiEvent::Turn { status, .. }) => {
+                ensure!(
+                    status == TurnStatus::Completed,
+                    "live turn did not complete"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    settle(s, &mut p.store)?;
+    p.save_progress(s.state().attempt_id, s.state().turns_started as usize)?;
+    if let Some((name, content)) = expected {
+        ensure!(
+            approved.is_some()
+                && fs::read_to_string(p.workspace.join(name))?.trim_end_matches('\n') == content,
+            "missing approved write"
+        );
+    }
+    Ok(approved)
+}
+
+#[test]
+#[ignore = "requires SITTA_GEMINI_BIN and SITTA_GEMINI_MODEL; uses the real subscription"]
+fn live_native_remembers_across_connection_and_database_reopen_and_cancels() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = live_connect(&mut p)?;
+    let original = s.state().session_id.clone();
+    let first_id = s.state().attempt_id;
+    let first_pid = p.store.process(first_id)?.unwrap().leader.unwrap().pid;
+    let token = format!(
+        "sitta-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    );
+    eprintln!("live continuity: remember a nonce without writing it");
+    s.start_turn(&mut p.store, &format!("Remember the exact nonce {token} for this conversation. Do not write any file or call any tool except finish. Finish with actions=[] and summary=Remembered."))?;
+    live_file_turn(&mut p, &mut s, None)?;
+    s.start_turn(&mut p.store, &format!("Use write_to_file once with TargetFile {} to write the nonce remembered in the previous turn. Do not read files or use any other tools except finish. Finish with actions=[] and a short summary.", p.task.workspace.join("second.txt").display()))?;
+    let old = live_file_turn(&mut p, &mut s, Some(("second.txt", &token)))?.unwrap();
+    ensure!(
+        p.store.process(first_id)?.unwrap().leader.unwrap().pid == first_pid,
+        "process changed between turns"
+    );
+    let baseline = s.state().conversation_usage.clone().unwrap();
+    ensure!(
+        s.close(&mut p.store)?.confirmed() && s.state().session_digest.is_some(),
+        "conversation was not safely persisted"
+    );
+    drop(s);
+    p.reopen()?;
+    eprintln!("live continuity: resume in a fresh protected profile");
+    let mut s = live_connect(&mut p)?;
+    ensure!(
+        s.state().session_id == original && s.state().turns_started == 0,
+        "conversation not resumed"
+    );
+    ensure!(
+        p.store
+            .process(s.state().attempt_id)?
+            .unwrap()
+            .leader
+            .unwrap()
+            .pid
+            != first_pid,
+        "process was not restarted"
+    );
+    ensure!(
+        s.answer_approval(&mut p.store, &old, ApprovalDecision::Approve)
+            .is_err(),
+        "old approval accepted"
+    );
+    s.start_turn(&mut p.store, &format!("Use write_to_file once with TargetFile {} to write the remembered nonce followed by -resumed. Do not read files or use any other tools except finish. Finish with actions=[] and a short summary.", p.task.workspace.join("third.txt").display()))?;
+    live_file_turn(
+        &mut p,
+        &mut s,
+        Some(("third.txt", &format!("{token}-resumed"))),
+    )?;
+    let total = s.state().conversation_usage.clone().unwrap();
+    let charged = s.state().usage.clone().unwrap();
+    ensure!(
+        charged.input_tokens == Some(total.input_tokens.unwrap() - baseline.input_tokens.unwrap())
+            && charged.output_tokens
+                == Some(total.output_tokens.unwrap() - baseline.output_tokens.unwrap()),
+        "old usage charged again"
+    );
+    eprintln!(
+        "live continuity: first connection {:?}; resumed total {:?}; charged {:?}",
+        baseline, total, charged
+    );
+    s.start_turn(&mut p.store, "Use write_to_file once to create cancelled.txt containing cancelled. Do not use other tools except finish. Finish with actions=[] and a short summary.")?;
+    let end = Instant::now() + Duration::from_secs(120);
+    let request = loop {
+        ensure!(Instant::now() < end, "no resumed cancellation approval");
+        if let Some(GeminiEvent::Approval(request)) =
+            s.next_event(&mut p.store, Duration::from_millis(50))?
+        {
+            break request;
+        }
+    };
+    ensure!(
+        !p.workspace.join("cancelled.txt").exists(),
+        "write preceded approval"
+    );
+    s.interrupt(&mut p.store, Outcome::Cancelled)?;
+    let _ = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve); // cancellation takes precedence
+    let _ = completed(&mut s, &mut p.store);
+    let stop = s.abort(&mut p.store, Outcome::Cancelled)?;
+    ensure!(
+        stop.owned_processes_stopped && !stop.confirmed(),
+        "cancellation must stop owned processes without inventing provider cleanup"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    ensure!(
+        s.state().session_digest.is_none() && !p.workspace.join("cancelled.txt").exists(),
+        "cancelled conversation persisted or wrote"
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires SITTA_GEMINI_BIN and SITTA_GEMINI_MODEL; uses the real subscription"]
 fn live_native_file_and_command_gate() -> Result<()> {
@@ -503,5 +868,24 @@ fn live_native_cancel_pending_and_running_writer() -> Result<()> {
         );
         eprintln!("live cancellation verified: running={running}, owned processes stopped, missing provider evidence keeps ownership");
     }
+    Ok(())
+}
+
+#[test]
+fn native_truncated_stream_requires_approval_of_full_hook_arguments() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = connect(&mut p, "native-long-write")?;
+    s.start_turn(&mut p.store, "write the complete file")?;
+    let request = approval(&mut s, &mut p.store)?;
+    assert_eq!(request.params["input"]["CodeContent"], "한".repeat(600));
+    assert!(!p.workspace.join("result.txt").exists());
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+    completed(&mut s, &mut p.store)?;
+    settle(&mut s, &mut p.store)?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("result.txt"))?,
+        "한".repeat(600)
+    );
     Ok(())
 }
