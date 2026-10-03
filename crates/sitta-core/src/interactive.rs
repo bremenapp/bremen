@@ -5,6 +5,7 @@ mod recovery;
 use crate::{
     claude::ClaudeApproval,
     codex::{ApprovalDecision, CodexApproval},
+    gemini::GeminiApproval,
     orchestration as flow, *,
 };
 use anyhow::{ensure, Context, Result};
@@ -542,6 +543,7 @@ struct InputRequest {
 enum NativeApproval {
     Codex(CodexApproval),
     Claude(ClaudeApproval),
+    Gemini(GeminiApproval),
 }
 impl InteractiveHost {
     fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
@@ -559,6 +561,10 @@ impl InteractiveHost {
             ),
             NativeApproval::Claude(r) => (
                 "claude_approval",
+                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
+            ),
+            NativeApproval::Gemini(r) => (
+                "gemini_approval",
                 json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
             ),
         };
@@ -713,6 +719,12 @@ impl flow::Host for InteractiveHost {
     }
     fn claude_approval_resolved(&mut self, request: &ClaudeApproval) -> Result<()> {
         self.native_approval_resolved(NativeApproval::Claude(request.clone()))
+    }
+    fn gemini_approval(&mut self, request: &GeminiApproval) -> Result<Option<ApprovalDecision>> {
+        self.native_approval(NativeApproval::Gemini(request.clone()))
+    }
+    fn gemini_approval_resolved(&mut self, request: &GeminiApproval) -> Result<()> {
+        self.native_approval_resolved(NativeApproval::Gemini(request.clone()))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;

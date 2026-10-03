@@ -176,8 +176,12 @@ impl Discovery {
             Self::Codex(d) => {
                 CodexAttempt::connect(store, attempt, d).map(|s| Session::Codex(Box::new(s)))
             }
-            Self::Gemini(d) => GeminiAttempt::connect(store, attempt, d).map(Session::Gemini),
-            Self::Claude(d) => ClaudeAttempt::connect(store, attempt, d).map(Session::Claude),
+            Self::Gemini(d) => {
+                GeminiAttempt::connect(store, attempt, d).map(|s| Session::Gemini(Box::new(s)))
+            }
+            Self::Claude(d) => {
+                ClaudeAttempt::connect(store, attempt, d).map(|s| Session::Claude(Box::new(s)))
+            }
         }
     }
 }
@@ -186,8 +190,8 @@ impl Discovery {
 // merely to prove that its existing adapters share the handoff contract.
 pub enum Session {
     Codex(Box<CodexAttempt>),
-    Gemini(GeminiAttempt),
-    Claude(ClaudeAttempt),
+    Gemini(Box<GeminiAttempt>),
+    Claude(Box<ClaudeAttempt>),
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Terminal {
@@ -337,6 +341,10 @@ impl Project {
                 Provider::Gemini => {
                     let source = root.join("peer.c");
                     fs::write(&source, include_str!("gemini.c"))?;
+                    fs::write(
+                        root.join("gemini_native.py"),
+                        include_str!("gemini_native.py"),
+                    )?;
                     let compiled = Command::new("/usr/bin/clang")
                         .args(["-Wall", "-Wextra", "-Werror", "-o"])
                         .arg(&executable)

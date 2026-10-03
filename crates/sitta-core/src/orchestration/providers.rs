@@ -83,7 +83,11 @@ impl Discovery {
                 })
             }
             Self::Gemini(d) => {
-                GeminiAttempt::connect(store, id, d).map(|s| Session::Gemini(Box::new(s)))
+                GeminiAttempt::connect_native(store, id, d).map(|s| Session::Gemini {
+                    run: Box::new(s),
+                    answer: None,
+                    message_superseded: false,
+                })
             }
         }
     }
@@ -99,7 +103,11 @@ pub(super) enum Session {
         answer: Option<(ClaudeApproval, ApprovalDecision)>,
         message_superseded: bool,
     },
-    Gemini(Box<GeminiAttempt>),
+    Gemini {
+        run: Box<GeminiAttempt>,
+        answer: Option<(GeminiApproval, ApprovalDecision)>,
+        message_superseded: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Terminal {
@@ -116,7 +124,7 @@ impl Session {
             Self::Claude { run: s, .. } => {
                 s.start_turn(store, prompt)?;
             }
-            Self::Gemini(s) => {
+            Self::Gemini { run: s, .. } => {
                 s.start_turn(store, prompt)?;
             }
         }
@@ -291,8 +299,16 @@ impl Session {
                     _ => Ok((None, None)),
                 }
             }
-            Self::Gemini(s) => {
-                let event = s.next_event(store, wait)?;
+            Self::Gemini {
+                run: s,
+                answer,
+                message_superseded,
+            } => {
+                // An accepted answer waits until already queued provider events
+                // have been processed. Drain without waiting, retaining the exact
+                // receipt while quota, terminal and cancellation state can change.
+                let had_answer = answer.is_some();
+                let (event, idle) = s.poll_event(store, wait, had_answer)?;
                 if let Some(event) = &event {
                     observe(
                         store,
@@ -303,14 +319,57 @@ impl Session {
                         },
                     )?;
                 }
-                match event {
-                    Some(GeminiEvent::Turn {
-                        needs_continuation: true,
-                        ..
-                    }) => {
-                        s.continue_turn(store)?;
-                        Ok((None, None))
+                if let Some(GeminiEvent::ApprovalResolved { request, .. }) = &event {
+                    host.gemini_approval_resolved(request)?;
+                    if answer.as_ref().is_some_and(|(r, _)| r == request) {
+                        *answer = None;
                     }
+                }
+                if s.state().turn_status == Some(gemini::TurnStatus::Running) {
+                    if let Some(request) = s.pending_approval().cloned() {
+                        if host.cancelled(Active::Model(attempt.id))?
+                            || store.attempt(attempt.id)?.stop_requested.is_some()
+                        {
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if store.pending_messages(attempt.task_id)? != 0 {
+                            // Supersession stops this turn, but unlike explicit
+                            // cancellation may still ask about its prior writers.
+                            // A concurrent user cancellation keeps Cancelled's
+                            // persisted precedence over this internal stop.
+                            s.interrupt(store, Outcome::Fallback)?;
+                            *message_superseded = true;
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if answer.is_none() {
+                            *answer = host
+                                .gemini_approval(&request)?
+                                .map(|decision| (request.clone(), decision));
+                        }
+                        if let Some((receipt, decision)) = answer.as_ref() {
+                            ensure!(receipt == &request, "pending Gemini approval changed");
+                            if *decision != ApprovalDecision::Approve || (had_answer && idle) {
+                                if let Err(error) = s.answer_approval(store, receipt, *decision) {
+                                    if error.is::<PendingUserMessages>() {
+                                        // Receipt and submission use separate transactions. New
+                                        // intent can win after the inbox check above; cancel this
+                                        // exact request and keep observing the terminal turn.
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        *message_superseded = true;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
+                                    } else {
+                                        return Err(error);
+                                    }
+                                }
+                                host.gemini_approval_resolved(receipt)?;
+                                *answer = None;
+                            }
+                        }
+                    }
+                }
+                match event {
                     Some(GeminiEvent::Turn {
                         status, summary, ..
                     }) => Ok((Some(summary), terminal!(status, gemini))),
@@ -323,7 +382,7 @@ impl Session {
         match self {
             Self::Codex { run, .. } => run.state().native_tools,
             Self::Claude { run, .. } => run.state().native_tools,
-            Self::Gemini(_) => false,
+            Self::Gemini { .. } => false,
         }
     }
     pub fn settled(&self) -> bool {
@@ -340,7 +399,12 @@ impl Session {
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
             }
-            Self::Gemini(_) => false,
+            Self::Gemini { run: s, .. } => {
+                s.state().native_tools
+                    && !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
         }
     }
     pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
@@ -359,6 +423,16 @@ impl Session {
                 *message_superseded,
             ),
             Self::Claude {
+                run: s,
+                message_superseded,
+                ..
+            } if s.state().native_tools => (
+                s.settle_native(store)?,
+                s.state().turn_id.clone(),
+                s.state().attempt_id,
+                *message_superseded,
+            ),
+            Self::Gemini {
                 run: s,
                 message_superseded,
                 ..
@@ -387,7 +461,7 @@ impl Session {
                     match self {
                         Self::Codex { run: s, .. } => s.interrupt(store, outcome)?,
                         Self::Claude { run: s, .. } => s.interrupt(store, outcome)?,
-                        Self::Gemini(_) => unreachable!(),
+                        Self::Gemini { run: s, .. } => s.interrupt(store, outcome)?,
                     }
                     anyhow::bail!(
                         "native cleanup cancelled; external writer termination remains unconfirmed"
@@ -402,26 +476,26 @@ impl Session {
         match self {
             Self::Codex { run: s, .. } => s.confirm_native_stop(store, &receipt),
             Self::Claude { run: s, .. } => s.confirm_native_stop(store, &receipt),
-            Self::Gemini(_) => unreachable!(),
+            Self::Gemini { run: s, .. } => s.confirm_native_stop(store, &receipt),
         }
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         match self {
             Self::Codex { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
             Self::Claude { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
-            Self::Gemini(s) => s.interrupt(store, Outcome::Cancelled),
+            Self::Gemini { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex { run: s, .. } => s.close(store),
             Self::Claude { run: s, .. } => s.close(store),
-            Self::Gemini(s) => s.close(store),
+            Self::Gemini { run: s, .. } => s.close(store),
         }
     }
     pub fn close_for_messages(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
-            Self::Gemini(s) => s.close_without_continuation(store),
+            Self::Gemini { run: s, .. } => s.close_without_continuation(store),
             _ => self.close(store),
         }
     }
@@ -429,7 +503,7 @@ impl Session {
         match self {
             Self::Codex { run: s, .. } => s.abort(store, Outcome::Failed),
             Self::Claude { run: s, .. } => s.abort(store, Outcome::Failed),
-            Self::Gemini(s) => s.abort(store, Outcome::Failed),
+            Self::Gemini { run: s, .. } => s.abort(store, Outcome::Failed),
         }
     }
 }

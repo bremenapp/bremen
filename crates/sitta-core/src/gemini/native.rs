@@ -1,0 +1,535 @@
+use super::*;
+use crate::codex::ApprovalDecision;
+use std::collections::BTreeMap;
+
+const TOOLS: &[&str] = &[
+    "view_file",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "run_command",
+    "manage_task",
+    "finish",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeminiApproval {
+    identity: String,
+    channel: u64,
+    step: u64,
+    pub attempt_id: i64,
+    pub turn_id: String,
+    pub params: Value,
+}
+
+pub(super) struct NativeState {
+    pub bridge: bridge::Bridge,
+    workspace: PathBuf,
+    tools: BTreeMap<u64, Tool>,
+    waiting: Vec<(u64, Value)>,
+    approvals: Vec<GeminiApproval>,
+    last_started: Option<u64>,
+    stop_seen: bool,
+}
+struct Tool {
+    name: String,
+    parameters: Value,
+    input: Option<Value>,
+    permission: Option<bool>,
+    run: Option<AgentToolRun>,
+}
+impl NativeState {
+    pub fn new(bridge: bridge::Bridge, workspace: PathBuf) -> Self {
+        Self {
+            bridge,
+            workspace,
+            tools: BTreeMap::new(),
+            waiting: Vec::new(),
+            approvals: Vec::new(),
+            last_started: None,
+            stop_seen: false,
+        }
+    }
+    pub fn clear_turn(&mut self) -> Result<()> {
+        ensure!(
+            self.tools.is_empty()
+                && self.approvals.is_empty()
+                && self.waiting.is_empty()
+                && self.bridge.empty(),
+            "Gemini 이전 도구가 종료되지 않았습니다"
+        );
+        self.stop_seen = false;
+        Ok(())
+    }
+}
+
+impl GeminiAttempt {
+    pub(crate) fn pending_approval(&self) -> Option<&GeminiApproval> {
+        self.native.as_ref()?.approvals.first()
+    }
+    pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<()> {
+        if self.native.is_none()
+            || self.state.turn_status != Some(TurnStatus::Running)
+            || store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_some()
+        {
+            return Ok(());
+        }
+        let at = now()?;
+        let rule = self
+            .policy
+            .models
+            .iter()
+            .find(|r| r.model == self.assignment.model)
+            .context("Gemini 모델 정책이 없습니다")?;
+        let age = rule
+            .limits
+            .iter()
+            .map(|l| l.max_age_ms)
+            .min()
+            .context("Gemini 한도 정책이 없습니다")?;
+        let stale = self
+            .state
+            .quota
+            .observations
+            .iter()
+            .any(|o| at - o.observed_ms > age || o.resets_ms <= at)
+            || at - self.state.quota.credits_disabled_ms > age;
+        if stale {
+            self.state.quota = refresh(store, &self.profile, &self.state.account)?;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+            self.emit(GeminiEvent::Quota(self.state.quota.clone()))?;
+        }
+        if self
+            .state
+            .quota
+            .authorize(&self.assignment, &self.policy, now()?)
+            .is_err()
+        {
+            self.interrupt(store, Outcome::Fallback)?;
+        }
+        Ok(())
+    }
+    pub(super) fn native_step(&mut self, store: &mut Store, step: &Value) -> Result<()> {
+        let index = step["step_index"]
+            .as_u64()
+            .context("Gemini 도구 단계 번호가 없습니다")?;
+        let name = if step["step_type"] == "finish" {
+            "finish"
+        } else {
+            text(step, "tool_name")?
+        };
+        ensure!(
+            TOOLS.contains(&name),
+            "허용하지 않은 Gemini 도구입니다: {name}"
+        );
+        ensure!(
+            self.state.settled_turn.is_none(),
+            "종료 확인 뒤 Gemini 도구가 도착했습니다"
+        );
+        if let Some(info) = step.get("tool_info") {
+            ensure!(info["name"] == name, "Gemini 도구 이름이 바뀌었습니다");
+        }
+        let native = self.native.as_mut().unwrap();
+        ensure!(!native.stop_seen, "Gemini 종료 훅 뒤 도구가 도착했습니다");
+        match text(step, "state")? {
+            "ACTIVE" => {
+                let parameters = step
+                    .pointer("/tool_info/parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                ensure!(parameters.is_object(), "Gemini 도구 인수가 잘못됐습니다");
+                if let Some(previous) = native.tools.get(&index) {
+                    ensure!(
+                        previous.name == name && previous.parameters == parameters,
+                        "Gemini 실행 중 도구가 바뀌었습니다"
+                    );
+                    return Ok(());
+                }
+                ensure!(
+                    native.tools.len() < 64 && native.last_started.is_none_or(|last| index > last),
+                    "Gemini 도구가 중복됐거나 보관 한도를 넘었습니다"
+                );
+                native.last_started = Some(index);
+                native.tools.insert(
+                    index,
+                    Tool {
+                        name: name.into(),
+                        parameters,
+                        input: None,
+                        permission: None,
+                        run: None,
+                    },
+                );
+            }
+            "DONE" | "ERROR" => {
+                let mut tool = native
+                    .tools
+                    .remove(&index)
+                    .context("Gemini 도구 결과에 해당하는 시작이 없습니다")?;
+                ensure!(tool.name == name, "Gemini 도구 결과 이름이 바뀌었습니다");
+                if name != "finish" {
+                    ensure!(
+                        step.pointer("/tool_info/parameters") == Some(&tool.parameters),
+                        "Gemini 도구 결과의 인수가 바뀌었습니다"
+                    );
+                }
+                let failed = step["state"] == "ERROR";
+                ensure!(
+                    tool.permission == Some(true) || failed,
+                    "승인 없이 Gemini 도구가 실행됐습니다"
+                );
+                if let Some(i) = native.approvals.iter().position(|r| r.step == index) {
+                    let request = native.approvals.remove(i);
+                    // A failed hook can finish before the user answers. Its
+                    // exact receipt is retired; a late answer cannot grant it.
+                    let _ = native.bridge.reply(request.channel, bridge::DENY);
+                    self.emit(GeminiEvent::ApprovalResolved {
+                        request,
+                        decision: None,
+                    })?;
+                }
+                if let Some(run) = &mut tool.run {
+                    run.status = if tool.permission != Some(true) {
+                        AgentToolStatus::Declined
+                    } else if failed {
+                        AgentToolStatus::Failed
+                    } else {
+                        AgentToolStatus::Completed
+                    };
+                    if let AgentTool::Command {
+                        output,
+                        output_truncated,
+                        ..
+                    } = &mut run.tool
+                    {
+                        // The pinned stream exposes output, but no exit code.
+                        // DONE means the tool returned; it is not test success.
+                        let observed = step
+                            .pointer("/tool_info/output")
+                            .and_then(Value::as_str)
+                            .or_else(|| {
+                                step.pointer("/tool_info/error/message")
+                                    .and_then(Value::as_str)
+                            });
+                        if let Some(value) = observed {
+                            let mut end = value.len().min(16 * 1024);
+                            while !value.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            *output = Some(value[..end].into());
+                            *output_truncated = end != value.len();
+                        }
+                    }
+                    let run = store.record_agent_tool(run.clone())?;
+                    self.emit(GeminiEvent::Tool(run))?;
+                }
+            }
+            _ => anyhow::bail!("검증하지 않은 Gemini 도구 상태입니다"),
+        }
+        Ok(())
+    }
+    pub(super) fn native_hooks(&mut self, store: &mut Store) -> Result<()> {
+        if self.native.is_none() {
+            return Ok(());
+        }
+        let requests = self.native.as_mut().unwrap().bridge.drain()?;
+        self.native.as_mut().unwrap().waiting.extend(requests);
+        let waiting = std::mem::take(&mut self.native.as_mut().unwrap().waiting);
+        for (channel, value) in waiting {
+            ensure!(
+                self.state.turn_status == Some(TurnStatus::Running)
+                    && !self.state.protocol_failed
+                    && self.state.settled_turn.is_none(),
+                "Gemini 훅이 실행 중인 턴에 속하지 않습니다"
+            );
+            let brain = self
+                .profile
+                .root
+                .join("antigravity-cli/brain")
+                .join(&self.state.session_id);
+            ensure!(
+                value["conversationId"] == self.state.session_id
+                    && value["modelName"] == self.assignment.model.model
+                    && value["workspacePaths"] == json!([self.profile.cwd])
+                    && value["artifactDirectoryPath"] == json!(brain)
+                    && value["transcriptPath"]
+                        == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
+                "Gemini 훅의 계정 실행·모델·작업 경로가 다릅니다"
+            );
+            if value.get("toolCall").is_none() {
+                ensure!(
+                    value["executionNum"].as_u64() == self.state.turns_started.checked_sub(1)
+                        && value["fullyIdle"].is_boolean()
+                        && value["terminationReason"].is_string(),
+                    "Gemini 종료 훅을 확인할 수 없습니다"
+                );
+                let native = self.native.as_mut().unwrap();
+                // Pipe and socket delivery may be reordered. Wait until all
+                // already emitted tool terminal frames have been processed.
+                if !native.tools.is_empty() {
+                    native.waiting.push((channel, value));
+                    continue;
+                }
+                ensure!(
+                    !native.stop_seen && native.approvals.is_empty(),
+                    "Gemini 종료 훅이 중복됐거나 승인이 남아 있습니다"
+                );
+                native.stop_seen = true;
+                self.state.fully_idle = value["fullyIdle"] == true;
+                native.bridge.reply(channel, bridge::STOP)?;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                continue;
+            }
+            let index = value["stepIdx"]
+                .as_u64()
+                .context("Gemini 승인 단계 번호가 없습니다")?;
+            let name = text(&value["toolCall"], "name")?;
+            ensure!(
+                TOOLS.contains(&name),
+                "허용하지 않은 Gemini 훅 도구입니다: {name}"
+            );
+            let native = self.native.as_mut().unwrap();
+            let Some(tool) = native.tools.get_mut(&index) else {
+                ensure!(
+                    native.last_started.is_none_or(|last| index > last),
+                    "Gemini 훅이 종료된 도구를 가리킵니다"
+                );
+                native.waiting.push((channel, value));
+                continue;
+            };
+            let input = value
+                .pointer("/toolCall/args")
+                .filter(|v| v.is_object())
+                .context("Gemini 승인 인수가 없습니다")?;
+            ensure!(
+                tool.name == name
+                    && tool.input.is_none()
+                    && tool
+                        .parameters
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .all(|(k, v)| input.get(k) == Some(v)),
+                "Gemini 도구와 승인 인수가 다르거나 중복됐습니다"
+            );
+            tool.input = Some(input.clone());
+            if name == "finish" {
+                // No filesystem or process effect. The same gate still has to
+                // be present, matched to this step, and return a valid response.
+                tool.permission = Some(true);
+                native.bridge.reply(channel, bridge::ALLOW)?;
+                continue;
+            }
+            let run = match name {
+                "run_command" => Some(AgentTool::Command {
+                    command: text(input, "CommandLine")?.into(),
+                    directory: text(input, "Cwd")?.into(),
+                    exit_code: None,
+                    output: None,
+                    output_truncated: false,
+                }),
+                "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+                    Some(AgentTool::FileChange {
+                        paths: vec![text(input, "TargetFile")?.into()],
+                    })
+                }
+                _ => None,
+            }
+            .map(|tool| {
+                store.record_agent_tool(AgentToolRun {
+                    id: 0,
+                    attempt_id: self.state.attempt_id,
+                    turn_id: self.state.turn_id.clone().unwrap(),
+                    item_id: index.to_string(),
+                    status: AgentToolStatus::Running,
+                    tool,
+                })
+            })
+            .transpose()?;
+            tool.run = run.clone();
+            let request = GeminiApproval {
+                identity: crate::identity::fresh()?,
+                channel,
+                step: index,
+                attempt_id: self.state.attempt_id,
+                turn_id: self.state.turn_id.clone().unwrap(),
+                params: json!({"tool_name":name,"input":input}),
+            };
+            native.approvals.push(request.clone());
+            if let Some(run) = run {
+                self.emit(GeminiEvent::Tool(run))?;
+            }
+            self.emit(GeminiEvent::Approval(request))?;
+        }
+        Ok(())
+    }
+    pub fn answer_approval(
+        &mut self,
+        store: &mut Store,
+        request: &GeminiApproval,
+        mut decision: ApprovalDecision,
+    ) -> Result<()> {
+        if decision == ApprovalDecision::Approve {
+            self.refresh_native_quota(store)?;
+        }
+        let native = self
+            .native
+            .as_mut()
+            .context("Gemini native 실행이 아닙니다")?;
+        let index = native
+            .approvals
+            .iter()
+            .position(|r| r == request)
+            .context("Gemini 승인이 현재 요청과 일치하지 않습니다")?;
+        ensure!(
+            self.state.turn_status == Some(TurnStatus::Running)
+                && self.state.turn_id.as_deref() == Some(&request.turn_id)
+                && !self.state.protocol_failed,
+            "Gemini 승인 턴이 종료됐습니다"
+        );
+        let stopping = store.attempt(self.state.attempt_id)?.stop_requested;
+        if stopping.is_some() {
+            decision = ApprovalDecision::Cancel;
+        }
+        let tool = native
+            .tools
+            .get(&request.step)
+            .context("Gemini 승인 도구가 없습니다")?;
+        let input = tool.input.as_ref().context("Gemini 승인 인수가 없습니다")?;
+        let writes = matches!(
+            tool.name.as_str(),
+            "run_command" | "write_to_file" | "replace_file_content" | "multi_replace_file_content"
+        );
+        if decision == ApprovalDecision::Approve
+            && ((!self.assignment.writes_workspace && writes)
+                || input.get("RunPersistent").and_then(Value::as_bool) == Some(true))
+        {
+            decision = ApprovalDecision::Decline;
+        }
+        // File tools and the command working directory remain in the assigned
+        // workspace. The OS profile enforces resolved writes, including symlinks.
+        let field = match tool.name.as_str() {
+            "view_file" => Some("AbsolutePath"),
+            "list_dir" => Some("DirectoryPath"),
+            "find_by_name" => Some("SearchDirectory"),
+            "grep_search" => Some("SearchPath"),
+            "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+                Some("TargetFile")
+            }
+            "run_command" => Some("Cwd"),
+            _ => None,
+        };
+        if let Some(field) = field.filter(|_| decision == ApprovalDecision::Approve) {
+            let path = Path::new(text(input, field)?);
+            if !path.is_absolute()
+                || !path.starts_with(&native.workspace)
+                || path
+                    .components()
+                    .any(|p| matches!(p, std::path::Component::ParentDir))
+            {
+                decision = ApprovalDecision::Decline;
+            }
+        }
+        if tool.name == "manage_task"
+            && !matches!(
+                input.get("Action").and_then(Value::as_str),
+                Some("list" | "status")
+            )
+        {
+            decision = if decision == ApprovalDecision::Approve {
+                ApprovalDecision::Decline
+            } else {
+                decision
+            };
+        }
+        let allow = decision == ApprovalDecision::Approve;
+        if allow {
+            self.state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)?;
+            store.activate_provider_turn(
+                self.state.attempt_id,
+                &self.state,
+                &self.policy,
+                &self.state.quota.observations,
+                || native.bridge.reply(request.channel, bridge::ALLOW),
+            )?;
+        } else {
+            let sent = native.bridge.reply(request.channel, bridge::DENY);
+            if decision != ApprovalDecision::Cancel {
+                sent?;
+            }
+        }
+        native.tools.get_mut(&request.step).unwrap().permission = Some(allow);
+        native.approvals.remove(index);
+        if decision == ApprovalDecision::Cancel {
+            self.interrupt(store, stopping.unwrap_or(Outcome::Cancelled))?;
+        }
+        self.emit(GeminiEvent::ApprovalResolved {
+            request: request.clone(),
+            decision: Some(decision),
+        })
+    }
+    pub(super) fn retire_native_permissions(&mut self) -> Result<()> {
+        let Some(native) = &mut self.native else {
+            return Ok(());
+        };
+        let requests = std::mem::take(&mut native.approvals);
+        for request in &requests {
+            let _ = native.bridge.reply(request.channel, bridge::DENY);
+            if let Some(tool) = native.tools.get_mut(&request.step) {
+                tool.permission = Some(false);
+            }
+        }
+        for request in requests {
+            self.emit(GeminiEvent::ApprovalResolved {
+                request,
+                decision: None,
+            })?;
+        }
+        Ok(())
+    }
+    pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
+        let native = self
+            .native
+            .as_ref()
+            .context("Gemini native 실행이 아닙니다")?;
+        ensure!(
+            self.state.turn_status.is_some()
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && !self.state.protocol_failed
+                && self.state.fully_idle
+                && native.stop_seen
+                && native.tools.is_empty()
+                && native.approvals.is_empty()
+                && native.waiting.is_empty()
+                && native.bridge.empty(),
+            "Gemini native 도구 종료를 확인할 수 없습니다"
+        );
+        store.agent_turn_tools(
+            self.state.attempt_id,
+            self.state
+                .turn_id
+                .as_deref()
+                .context("Gemini 턴 번호가 없습니다")?,
+        )
+    }
+    pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
+        self.settle_native(store)?;
+        ensure!(
+            receipt.attempt_id == self.state.attempt_id
+                && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
+                && receipt.external_writers_stopped
+                && !receipt.detail.trim().is_empty(),
+            "Gemini 외부 쓰기 종료를 확인할 수 없습니다"
+        );
+        self.state.settled_turn = self.state.turn_id.clone();
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+}

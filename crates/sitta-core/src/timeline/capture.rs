@@ -335,6 +335,32 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
+                    ProviderEvent::Gemini(crate::gemini::GeminiEvent::Approval(request)) => {
+                        let mut e =
+                            entry(TimelineKind::Approval, "Antigravity 도구 승인 응답 대기");
+                        e.detail = request.params.to_string();
+                        e.source = Some(source(&self.db, a.id)?);
+                        self.observe_timeline(a.task_id, e)?;
+                    }
+                    ProviderEvent::Gemini(crate::gemini::GeminiEvent::ApprovalResolved {
+                        decision,
+                        ..
+                    }) => {
+                        let mut e = entry(
+                            TimelineKind::Approval,
+                            match decision {
+                                Some(crate::codex::ApprovalDecision::Approve) => {
+                                    "Antigravity 승인 전달"
+                                }
+                                Some(crate::codex::ApprovalDecision::Decline) => {
+                                    "Antigravity 거절 전달"
+                                }
+                                _ => "Antigravity 승인 요청 취소",
+                            },
+                        );
+                        e.source = Some(source(&self.db, a.id)?);
+                        self.observe_timeline(a.task_id, e)?;
+                    }
                     ProviderEvent::Codex(C::Approval(request)) => {
                         let mut e = entry(TimelineKind::Approval, "승인 응답 대기");
                         e.detail = request
