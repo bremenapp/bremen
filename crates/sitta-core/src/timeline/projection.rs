@@ -98,7 +98,7 @@ pub(crate) fn audit(
             e.detail = match outcome {
                 Outcome::Succeeded => "에이전트 실행이 정상 종료되었습니다.",
                 Outcome::Failed => "에이전트 실행이 실패했습니다.",
-                Outcome::Fallback => "다른 후보로 이어가기 위해 실행을 종료했습니다.",
+                Outcome::Fallback => "다음 실행으로 이어가기 위해 현재 실행을 종료했습니다.",
                 Outcome::Cancelled => "실행이 취소되었습니다.",
             }
             .into();

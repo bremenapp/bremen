@@ -1005,3 +1005,125 @@ fn idle_cancel_withdraws_unconsumed_messages_after_admission_failure() -> Result
     assert_eq!(p.store.outstanding_messages(p.task.id)?, 1);
     Ok(())
 }
+
+#[test]
+fn followup_after_native_command_requires_fresh_cleanup_not_the_old_approval() -> Result<()> {
+    for outcome in ["confirm", "decline", "cancel", "cancel_store", "close"] {
+        let (mut p, models, _) = fixture()?;
+        complete_response(&p)?;
+        let plan = p.root.path().join("codex/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+        let delayed_writer = matches!(outcome, "cancel" | "cancel_store" | "close");
+        let first_command = if delayed_writer {
+            json!(["/usr/bin/python3", "-c", "import subprocess; open('first-done','w').close(); subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('after-superseded-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"])
+        } else {
+            json!(["/usr/bin/touch", "first-done"])
+        };
+        payload["native_commands"] = json!([first_command, ["/usr/bin/touch", "second-unwanted"]]);
+        payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        fs::write(plan, serde_json::to_vec(&payload)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let first = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "codex_approval")
+        })?;
+        respond(&mut c, &mut p, &first, true)?;
+        let second = wait(&c, &p, |s| {
+            s.pending.as_ref().is_some_and(|p| {
+                p.kind == "codex_approval" && p.id != first.pending.as_ref().unwrap().id
+            })
+        })?;
+        assert!(p.workspace.join("first-done").exists());
+        complete_response(&p)?;
+        send_message(
+            &mut c,
+            "new-intent",
+            "Skip the next command and inspect the next case",
+        )?;
+        let cleanup = wait(&c, &p, |s| {
+            !s.running
+                || s.pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == "agent_cleanup")
+        })?;
+        assert!(cleanup.running, "{outcome}: {cleanup:?}");
+        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "agent_cleanup");
+        assert_ne!(
+            cleanup.pending.as_ref().unwrap().id,
+            second.pending.as_ref().unwrap().id
+        );
+        assert!(!p.workspace.join("second-unwanted").exists());
+        assert_eq!(p.store.pending_messages(p.task.id)?, 1);
+        // Even the current control revision cannot rebind the old approval ID
+        // to the new external-writer confirmation.
+        assert!(c
+            .apply(Action::Respond {
+                session: cleanup.session.clone(),
+                revision: cleanup.revision,
+                request_id: second.pending.as_ref().unwrap().id,
+                accept: true,
+            })
+            .is_err());
+        assert!(respond(&mut c, &mut p, &second, true).is_err());
+        assert_eq!(
+            c.snapshot()?.pending.as_ref().unwrap().id,
+            cleanup.pending.as_ref().unwrap().id
+        );
+        if outcome == "close" {
+            drop(c);
+            let end = Instant::now() + Duration::from_secs(15);
+            while p.store.report(p.task.id)?.attempts[0]
+                .attempt
+                .ended_ms
+                .is_none()
+            {
+                ensure!(
+                    Instant::now() < end,
+                    "superseded provider did not stop after controller close"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            match outcome {
+                "confirm" | "decline" => respond(&mut c, &mut p, &cleanup, outcome == "confirm")?,
+                "cancel" => c.apply(Action::Cancel {
+                    session: cleanup.session.clone(),
+                    revision: cleanup.revision,
+                })?,
+                "cancel_store" => p.store.cancel_task(p.task.id)?,
+                _ => unreachable!(),
+            }
+            let stopped = wait(&c, &p, |s| !s.running)?;
+            assert!(stopped.pending.is_none());
+            assert!(respond(&mut c, &mut p, &cleanup, true).is_err());
+        }
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        let evidence = attempt.stop.as_ref().unwrap();
+        assert!(evidence.owned_processes_stopped);
+        if outcome == "confirm" {
+            assert!(evidence.confirmed());
+            assert_eq!(report.task.state, TaskState::Completed);
+            assert_eq!(report.attempts.len(), 2);
+            assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+        } else {
+            assert!(!evidence.external_writers_stopped);
+            assert_eq!(report.task.state, TaskState::Blocked);
+            assert_eq!(report.attempts.len(), 1);
+            assert_eq!(
+                p.store.pending_messages(p.task.id)?,
+                usize::from(outcome == "decline")
+            );
+            assert!(p.store.resume_task(p.task.id).is_err());
+        }
+        if delayed_writer {
+            assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+            assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+            std::thread::sleep(Duration::from_millis(2200));
+            assert!(!p.workspace.join("after-superseded-cancel").exists());
+        }
+    }
+    Ok(())
+}

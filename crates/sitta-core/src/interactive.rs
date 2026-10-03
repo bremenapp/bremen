@@ -460,7 +460,12 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
-    input_request: Option<u64>,
+    input_request: Option<InputRequest>,
+}
+struct InputRequest {
+    id: u64,
+    kind: &'static str,
+    approval: Option<CodexApproval>,
 }
 impl InteractiveHost {
     fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
@@ -493,8 +498,18 @@ impl InteractiveHost {
         detail: impl FnOnce() -> Result<Value>,
     ) -> Result<Option<bool>> {
         if self.input_request.is_none() {
-            self.input_request = self.request(kind, detail()?)?;
+            self.input_request = self.request(kind, detail()?)?.map(|id| InputRequest {
+                id,
+                kind,
+                approval: None,
+            });
         }
+        ensure!(
+            self.input_request
+                .as_ref()
+                .is_none_or(|request| request.kind == kind),
+            "입력 요청의 종류가 바뀌었습니다"
+        );
         let mut state = self.shared.state.lock().unwrap();
         let answer = if state.closed || state.cancelling {
             false
@@ -502,7 +517,8 @@ impl InteractiveHost {
             answer
         } else {
             ensure!(
-                state.pending.as_ref().map(|p| p.id) == self.input_request,
+                state.pending.as_ref().map(|p| p.id)
+                    == self.input_request.as_ref().map(|request| request.id),
                 "입력 요청이 바뀌었습니다"
             );
             return Ok(None);
@@ -551,7 +567,17 @@ impl flow::Host for InteractiveHost {
         }))
     }
     fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
+        ensure!(
+            self.input_request
+                .as_ref()
+                .and_then(|input| input.approval.as_ref())
+                .is_none_or(|pending| pending == request),
+            "다른 실행의 승인 요청입니다"
+        );
         let accepted = self.poll_request("codex_approval", || Ok(json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params})))?;
+        if let Some(input) = &mut self.input_request {
+            input.approval = Some(request.clone());
+        }
         if self.shared.state.lock().unwrap().cancelling {
             return Ok(Some(ApprovalDecision::Cancel));
         }
@@ -562,6 +588,32 @@ impl flow::Host for InteractiveHost {
                 ApprovalDecision::Decline
             }
         }))
+    }
+    fn codex_approval_resolved(&mut self, request: &CodexApproval) -> Result<()> {
+        if self
+            .input_request
+            .as_ref()
+            .and_then(|input| input.approval.as_ref())
+            != Some(request)
+        {
+            return Ok(());
+        }
+        let input = self.input_request.take().unwrap();
+        let mut state = self.shared.state.lock().unwrap();
+        ensure!(
+            state
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.id == input.id && pending.kind == "codex_approval"),
+            "해결된 승인 요청이 현재 입력과 다릅니다"
+        );
+        // A response can race the provider's cancellation. Both the displayed
+        // prompt and that response belong only to this resolved permission.
+        state.pending = None;
+        state.answer = None;
+        state.revision += 1;
+        self.shared.ready.notify_all();
+        Ok(())
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;

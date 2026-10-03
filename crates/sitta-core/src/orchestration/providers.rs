@@ -73,6 +73,7 @@ impl Discovery {
             Self::Codex(d) => CodexAttempt::connect_native(store, id, d).map(|s| Session::Codex {
                 run: Box::new(s),
                 answer: None,
+                message_superseded: false,
             }),
             Self::Claude(d) => ClaudeAttempt::connect(store, id, d).map(Session::Claude),
             Self::Gemini(d) => GeminiAttempt::connect(store, id, d).map(Session::Gemini),
@@ -83,6 +84,7 @@ pub(super) enum Session {
     Codex {
         run: Box<CodexAttempt>,
         answer: Option<(CodexApproval, ApprovalDecision)>,
+        message_superseded: bool,
     },
     Claude(ClaudeAttempt),
     Gemini(GeminiAttempt),
@@ -126,7 +128,11 @@ impl Session {
             };
         }
         match self {
-            Self::Codex { run: s, answer } => {
+            Self::Codex {
+                run: s,
+                answer,
+                message_superseded,
+            } => {
                 // An accepted answer waits until already queued provider events
                 // have been processed. Drain without waiting, retaining the exact
                 // receipt while quota, terminal and cancellation state can change.
@@ -146,8 +152,15 @@ impl Session {
                     if let Some(request) = s.pending_approval().cloned() {
                         if host.cancelled(Active::Model(attempt.id))?
                             || store.attempt(attempt.id)?.stop_requested.is_some()
-                            || store.pending_messages(attempt.task_id)? != 0
                         {
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if store.pending_messages(attempt.task_id)? != 0 {
+                            // Supersession stops this turn, but unlike explicit
+                            // cancellation may still ask about its prior writers.
+                            // A concurrent user cancellation keeps Cancelled's
+                            // persisted precedence over this internal stop.
+                            s.interrupt(store, Outcome::Fallback)?;
+                            *message_superseded = true;
                             *answer = Some((request.clone(), ApprovalDecision::Cancel));
                         } else if answer.is_none() {
                             *answer = host
@@ -162,6 +175,8 @@ impl Session {
                                         // Receipt and submission use separate transactions. New
                                         // intent can win after the inbox check above; cancel this
                                         // exact request and keep observing the terminal turn.
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        *message_superseded = true;
                                         s.answer_approval(
                                             store,
                                             receipt,
@@ -171,6 +186,7 @@ impl Session {
                                         return Err(error);
                                     }
                                 }
+                                host.codex_approval_resolved(receipt)?;
                                 *answer = None;
                             }
                         }
@@ -246,7 +262,12 @@ impl Session {
         if self.settled() {
             return Ok(());
         }
-        if let Self::Codex { run: s, .. } = self {
+        if let Self::Codex {
+            run: s,
+            message_superseded,
+            ..
+        } = self
+        {
             if s.state().native_tools {
                 let tools = s.settle_native(store)?;
                 let turn = s.state().turn_id.clone().context("missing native turn")?;
@@ -261,7 +282,8 @@ impl Session {
                     loop {
                         let cancelled = host.cancelled(Active::Model(attempt.id))?;
                         let stop = store.attempt(attempt.id)?.stop_requested;
-                        if cancelled || stop.is_some() {
+                        let superseded = *message_superseded && stop == Some(Outcome::Fallback);
+                        if cancelled || (stop.is_some() && !superseded) {
                             s.interrupt(store, stop.unwrap_or(Outcome::Cancelled))?;
                             anyhow::bail!("native cleanup cancelled; external writer termination remains unconfirmed");
                         }

@@ -198,6 +198,12 @@ pub trait Host {
     ) -> Result<Option<crate::codex::ApprovalDecision>> {
         Ok(Some(crate::codex::ApprovalDecision::Decline))
     }
+    /// Retire this exact permission prompt and any queued answer after the core
+    /// resolves it, including when newer user intent supersedes the request.
+    /// A later cleanup confirmation must obtain its own fresh host input.
+    fn codex_approval_resolved(&mut self, _request: &crate::codex::CodexApproval) -> Result<()> {
+        Ok(())
+    }
     /// Fresh evidence for detached/remote writers beyond provider terminal
     /// cleanup. Return promptly with None while user input is pending: the core
     /// must remain able to cancel the live provider and its owned processes.
