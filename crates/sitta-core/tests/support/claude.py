@@ -6,12 +6,21 @@ root=Path(__file__).parent
 quota_epoch_path=root/'quota-epoch'
 if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch=int(quota_epoch_path.read_text())
-session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
+resumed='--resume' in sys.argv
+session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
+persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
+saved=root/('session-'+session)
+if resumed and not saved.exists():sys.exit(1)
+if session!='metadata':
+ with (root/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
 if session!='metadata':(root/'launch-effort').write_text(effort)
 native='--permission-prompt-tool' in sys.argv
 native_tools=['Read','Write','Edit','Glob','Grep','Bash']
-model='fixture-model';turn=0;active=False;turn_id=None;final_answer=''
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer=''
+def workflow():
+ plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
+ return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
@@ -32,6 +41,7 @@ def init():send({'type':'system','subtype':'init','session_id':session,'model':m
 def complete(error=False):
  global active
  active=False
+ if persistent:saved.write_text(str(turn))
  usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
  if mode()=='zero-error':
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
@@ -42,7 +52,7 @@ def native_tool(name,args):
  native_name,native_args=name,args
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
- plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
+ plan=workflow()
  if plan.get('approval_event')=='quota':
   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
  elif plan.get('approval_event')=='terminal':complete()
@@ -63,7 +73,7 @@ def native_result(allowed):
  complete()
 def tool():
  path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
- if mode()=='workflow':args=json.loads((root/'workflow.json').read_text())['write']
+ if mode()=='workflow':args=workflow()['write']
  if native:
   native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
@@ -78,10 +88,11 @@ for line in sys.stdin:
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
-  turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  with (root/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='workflow':
-   plan=json.loads((root/'workflow.json').read_text());final_answer=plan['text']
+   plan=workflow();final_answer=plan['text']
    if plan.get('progress'):
     mid='thinking-'+str(turn)
     def stream(event):send({'type':'stream_event','session_id':session,'user_message_uuid':turn_id,'event':event})

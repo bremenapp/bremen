@@ -1,0 +1,89 @@
+use super::*;
+
+pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<ClaudeState>> {
+    if !owner.assignment.writes_workspace {
+        return Ok(None);
+    }
+    let mut query = store
+        .db
+        .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
+    let rows = query.query_map(rusqlite::params![owner.task_id, owner.id], |r| {
+        r.get::<_, String>(0)
+    })?;
+    for raw in rows {
+        let previous: Attempt = crate::store::decode(raw?)?;
+        if !owner.assignment.same_execution(&previous.assignment) {
+            continue;
+        }
+        // Never skip a failed recent attempt to recover an older conversation.
+        if previous.outcome != Some(Outcome::Succeeded)
+            || !previous.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        {
+            return Ok(None);
+        }
+        let state: Option<ClaudeState> = store.provider_state(previous.id)?;
+        return Ok(state.filter(|s| {
+            s.native_tools
+                && s.session_persisted
+                && s.cli_version == CLI_VERSION
+                && s.account == owner.assignment.model.account
+                && !s.protocol_failed
+                && !s.external_writers_possible
+                && s.turn_status == Some(TurnStatus::Completed)
+                && s.turn_id.is_some()
+                && s.settled_turn == s.turn_id
+                && s.usage_turn_id == s.turn_id
+                && !s.conversation_usage.is_empty()
+        }));
+    }
+    Ok(None)
+}
+
+// modelUsage includes earlier turns and the spend restored by --resume. Keep
+// the conversation total for future resumes, but charge only this attempt's
+// increase to its meter. The meter remains cumulative within one connection.
+pub(super) fn usage_since(total: &Usage, baseline: &[Usage]) -> Result<Usage> {
+    let Some(before) = baseline.iter().find(|u| u.model == total.model) else {
+        return Ok(total.clone());
+    };
+    let delta = |value: Option<i64>, old: Option<i64>| -> Result<Option<i64>> {
+        match (value, old) {
+            (Some(value), Some(old)) => {
+                ensure!(
+                    value >= old,
+                    "Claude 재개 사용량이 저장된 누적값보다 작습니다"
+                );
+                Ok(Some(value - old))
+            }
+            _ => Ok(None),
+        }
+    };
+    let mut usage = total.clone();
+    usage.input_tokens = delta(total.input_tokens, before.input_tokens)?;
+    usage.output_tokens = delta(total.output_tokens, before.output_tokens)?;
+    usage.cached_input_tokens = delta(total.cached_input_tokens, before.cached_input_tokens)?;
+    usage.cache_creation_input_tokens = delta(
+        total.cache_creation_input_tokens,
+        before.cache_creation_input_tokens,
+    )?;
+    usage.reasoning_output_tokens = delta(
+        total.reasoning_output_tokens,
+        before.reasoning_output_tokens,
+    )?;
+    usage.cost = match (&total.cost, &before.cost) {
+        (Some(total), Some(before)) => {
+            ensure!(
+                total.currency == before.currency
+                    && total.basis == before.basis
+                    && total.micros >= before.micros,
+                "Claude 재개 비용의 누적값이나 기준이 바뀌었습니다"
+            );
+            Some(Cost {
+                micros: total.micros - before.micros,
+                ..total.clone()
+            })
+        }
+        _ => None,
+    };
+    Ok(usage)
+}
