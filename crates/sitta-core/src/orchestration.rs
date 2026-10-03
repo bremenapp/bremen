@@ -210,6 +210,17 @@ pub trait Host {
     fn codex_approval_resolved(&mut self, _request: &crate::codex::CodexApproval) -> Result<()> {
         Ok(())
     }
+    /// Claude routes every enabled native tool through this exact-request gate.
+    /// A grant executes only this call, never a persistent permission rule.
+    fn claude_approval(
+        &mut self,
+        _request: &crate::claude::ClaudeApproval,
+    ) -> Result<Option<crate::codex::ApprovalDecision>> {
+        Ok(Some(crate::codex::ApprovalDecision::Decline))
+    }
+    fn claude_approval_resolved(&mut self, _request: &crate::claude::ClaudeApproval) -> Result<()> {
+        Ok(())
+    }
     /// Fresh evidence for detached/remote writers beyond provider terminal
     /// cleanup. Return promptly with None while user input is pending: the core
     /// must remain able to cancel the live provider and its owned processes.
@@ -694,7 +705,7 @@ fn model_step(
             let continuation = decision.as_ref().ok().and_then(|d| match &d.action {
                 Action::Model { request }
                     if !pending_messages
-                        && session.native()
+                        && session.can_continue()
                         && attempt
                             .assignment
                             .same_execution(&request.assignment(flow.team)) =>
@@ -995,6 +1006,8 @@ fn prompt(
     );
     let tools = if request.model.provider == "openai" {
         "Use Codex's native file, search and command tools to inspect, implement and test within your role and workspace. Ordinary tool calls do not need another orchestration decision. Record actual checks in your final evidence; a Check action is available when a separate host-supervised check is useful. Delegation and external integrations are not yet connected."
+    } else if request.model.provider == "anthropic" {
+        "Use Claude's native Read, Write, Edit, Glob, Grep and Bash tools as available to inspect, implement and test within your role and workspace. Sitta asks its host to authorize each call. Keep commands in the foreground; review roles cannot run Bash or write files. Record actual checks in your final evidence; use a Check action for a separate host-supervised check when useful. Delegation and external integrations are not yet connected."
     } else {
         "Use the existing file tools to inspect and edit files. Do not invoke native shell, external tools or delegation in this adapter."
     };

@@ -75,8 +75,16 @@ impl Discovery {
                 answer: None,
                 message_superseded: false,
             }),
-            Self::Claude(d) => ClaudeAttempt::connect(store, id, d).map(Session::Claude),
-            Self::Gemini(d) => GeminiAttempt::connect(store, id, d).map(Session::Gemini),
+            Self::Claude(d) => {
+                ClaudeAttempt::connect_native(store, id, d).map(|s| Session::Claude {
+                    run: Box::new(s),
+                    answer: None,
+                    message_superseded: false,
+                })
+            }
+            Self::Gemini(d) => {
+                GeminiAttempt::connect(store, id, d).map(|s| Session::Gemini(Box::new(s)))
+            }
         }
     }
 }
@@ -86,8 +94,12 @@ pub(super) enum Session {
         answer: Option<(CodexApproval, ApprovalDecision)>,
         message_superseded: bool,
     },
-    Claude(ClaudeAttempt),
-    Gemini(GeminiAttempt),
+    Claude {
+        run: Box<ClaudeAttempt>,
+        answer: Option<(ClaudeApproval, ApprovalDecision)>,
+        message_superseded: bool,
+    },
+    Gemini(Box<GeminiAttempt>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Terminal {
@@ -101,7 +113,7 @@ impl Session {
             Self::Codex { run: s, .. } => {
                 s.start_turn(store, prompt)?;
             }
-            Self::Claude(s) => {
+            Self::Claude { run: s, .. } => {
                 s.start_turn(store, prompt)?;
             }
             Self::Gemini(s) => {
@@ -203,8 +215,16 @@ impl Session {
                     _ => Ok((None, None)),
                 }
             }
-            Self::Claude(s) => {
-                let event = s.next_event(store, wait)?;
+            Self::Claude {
+                run: s,
+                answer,
+                message_superseded,
+            } => {
+                // An accepted answer waits until already queued provider events
+                // have been processed. Drain without waiting, retaining the exact
+                // receipt while quota, terminal and cancellation state can change.
+                let had_answer = answer.is_some();
+                let (event, idle) = s.poll_event(store, wait, had_answer)?;
                 if let Some(event) = &event {
                     observe(
                         store,
@@ -214,6 +234,56 @@ impl Session {
                             event: ProviderEvent::Claude(event),
                         },
                     )?;
+                }
+                if let Some(ClaudeEvent::ApprovalResolved { request, .. }) = &event {
+                    host.claude_approval_resolved(request)?;
+                    if answer.as_ref().is_some_and(|(r, _)| r == request) {
+                        *answer = None;
+                    }
+                }
+                if s.state().turn_status == Some(claude::TurnStatus::Running) {
+                    if let Some(request) = s.pending_approval().cloned() {
+                        if host.cancelled(Active::Model(attempt.id))?
+                            || store.attempt(attempt.id)?.stop_requested.is_some()
+                        {
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if store.pending_messages(attempt.task_id)? != 0 {
+                            // Supersession stops this turn, but unlike explicit
+                            // cancellation may still ask about its prior writers.
+                            // A concurrent user cancellation keeps Cancelled's
+                            // persisted precedence over this internal stop.
+                            s.interrupt(store, Outcome::Fallback)?;
+                            *message_superseded = true;
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if answer.is_none() {
+                            *answer = host
+                                .claude_approval(&request)?
+                                .map(|decision| (request.clone(), decision));
+                        }
+                        if let Some((receipt, decision)) = answer.as_ref() {
+                            ensure!(receipt == &request, "pending Claude approval changed");
+                            if *decision != ApprovalDecision::Approve || (had_answer && idle) {
+                                if let Err(error) = s.answer_approval(store, receipt, *decision) {
+                                    if error.is::<PendingUserMessages>() {
+                                        // Receipt and submission use separate transactions. New
+                                        // intent can win after the inbox check above; cancel this
+                                        // exact request and keep observing the terminal turn.
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        *message_superseded = true;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
+                                    } else {
+                                        return Err(error);
+                                    }
+                                }
+                                host.claude_approval_resolved(receipt)?;
+                                *answer = None;
+                            }
+                        }
+                    }
                 }
                 match event {
                     Some(ClaudeEvent::FinalAnswer { text }) => Ok((Some(text), None)),
@@ -249,66 +319,99 @@ impl Session {
             }
         }
     }
-    pub fn native(&self) -> bool {
+    pub fn can_continue(&self) -> bool {
         matches!(self, Self::Codex { run: s, .. } if s.state().native_tools)
     }
     pub fn settled(&self) -> bool {
-        matches!(self, Self::Codex { run: s, .. } if s.state().native_tools && !s.state().protocol_failed
-            && s.state().turn_id.is_some() && s.state().settled_turn == s.state().turn_id)
+        match self {
+            Self::Codex { run: s, .. } => {
+                s.state().native_tools
+                    && !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
+            Self::Claude { run: s, .. } => {
+                s.state().native_tools
+                    && !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
+            Self::Gemini(_) => false,
+        }
     }
     pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
-        // Cancellation before another turn does not discard an already confirmed
-        // receipt. Final close still checks for late activity and physical cleanup.
         if self.settled() {
             return Ok(());
         }
-        if let Self::Codex {
-            run: s,
-            message_superseded,
-            ..
-        } = self
-        {
-            if s.state().native_tools {
-                let tools = s.settle_native(store)?;
-                let turn = s.state().turn_id.clone().context("missing native turn")?;
-                let receipt = if tools.iter().all(|r| {
-                    r.status == AgentToolStatus::Declined
-                        || !matches!(r.tool, AgentTool::Command { .. })
-                }) {
-                    AgentStop { attempt_id:s.state().attempt_id, turn_id:turn,
-                        external_writers_stopped:true, detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
-                } else {
-                    let attempt = store.attempt(s.state().attempt_id)?;
-                    loop {
-                        let cancelled = host.cancelled(Active::Model(attempt.id))?;
-                        let stop = store.attempt(attempt.id)?.stop_requested;
-                        let superseded = *message_superseded && stop == Some(Outcome::Fallback);
-                        if cancelled || (stop.is_some() && !superseded) {
-                            s.interrupt(store, stop.unwrap_or(Outcome::Cancelled))?;
-                            anyhow::bail!("native cleanup cancelled; external writer termination remains unconfirmed");
-                        }
-                        if let Some(receipt) = host.agent_stop(&attempt, &turn, &tools)? {
-                            break receipt;
-                        }
-                        std::thread::sleep(POLL);
+        let (tools, turn, id, message_superseded) = match self {
+            Self::Codex {
+                run: s,
+                message_superseded,
+                ..
+            } if s.state().native_tools => (
+                s.settle_native(store)?,
+                s.state().turn_id.clone(),
+                s.state().attempt_id,
+                *message_superseded,
+            ),
+            Self::Claude {
+                run: s,
+                message_superseded,
+                ..
+            } if s.state().native_tools => (
+                s.settle_native(store)?,
+                s.state().turn_id.clone(),
+                s.state().attempt_id,
+                *message_superseded,
+            ),
+            _ => return Ok(()),
+        };
+        let turn = turn.context("missing native turn")?;
+        let receipt = if tools.iter().all(|r| {
+            r.status == AgentToolStatus::Declined || !matches!(r.tool, AgentTool::Command { .. })
+        }) {
+            AgentStop { attempt_id:id, turn_id:turn, external_writers_stopped:true,
+                detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
+        } else {
+            let attempt = store.attempt(id)?;
+            loop {
+                let cancelled = host.cancelled(Active::Model(id))?;
+                let stop = store.attempt(id)?.stop_requested;
+                let superseded = message_superseded && stop == Some(Outcome::Fallback);
+                if cancelled || (stop.is_some() && !superseded) {
+                    let outcome = stop.unwrap_or(Outcome::Cancelled);
+                    match self {
+                        Self::Codex { run: s, .. } => s.interrupt(store, outcome)?,
+                        Self::Claude { run: s, .. } => s.interrupt(store, outcome)?,
+                        Self::Gemini(_) => unreachable!(),
                     }
-                };
-                s.confirm_native_stop(store, &receipt)?;
+                    anyhow::bail!(
+                        "native cleanup cancelled; external writer termination remains unconfirmed"
+                    );
+                }
+                if let Some(receipt) = host.agent_stop(&attempt, &turn, &tools)? {
+                    break receipt;
+                }
+                std::thread::sleep(POLL);
             }
+        };
+        match self {
+            Self::Codex { run: s, .. } => s.confirm_native_stop(store, &receipt),
+            Self::Claude { run: s, .. } => s.confirm_native_stop(store, &receipt),
+            Self::Gemini(_) => unreachable!(),
         }
-        Ok(())
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         match self {
             Self::Codex { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
-            Self::Claude(s) => s.interrupt(store, Outcome::Cancelled),
+            Self::Claude { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
             Self::Gemini(s) => s.interrupt(store, Outcome::Cancelled),
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex { run: s, .. } => s.close(store),
-            Self::Claude(s) => s.close(store),
+            Self::Claude { run: s, .. } => s.close(store),
             Self::Gemini(s) => s.close(store),
         }
     }
@@ -321,7 +424,7 @@ impl Session {
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex { run: s, .. } => s.abort(store, Outcome::Failed),
-            Self::Claude(s) => s.abort(store, Outcome::Failed),
+            Self::Claude { run: s, .. } => s.abort(store, Outcome::Failed),
             Self::Gemini(s) => s.abort(store, Outcome::Failed),
         }
     }

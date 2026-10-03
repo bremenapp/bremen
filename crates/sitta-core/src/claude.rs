@@ -1,6 +1,9 @@
-//! File-only Claude Code subscription adapter. The pinned official CLI owns
-//! authentication; Sitta owns admission, file operations and stop evidence.
+//! Claude Code subscription adapter. The pinned official CLI owns authentication
+//! and native tools; Sitta owns admission, permission replies and stop evidence.
 mod display;
+mod native;
+use crate::codex::ApprovalDecision;
+pub use native::ClaudeApproval;
 mod protocol;
 mod wire;
 use crate::{
@@ -294,6 +297,7 @@ pub struct ClaudeAttempt {
     last_result: Option<String>,
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
+    native: native::NativeState,
 }
 impl ClaudeAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<ClaudeState>> {
@@ -303,6 +307,13 @@ impl ClaudeAttempt {
         &self.state
     }
     pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
+        Self::connect_mode(store, id, d, false)
+    }
+    /// Native development tools; every tool requires a host permission reply.
+    pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
+        Self::connect_mode(store, id, d, true)
+    }
+    fn connect_mode(store: &mut Store, id: i64, d: &ClaudeDiscovery, native: bool) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let a = &attempt.assignment;
         ensure!(
@@ -330,15 +341,15 @@ impl ClaudeAttempt {
             &hash[17..20],
             &hash[20..32]
         );
-        let mut running = RunningProcess::spawn(
-            store,
-            id,
-            command(
-                &d.executable,
-                Some((&a.model.model, &effort)),
-                Some(&session),
-            )?,
+        let mut spec = command(
+            &d.executable,
+            Some((&a.model.model, &effort)),
+            Some(&session),
         )?;
+        if native {
+            native::configure(&mut spec)?;
+        }
+        let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
             running.take_stdin().context("Claude 입력이 없습니다")?,
             running.take_stdout().context("Claude 출력이 없습니다")?,
@@ -364,6 +375,8 @@ impl ClaudeAttempt {
                 protocol_failed: false,
                 external_writers_possible: false,
                 queue_cleared: false,
+                native_tools: native,
+                settled_turn: None,
             },
             assignment: attempt.assignment,
             policy,
@@ -374,13 +387,18 @@ impl ClaudeAttempt {
             last_result: None,
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
+            native: native::NativeState::default(),
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
         let deadline = Instant::now() + RPC_WAIT;
         loop {
             let m = this.rpc(store, "mcp_status", json!({}))?;
-            if validate_mcp(&m)? {
+            if if native {
+                native::validate_mcp(&m)?
+            } else {
+                validate_mcp(&m)?
+            } {
                 break;
             }
             ensure!(
@@ -434,8 +452,14 @@ impl ClaudeAttempt {
         let init = self.rpc(
             store,
             "initialize",
-            json!({"sdkMcpServers":["sitta"],"hooks":{}}),
+            json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}}),
         )?;
+        if self.state.native_tools {
+            ensure!(
+                init.get("current_permission_mode").and_then(Value::as_str) == Some("default"),
+                "Claude 도구 승인 모드가 적용되지 않았습니다"
+            );
+        }
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
             "Claude 로그인 계정이 바뀌었습니다"
@@ -453,6 +477,9 @@ impl ClaudeAttempt {
             &settings,
             Some((&self.assignment.model.model, &self.effort)),
         )?;
+        if self.state.native_tools {
+            native::validate_rules(&self.rpc(store, "list_permission_rules", json!({}))?)?;
+        }
         let value = self.rpc(store, "get_usage", json!({"skip_behaviors":true}))?;
         let quota = protocol::quota(&self.state.account, &value, now()?)?;
         self.state.quota = merge_quota(store, &self.state.account, quota)?;
@@ -468,7 +495,14 @@ impl ClaudeAttempt {
                 && self.pending_tools.is_empty(),
             "Claude 턴을 시작할 수 없습니다"
         );
+        ensure!(
+            !self.state.native_tools
+                || self.state.turns_started == 0
+                || self.state.settled_turn == self.state.turn_id,
+            "Claude 이전 턴의 쓰기 종료를 먼저 확인해야 합니다"
+        );
         self.refresh(store)?;
+        self.native = native::NativeState::default();
         self.display = display::DisplayState::default();
         let previous = self.state.clone();
         self.state.turns_started = self
@@ -495,13 +529,15 @@ impl ClaudeAttempt {
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_turn_id = None;
         self.state.queue_cleared = false;
+        self.state.settled_turn = None;
         let message = json!({"type":"user","uuid":id,"session_id":self.state.session_id,"parent_tool_use_id":null,"client_composed":true,"message":{"role":"user","content":[{"type":"text","text":input}]}});
         let mut sent = false;
-        let result = store.activate_provider_turn(
+        let result = store.activate_provider_action(
             self.state.attempt_id,
             &self.state,
             &self.policy,
             &self.state.quota.observations,
+            self.state.native_tools,
             || {
                 sent = true;
                 self.wire.send(&message)
@@ -527,30 +563,57 @@ impl ClaudeAttempt {
         Ok(())
     }
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<ClaudeEvent>> {
+        Ok(self.poll_event(store, wait, false)?.0)
+    }
+
+    /// `idle` means the open transport reached a complete-frame boundary with
+    /// no ready input. Consuming an ignored frame is progress, not proof of idle.
+    /// While draining an accepted approval, wait only for an unfinished frame;
+    /// otherwise process ready events without requiring a quiet time interval.
+    pub(crate) fn poll_event(
+        &mut self,
+        store: &mut Store,
+        wait: Duration,
+        draining: bool,
+    ) -> Result<(Option<ClaudeEvent>, bool)> {
+        let wait = if draining && !self.wire.has_partial_frame() {
+            Duration::ZERO
+        } else {
+            wait
+        };
         let deadline = Instant::now() + wait;
         loop {
-            if let Some(e) = self.events.pop_front() {
-                return Ok(Some(e));
+            if let Some(event) = self.events.pop_front() {
+                return Ok((Some(event), false));
             }
-            let result = self
+            let value = match self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))
-                .and_then(|v| {
-                    if let Some(v) = v {
-                        self.handle(store, v)?;
-                    }
-                    Ok(())
-                });
-            if let Err(error) = result {
+            {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    return Ok((
+                        None,
+                        !self.wire.has_partial_frame() && !self.wire.output_closed(),
+                    ))
+                }
+                Err(error) => {
+                    self.state.protocol_failed = true;
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.handle(store, value) {
                 self.state.protocol_failed = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return Err(error);
             }
             if self.events.is_empty() && Instant::now() >= deadline {
-                return Ok(None);
+                return Ok((None, false));
             }
         }
     }
+
     fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
         match text(&value, "type")? {
             "control_request" => return self.control_request(store, value),
@@ -597,8 +660,26 @@ impl ClaudeAttempt {
             }
             "user" => {
                 self.check_session(&value)?;
+                if self.state.native_tools {
+                    self.native_result(store, &value)?;
+                }
             }
-            "control_cancel_request" | "keep_alive" => {}
+            "control_cancel_request" => {
+                if self.state.native_tools {
+                    self.cancel_permission(&value)?;
+                }
+            }
+            "keep_alive" => {}
+            "tool_progress" if self.state.native_tools => {
+                self.native_progress(&value)?;
+            }
+            "tool_use_summary" if self.state.native_tools => {
+                self.check_session(&value)?;
+                ensure!(
+                    value.get("parent_tool_use_id").is_none_or(Value::is_null),
+                    "Claude 하위 실행이 감지됐습니다"
+                );
+            }
             "command_lifecycle" => {
                 self.check_session(&value)?;
                 ensure!(
@@ -627,7 +708,12 @@ impl ClaudeAttempt {
             "init" => {
                 ensure!(
                     text(v, "model")? == self.assignment.model.model
-                        && text(v, "permissionMode")? == "dontAsk"
+                        && text(v, "permissionMode")?
+                            == if self.state.native_tools {
+                                "default"
+                            } else {
+                                "dontAsk"
+                            }
                         && text(v, "apiKeySource")? == "none",
                     "Claude 모델·권한·인증 경로가 바뀌었습니다"
                 );
@@ -635,14 +721,20 @@ impl ClaudeAttempt {
                     .get("tools")
                     .and_then(Value::as_array)
                     .context("Claude 도구 목록이 없습니다")?;
-                ensure!(
-                    names.len() == 2
-                        && names.iter().all(|n| matches!(
-                            n.as_str(),
-                            Some("mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file")
-                        )),
-                    "Claude 네이티브·외부 도구가 활성화됐습니다"
-                );
+                if self.state.native_tools {
+                    native::validate_tools(names)?;
+                } else {
+                    ensure!(
+                        names.len() == 2
+                            && names.iter().all(|n| matches!(
+                                n.as_str(),
+                                Some(
+                                    "mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file"
+                                )
+                            )),
+                        "Claude 네이티브·외부 도구가 활성화됐습니다"
+                    );
+                }
                 ensure!(
                     v.get("plugins")
                         .and_then(Value::as_array)
@@ -659,6 +751,7 @@ impl ClaudeAttempt {
                 );
             }
             "status" | "compact_boundary" => {}
+            "permission_denied" if self.state.native_tools => self.native_denied(v)?,
             // Progress estimates are neither billable usage nor writer activity.
             "thinking_tokens"
                 if v.get("estimated_tokens").and_then(Value::as_u64).is_some()
@@ -669,7 +762,9 @@ impl ClaudeAttempt {
                 if matches!(
                     v.get("state").and_then(Value::as_str),
                     Some("idle" | "running")
-                ) => {}
+                ) && !(self.state.native_tools
+                    && v.get("state").and_then(Value::as_str) == Some("running")
+                    && self.state.turn_status != Some(TurnStatus::Running)) => {}
             "background_tasks_changed"
                 if v.get("tasks")
                     .and_then(Value::as_array)
@@ -683,6 +778,9 @@ impl ClaudeAttempt {
         Ok(())
     }
     fn assistant(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        if self.state.native_tools {
+            return self.native_assistant(store, v);
+        }
         let blocks = v
             .pointer("/message/content")
             .and_then(Value::as_array)
@@ -749,6 +847,11 @@ impl ClaudeAttempt {
             self.seen_requests.pop_front();
         }
         let r = v.get("request").context("Claude 제어 요청이 없습니다")?;
+        if self.state.native_tools
+            && r.get("subtype").and_then(Value::as_str) == Some("can_use_tool")
+        {
+            return self.native_permission(store, &id, r);
+        }
         if r.get("subtype").and_then(Value::as_str) == Some("mcp_message")
             && r.get("server_name").and_then(Value::as_str) == Some("sitta")
         {
@@ -841,6 +944,9 @@ impl ClaudeAttempt {
             "Claude 결과의 턴이 다릅니다"
         );
         self.last_result = Some(result_id.into());
+        if self.state.native_tools {
+            self.retire_permissions()?;
+        }
         let failed = v
             .get("is_error")
             .and_then(Value::as_bool)
@@ -915,6 +1021,7 @@ impl ClaudeAttempt {
             self.state.turn_status = Some(TurnStatus::Interrupted);
             self.state.usage_turn_id = None;
             self.pending_tools.clear();
+            self.retire_permissions()?;
             self.emit(ClaudeEvent::Turn {
                 id: self.state.turn_id.clone().unwrap(),
                 status: TurnStatus::Interrupted,
@@ -986,8 +1093,12 @@ impl ClaudeAttempt {
                 && self.state.queue_cleared
                 && !self.state.protocol_failed,
             external_writers_stopped: self.state.isolation_verified
-                && !self.state.external_writers_possible,
-            detail: "Claude 파일 도구 제한·턴 종료·대기열 취소·출력 종료를 확인했습니다".into(),
+                && !self.state.external_writers_possible
+                && (!self.state.native_tools
+                    || self.state.turns_started == 0
+                    || self.state.settled_turn == self.state.turn_id),
+            detail: "Claude 도구 권한·턴 종료·대기열 취소·쓰기 종료·출력 종료를 확인했습니다"
+                .into(),
         };
         if provider.provider_finished
             && provider.external_writers_stopped

@@ -16,6 +16,9 @@ impl Project {
         Self::with_effort("low")
     }
     fn with_effort(effort: &str) -> Self {
+        Self::with_access(effort, true)
+    }
+    fn with_access(effort: &str, writes_workspace: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
         fs::write(&exe, SERVER).unwrap();
@@ -60,7 +63,7 @@ impl Project {
                     role: "implementation".into(),
                     team: None,
                     billing: Billing::Subscription,
-                    writes_workspace: true,
+                    writes_workspace,
                 },
                 &policy,
                 &discovery.quota.observations,
@@ -1084,3 +1087,5 @@ fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
     completed(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }
+
+mod native_tools;

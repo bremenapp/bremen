@@ -472,9 +472,19 @@ pub struct ClaudeState {
     pub protocol_failed: bool,
     pub external_writers_possible: bool,
     pub queue_cleared: bool,
+    #[serde(default)]
+    pub native_tools: bool,
+    #[serde(default)]
+    pub settled_turn: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {
+    Approval(super::ClaudeApproval),
+    ApprovalResolved {
+        request: super::ClaudeApproval,
+        decision: Option<crate::codex::ApprovalDecision>,
+    },
+    Tool(crate::AgentToolRun),
     Content(crate::content::ContentEvent),
     /// The completed result body, separate from partial streaming text.
     FinalAnswer {

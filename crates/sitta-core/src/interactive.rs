@@ -3,6 +3,7 @@
 mod recovery;
 
 use crate::{
+    claude::ClaudeApproval,
     codex::{ApprovalDecision, CodexApproval},
     orchestration as flow, *,
 };
@@ -535,9 +536,74 @@ struct InteractiveHost {
 struct InputRequest {
     id: u64,
     kind: &'static str,
-    approval: Option<CodexApproval>,
+    approval: Option<NativeApproval>,
+}
+#[derive(Clone, PartialEq)]
+enum NativeApproval {
+    Codex(CodexApproval),
+    Claude(ClaudeApproval),
 }
 impl InteractiveHost {
+    fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
+        ensure!(
+            self.input_request
+                .as_ref()
+                .and_then(|input| input.approval.as_ref())
+                .is_none_or(|pending| pending == &request),
+            "다른 실행의 승인 요청입니다"
+        );
+        let (kind, detail) = match &request {
+            NativeApproval::Codex(r) => (
+                "codex_approval",
+                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params}),
+            ),
+            NativeApproval::Claude(r) => (
+                "claude_approval",
+                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
+            ),
+        };
+        let accepted = self.poll_request(kind, || Ok(detail))?;
+        if let Some(input) = &mut self.input_request {
+            input.approval = Some(request.clone());
+        }
+        if self.shared.state.lock().unwrap().cancelling {
+            return Ok(Some(ApprovalDecision::Cancel));
+        }
+        Ok(accepted.map(|accepted| {
+            if accepted {
+                ApprovalDecision::Approve
+            } else {
+                ApprovalDecision::Decline
+            }
+        }))
+    }
+    fn native_approval_resolved(&mut self, request: NativeApproval) -> Result<()> {
+        if self
+            .input_request
+            .as_ref()
+            .and_then(|input| input.approval.as_ref())
+            != Some(&request)
+        {
+            return Ok(());
+        }
+        let input = self.input_request.take().unwrap();
+        let mut state = self.shared.state.lock().unwrap();
+        ensure!(
+            state
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.id == input.id && pending.kind == input.kind),
+            "해결된 승인 요청이 현재 입력과 다릅니다"
+        );
+        // A response can race the provider's cancellation. Both the displayed
+        // prompt and that response belong only to this resolved permission.
+        state.pending = None;
+        state.answer = None;
+        state.revision += 1;
+        self.shared.ready.notify_all();
+        Ok(())
+    }
+
     fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
         ensure!(
             serde_json::to_vec(&detail)?.len() <= 256 * 1024,
@@ -637,53 +703,16 @@ impl flow::Host for InteractiveHost {
         }))
     }
     fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
-        ensure!(
-            self.input_request
-                .as_ref()
-                .and_then(|input| input.approval.as_ref())
-                .is_none_or(|pending| pending == request),
-            "다른 실행의 승인 요청입니다"
-        );
-        let accepted = self.poll_request("codex_approval", || Ok(json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params})))?;
-        if let Some(input) = &mut self.input_request {
-            input.approval = Some(request.clone());
-        }
-        if self.shared.state.lock().unwrap().cancelling {
-            return Ok(Some(ApprovalDecision::Cancel));
-        }
-        Ok(accepted.map(|accepted| {
-            if accepted {
-                ApprovalDecision::Approve
-            } else {
-                ApprovalDecision::Decline
-            }
-        }))
+        self.native_approval(NativeApproval::Codex(request.clone()))
     }
     fn codex_approval_resolved(&mut self, request: &CodexApproval) -> Result<()> {
-        if self
-            .input_request
-            .as_ref()
-            .and_then(|input| input.approval.as_ref())
-            != Some(request)
-        {
-            return Ok(());
-        }
-        let input = self.input_request.take().unwrap();
-        let mut state = self.shared.state.lock().unwrap();
-        ensure!(
-            state
-                .pending
-                .as_ref()
-                .is_none_or(|pending| pending.id == input.id && pending.kind == "codex_approval"),
-            "해결된 승인 요청이 현재 입력과 다릅니다"
-        );
-        // A response can race the provider's cancellation. Both the displayed
-        // prompt and that response belong only to this resolved permission.
-        state.pending = None;
-        state.answer = None;
-        state.revision += 1;
-        self.shared.ready.notify_all();
-        Ok(())
+        self.native_approval_resolved(NativeApproval::Codex(request.clone()))
+    }
+    fn claude_approval(&mut self, request: &ClaudeApproval) -> Result<Option<ApprovalDecision>> {
+        self.native_approval(NativeApproval::Claude(request.clone()))
+    }
+    fn claude_approval_resolved(&mut self, request: &ClaudeApproval) -> Result<()> {
+        self.native_approval_resolved(NativeApproval::Claude(request.clone()))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;
