@@ -6,11 +6,12 @@ export function startControls(context) {
     command_permission: ['명령 실행 승인', '실행 파일·인자·작업 경로를 확인하세요. 이 명령 한 번에만 적용됩니다.'],
     codex_approval: ['Codex 요청 승인', '제공사가 요청한 권한과 범위를 확인하세요. 요청에 표시된 범위로 승인됩니다.'],
     command_cleanup: ['명령의 외부 작업 종료 확인', '이 명령에서 시작한 외부·분리 작업의 파일 쓰기가 모두 끝났는지 직접 확인하세요. 확인할 수 없으면 작업 공간을 잠근 상태로 둡니다.'],
+    recovery_cleanup: ['중단된 실행의 종료 확인', '표시된 실행의 제공사 작업·대기열과 외부·분리 작업의 파일 쓰기가 모두 종료됐는지 직접 확인하세요. 진행 기록에서 이 실행의 명령을 확인할 수 있습니다. 확인할 수 없으면 작업 공간 잠금을 유지합니다.'],
     agent_cleanup: ['에이전트의 외부 작업 종료 확인', '이 턴에서 시작한 외부·분리 작업의 파일 쓰기가 모두 끝났는지 직접 확인하세요. 확인할 수 없으면 작업 공간을 잠근 상태로 둡니다.'],
   };
   function render() {
     const disabled = busy || !online || boundaryChanged || !context.isReady() || context.hasChanged();
-    for (const id of ['run', 'cancel', 'answer', 'control-answer', 'approve', 'decline']) $(id).disabled = disabled;
+    for (const id of ['run', 'recover', 'cancel', 'answer', 'control-answer', 'approve', 'decline']) $(id).disabled = disabled;
     if (context.hasChanged()) boundaryChanged = true;
     if (!state) {
       if (boundaryChanged) {
@@ -24,6 +25,7 @@ export function startControls(context) {
     $('control-status').textContent = boundaryChanged ? '실행기가 바뀌었습니다. 화면을 새로고침해 작업을 다시 확인하세요.'
       : !context.isReady() && online ? '작업 기록을 확인하고 있습니다.'
       : !online ? '실행기 연결이 끊겼습니다. 연결을 복구하고 있습니다.'
+      : state.recovering ? (state.cancelling ? '종료 확인을 중단하고 있습니다.' : prompt ? '중단된 실행의 종료 확인을 기다리고 있습니다.' : '소유한 프로세스의 종료를 확인하고 있습니다.')
       : state.cancelling && state.running ? '취소를 저장했습니다. 실행과 파일 쓰기의 종료를 확인하고 있습니다.'
       : state.running ? (prompt ? '사용자의 확인을 기다리고 있습니다.' : '작업을 실행하고 있습니다.')
       : state.status || (state.question ? '답변을 기다리고 있습니다.' : state.can_run ? '저장된 팀과 실행 정책으로 작업을 시작합니다.' : '지금 실행할 단계가 없습니다. 중단된 작업은 종료 확인과 재개가 필요합니다.');
@@ -33,12 +35,15 @@ export function startControls(context) {
       $('prompt-title').textContent = title;
       $('prompt-help').textContent = help;
       $('prompt-detail').textContent = JSON.stringify(prompt.detail, null, 2);
-      $('approve').textContent = cleanup ? '외부 작업 종료 확인' : '승인';
+      $('approve').textContent = prompt.kind === 'recovery_cleanup' ? '이 실행의 종료 확인' : cleanup ? '외부 작업 종료 확인' : '승인';
       $('decline').textContent = cleanup ? '확인할 수 없음' : '거절';
     }
-    if (state.pending_messages) $('control-status').textContent += ` 후속 메시지 ${state.pending_messages}개를 저장했습니다. 현재 단계의 종료 확인 뒤 반영합니다.`;
+    if (state.pending_messages) $('control-status').textContent += ` 후속 메시지 ${state.pending_messages}개를 저장했습니다. ${state.recovering || state.recovery ? '종료 확인을 마친 뒤 실행 버튼으로 반영하세요.' : !state.running ? '실행 버튼으로 반영하세요.' : '현재 단계의 종료 확인 뒤 반영합니다.'}`;
     $('answer-form').hidden = false;
     $('control-question').textContent = state.question || '이 작업에 보낼 메시지';
+    $('recover').hidden = !state.recovery;
+    $('recover').disabled = disabled || !state.recovery;
+    $('cancel').textContent = state.recovering ? '확인 중단' : '실행 취소';
     $('run').hidden = !state.can_run;
     $('cancel').hidden = !state.can_cancel;
     $('run').disabled = disabled || !state.can_run;
@@ -101,6 +106,7 @@ export function startControls(context) {
     } finally { busy = false; await poll(); }
   }
   $('run').addEventListener('click', () => send('run', {workflow_revision:state?.workflow_revision}));
+  $('recover').addEventListener('click', () => { if (state?.recovery) send('recover', {workflow_revision:state.workflow_revision, owner:state.recovery}); });
   $('cancel').addEventListener('click', () => send('cancel'));
   for (const [id, accept] of [['approve', true], ['decline', false]]) {
     $(id).addEventListener('click', () => { if (state?.pending) send('respond', {request_id:state.pending.id, accept}); });
