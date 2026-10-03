@@ -94,13 +94,30 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (prompt && !strcmp(prompt, "/config")) {
-        puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":false,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}");
+        char gate[PATH_MAX];
+        snprintf(gate, sizeof(gate), "%s/config/gate.sh", root);
+        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":false,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}", access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\"," : "");
+        puts("");
         return 0;
     }
     if (prompt && !strcmp(prompt, "/usage")) {
         const double left = !strcmp(mode, "high") || !access(marker, F_OK) ? .1 : .9;
         printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":%.1f,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}\n", left);
         return 0;
+    }
+    int native = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dangerously-skip-permissions")) native = 1;
+    if (native || (prompt && !strcmp(prompt, "/hooks"))) {
+        char script[PATH_MAX];
+        strlcpy(script, mode_path, sizeof(script));
+        char *end = strrchr(script, '/');
+        strlcpy(end + 1, "gemini_native.py", sizeof(script) - (size_t)(end + 1 - script));
+        char **args = calloc((size_t)argc + 4, sizeof(char *));
+        if (!args) return 2;
+        args[0] = "/usr/bin/python3"; args[1] = "-I"; args[2] = "-u"; args[3] = script;
+        for (int i = 1; i < argc; i++) args[i + 3] = argv[i];
+        execv(args[0], args);
+        return 2;
     }
     if (!schema) return 2;
     sigset_t mask;

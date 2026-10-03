@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{
     collections::VecDeque,
     io::{self, Read, Write},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, RawFd},
     process::{ChildStderr, ChildStdin, ChildStdout},
     time::{Duration, Instant},
 };
@@ -25,6 +25,7 @@ pub(crate) struct JsonLines {
     diagnostic_bytes: Vec<u8>,
     diagnostic: Option<DiagnosticParser>,
     text_output: bool,
+    poll_fds: Vec<libc::pollfd>,
 }
 impl JsonLines {
     pub fn new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
@@ -46,6 +47,7 @@ impl JsonLines {
             diagnostic_bytes: Vec::new(),
             diagnostic: None,
             text_output: false,
+            poll_fds: Vec::with_capacity(3),
         })
     }
 
@@ -56,8 +58,10 @@ impl JsonLines {
         self.text_output = true;
     }
 
-    fn drain(&mut self, wait: Duration, writable: bool) -> Result<()> {
-        let mut fds = [
+    fn drain(&mut self, wait: Duration, writable: bool, external: &[RawFd]) -> Result<bool> {
+        let fds = &mut self.poll_fds;
+        fds.clear();
+        fds.extend([
             libc::pollfd {
                 fd: self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                 events: libc::POLLIN,
@@ -77,7 +81,12 @@ impl JsonLines {
                 events: libc::POLLOUT,
                 revents: 0,
             },
-        ];
+        ]);
+        fds.extend(external.iter().map(|fd| libc::pollfd {
+            fd: *fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }));
         let ready = unsafe {
             libc::poll(
                 fds.as_mut_ptr(),
@@ -88,7 +97,7 @@ impl JsonLines {
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
-                return Ok(());
+                return Ok(false);
             }
             return Err(error).context("cannot wait for provider pipes");
         }
@@ -184,7 +193,7 @@ impl JsonLines {
                 }
             }
         }
-        Ok(())
+        Ok(fds[3..].iter().any(|fd| fd.revents != 0))
     }
 
     pub(crate) fn validate_request(value: &Value) -> Result<()> {
@@ -222,7 +231,11 @@ impl JsonLines {
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) =>
                 {
-                    self.drain(deadline.saturating_duration_since(Instant::now()), true)?;
+                    self.drain(
+                        deadline.saturating_duration_since(Instant::now()),
+                        true,
+                        &[],
+                    )?;
                 }
                 Err(e) => return Err(e).context("cannot send provider request"),
             }
@@ -231,6 +244,16 @@ impl JsonLines {
     }
 
     pub fn next(&mut self, wait: Duration) -> Result<Option<Value>> {
+        self.next_with_fds(wait, &[])
+    }
+
+    /// Wake on host-owned hook sockets as well as provider output, without an
+    /// idle polling thread. The caller drains the external descriptors.
+    pub(crate) fn next_with_fds(
+        &mut self,
+        wait: Duration,
+        external: &[RawFd],
+    ) -> Result<Option<Value>> {
         let deadline = Instant::now() + wait;
         loop {
             if let Some((value, len)) = self.frames.pop_front() {
@@ -241,8 +264,12 @@ impl JsonLines {
                 self.stdout.is_some() || (self.diagnostic.is_some() && self.stderr.is_some()),
                 "provider event stream closed"
             );
-            self.drain(deadline.saturating_duration_since(Instant::now()), false)?;
-            if self.frames.is_empty() && Instant::now() >= deadline {
+            let ready = self.drain(
+                deadline.saturating_duration_since(Instant::now()),
+                false,
+                external,
+            )?;
+            if self.frames.is_empty() && (ready || Instant::now() >= deadline) {
                 return Ok(None);
             }
         }

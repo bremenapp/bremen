@@ -20,6 +20,7 @@ pub(super) struct Profile {
     pub cwd: PathBuf,
     executable: PathBuf,
     sandbox: String,
+    pub(super) native: bool,
 }
 fn quoted(path: &Path) -> Result<String> {
     let value = path.to_str().context("Gemini 경로는 UTF-8이어야 합니다")?;
@@ -50,7 +51,105 @@ pub(super) fn sandbox(executable: &Path, root: &Path) -> Result<String> {
         quoted(executable)?
     ))
 }
+pub(super) fn native_sandbox(root: &Path, workspace: &Path, writes: bool) -> Result<String> {
+    let write_workspace = if writes {
+        format!("(allow file-write* (subpath {}))", quoted(workspace)?)
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath {}) (literal "/dev/null") (literal "/dev/stderr") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
+{}
+(deny file-write* (subpath {}) (literal {}) (literal {}) (literal {}) (subpath {}))
+"#,
+        quoted(root)?,
+        write_workspace,
+        quoted(&root.join("config"))?,
+        quoted(&root.join("antigravity-cli/settings.json"))?,
+        quoted(root)?,
+        quoted(&root.join("antigravity-cli"))?,
+        quoted(&root.join("workspace"))?
+    ))
+}
 impl Profile {
+    /// Keep CLI discovery in its empty workspace. The assigned directory is
+    /// passed in the task and granted by the OS profile, so its customizations
+    /// cannot replace the immutable approval hook or enable plugins.
+    pub fn enable_native(
+        &mut self,
+        workspace: &Path,
+        writes: bool,
+        expected_account: &str,
+    ) -> Result<super::bridge::Bridge> {
+        let workspace = workspace.canonicalize()?;
+        let socket = self.root.join("config/g");
+        let bridge = super::bridge::Bridge::bind(&socket)?;
+        fs::write(
+            self.root.join("config/gate.sh"),
+            super::bridge::script(&socket)?,
+        )?;
+        let command = format!(
+            "/bin/sh '{}'",
+            self.root
+                .join("config/gate.sh")
+                .display()
+                .to_string()
+                .replace('\'', "'\\''")
+        );
+        // The CLI requires a hook timeout. Expiry fails closed and does not cap
+        // the task or the running command; the host keeps cancellation active.
+        let handler = json!({"type":"command","command":command,"timeout":86400});
+        fs::write(
+            self.root.join("config/hooks.json"),
+            serde_json::to_vec(&json!({
+                "sitta-gate":{
+                    "PreToolUse":[{"matcher":"*","hooks":[handler.clone()]}],
+                    "Stop":[handler]
+                }
+            }))?,
+        )?;
+        fs::write(self.root.join("config/agents/sitta.md"), concat!(
+            "---\nname: sitta\ndescription: Sitta native development agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\n",
+            "tools: [view_file, list_dir, find_by_name, grep_search, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, finish]\n",
+            "skills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: auto\n---\n",
+            "Sitta coordinates the task, role, permissions, quota and verification. Use native tools in the assigned task workspace, which is specified in the user message and differs from your CLI working directory. Use absolute paths and the assigned workspace for command Cwd. ",
+            "Every tool is gated by Sitta. Do not delegate, change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles must not write or execute commands. ",
+            "Report actual tool results separately from your assessment. Call finish with the requested structured response, an empty actions array and the final response in summary.\n"
+        ))?;
+        fs::write(
+            self.root.join("antigravity-cli/settings.json"),
+            serde_json::to_vec(&json!({
+                "useG1Credits":false,"toolPermission":"strict",
+                "permissions":{"deny":["read_url(*)","mcp(*)","execute_url(*)"]}
+            }))?,
+        )?;
+        self.sandbox = native_sandbox(&self.root, &workspace, writes)?;
+        fs::create_dir(self.root.join("tmp"))?;
+        self.native = true;
+        let (account, data) = self
+            .metadata("hooks")
+            .context("Gemini 승인 훅 조회에 실패했습니다")?;
+        // /hooks is metadata-only, and reports the resolved actions, source and
+        // enabled state rather than merely echoing a settings file.
+        ensure!(
+            data == json!({"hooks":[{
+                "name":"sitta-gate","enabled":true,"source":self.root.join("config/hooks.json"),
+                "actions":[
+                    {"event":"PreToolUse","matcher":"*","type":"command","command":command,"timeout_seconds":86400},
+                    {"event":"Stop","type":"command","command":command,"timeout_seconds":86400}
+                ]
+            }]}),
+            "Gemini 승인 훅 구성이 적용되지 않았습니다"
+        );
+        ensure!(
+            account == expected_account,
+            "Gemini 훅 조회 계정이 바뀌었습니다"
+        );
+        Ok(bridge)
+    }
     pub fn new(executable: &Path) -> Result<Self> {
         ensure!(
             executable.is_absolute(),
@@ -95,6 +194,7 @@ impl Profile {
             cwd,
             executable,
             sandbox,
+            native: false,
         })
     }
     pub fn command(&self, args: &[String]) -> ProcessCommand {
@@ -131,6 +231,21 @@ impl Profile {
         command
             .env
             .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+        if self.native {
+            for (key, value) in [
+                ("SHELL", "/bin/sh"),
+                ("ENV", "/dev/null"),
+                ("BASH_ENV", "/dev/null"),
+            ] {
+                command.env.insert(key.into(), value.into());
+            }
+            command
+                .env
+                .insert("TMPDIR".into(), self.root.join("tmp").into_os_string());
+            command
+                .env
+                .insert("ZDOTDIR".into(), self.root.join("config").into_os_string());
+        }
         command
     }
     pub fn verify_version(&self) -> Result<()> {

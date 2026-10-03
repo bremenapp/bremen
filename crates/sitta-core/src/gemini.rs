@@ -1,7 +1,9 @@
-//! Pinned Antigravity CLI subscription transport with Sitta-owned file proposals.
+//! Pinned Antigravity CLI subscription transport with host-gated native tools.
 //! The CLI keeps its Keychain login, but receives a private immutable configuration
 //! and a macOS write/exec sandbox. It never runs in the task workspace.
+mod bridge;
 mod isolation;
+mod native;
 mod protocol;
 mod transcript;
 use crate::{
@@ -12,6 +14,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use isolation::Profile;
+pub use native::GeminiApproval;
 use protocol::text;
 pub use protocol::{GeminiEvent, GeminiQuota, GeminiQuotaRejection, GeminiState, TurnStatus};
 use serde_json::{json, Value};
@@ -28,10 +31,14 @@ fn now() -> Result<i64> {
         .try_into()?)
 }
 fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<GeminiQuota> {
-    let (observed, settings) = profile.metadata("config")?;
+    let (observed, settings) = profile
+        .metadata("config")
+        .context("Gemini 구독 설정 조회에 실패했습니다")?;
     ensure!(observed == account, "Gemini 설정 조회 계정이 바뀌었습니다");
-    protocol::settings(&settings)?;
-    let (observed, value) = profile.metadata("usage")?;
+    protocol::settings(&settings, profile.native)?;
+    let (observed, value) = profile
+        .metadata("usage")
+        .context("Gemini 한도 조회에 실패했습니다")?;
     ensure!(observed == account, "Gemini 한도 조회 계정이 바뀌었습니다");
     observe_quota(store, account, &value, now()?)
 }
@@ -122,6 +129,7 @@ pub struct GeminiAttempt {
     events: VecDeque<GeminiEvent>,
     continuation: Option<String>,
     transcript: transcript::Transcript,
+    native: Option<native::NativeState>,
 }
 impl GeminiAttempt {
     pub fn state(&self) -> &GeminiState {
@@ -131,6 +139,17 @@ impl GeminiAttempt {
         store.provider_state(id)
     }
     pub fn connect(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
+        Self::connect_mode(store, id, discovery, false)
+    }
+    pub fn connect_native(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
+        Self::connect_mode(store, id, discovery, true)
+    }
+    fn connect_mode(
+        store: &mut Store,
+        id: i64,
+        discovery: &GeminiDiscovery,
+        native_tools: bool,
+    ) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
@@ -141,11 +160,22 @@ impl GeminiAttempt {
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
-        let profile = Profile::new(&discovery.executable)?;
+        let mut profile = Profile::new(&discovery.executable)?;
         profile.verify_version()?;
+        let native = if native_tools {
+            let workspace = store.task(attempt.task_id)?.workspace;
+            let bridge = profile.enable_native(
+                &workspace,
+                assignment.writes_workspace,
+                &discovery.account,
+            )?;
+            Some(native::NativeState::new(bridge, workspace))
+        } else {
+            None
+        };
         let quota = refresh(store, &profile, &discovery.account)?;
         quota.authorize(&assignment, &policy, now()?)?;
-        let args = vec![
+        let mut args = vec![
             "--agent".into(),
             "sitta".into(),
             "--model".into(),
@@ -162,6 +192,11 @@ impl GeminiAttempt {
             "-p".into(),
             "".into(),
         ];
+        if native_tools {
+            // Headless cannot receive permission replies. Every tool is instead
+            // blocked by the verified, immutable PreToolUse socket gate.
+            args.push("--dangerously-skip-permissions".into());
+        }
         let mut running = RunningProcess::spawn(store, id, profile.command(&args))?;
         let mut wire = JsonLines::new(
             running.take_stdin().context("Gemini 입력이 없습니다")?,
@@ -190,10 +225,15 @@ impl GeminiAttempt {
                 usage_current: false,
                 isolation_verified: false,
                 protocol_failed: false,
+                native_tools,
+                turn_id: None,
+                fully_idle: false,
+                settled_turn: None,
             },
             events: VecDeque::new(),
             continuation: None,
             transcript: transcript::Transcript::default(),
+            native,
         };
         store.save_provider_state(id, &this.state)?;
         let deadline = Instant::now() + RPC_WAIT;
@@ -218,7 +258,11 @@ impl GeminiAttempt {
                                 == Some(this.assignment.model.model.as_str())
                             && v.pointer("/init/agent").and_then(Value::as_str) == Some("sitta")
                             && v.pointer("/init/permission_mode").and_then(Value::as_str)
-                                == Some("strict")
+                                == Some(if native_tools {
+                                    "always-proceed"
+                                } else {
+                                    "strict"
+                                })
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
                             && v.pointer("/init/json_schema") == Some(&protocol::schema()),
@@ -257,7 +301,17 @@ impl GeminiAttempt {
             self.continuation.is_none(),
             "Gemini 파일 요청 결과를 먼저 전달해야 합니다"
         );
-        let prompt = format!("Sitta file tools: {}\nTask: {input}", files::specs());
+        let prompt = if self.native.is_some() {
+            format!(
+                "Task workspace: {}\nTask: {input}",
+                store
+                    .task(store.attempt(self.state.attempt_id)?.task_id)?
+                    .workspace
+                    .display()
+            )
+        } else {
+            format!("Sitta file tools: {}\nTask: {input}", files::specs())
+        };
         self.submit(store, &prompt)
     }
     /// Continue only after the caller has consumed the preceding turn's events.
@@ -286,6 +340,13 @@ impl GeminiAttempt {
         );
         let message = user_message(input);
         JsonLines::validate_request(&message)?;
+        if let Some(native) = &mut self.native {
+            ensure!(
+                self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id,
+                "Gemini 이전 턴의 쓰기 종료를 확인해야 합니다"
+            );
+            native.clear_turn()?;
+        }
         self.refresh(store)?;
         let previous = self.state.clone();
         self.state.turns_started = self
@@ -295,6 +356,12 @@ impl GeminiAttempt {
             .context("Gemini 턴 번호가 넘쳤습니다")?;
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_current = false;
+        self.state.turn_id = Some(format!(
+            "{}:{}",
+            self.state.session_id, self.state.turns_started
+        ));
+        self.state.fully_idle = false;
+        self.state.settled_turn = None;
         let mut sent = false;
         let result = store.activate_provider_turn(
             self.state.attempt_id,
@@ -329,26 +396,49 @@ impl GeminiAttempt {
         self.emit(GeminiEvent::Quota(self.state.quota.clone()))
     }
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<GeminiEvent>> {
+        self.poll_event(store, wait, false).map(|(event, _)| event)
+    }
+    pub(crate) fn poll_event(
+        &mut self,
+        store: &mut Store,
+        wait: Duration,
+        drain: bool,
+    ) -> Result<(Option<GeminiEvent>, bool)> {
         let deadline = Instant::now() + wait;
         loop {
             if let Some(event) = self.events.pop_front() {
-                return Ok(Some(event));
+                return Ok((Some(event), false));
             }
-            let result = self
-                .wire
-                .next(deadline.saturating_duration_since(Instant::now()))
-                .and_then(|v| {
-                    if let Some(v) = v {
-                        self.handle(store, v)?;
-                    }
-                    Ok(())
-                });
-            if let Err(error) = result {
-                self.fail(store)?;
-                return Err(error);
+            let result = (|| {
+                self.refresh_native_quota(store)?;
+                let fds = self.native.as_mut().map(|n| n.bridge.fds()).unwrap_or(&[]);
+                let v = self.wire.next_with_fds(
+                    if drain {
+                        Duration::ZERO
+                    } else {
+                        deadline.saturating_duration_since(Instant::now())
+                    },
+                    fds,
+                )?;
+                let idle = v.is_none();
+                if let Some(v) = v {
+                    self.handle(store, v)?;
+                }
+                self.native_hooks(store)?;
+                Ok(idle)
+            })();
+            let idle = match result {
+                Ok(idle) => idle,
+                Err(error) => {
+                    self.fail(store)?;
+                    return Err(error);
+                }
+            };
+            if let Some(event) = self.events.pop_front() {
+                return Ok((Some(event), false));
             }
-            if self.events.is_empty() && Instant::now() >= deadline {
-                return Ok(None);
+            if drain || Instant::now() >= deadline {
+                return Ok((None, idle));
             }
         }
     }
@@ -365,6 +455,19 @@ impl GeminiAttempt {
                         && text(step, "conversation_id")? == self.state.session_id,
                     "Gemini 이벤트가 현재 턴과 다릅니다"
                 );
+                if self.native.is_some() && matches!(text(step, "step_type")?, "tool" | "finish") {
+                    self.native_step(store, step)?;
+                    return store.save_provider_state(self.state.attempt_id, &self.state);
+                }
+                if self.native.is_some() && step["step_type"] == "checkpoint" {
+                    ensure!(
+                        step.get("tool_name").is_none()
+                            && step.get("tool_info").is_none()
+                            && matches!(text(step, "state")?, "ACTIVE" | "DONE"),
+                        "Gemini 체크포인트 이벤트가 잘못됐습니다"
+                    );
+                    return Ok(());
+                }
                 ensure!(
                     step.get("tool_name")
                         .is_none_or(|v| v.as_str() == Some("finish"))
@@ -376,7 +479,17 @@ impl GeminiAttempt {
                             && step
                                 .pointer("/tool_info/name")
                                 .is_none_or(|v| v.as_str() == Some("finish")))),
-                    "Gemini가 허용하지 않은 단계 또는 도구를 실행했습니다"
+                    "Gemini가 허용하지 않은 단계를 보냈습니다: {} / {}",
+                    text(step, "step_type")?
+                        .chars()
+                        .take(64)
+                        .collect::<String>(),
+                    step.get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .take(64)
+                        .collect::<String>()
                 );
                 if let Some(delta) = step
                     .get("text_delta")
@@ -449,6 +562,7 @@ impl GeminiAttempt {
                 TurnStatus::Failed
             },
         );
+        self.retire_native_permissions()?;
         let mut summary = String::new();
         if status == "SUCCESS" && !stopping {
             ensure!(
@@ -463,6 +577,10 @@ impl GeminiAttempt {
             ensure!(
                 proposal.actions.len() <= 16,
                 "Gemini 파일 요청 묶음이 너무 큽니다"
+            );
+            ensure!(
+                !self.state.native_tools || proposal.actions.is_empty(),
+                "Gemini native 응답에 파일 대행 요청이 있습니다"
             );
             summary = proposal.summary;
             if !proposal.actions.is_empty() {
@@ -600,7 +718,11 @@ impl GeminiAttempt {
             attempt_id: Some(self.state.attempt_id),
             provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
                 && !self.state.protocol_failed,
-            external_writers_stopped: self.state.isolation_verified && !self.state.protocol_failed,
+            external_writers_stopped: self.state.isolation_verified
+                && !self.state.protocol_failed
+                && (!self.state.native_tools
+                    || self.state.turns_started == 0
+                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)),
             detail: "Gemini 제한된 에이전트·격리·턴 종료·입출력 종료를 확인했습니다".into(),
         };
         if provider.provider_finished

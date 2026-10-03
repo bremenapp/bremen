@@ -221,6 +221,16 @@ pub trait Host {
     fn claude_approval_resolved(&mut self, _request: &crate::claude::ClaudeApproval) -> Result<()> {
         Ok(())
     }
+    /// Antigravity's immutable PreToolUse hook waits for this exact call.
+    fn gemini_approval(
+        &mut self,
+        _request: &crate::gemini::GeminiApproval,
+    ) -> Result<Option<crate::codex::ApprovalDecision>> {
+        Ok(Some(crate::codex::ApprovalDecision::Decline))
+    }
+    fn gemini_approval_resolved(&mut self, _request: &crate::gemini::GeminiApproval) -> Result<()> {
+        Ok(())
+    }
     /// Fresh evidence for detached/remote writers beyond provider terminal
     /// cleanup. Return promptly with None while user input is pending: the core
     /// must remain able to cancel the live provider and its owned processes.

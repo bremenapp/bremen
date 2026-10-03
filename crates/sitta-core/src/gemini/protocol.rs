@@ -56,7 +56,7 @@ pub(super) fn same_account(account: &mut Option<String>, v: &Value) -> Result<()
     *account = Some(next.into());
     Ok(())
 }
-pub(super) fn settings(v: &Value) -> Result<()> {
+pub(super) fn settings(v: &Value, native: bool) -> Result<()> {
     let c = &v["config"];
     ensure!(
         c["useG1Credits"] == false
@@ -73,19 +73,25 @@ pub(super) fn settings(v: &Value) -> Result<()> {
         .pointer("/permissions/deny")
         .and_then(Value::as_array)
         .context("Gemini 권한 제한이 없습니다")?;
-    for name in [
-        "command(*)",
-        "unsandboxed(*)",
-        "write_file(*)",
-        "read_url(*)",
-        "mcp(*)",
-        "execute_url(*)",
-    ] {
-        ensure!(
-            deny.iter().any(|v| v.as_str() == Some(name)),
-            "Gemini 권한 제한이 바뀌었습니다"
-        );
-    }
+    let required = if native {
+        &["read_url(*)", "mcp(*)", "execute_url(*)"][..]
+    } else {
+        &[
+            "command(*)",
+            "unsandboxed(*)",
+            "write_file(*)",
+            "read_url(*)",
+            "mcp(*)",
+            "execute_url(*)",
+        ][..]
+    };
+    ensure!(
+        deny.len() == required.len()
+            && required
+                .iter()
+                .all(|name| deny.iter().any(|v| v.as_str() == Some(name))),
+        "Gemini 권한 제한이 바뀌었습니다"
+    );
     ensure!(
         c.pointer("/permissions/allow")
             .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
@@ -359,9 +365,23 @@ pub struct GeminiState {
     pub usage_current: bool,
     pub isolation_verified: bool,
     pub protocol_failed: bool,
+    #[serde(default)]
+    pub native_tools: bool,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub fully_idle: bool,
+    #[serde(default)]
+    pub settled_turn: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub enum GeminiEvent {
+    Approval(super::GeminiApproval),
+    ApprovalResolved {
+        request: super::GeminiApproval,
+        decision: Option<crate::codex::ApprovalDecision>,
+    },
+    Tool(crate::AgentToolRun),
     Content(crate::content::ContentEvent),
     Quota(GeminiQuota),
     Text(String),

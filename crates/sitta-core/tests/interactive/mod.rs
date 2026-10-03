@@ -1227,88 +1227,102 @@ fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
 }
 
 #[test]
-fn claude_native_approval_and_cleanup_follow_controller_input() -> Result<()> {
-    for outcome in ["accept", "decline", "cancel", "followup", "unknown-cleanup"] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Claude])?;
-        let first = request(
-            &models.catalog,
-            Provider::Claude,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        start(&mut p, first, &[])?;
-        response(
-            &p,
-            Provider::Claude,
-            &decision(
-                &p,
-                flow::Action::Ask {
-                    question: "Next?".into(),
-                },
-            ),
-            None,
-        )?;
-        let path = p.root.path().join("claude/workflow.json");
-        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        payload["native_command"] = json!("touch approved-marker");
-        fs::write(&path, serde_json::to_vec(&payload)?)?;
-        let mut c = controller(&p, &models)?;
-        run(&mut c, &mut p)?;
-        let approval = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|r| r.kind == "claude_approval")
-        })?;
-        assert!(!p.workspace.join("approved-marker").exists());
-        if outcome == "cancel" {
-            c.apply(Action::Cancel {
-                session: approval.session.clone(),
-                revision: approval.revision,
-            })?;
-        } else if outcome == "followup" {
+fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Result<()> {
+    for provider in [Provider::Claude, Provider::Gemini] {
+        for outcome in ["accept", "decline", "cancel", "followup", "unknown-cleanup"] {
+            let mut p = Project::new()?;
+            let models = setup(&mut p, &[provider])?;
+            let first = request(
+                &models.catalog,
+                provider,
+                "orchestrator",
+                flow::Purpose::Work,
+            );
+            start(&mut p, first, &[])?;
             response(
                 &p,
-                Provider::Claude,
+                provider,
                 &decision(
                     &p,
                     flow::Action::Ask {
-                        question: "Updated?".into(),
+                        question: "Next?".into(),
                     },
                 ),
                 None,
             )?;
-            send_message(
-                &mut c,
-                "claude-followup",
-                "Stop that command and ask me for the next step",
-            )?;
-        } else {
-            respond(&mut c, &mut p, &approval, outcome != "decline")?;
-        }
-        if matches!(outcome, "accept" | "unknown-cleanup") {
-            let cleanup = wait(&c, &p, |s| {
-                s.pending
-                    .as_ref()
-                    .is_some_and(|r| r.kind == "agent_cleanup")
+            if provider == Provider::Gemini {
+                fs::write(
+                    p.root.path().join("gemini/workflow-native-command"),
+                    "touch approved-marker",
+                )?;
+            } else {
+                let path = p.root.path().join("claude/workflow.json");
+                let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+                payload["native_command"] = json!("touch approved-marker");
+                fs::write(&path, serde_json::to_vec(&payload)?)?;
+            }
+            let mut c = controller(&p, &models)?;
+            run(&mut c, &mut p)?;
+            let approval = wait(&c, &p, |s| {
+                s.pending.as_ref().is_some_and(|r| {
+                    r.kind
+                        == if provider == Provider::Claude {
+                            "claude_approval"
+                        } else {
+                            "gemini_approval"
+                        }
+                })
             })?;
-            assert!(respond(&mut c, &mut p, &approval, true).is_err());
-            respond(&mut c, &mut p, &cleanup, outcome == "accept")?;
-        }
-        let stopped = wait(&c, &p, |s| !s.running)?;
-        assert!(stopped.pending.is_none());
-        assert_eq!(
-            p.workspace.join("approved-marker").exists(),
-            matches!(outcome, "accept" | "unknown-cleanup")
-        );
-        if outcome == "unknown-cleanup" {
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-        }
-        if outcome == "accept" {
+            assert!(!p.workspace.join("approved-marker").exists());
+            if outcome == "cancel" {
+                c.apply(Action::Cancel {
+                    session: approval.session.clone(),
+                    revision: approval.revision,
+                })?;
+            } else if outcome == "followup" {
+                response(
+                    &p,
+                    provider,
+                    &decision(
+                        &p,
+                        flow::Action::Ask {
+                            question: "Updated?".into(),
+                        },
+                    ),
+                    None,
+                )?;
+                send_message(
+                    &mut c,
+                    "claude-followup",
+                    "Stop that command and ask me for the next step",
+                )?;
+            } else {
+                respond(&mut c, &mut p, &approval, outcome != "decline")?;
+            }
+            if matches!(outcome, "accept" | "unknown-cleanup") {
+                let cleanup = wait(&c, &p, |s| {
+                    s.pending
+                        .as_ref()
+                        .is_some_and(|r| r.kind == "agent_cleanup")
+                })?;
+                assert!(respond(&mut c, &mut p, &approval, true).is_err());
+                respond(&mut c, &mut p, &cleanup, outcome == "accept")?;
+            }
+            let stopped = wait(&c, &p, |s| !s.running)?;
+            assert!(stopped.pending.is_none());
             assert_eq!(
-                p.store.agent_tools(p.task.id, 0, 10)?[0].status,
-                AgentToolStatus::Completed
+                p.workspace.join("approved-marker").exists(),
+                matches!(outcome, "accept" | "unknown-cleanup")
             );
+            if outcome == "unknown-cleanup" {
+                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+            }
+            if outcome == "accept" {
+                assert_eq!(
+                    p.store.agent_tools(p.task.id, 0, 10)?[0].status,
+                    AgentToolStatus::Completed
+                );
+            }
         }
     }
     Ok(())

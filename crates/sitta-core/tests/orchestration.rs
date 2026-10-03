@@ -98,6 +98,21 @@ impl flow::Host for Host {
             codex::ApprovalDecision::Decline
         }))
     }
+    fn gemini_approval(
+        &mut self,
+        request: &gemini::GeminiApproval,
+    ) -> Result<Option<codex::ApprovalDecision>> {
+        Ok(Some(
+            if matches!(
+                request.params["tool_name"].as_str(),
+                Some("write_to_file" | "view_file")
+            ) {
+                codex::ApprovalDecision::Approve
+            } else {
+                codex::ApprovalDecision::Decline
+            },
+        ))
+    }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
             detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
@@ -431,24 +446,27 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         assert_eq!(commands[2].process.as_ref().unwrap().exit_code, Some(0));
         if writer == Provider::Gemini {
             let page = p.store.timeline(p.task.id, None, 200)?;
-            let progress: Vec<_> = page
-                .entries
-                .iter()
-                .filter(|e| {
-                    e.kind == timeline::TimelineKind::Explanation
-                        && e.text == "File proposal prepared."
-                })
-                .collect();
-            assert_eq!(progress.len(), 2); // One per file-action proposal; not the final control turn.
-            assert!(progress
-                .iter()
-                .all(|e| e.source.as_ref().unwrap().provider == "google"
-                    && e.stream.as_ref().unwrap().status == content::ContentStatus::Complete));
+            let tools = p.store.agent_tools(p.task.id, 0, 20)?;
+            assert_eq!(tools.len(), 2);
+            assert!(tools.iter().all(|r| r.status == AgentToolStatus::Completed
+                && matches!(r.tool, AgentTool::FileChange { .. })));
+            assert_eq!(
+                page.entries
+                    .iter()
+                    .filter(|e| e.kind == timeline::TimelineKind::Approval
+                        && e.text == "Antigravity 승인 전달")
+                    .count(),
+                2
+            );
             assert!(!page.entries.iter().any(
                 |e| e.text.contains("must not reach display") || e.text.contains("\"action\"")
             ));
             assert!(
-                progress[0].seq
+                page.entries
+                    .iter()
+                    .find(|e| e.kind == timeline::TimelineKind::Tool)
+                    .unwrap()
+                    .seq
                     < page
                         .entries
                         .iter()
@@ -3111,6 +3129,12 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
         queued: bool,
     }
     impl flow::Host for QueueMessage {
+        fn gemini_approval(
+            &mut self,
+            _: &gemini::GeminiApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
         fn activity(&mut self, event: flow::Activity<'_>) {
             let reached = match self.boundary {
                 "initial" => matches!(event, flow::Activity::Assigned(_)),
@@ -3121,10 +3145,16 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
                         ..
                     }
                 ),
-                "file_result" => matches!(
+                "native_file_result" => matches!(
                     event,
                     flow::Activity::Provider {
-                        event: flow::ProviderEvent::Gemini(gemini::GeminiEvent::FileChange { .. }),
+                        event: flow::ProviderEvent::Gemini(gemini::GeminiEvent::Tool(
+                            AgentToolRun {
+                                status: AgentToolStatus::Completed,
+                                tool: AgentTool::FileChange { .. },
+                                ..
+                            }
+                        )),
                         ..
                     }
                 ),
@@ -3153,7 +3183,7 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
         (Provider::Claude, "initial"),
         (Provider::Gemini, "initial"),
         (Provider::Codex, "continuation"),
-        (Provider::Gemini, "file_result"),
+        (Provider::Gemini, "native_file_result"),
     ] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), BAD)?;
@@ -3176,7 +3206,7 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
             &p,
             provider,
             &decision(&p, obsolete),
-            (boundary == "file_result").then_some(GOOD),
+            (boundary == "native_file_result").then_some(GOOD),
         )?;
         let mut host = QueueMessage {
             db: p.db.clone(),
@@ -3213,7 +3243,7 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
         };
         assert_eq!(turns, u64::from(boundary != "initial"));
         assert!(!protocol_failed);
-        if boundary == "file_result" {
+        if boundary == "native_file_result" {
             assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
         }
         response(
