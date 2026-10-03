@@ -16,6 +16,9 @@ impl Project {
         Self::with_effort("low")
     }
     fn with_effort(effort: &str) -> Self {
+        Self::with_access(effort, true)
+    }
+    fn with_access(effort: &str, writes_workspace: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
         fs::write(&exe, SERVER).unwrap();
@@ -60,7 +63,7 @@ impl Project {
                     role: "implementation".into(),
                     team: None,
                     billing: Billing::Subscription,
-                    writes_workspace: true,
+                    writes_workspace,
                 },
                 &policy,
                 &discovery.quota.observations,
@@ -1083,4 +1086,118 @@ fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
     session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
     completed(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+mod native_tools;
+
+fn dormant_quota_reply(weekly: f64) -> Value {
+    let mut value = quota_reply(0.0, weekly);
+    value["rate_limits"]["five_hour"]["resets_at"] = Value::Null;
+    value["rate_limits"]["limits"][0]["resets_at"] = Value::Null;
+    value["rate_limits"]["limits"][0]["is_active"] = json!(false);
+    value
+}
+
+#[test]
+fn dormant_session_quota_keeps_weekly_caps_and_requires_matching_explicit_evidence() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let value = dormant_quota_reply(20.);
+    let quota = protocol::quota(&p.discovery.account, &value, at).unwrap();
+    assert!(quota.observations[0].window_not_started);
+    assert_eq!(quota.observations[0].resets_ms, 0);
+    quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    assert!(quota
+        .authorize(&p.attempt.assignment, &p.policy, at + 60_001)
+        .is_err());
+    assert!(
+        protocol::quota(&p.discovery.account, &dormant_quota_reply(83.), at)
+            .unwrap()
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err()
+    );
+    for path in [
+        "/rate_limits/five_hour/resets_at",
+        "/rate_limits/limits/0/resets_at",
+    ] {
+        let mut missing = value.clone();
+        let (parent, _) = path.rsplit_once('/').unwrap();
+        missing
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("resets_at");
+        assert!(protocol::quota(&p.discovery.account, &missing, at).is_err());
+    }
+    for (path, replacement) in [
+        ("/rate_limits/five_hour/utilization", json!(1)),
+        ("/rate_limits/five_hour/locked_reason", json!("blocked")),
+        ("/rate_limits/limits/0/is_active", json!(true)),
+        ("/rate_limits/limits/0/percent", json!(1)),
+        ("/rate_limits/limits/0/scope", json!({"model":"other"})),
+        ("/rate_limits/limits", json!([])),
+        ("/rate_limits/seven_day/resets_at", Value::Null),
+    ] {
+        let mut invalid = value.clone();
+        if path.ends_with("locked_reason") {
+            invalid["rate_limits"]["five_hour"]["locked_reason"] = replacement;
+        } else {
+            *invalid.pointer_mut(path).unwrap() = replacement;
+        }
+        assert!(
+            protocol::quota(&p.discovery.account, &invalid, at).is_err(),
+            "{path}"
+        );
+    }
+    for (usage, reset) in [(1., 0), (0., at + 1)] {
+        let mut invalid = quota.clone();
+        invalid.observations[0].used_percent = usage;
+        invalid.observations[0].resets_ms = reset;
+        assert!(invalid
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+}
+
+#[test]
+fn dormant_quota_cannot_erase_an_unexpired_active_window() {
+    let p = Project::new();
+    let at = now().unwrap();
+    for used in [0., 95.] {
+        let active = protocol::quota(&p.discovery.account, &quota_reply(used, 20.), at).unwrap();
+        let dormant = protocol::quota(&p.discovery.account, &dormant_quota_reply(20.), at).unwrap();
+        let merged = dormant.clone().merge(Some(active.clone()), at);
+        assert!(merged.blocked);
+        assert!(!merged.observations[0].window_not_started);
+        assert_eq!(merged.observations[0].used_percent, used);
+        assert_eq!(
+            merged.observations[0].resets_ms,
+            active.observations[0].resets_ms
+        );
+        assert!(merged
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+        let mut expired = active;
+        expired.observations[0].resets_ms = at - 1;
+        let merged = dormant.clone().merge(Some(expired), at);
+        merged
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap();
+        let new_active = protocol::quota(&p.discovery.account, &quota_reply(90., 20.), at)
+            .unwrap()
+            .merge(Some(dormant), at);
+        assert!(!new_active.observations[0].window_not_started);
+        assert!(new_active
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
+    }
+    let old = json!({"bucket":{"provider":"anthropic","account":"fixture","product":"claude-code","window":"300m"},"used_percent":0.,"observed_ms":at,"resets_ms":at+1000});
+    assert!(
+        !serde_json::from_value::<QuotaObservation>(old)
+            .unwrap()
+            .window_not_started
+    );
 }

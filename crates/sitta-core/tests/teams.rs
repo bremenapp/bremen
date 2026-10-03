@@ -114,6 +114,7 @@ fn observations() -> Vec<QuotaObservation> {
             used_percent: 10.,
             observed_ms: now,
             resets_ms: now + 120_000,
+            window_not_started: false,
         })
         .collect()
 }

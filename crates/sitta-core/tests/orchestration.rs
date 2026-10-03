@@ -88,6 +88,16 @@ impl flow::Host for Host {
             reason: "independent fixture invocation".into(),
         }))
     }
+    fn claude_approval(
+        &mut self,
+        request: &claude::ClaudeApproval,
+    ) -> Result<Option<codex::ApprovalDecision>> {
+        Ok(Some(if request.params["tool_name"] == "Write" {
+            codex::ApprovalDecision::Approve
+        } else {
+            codex::ApprovalDecision::Decline
+        }))
+    }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
             detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
@@ -3215,6 +3225,75 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -> Result<()> {
+    struct Approver {
+        ready: std::path::PathBuf,
+    }
+    impl flow::Host for Approver {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+        fn claude_approval(
+            &mut self,
+            _: &claude::ClaudeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            // The tested boundary is an event already queued before the host
+            // approves, not a future event racing an otherwise valid grant.
+            Ok(self
+                .ready
+                .exists()
+                .then_some(codex::ApprovalDecision::Approve))
+        }
+    }
+    for event in ["quota", "terminal", "disconnect"] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Claude])?;
+        let first = request(
+            &models.catalog,
+            Provider::Claude,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first, &[])?;
+        response(
+            &p,
+            Provider::Claude,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let path = p.root.path().join("claude/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        payload["native_command"] = json!("touch unapproved");
+        payload["approval_event"] = json!(event);
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+        let ready = p.root.path().join("claude/approval-event-ready");
+        let _ = models.advance(&mut p, &mut Approver { ready })?;
+        assert!(!p.workspace.join("unapproved").exists(), "queued {event}");
+        let report = p.store.report(p.task.id)?;
+        assert!(
+            report.attempts[0]
+                .attempt
+                .stop
+                .as_ref()
+                .unwrap()
+                .owned_processes_stopped
+        );
     }
     Ok(())
 }

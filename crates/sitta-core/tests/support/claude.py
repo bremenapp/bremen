@@ -9,6 +9,8 @@ quota_epoch=int(quota_epoch_path.read_text())
 session=sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata'
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
 if session!='metadata':(root/'launch-effort').write_text(effort)
+native='--permission-prompt-tool' in sys.argv
+native_tools=['Read','Write','Edit','Glob','Grep','Bash']
 model='fixture-model';turn=0;active=False;turn_id=None;final_answer=''
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
@@ -26,7 +28,7 @@ def models():
  if mode() in ['duplicate-models','conflicting-models']:
   rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
  return rows
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
+def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':native_tools if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active
  active=False
@@ -35,20 +37,49 @@ def complete(error=False):
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
  send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
+def native_tool(name,args):
+ global native_name,native_args
+ native_name,native_args=name,args
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':name,'input':args}]}})
+ send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
+ plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
+ if plan.get('approval_event')=='quota':
+  send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
+ elif plan.get('approval_event')=='terminal':complete()
+ elif plan.get('approval_event')=='disconnect':
+  os.close(sys.stdout.fileno());(root/'approval-event-ready').touch();sys.exit(0)
+ if plan.get('approval_event'):(root/'approval-event-ready').touch()
+def native_result(allowed):
+ import subprocess
+ failed=not allowed;output='denied';structured={}
+ if allowed:
+  if native_name=='Write':
+   Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
+  elif native_name=='Bash':
+   result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
+   failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
+  elif native_name=='Read':output=Path(native_args['file_path']).read_text()
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
+ complete()
 def tool():
  path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
  if mode()=='workflow':args=json.loads((root/'workflow.json').read_text())['write']
+ if native:
+  native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
  send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_write_file','arguments':args}}}})
 for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
+  if m['response']['request_id'].startswith('native-request-'):
+   (root/'native-reply').write_text(json.dumps(m));native_result(m['response'].get('response',{}).get('behavior')=='allow')
   if m['response']['request_id'].startswith('tool-request-'):
    (root/'tool-reply').write_text(json.dumps(m))
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
   turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='workflow':
    plan=json.loads((root/'workflow.json').read_text());final_answer=plan['text']
    if plan.get('progress'):
@@ -63,7 +94,8 @@ for line in sys.stdin:
     stream({'type':'content_block_stop','index':0})
     stream({'type':'message_stop'})
    if plan.get('interim'):send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}})
-   if plan.get('write'):tool()
+   if native and plan.get('native_command'):native_tool('Bash',{'command':plan['native_command']})
+   elif plan.get('write'):tool()
    else:complete()
    continue
   if mode()=='background':
@@ -79,16 +111,22 @@ for line in sys.stdin:
   tool();continue
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
- if name=='initialize':reply(i,{'account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models()})
+ if name=='initialize':reply(i,{'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models()})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':None,'ultracode':False}})
  elif name=='get_usage':
+  count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  if active and mode()=='native-refresh-cancel':
+   send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
+  if active and mode()=='native-refresh-rate':
+   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
   if mode()=='cancel-race':
    (root/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
- elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
+ elif name=='list_permission_rules':reply(i,{'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+ elif name=='mcp_status':reply(i,{'mcpServers':[] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='interrupt':
   if active:
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(root/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))

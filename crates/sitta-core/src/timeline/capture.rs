@@ -314,6 +314,27 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::Approval(request)) => {
+                        let mut e = entry(TimelineKind::Approval, "Claude 도구 승인 응답 대기");
+                        e.detail = request.params.to_string();
+                        e.source = Some(source(&self.db, a.id)?);
+                        self.observe_timeline(a.task_id, e)?;
+                    }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::ApprovalResolved {
+                        decision,
+                        ..
+                    }) => {
+                        let mut e = entry(
+                            TimelineKind::Approval,
+                            match decision {
+                                Some(crate::codex::ApprovalDecision::Approve) => "Claude 승인 전달",
+                                Some(crate::codex::ApprovalDecision::Decline) => "Claude 거절 전달",
+                                _ => "Claude 승인 요청 취소",
+                            },
+                        );
+                        e.source = Some(source(&self.db, a.id)?);
+                        self.observe_timeline(a.task_id, e)?;
+                    }
                     ProviderEvent::Codex(C::Approval(request)) => {
                         let mut e = entry(TimelineKind::Approval, "승인 응답 대기");
                         e.detail = request

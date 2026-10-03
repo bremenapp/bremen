@@ -34,6 +34,7 @@ fn finish_fixture_model(
             used_percent: 1.0,
             observed_ms: time,
             resets_ms: time + 60_000,
+            window_not_started: false,
         }],
         "storage fixture",
     )?;

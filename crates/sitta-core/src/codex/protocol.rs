@@ -181,6 +181,7 @@ fn bucket(
             used_percent: used,
             observed_ms: now,
             resets_ms: reset,
+            window_not_started: false,
         });
     }
     Ok((result, blocked))

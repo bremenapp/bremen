@@ -16,6 +16,10 @@ pub struct QuotaObservation {
     pub used_percent: f64,
     pub observed_ms: i64,
     pub resets_ms: i64,
+    /// The provider explicitly reports an unused window that has not started.
+    /// Such observations require zero usage and a zero (unknown) reset timestamp.
+    #[serde(default)]
+    pub window_not_started: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QuotaLimit {
@@ -118,7 +122,11 @@ pub fn authorize(
             value.observed_ms >= 0
                 && value.observed_ms <= now_ms
                 && now_ms - value.observed_ms <= limit.max_age_ms
-                && value.resets_ms > now_ms,
+                && if value.window_not_started {
+                    value.used_percent == 0.0 && value.resets_ms == 0
+                } else {
+                    value.resets_ms > now_ms
+                },
             "{}: refresh required",
             limit.window
         );

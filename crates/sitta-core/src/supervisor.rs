@@ -149,7 +149,8 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
         if error.raw_os_error() == Some(libc::ESRCH) {
             return Ok(None);
         }
-        return Err(error).context("cannot inspect process identity");
+        return Err(error)
+            .with_context(|| format!("cannot inspect process identity for PID {pid}"));
     }
     ensure!(
         len as usize == size_of::<libc::proc_bsdinfo>(),

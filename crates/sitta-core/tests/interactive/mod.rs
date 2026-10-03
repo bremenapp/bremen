@@ -1225,3 +1225,135 @@ fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
     assert!(!p.root.path().join("codex/thread-requests").exists());
     Ok(())
 }
+
+#[test]
+fn claude_native_approval_and_cleanup_follow_controller_input() -> Result<()> {
+    for outcome in ["accept", "decline", "cancel", "followup", "unknown-cleanup"] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Claude])?;
+        let first = request(
+            &models.catalog,
+            Provider::Claude,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first, &[])?;
+        response(
+            &p,
+            Provider::Claude,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let path = p.root.path().join("claude/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        payload["native_command"] = json!("touch approved-marker");
+        fs::write(&path, serde_json::to_vec(&payload)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let approval = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|r| r.kind == "claude_approval")
+        })?;
+        assert!(!p.workspace.join("approved-marker").exists());
+        if outcome == "cancel" {
+            c.apply(Action::Cancel {
+                session: approval.session.clone(),
+                revision: approval.revision,
+            })?;
+        } else if outcome == "followup" {
+            response(
+                &p,
+                Provider::Claude,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Updated?".into(),
+                    },
+                ),
+                None,
+            )?;
+            send_message(
+                &mut c,
+                "claude-followup",
+                "Stop that command and ask me for the next step",
+            )?;
+        } else {
+            respond(&mut c, &mut p, &approval, outcome != "decline")?;
+        }
+        if matches!(outcome, "accept" | "unknown-cleanup") {
+            let cleanup = wait(&c, &p, |s| {
+                s.pending
+                    .as_ref()
+                    .is_some_and(|r| r.kind == "agent_cleanup")
+            })?;
+            assert!(respond(&mut c, &mut p, &approval, true).is_err());
+            respond(&mut c, &mut p, &cleanup, outcome == "accept")?;
+        }
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert!(stopped.pending.is_none());
+        assert_eq!(
+            p.workspace.join("approved-marker").exists(),
+            matches!(outcome, "accept" | "unknown-cleanup")
+        );
+        if outcome == "unknown-cleanup" {
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        }
+        if outcome == "accept" {
+            assert_eq!(
+                p.store.agent_tools(p.task.id, 0, 10)?[0].status,
+                AgentToolStatus::Completed
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() -> Result<()> {
+    let (mut p, models, _) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Next?".into(),
+            },
+        ),
+        None,
+    )?;
+    let plan = p.root.path().join("codex/workflow.json");
+    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    payload["native_commands"] =
+        json!(vec![vec!["/usr/bin/python3", "-c", "print('x'*16384)"]; 17]);
+    fs::write(plan, serde_json::to_vec(&payload)?)?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let cleanup = wait(&c, &p, |s| {
+        !s.running
+            || s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "agent_cleanup")
+    })?;
+    let prompt = cleanup.pending.as_ref().expect("missing cleanup prompt");
+    assert_eq!(prompt.kind, "agent_cleanup");
+    assert_eq!(prompt.detail["tool_count"], 17);
+    assert_eq!(prompt.detail["executed_commands"], 17);
+    assert!(serde_json::to_vec(&prompt.detail)?.len() < 1024);
+    let tools = p.store.agent_tools(p.task.id, 0, 100)?;
+    assert_eq!(tools.len(), 17);
+    assert!(serde_json::to_vec(&tools)?.len() > 256 * 1024);
+    assert_eq!(prompt.detail["first_tool_id"], tools.first().unwrap().id);
+    assert_eq!(prompt.detail["last_tool_id"], tools.last().unwrap().id);
+    respond(&mut c, &mut p, &cleanup, true)?;
+    wait(&c, &p, |s| !s.running)?;
+    assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
+    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?, tools);
+    Ok(())
+}
