@@ -44,6 +44,7 @@ pub struct Snapshot {
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
+    pub can_cancel: bool,
     pub question: Option<String>,
     pub pending_messages: usize,
 }
@@ -152,6 +153,7 @@ impl TaskController {
         let state = self.shared.state.lock().unwrap();
         let task = store.task(self.task_id)?;
         let pending_messages = store.pending_messages(self.task_id)?;
+        let outstanding_messages = store.outstanding_messages(self.task_id)?;
         let flow = store
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
@@ -186,6 +188,7 @@ impl TaskController {
                 state.status.clone()
             },
             can_run: !state.running && (pending_messages != 0 || (idle && question.is_none())),
+            can_cancel: state.running || outstanding_messages != 0,
             question,
             pending_messages,
         })
@@ -221,7 +224,11 @@ impl TaskController {
         }
         match action {
             Action::Cancel { .. } => {
-                ensure!(state.running && !state.cancelling, "취소할 실행이 없습니다");
+                ensure!(
+                    (state.running && !state.cancelling)
+                        || (!state.running && store.outstanding_messages(self.task_id)? != 0),
+                    "취소할 실행이나 메시지가 없습니다"
+                );
                 // Commit before acknowledging the click or waking the worker.
                 store.cancel_task(self.task_id)?;
                 state.cancelling = true;

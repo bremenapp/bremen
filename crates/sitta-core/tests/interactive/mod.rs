@@ -948,3 +948,60 @@ fn followup_replies_bind_to_the_question_and_retry_without_duplication() -> Resu
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), count);
     Ok(())
 }
+
+#[test]
+fn idle_cancel_withdraws_unconsumed_messages_after_admission_failure() -> Result<()> {
+    let (p, models, _) = fixture()?;
+    let mut c = TaskController::new(
+        &p.db,
+        p.task.id,
+        RuntimeConfig {
+            clients: vec![],
+            policy: models.policy,
+        },
+    )?;
+    assert!(!c.snapshot()?.can_cancel);
+    let original = c.snapshot()?;
+    assert!(c
+        .apply(Action::Cancel {
+            session: original.session.clone(),
+            revision: original.revision,
+        })
+        .is_err());
+    for (index, size) in [16 * 1024, 16 * 1024, 16 * 1024, 12 * 1024]
+        .into_iter()
+        .enumerate()
+    {
+        send_message(&mut c, &format!("unconsumed-{index}"), &"x".repeat(size))?;
+        let idle = wait(&c, &p, |s| !s.running)?;
+        assert!(idle.can_cancel);
+        assert_eq!(idle.pending_messages, 0);
+    }
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 4);
+    assert!(send_message(&mut c, "over-budget", &"x".repeat(8 * 1024)).is_err());
+    assert!(c
+        .apply(Action::Cancel {
+            session: original.session,
+            revision: original.revision,
+        })
+        .is_err());
+    let idle = c.snapshot()?;
+    c.apply(Action::Cancel {
+        session: idle.session,
+        revision: idle.revision,
+    })?;
+    assert!(!c.snapshot()?.can_cancel);
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
+    assert!(p
+        .store
+        .user_messages(p.task.id, 0, 10)?
+        .iter()
+        .all(|message| message.status == "cancelled"));
+    send_message(&mut c, "new-intent", &"y".repeat(16 * 1024))?;
+    let idle = wait(&c, &p, |s| !s.running)?;
+    assert!(idle.can_cancel);
+    assert!(!idle.cancelling);
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 1);
+    Ok(())
+}

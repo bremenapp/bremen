@@ -9,6 +9,19 @@ use std::{
 
 const APPLICATION_ID: i64 = 0x53495454;
 
+/// Admission stopped before submission because newer user intent is waiting.
+/// This is not evidence of a provider or protocol failure.
+#[derive(Debug)]
+pub(crate) struct PendingUserMessages;
+
+impl std::fmt::Display for PendingUserMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("new user messages must be applied before another provider turn or approval")
+    }
+}
+
+impl std::error::Error for PendingUserMessages {}
+
 pub(crate) struct WorkflowBoundary {
     pub checkpoint: Option<i64>,
     pub revision: i64,
@@ -676,7 +689,7 @@ impl Store {
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         ensure!(
             crate::messages::pending(&tx, task.id)? == 0,
-            "new user messages must be applied before another provider turn or approval"
+            PendingUserMessages
         );
         if check_artifacts {
             let saved =

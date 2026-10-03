@@ -146,6 +146,13 @@ pub struct Workflow {
     pub user_message: Option<i64>,
     #[serde(default)]
     pub last_response: Option<String>,
+    /// Highest message retained in an accepted decision's saved progress.
+    /// Missing on older workflows means consumption is not yet confirmed.
+    #[serde(default)]
+    pub consumed_user_message: Option<i64>,
+    /// Preserve the configured orchestration binding across other role handoffs.
+    #[serde(default)]
+    pub orchestration_request: Option<ModelRequest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -575,6 +582,27 @@ fn model_step(
             let (terminal, text) = match response {
                 Ok(value) => value,
                 Err(error) => {
+                    if error.is::<PendingUserMessages>() {
+                        // Atomic admission rejected the unsent turn. Preserve the
+                        // last terminal receipt instead of corrupting it via abort.
+                        store.end_timeline_turn(flow.task_id)?;
+                        store.request_stop(attempt.id, Outcome::Cancelled)?;
+                        let evidence = session.close_for_messages(store)?;
+                        observe(
+                            store,
+                            host,
+                            Activity::Stopped {
+                                attempt: &attempt,
+                                evidence: &evidence,
+                            },
+                        )?;
+                        ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
+                        return Ok(if store.apply_pending_messages(flow)? {
+                            Status::Advanced
+                        } else {
+                            Status::Interrupted
+                        });
+                    }
                     if session.settled() {
                         // Admission failed before sending another turn. The last
                         // settled turn can close normally before configured fallback.

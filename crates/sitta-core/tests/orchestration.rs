@@ -2889,3 +2889,293 @@ fn followup_during_model_turn_preempts_the_old_continuation_and_resumes_context(
         .any(|entry| entry.text.contains("Obsolete next-step proposal")));
     Ok(())
 }
+
+#[test]
+fn followup_backlog_retains_unseen_messages_until_an_accepted_decision() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    for id in ["FIRST_UNSEEN_A", "FIRST_UNSEEN_B", "FIRST_UNSEEN_C"] {
+        p.store
+            .send_message(p.task.id, id, &format!("{id}:{}", "x".repeat(16_000)))?;
+    }
+    let status = flow::advance(
+        &mut p.store,
+        p.task.id,
+        &[],
+        &models.catalog,
+        &models.policy,
+        &mut Host::new(),
+    )?;
+    assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+    p.reopen()?;
+    p.store.send_message(
+        p.task.id,
+        "SECOND_UNSEEN_A",
+        &format!("SECOND_UNSEEN_A:{}", "y".repeat(16_000)),
+    )?;
+    assert!(p
+        .store
+        .send_message(p.task.id, "overflow", &"z".repeat(16_000))
+        .is_err());
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Next requirement?".into(),
+            },
+        ),
+        None,
+    )?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let prompt = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
+    for id in [
+        "FIRST_UNSEEN_A",
+        "FIRST_UNSEEN_B",
+        "FIRST_UNSEEN_C",
+        "SECOND_UNSEEN_A",
+    ] {
+        assert!(prompt.contains(id), "accepted unseen message missing: {id}");
+    }
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(flow.consumed_user_message, flow.user_message);
+    for id in ["next-a", "next-b", "next-c"] {
+        p.store.send_message(p.task.id, id, &"z".repeat(16_000))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Result<()> {
+    for function in [Some("align"), None] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let mut first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        let recommendations = function
+            .map(|id| TeamRecommendation {
+                target: RecommendationTarget::Function(id.into()),
+                model: first.model.clone(),
+                effort: first.effort.clone(),
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut config = TeamConfig::recommended(
+            "Explicit follow-up execution",
+            &recommendations,
+            &models.catalog,
+        )?;
+        if function.is_none() {
+            config.fallbacks.push(TeamFallback {
+                id: "configured".into(),
+                model: first.model.clone(),
+                effort: Preference::Fixed(first.effort.clone()),
+            });
+            first.fallback = Some("configured".into());
+        }
+        let selected = p.store.create_team(config)?;
+        p.store.select_task_team(p.task.id, selected.reference.id)?;
+        if let Some(function) = function {
+            first = flow::ModelRequest::configured(
+                &selected,
+                "orchestrator",
+                Some(function),
+                "Inspect requested scope",
+                "explicit function configuration",
+            )?;
+        }
+        p.store.start_workflow(p.task.id, first.clone())?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Complete {
+                    assessment: Assessment {
+                        summary: "Inspected fixture".into(),
+                        evidence: "Empty fixture has no requested artifact changes".into(),
+                        limitations: vec![],
+                    },
+                },
+            ),
+            None,
+        )?;
+        for round in 0..2 {
+            if round == 1 {
+                p.store
+                    .send_message(p.task.id, "followup", "Inspect the next case")?;
+                p.reopen()?;
+            }
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Advanced
+            );
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Completed
+            );
+        }
+        let attempts = p.store.report(p.task.id)?.attempts;
+        assert_eq!(attempts.len(), 2);
+        for attempt in attempts {
+            let binding = attempt.attempt.assignment.team.unwrap();
+            assert_eq!(binding.function.as_deref(), function);
+            assert_eq!(binding.fallback, first.fallback);
+            assert_eq!(attempt.attempt.assignment.model, first.model);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Result<()> {
+    struct QueueMessage {
+        db: std::path::PathBuf,
+        task: i64,
+        boundary: &'static str,
+        queued: bool,
+    }
+    impl flow::Host for QueueMessage {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            let reached = match self.boundary {
+                "initial" => matches!(event, flow::Activity::Assigned(_)),
+                "continuation" => matches!(
+                    event,
+                    flow::Activity::Decision {
+                        continuing: true,
+                        ..
+                    }
+                ),
+                "file_result" => matches!(
+                    event,
+                    flow::Activity::Provider {
+                        event: flow::ProviderEvent::Gemini(gemini::GeminiEvent::FileChange { .. }),
+                        ..
+                    }
+                ),
+                _ => unreachable!(),
+            };
+            if reached && !self.queued {
+                Store::open(&self.db)
+                    .unwrap()
+                    .send_message(self.task, "boundary-message", "Inspect the next case")
+                    .unwrap();
+                self.queued = true;
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!("no command should be proposed")
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!("no command should run")
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    for (provider, boundary) in [
+        (Provider::Codex, "initial"),
+        (Provider::Claude, "initial"),
+        (Provider::Gemini, "initial"),
+        (Provider::Codex, "continuation"),
+        (Provider::Gemini, "file_result"),
+    ] {
+        let mut p = Project::new()?;
+        fs::write(p.workspace.join("api.py"), BAD)?;
+        let models = setup(&mut p, &[provider])?;
+        let first = request(
+            &models.catalog,
+            provider,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        let obsolete = if boundary == "continuation" {
+            flow::Action::Model { request: first }
+        } else {
+            flow::Action::Ask {
+                question: "Obsolete question".into(),
+            }
+        };
+        response(
+            &p,
+            provider,
+            &decision(&p, obsolete),
+            (boundary == "file_result").then_some(GOOD),
+        )?;
+        let mut host = QueueMessage {
+            db: p.db.clone(),
+            task: p.task.id,
+            boundary,
+            queued: false,
+        };
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "{provider:?}: {boundary}"
+        );
+        assert!(host.queued);
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        let attempt = &report.attempts[0].attempt;
+        assert!(attempt.ended_ms.is_some());
+        assert!(attempt.stop.as_ref().unwrap().confirmed());
+        let (turns, protocol_failed) = match provider {
+            Provider::Codex => {
+                let state = codex::CodexAttempt::saved(&p.store, attempt.id)?.unwrap();
+                (state.turns_started, state.protocol_failed)
+            }
+            Provider::Claude => {
+                let state = claude::ClaudeAttempt::saved(&p.store, attempt.id)?.unwrap();
+                (state.turns_started, state.protocol_failed)
+            }
+            Provider::Gemini => {
+                let state = gemini::GeminiAttempt::saved(&p.store, attempt.id)?.unwrap();
+                (state.turns_started, state.protocol_failed)
+            }
+        };
+        assert_eq!(turns, u64::from(boundary != "initial"));
+        assert!(!protocol_failed);
+        if boundary == "file_result" {
+            assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+        }
+        response(
+            &p,
+            provider,
+            &decision(
+                &p,
+                flow::Action::Complete {
+                    assessment: Assessment {
+                        summary: "Handled follow-up".into(),
+                        evidence: "Inspected the saved fixture".into(),
+                        limitations: vec![],
+                    },
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    }
+    Ok(())
+}

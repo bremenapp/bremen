@@ -40,9 +40,9 @@ export function startControls(context) {
     $('answer-form').hidden = false;
     $('control-question').textContent = state.question || '이 작업에 보낼 메시지';
     $('run').hidden = !state.can_run;
-    $('cancel').hidden = !state.running;
+    $('cancel').hidden = !state.can_cancel;
     $('run').disabled = disabled || !state.can_run;
-    $('cancel').disabled = disabled || state.cancelling;
+    $('cancel').disabled = disabled || !state.can_cancel || (state.cancelling && state.running);
     $('answer').disabled = disabled;
     $('control-answer').disabled = disabled;
     $('approve').disabled = $('decline').disabled = disabled || !prompt;

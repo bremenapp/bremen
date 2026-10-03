@@ -141,3 +141,42 @@ test('follow-up composer stays available and retries a lost receipt with the sam
     }
   }
 });
+
+test('idle outstanding messages can be cancelled without enabling empty cancellation', async () => {
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
+  const posts = [];
+  let poll;
+  let state = {session:'controller-1', revision:1, workflow_revision:2, running:false, cancelling:false, can_run:false, can_cancel:false, question:null, pending:null, pending_messages:0};
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    globalThis.document = {getElementById:id => nodes[id]};
+    globalThis.setTimeout = fn => {poll = fn; return 1;};
+    globalThis.clearTimeout = () => {};
+    startControls({isReady:() => true, hasChanged:() => false, fetch:async (url, options) => {
+      if (options.method === 'POST') {
+        posts.push(JSON.parse(options.body));
+        state = {...state, revision:3, can_cancel:false, cancelling:true};
+        return {ok:true, json:async () => ({ok:true})};
+      }
+      return {ok:true, json:async () => ({enabled:true, token:'host-1', state})};
+    }});
+    await flush();
+    assert.equal(nodes.cancel.hidden, true);
+    assert.equal(nodes.cancel.disabled, true);
+    state = {...state, revision:2, can_cancel:true};
+    await poll();
+    assert.equal(nodes.cancel.hidden, false);
+    assert.equal(nodes.cancel.disabled, false);
+    nodes.cancel.listeners.click();
+    await flush();
+    assert.deepEqual(posts, [{action:'cancel', session:'controller-1', revision:2}]);
+    assert.equal(nodes.cancel.hidden, true);
+    assert.equal(nodes.cancel.disabled, true);
+  } finally {
+    for (const [key,value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  }
+});

@@ -30,6 +30,49 @@ fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     Ok(task)
 }
 
+// Older workflows did not retain their bootstrap request across role handoffs.
+// Recover only the binding actually admitted for this pinned team; historical
+// attempts do not contain the model's alternative ordering, so never invent it.
+fn previous_orchestration_request(
+    db: &rusqlite::Connection,
+    task_id: i64,
+    team: &TeamRevision,
+    role: &str,
+) -> Result<Option<ModelRequest>> {
+    let mut query = db.prepare("SELECT data FROM attempts WHERE task_id=?1 ORDER BY id DESC")?;
+    for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
+        let attempt: Attempt = decode(data?)?;
+        let assignment = attempt.assignment;
+        let Some(binding) = assignment.team else {
+            continue;
+        };
+        if binding.team != team.reference || assignment.role != role {
+            continue;
+        }
+        let (_, effort) = team.config.configured_execution(
+            role,
+            binding.function.as_deref(),
+            binding.fallback.as_deref(),
+        )?;
+        return Ok(Some(ModelRequest {
+            role: role.into(),
+            function: binding.function,
+            fallback: binding.fallback,
+            alternatives: vec![],
+            model: assignment.model,
+            effort,
+            purpose: if team.config.role(role)?.kind == RoleKind::Review {
+                Purpose::Review
+            } else {
+                Purpose::Work
+            },
+            instructions: String::new(),
+            reason: String::new(),
+        }));
+    }
+    Ok(None)
+}
+
 fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
     let next = flow
         .revision
@@ -62,10 +105,11 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = task(&tx, task_id)?;
         ensure!(
-            current.state != TaskState::Completed || crate::messages::pending(&tx, task_id)? != 0,
+            current.state != TaskState::Completed
+                || crate::messages::outstanding(&tx, task_id)? != 0,
             "completed task cannot be cancelled"
         );
-        crate::messages::cancel_pending(&tx, task_id)?;
+        crate::messages::cancel_outstanding(&tx, task_id)?;
         let attempt: Option<i64> = tx
             .query_row(
                 "SELECT attempt_id FROM leases WHERE task_id=?1",
@@ -130,12 +174,14 @@ impl Store {
             action: Action::Model {
                 request: bootstrap.clone(),
             },
-            source: bootstrap,
+            source: bootstrap.clone(),
             active: None,
             feedback: String::new(),
             verification: None,
             user_message: None,
             last_response: None,
+            consumed_user_message: None,
+            orchestration_request: Some(bootstrap),
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -153,7 +199,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         writable(&tx, flow.task_id)?;
-        crate::messages::cancel_pending(&tx, flow.task_id)?;
+        crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
         cancelled.active = Some(ActiveStep::Cancelled);
         update(&tx, &mut cancelled)?;
@@ -295,6 +341,7 @@ impl Store {
         }
         let mut next = flow.clone();
         next.action = decision.action;
+        next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
             next.last_response = decision.response.clone();
         }
@@ -374,6 +421,7 @@ impl Store {
         let mut next = flow.clone();
         next.source = request.clone();
         next.action = decision.action;
+        next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
             next.last_response = decision.response.clone();
         }
@@ -514,6 +562,10 @@ impl Store {
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
         if flow.team != team.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task_id])?;
+            flow.orchestration_request = None;
+        }
+        if team.config.orchestrator.as_deref() == Some(request.role.as_str()) {
+            flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         flow.contract = 1;
@@ -569,9 +621,39 @@ impl Store {
             "files changed outside the saved work; reconcile before applying messages"
         );
         let team = crate::teams::revision(&tx, task.team.context("task has no team")?)?;
-        let request = ModelRequest::configured(&team, team.config.orchestrator.as_deref().context("team has no orchestration role")?, None,
-            "Incorporate the new user messages into this task. Use the saved work and actual results, decide how the new intent changes the remaining scope, and continue the appropriate responsibilities. Do not repeat completed actions on assumption.",
-            "The user sent a follow-up message")?;
+        let orchestrator = team
+            .config
+            .orchestrator
+            .as_deref()
+            .context("team has no orchestration role")?;
+        let previous_request = (flow.team == team.reference)
+            .then(|| {
+                flow.orchestration_request
+                    .as_ref()
+                    .or_else(|| (flow.source.role == orchestrator).then_some(&flow.source))
+            })
+            .flatten()
+            .cloned();
+        let previous_request = match previous_request {
+            Some(request) => Some(request),
+            None if flow.team == team.reference => {
+                previous_orchestration_request(&tx, task.id, &team, orchestrator)?
+            }
+            None => None,
+        };
+        let instructions = "Incorporate the new user messages into this task. Use the saved work and actual results, decide how the new intent changes the remaining scope, and continue the appropriate responsibilities. Do not repeat completed actions on assumption.";
+        let reason = "The user sent a follow-up message";
+        let mut request = match previous_request {
+            Some(request) => request,
+            None => ModelRequest::configured(&team, orchestrator, None, instructions, reason)?,
+        };
+        ensure!(
+            request.role == orchestrator,
+            "saved orchestration request has another role"
+        );
+        request.instructions = instructions.into();
+        request.reason = reason.into();
+        request.validate(&team)?;
         let last: i64 = tx.query_row(
             "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending'",
             [task.id],
@@ -586,6 +668,7 @@ impl Store {
             _ => "New user messages supersede conflicting earlier instructions. Reassess the saved responsibility plan and completion evidence for this scope; retain completed work and inspect actual command results before deciding what to do next.".into(),
         };
         next.source = request.clone();
+        next.orchestration_request = Some(request.clone());
         next.action = Action::Model { request };
         next.active = None;
         next.verification = None;

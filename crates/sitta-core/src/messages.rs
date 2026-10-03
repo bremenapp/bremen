@@ -50,10 +50,33 @@ pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
         .try_into()?)
 }
 
-pub(crate) fn cancel_pending(db: &Connection, task_id: i64) -> Result<()> {
+fn consumed(db: &Connection, task_id: i64) -> Result<i64> {
+    let data: Option<String> = db
+        .query_row(
+            "SELECT data FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let flow: serde_json::Value = data
+        .map(|data| serde_json::from_str(&data))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(flow["consumed_user_message"].as_i64().unwrap_or(0))
+}
+
+pub(crate) fn outstanding(db: &Connection, task_id: i64) -> Result<usize> {
+    Ok(db.query_row(
+        "SELECT (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)",
+        params![task_id, consumed(db, task_id)?],
+        |r| r.get::<_, i64>(0),
+    )?.try_into()?)
+}
+
+pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
     db.execute(
-        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND status='pending'",
-        [task_id],
+        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND id>?2))",
+        params![task_id, consumed(db, task_id)?],
     )?;
     Ok(())
 }
@@ -143,12 +166,12 @@ impl Store {
         } else {
             None
         };
-        let queued: i64 = tx.query_row("SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending'", [task_id], |r| r.get(0))?;
+        let queued: i64 = tx.query_row("SELECT (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)", params![task_id, consumed(&tx, task_id)?], |r| r.get(0))?;
         let context_bytes =
             serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192;
         ensure!(
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
-            "pending messages exceed 64 KiB of context; wait for them to be applied"
+            "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
         );
         tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
         let id = tx.last_insert_rowid();
@@ -165,6 +188,11 @@ impl Store {
 
     pub fn pending_messages(&self, task_id: i64) -> Result<usize> {
         pending(&self.db, task_id)
+    }
+
+    /// Accepted messages not yet covered by a persisted model decision.
+    pub fn outstanding_messages(&self, task_id: i64) -> Result<usize> {
+        outstanding(&self.db, task_id)
     }
 
     /// Read authoritative messages in receipt order, independently of journal retention.
@@ -191,6 +219,7 @@ impl Store {
         task_id: i64,
         through: Option<i64>,
     ) -> Result<serde_json::Value> {
+        let consumed = consumed(&self.db, task_id)?;
         let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' ORDER BY id DESC")?;
         let mut messages: Vec<UserMessage> = Vec::new();
         let mut bytes = 0;
@@ -199,6 +228,10 @@ impl Store {
             let message = result?;
             let cost = serde_json::to_vec(&message)?.len();
             if bytes + cost > CONTEXT_LIMIT {
+                ensure!(
+                    message.id <= consumed,
+                    "unconsumed message history exceeds 64 KiB; cancel the outstanding work before sending a replacement instruction"
+                );
                 omitted_before = Some(messages.last().context("message exceeds context limit")?.id);
                 break;
             }

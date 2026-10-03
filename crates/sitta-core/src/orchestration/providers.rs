@@ -157,7 +157,20 @@ impl Session {
                         if let Some((receipt, decision)) = answer.as_ref() {
                             ensure!(receipt == &request, "pending Codex approval changed");
                             if *decision != ApprovalDecision::Approve || (had_answer && idle) {
-                                s.answer_approval(store, receipt, *decision)?;
+                                if let Err(error) = s.answer_approval(store, receipt, *decision) {
+                                    if error.is::<PendingUserMessages>() {
+                                        // Receipt and submission use separate transactions. New
+                                        // intent can win after the inbox check above; cancel this
+                                        // exact request and keep observing the terminal turn.
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
+                                    } else {
+                                        return Err(error);
+                                    }
+                                }
                                 *answer = None;
                             }
                         }
@@ -275,6 +288,12 @@ impl Session {
             Self::Codex { run: s, .. } => s.close(store),
             Self::Claude(s) => s.close(store),
             Self::Gemini(s) => s.close(store),
+        }
+    }
+    pub fn close_for_messages(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        match self {
+            Self::Gemini(s) => s.close_without_continuation(store),
+            _ => self.close(store),
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {

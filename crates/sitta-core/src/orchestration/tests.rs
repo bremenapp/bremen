@@ -567,3 +567,265 @@ fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
     assert!(f.store.apply_pending_messages(&mut f.flow)?);
     Ok(())
 }
+
+#[test]
+fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    for message in 0..4 {
+        f.store
+            .send_message(id, &format!("first-{message}"), &"x".repeat(16_000))?;
+    }
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.pending_messages(id)?, 0);
+    assert_eq!(f.store.outstanding_messages(id)?, 4);
+    assert!(f
+        .store
+        .send_message(id, "overflow", &"y".repeat(16_000))
+        .is_err());
+    let request = f.flow.source.clone();
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    let decision = Decision {
+        response: None,
+        plan: None,
+        contribution: None,
+        progress: Progress::default(),
+        action: Action::Ask {
+            question: "Next requirement?".into(),
+        },
+    };
+    f.store.db.execute_batch("CREATE TRIGGER reject_message_ack BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(FAIL,'injected acknowledgement failure'); END;")?;
+    assert!(f
+        .store
+        .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision.clone())
+        .is_err());
+    assert_eq!(f.store.outstanding_messages(id)?, 4);
+    assert_eq!(f.store.workflow(id)?.unwrap().consumed_user_message, None);
+    f.store
+        .db
+        .execute_batch("DROP TRIGGER reject_message_ack")?;
+    f.store
+        .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision)?;
+    assert_eq!(f.store.outstanding_messages(id)?, 0);
+    assert_eq!(f.flow.consumed_user_message, f.flow.user_message);
+    for message in 0..4 {
+        f.store
+            .send_message(id, &format!("next-{message}"), &"z".repeat(16_000))?;
+    }
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    let context = f.store.message_context(id, f.flow.user_message)?;
+    assert!(context["omitted_before"].is_i64());
+    assert_eq!(context["messages"].as_array().unwrap().len(), 4);
+    assert!(context["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["client_id"].as_str().unwrap().starts_with("next-")));
+    Ok(())
+}
+
+#[test]
+fn cancelling_applied_but_unconsumed_messages_releases_the_budget() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    for message in 0..4 {
+        f.store
+            .send_message(id, &format!("withdraw-{message}"), &"x".repeat(16_000))?;
+    }
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    f.store.cancel_task(id)?;
+    assert_eq!(f.store.outstanding_messages(id)?, 0);
+    assert!(f
+        .store
+        .user_messages(id, 0, 10)?
+        .iter()
+        .all(|message| message.status == "cancelled"));
+    assert_eq!(f.store.workflow(id)?.unwrap().consumed_user_message, None);
+    f.store
+        .send_message(id, "replacement", &"y".repeat(16_000))?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(
+        f.store.message_context(id, f.flow.user_message)?["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_unacknowledged_history_cannot_be_silently_truncated() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    // Reproduce older receipt accounting, where every proposal application
+    // released the inbox budget even when no model had seen the messages.
+    for batch in 0..2 {
+        for message in 0..3 {
+            f.store.send_message(
+                id,
+                &format!("legacy-{batch}-{message}"),
+                &"x".repeat(16_000),
+            )?;
+        }
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        f.flow.consumed_user_message = f.flow.user_message;
+        f.store.save_workflow(&mut f.flow)?;
+    }
+    f.store.db.execute_batch(
+        "UPDATE orchestrations SET data=json_remove(data,'$.consumed_user_message')",
+    )?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    let error = f
+        .store
+        .message_context(id, f.flow.user_message)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unconsumed message history exceeds"),
+        "{error:#}"
+    );
+    assert_eq!(f.store.outstanding_messages(id)?, 6);
+    // Completed historical tasks must offer the same explicit recovery.
+    f.store.db.execute(
+        "UPDATE tasks SET state=?2 WHERE id=?1",
+        rusqlite::params![id, encode(&TaskState::Completed)?],
+    )?;
+    f.store.cancel_task(id)?;
+    assert_eq!(f.store.outstanding_messages(id)?, 0);
+    assert_eq!(f.store.user_messages(id, 0, 10)?.len(), 6);
+    f.store
+        .send_message(id, "replacement", &"y".repeat(16_000))?;
+    Ok(())
+}
+
+#[test]
+fn followup_binding_survives_other_roles_and_legacy_workflows_but_not_team_changes() -> Result<()> {
+    for legacy in [false, true] {
+        let mut f = CompletedCheck::new()?;
+        let id = f.flow.task_id;
+        let old = f.store.team_revision(f.flow.team)?;
+        let mut config = old.config;
+        config.fallbacks = ["saved", "alternative"]
+            .into_iter()
+            .map(|name| TeamFallback {
+                id: name.into(),
+                model: f.flow.source.model.clone(),
+                effort: Preference::Fixed(f.flow.source.effort.clone()),
+            })
+            .collect();
+        let team = f.store.update_team(old.reference, config)?;
+        f.store.select_task_team(id, team.reference.id)?;
+        let mut original = f.flow.source.clone();
+        original.function = Some("align".into());
+        original.fallback = Some("saved".into());
+        original.alternatives = vec![FallbackChoice {
+            id: "alternative".into(),
+            effort: original.effort.clone(),
+            reason: "configured alternative".into(),
+        }];
+        f.store
+            .replan_workflow(id, original.clone(), "explicit orchestration binding")?;
+        f.flow = f.store.workflow(id)?.unwrap();
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &original)?;
+        let reviewer = ModelRequest::configured(
+            &team,
+            "verification",
+            None,
+            "Inspect assigned scope",
+            "independent review",
+        )?;
+        let plan = TaskPlan {
+            responsibilities: ["orchestrator", "verification"]
+                .into_iter()
+                .map(|role| RoleResponsibility {
+                    role: role.into(),
+                    scope: "inspect fixture".into(),
+                    acceptance: "unchanged files".into(),
+                })
+                .collect(),
+            omitted: team
+                .config
+                .roles
+                .iter()
+                .filter(|r| r.id != "orchestrator" && r.id != "verification")
+                .map(|r| OmittedRole {
+                    role: r.id.clone(),
+                    reason: "outside fixture scope".into(),
+                })
+                .collect(),
+            reason: "assign review".into(),
+        };
+        f.store.accept_workflow_decision(
+            &mut f.flow,
+            attempt,
+            Some(f.command),
+            Decision {
+                response: None,
+                plan: Some(plan),
+                contribution: None,
+                progress: Progress::default(),
+                action: Action::Model {
+                    request: reviewer.clone(),
+                },
+            },
+        )?;
+        // Match the real model dispatch: source becomes the executing role.
+        f.flow.source = reviewer.clone();
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &reviewer)?;
+        f.store.accept_workflow_decision(
+            &mut f.flow,
+            attempt,
+            Some(f.command),
+            Decision {
+                response: None,
+                plan: None,
+                contribution: None,
+                progress: Progress::default(),
+                action: Action::Ask {
+                    question: "Continue?".into(),
+                },
+            },
+        )?;
+        if legacy {
+            f.store.db.execute_batch(
+                "UPDATE orchestrations SET data=json_remove(data,'$.orchestration_request')",
+            )?;
+        }
+        f.store = Store::open(&f.store.path)?;
+        f.flow = f.store.workflow(id)?.unwrap();
+        f.store
+            .send_message(id, "followup", "Inspect the new case")?;
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        let Action::Model { request } = &f.flow.action else {
+            panic!("missing follow-up request")
+        };
+        assert_eq!(request.role, "orchestrator");
+        assert_eq!(request.function, original.function);
+        assert_eq!(request.fallback, original.fallback);
+        assert_eq!(request.alternatives.len(), if legacy { 0 } else { 1 });
+        if !legacy {
+            assert_eq!(request.alternatives[0].id, "alternative");
+        }
+        // A newly selected team must never inherit the old execution binding.
+        let mut config = team.config;
+        let mut model = original.model;
+        model.model = "new-team-model".into();
+        config.preferences.model = Preference::Fixed(model.clone());
+        let changed = f.store.update_team(team.reference, config)?;
+        f.store.select_task_team(id, changed.reference.id)?;
+        f.store
+            .send_message(id, "new-team", "Use the selected team's configuration")?;
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        let Action::Model { request } = &f.flow.action else {
+            panic!("missing new-team request")
+        };
+        assert_eq!(request.model, model);
+        assert!(request.function.is_none());
+        assert!(request.fallback.is_none());
+        assert!(request.alternatives.is_empty());
+    }
+    Ok(())
+}

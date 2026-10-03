@@ -1277,7 +1277,8 @@ impl CodexAttempt {
             provider_finished:idle && !self.state.protocol_failed,
             external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
                 && !self.state.external_writers_possible
-                && (!self.state.native_tools || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id)),
+                && (!self.state.native_tools || self.state.turns_started == 0
+                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id)),
             detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
                 else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
         if (self.state.turns_started == 0
