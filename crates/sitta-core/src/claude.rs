@@ -2,6 +2,7 @@
 //! and native tools; Sitta owns admission, permission replies and stop evidence.
 mod display;
 mod native;
+mod session;
 use crate::codex::ApprovalDecision;
 pub use native::ClaudeApproval;
 mod protocol;
@@ -298,6 +299,7 @@ pub struct ClaudeAttempt {
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
     native: native::NativeState,
+    usage_baseline: Vec<Usage>,
 }
 impl ClaudeAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<ClaudeState>> {
@@ -315,6 +317,11 @@ impl ClaudeAttempt {
     }
     fn connect_mode(store: &mut Store, id: i64, d: &ClaudeDiscovery, native: bool) -> Result<Self> {
         let attempt = store.attempt(id)?;
+        let previous = if native {
+            session::previous(store, &attempt)?
+        } else {
+            None
+        };
         let a = &attempt.assignment;
         ensure!(
             a.model.provider == "anthropic" && a.model.account == d.account,
@@ -333,14 +340,19 @@ impl ClaudeAttempt {
                 d.account, attempt.started_ms, store.path
             ))
         );
-        let session = format!(
-            "{}-{}-4{}-a{}-{}",
-            &hash[..8],
-            &hash[8..12],
-            &hash[13..16],
-            &hash[17..20],
-            &hash[20..32]
-        );
+        let session = previous
+            .as_ref()
+            .map(|s| s.session_id.clone())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}-4{}-a{}-{}",
+                    &hash[..8],
+                    &hash[8..12],
+                    &hash[13..16],
+                    &hash[17..20],
+                    &hash[20..32]
+                )
+            });
         let mut spec = command(
             &d.executable,
             Some((&a.model.model, &effort)),
@@ -348,6 +360,18 @@ impl ClaudeAttempt {
         )?;
         if native {
             native::configure(&mut spec)?;
+        }
+        let session_persisted = native && a.writes_workspace;
+        if session_persisted {
+            spec.args.retain(|arg| arg != "--no-session-persistence");
+        }
+        if previous.is_some() {
+            let flag = spec
+                .args
+                .iter_mut()
+                .find(|arg| *arg == "--session-id")
+                .unwrap();
+            *flag = "--resume".into();
         }
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
@@ -377,6 +401,8 @@ impl ClaudeAttempt {
                 queue_cleared: false,
                 native_tools: native,
                 settled_turn: None,
+                session_persisted,
+                conversation_usage: Vec::new(),
             },
             assignment: attempt.assignment,
             policy,
@@ -388,6 +414,7 @@ impl ClaudeAttempt {
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
             native: native::NativeState::default(),
+            usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
@@ -516,8 +543,8 @@ impl ClaudeAttempt {
         let hash = format!(
             "{:x}",
             Sha256::digest(format!(
-                "{}:{}",
-                self.state.session_id, self.state.turns_started
+                "{}:{}:{}",
+                self.state.session_id, self.state.attempt_id, self.state.turns_started
             ))
         );
         let id = format!(
@@ -965,14 +992,17 @@ impl ClaudeAttempt {
             .get("is_error")
             .and_then(Value::as_bool)
             .context("Claude 종료 상태가 없습니다")?;
-        let usages = protocol::usage(&self.state.session_id, v)?;
-        for usage in &usages {
-            if failed && usage.input_tokens == Some(0) && usage.output_tokens == Some(0) {
+        let totals = protocol::usage(&self.state.session_id, v)?;
+        let mut usages = Vec::new();
+        for total in &totals {
+            if failed && total.input_tokens == Some(0) && total.output_tokens == Some(0) {
                 continue;
             }
+            let usage = session::usage_since(total, &self.usage_baseline)?;
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;
             self.emit(ClaudeEvent::Usage(usage.clone()))?;
+            usages.push(usage);
         }
         ensure!(
             usages
@@ -981,6 +1011,7 @@ impl ClaudeAttempt {
             "Claude가 배정하지 않은 모델의 사용량을 보고했습니다"
         );
         if !usages.is_empty() && !failed {
+            self.state.conversation_usage = totals;
             self.state.usage = usages;
             self.state.usage_turn_id = self.state.turn_id.clone();
         }

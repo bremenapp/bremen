@@ -563,6 +563,11 @@ pub struct ClaudeState {
     pub native_tools: bool,
     #[serde(default)]
     pub settled_turn: Option<String>,
+    /// Old native attempts did not save transcripts and cannot be resumed.
+    #[serde(default)]
+    pub session_persisted: bool,
+    #[serde(default)]
+    pub conversation_usage: Vec<Usage>,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {

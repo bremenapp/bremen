@@ -320,7 +320,11 @@ impl Session {
         }
     }
     pub fn can_continue(&self) -> bool {
-        matches!(self, Self::Codex { run: s, .. } if s.state().native_tools)
+        match self {
+            Self::Codex { run, .. } => run.state().native_tools,
+            Self::Claude { run, .. } => run.state().native_tools,
+            Self::Gemini(_) => false,
+        }
     }
     pub fn settled(&self) -> bool {
         match self {

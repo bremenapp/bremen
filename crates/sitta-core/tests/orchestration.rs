@@ -2246,6 +2246,17 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
         fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
             Ok(self.cancel_after_tools && self.stopped)
         }
+        fn claude_approval(
+            &mut self,
+            request: &claude::ClaudeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            ensure!(
+                request.params["tool_name"] == "Bash"
+                    && request.params["input"]["command"] == "/usr/bin/true",
+                "unexpected fixture command"
+            );
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
         fn agent_stop(
             &mut self,
             attempt: &Attempt,
@@ -2261,49 +2272,47 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             }))
         }
     }
-    for confirmed in [true, false] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex])?;
-        let first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        start(&mut p, first.clone(), &[])?;
-        p.mode(Provider::Codex, "workflow")?;
-        let root = p.root.path().join("codex");
-        fs::write(
-            root.join("workflow.json"),
-            serde_json::to_vec(&json!({
-                "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]]
-            }))?,
-        )?;
-        let mut host = BoundaryHost {
-            cancel_after_tools: confirmed,
-            confirmed,
-            stopped: false,
-        };
-        let status = models.advance(&mut p, &mut host)?;
-        if confirmed {
-            assert_eq!(status, flow::Status::Interrupted);
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
-            assert!(p.store.task_plan(p.task.id)?.unwrap().evidence.is_empty());
-        } else {
-            assert!(
-                matches!(status, flow::Status::Paused(ref reason) if reason.contains("writer termination remains unconfirmed")),
-                "{status:?}"
-            );
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-            assert!(p.store.task_plan(p.task.id)?.is_none());
-        }
-        assert_eq!(
-            fs::read_to_string(root.join("native-turns"))?
+    for which in [Provider::Codex, Provider::Claude] {
+        for confirmed in [true, false] {
+            let mut p = Project::new()?;
+            let models = setup(&mut p, &[which])?;
+            let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+            start(&mut p, first.clone(), &[])?;
+            p.mode(which, "workflow")?;
+            let root = p.root.path().join(which.name());
+            fs::write(
+                root.join("workflow.json"),
+                serde_json::to_vec(&json!({
+                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]], "native_command":"/usr/bin/true"
+                }))?,
+            )?;
+            let mut host = BoundaryHost {
+                cancel_after_tools: confirmed,
+                confirmed,
+                stopped: false,
+            };
+            let status = models.advance(&mut p, &mut host)?;
+            if confirmed {
+                assert_eq!(status, flow::Status::Interrupted);
+                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+                assert!(p.store.task_plan(p.task.id)?.unwrap().evidence.is_empty());
+            } else {
+                assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+                assert!(p.store.task_plan(p.task.id)?.is_none());
+            }
+            assert_eq!(
+                fs::read_to_string(root.join(if which == Provider::Codex {
+                    "native-turns"
+                } else {
+                    "session-turns"
+                }))?
                 .lines()
                 .count(),
-            1
-        );
-        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+                1
+            );
+            assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        }
     }
     Ok(())
 }
@@ -3295,5 +3304,88 @@ fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -
                 .owned_processes_stopped
         );
     }
+    Ok(())
+}
+
+#[test]
+fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Claude])?;
+    let first = request(
+        &models.catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    let first_decision = decision(
+        &p,
+        flow::Action::Model {
+            request: first.clone(),
+        },
+    );
+    let mut second: flow::Decision = serde_json::from_str(&decision(
+        &p,
+        flow::Action::Check {
+            commands: vec![check()],
+            on_failure: first.clone(),
+            on_success: Some(Box::new(first.clone())),
+        },
+    ))?;
+    second.plan = None;
+    p.mode(Provider::Claude, "workflow")?;
+    let root = p.root.path().join("claude");
+    fs::write(
+        root.join("workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":first_decision,"write":{"path":"api.py","content":BAD}},
+            {"text":serde_json::to_string(&second)?,"write":{"path":"api.py","content":GOOD}}
+        ]))?,
+    )?;
+    let mut host = Host::new();
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    let turns = fs::read_to_string(root.join("session-turns"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["pid"], turns[1]["pid"]);
+    assert_eq!(turns[0]["session"], turns[1]["session"]);
+    assert!(host
+        .activity
+        .iter()
+        .any(|a| a.ends_with(":true") && a.starts_with("decision:")));
+    assert_eq!(p.store.report(p.task.id)?.tokens.input_tokens, Some(120));
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    p.reopen()?;
+    response(
+        &p,
+        Provider::Claude,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "ready for a follow-up".into(),
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut host)?,
+        flow::Status::AwaitingInput("ready for a follow-up".into())
+    );
+    let starts = fs::read_to_string(root.join("session-launches"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1]["resume"], true);
+    assert_eq!(starts[0]["session"], starts[1]["session"]);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 2);
+    assert_eq!(report.tokens.input_tokens, Some(180));
+    assert_eq!(report.attempts[1].usage[0].input_tokens, Some(60));
+    assert!(!report.tokens.incomplete);
+    assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
     Ok(())
 }

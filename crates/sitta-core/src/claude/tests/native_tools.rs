@@ -507,3 +507,295 @@ fn native_launch_overrides_inherited_background_and_cwd_flags() {
         assert_eq!(spec.env.get(std::ffi::OsStr::new(name)).unwrap(), "1");
     }
 }
+
+fn next_attempt(p: &mut Project, assignment: Assignment) {
+    p.store = Store::open(&p.store.path).unwrap();
+    p.attempt = p
+        .store
+        .start_attempt(
+            p.task.id,
+            assignment,
+            &p.policy,
+            &p.discovery.quota.observations,
+            "resume fixture",
+        )
+        .unwrap();
+}
+
+fn finish_native_turn(p: &mut Project, s: &mut ClaudeAttempt) -> ClaudeApproval {
+    s.start_turn(&mut p.store, "write fixture").unwrap();
+    let request = approval(s, &mut p.store);
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .unwrap();
+    completed(s, &mut p.store);
+    settle(s, &mut p.store);
+    let seq = p.store.attempt(s.state.attempt_id).unwrap().last_seq + 1;
+    p.store
+        .save_checkpoint(s.state.attempt_id, seq, Progress::default())
+        .unwrap();
+    request
+}
+
+#[test]
+fn native_resume_preserves_context_identity_and_counts_only_new_usage() {
+    let mut p = Project::new();
+    let mut first = connect(&mut p);
+    let old = finish_native_turn(&mut p, &mut first);
+    finish_native_turn(&mut p, &mut first);
+    assert!(first.close(&mut p.store).unwrap().confirmed());
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    let mut resumed = connect(&mut p);
+    assert_eq!(resumed.state.session_id, first.state.session_id);
+    assert!(resumed
+        .answer_approval(&mut p.store, &old, ApprovalDecision::Approve)
+        .is_err());
+    finish_native_turn(&mut p, &mut resumed);
+    assert_ne!(resumed.state.turn_id, first.state.turn_id);
+    assert!(resumed.close(&mut p.store).unwrap().confirmed());
+    let report = p.store.report(p.task.id).unwrap();
+    assert_eq!(report.tokens.input_tokens, Some(180));
+    assert_eq!(report.attempts[1].usage[0].input_tokens, Some(60));
+    assert_eq!(
+        report.attempts[1].usage[0].cache_creation_input_tokens,
+        Some(30)
+    );
+    assert_eq!(
+        report.attempts[1].usage[0].cost.as_ref().unwrap().micros,
+        10_000
+    );
+    assert!(!report.tokens.incomplete);
+    assert_eq!(resumed.state.conversation_usage[0].input_tokens, Some(180));
+    // A second restart must subtract the conversation total, not attempt two's delta.
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    let mut third = connect(&mut p);
+    finish_native_turn(&mut p, &mut third);
+    assert!(third.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().tokens.input_tokens,
+        Some(240)
+    );
+}
+
+#[test]
+fn native_resume_requires_matching_execution_and_a_persisted_successful_boundary() {
+    for boundary in [
+        "review",
+        "effort",
+        "role",
+        "unpersisted",
+        "unsettled",
+        "usage-missing",
+        "protocol-failed",
+        "interrupted",
+    ] {
+        let mut p = Project::new();
+        let mut first = connect(&mut p);
+        finish_native_turn(&mut p, &mut first);
+        assert!(first.close(&mut p.store).unwrap().confirmed());
+        let mut saved = first.state.clone();
+        let mut assignment = p.attempt.assignment.clone();
+        match boundary {
+            "review" => assignment.writes_workspace = false,
+            "effort" => {
+                assignment.selection.as_mut().unwrap().effort = Effort::Level("high".into())
+            }
+            "role" => assignment.role = "orchestrator".into(),
+            "unpersisted" => saved.session_persisted = false,
+            "unsettled" => saved.settled_turn = None,
+            "usage-missing" => saved.conversation_usage.clear(),
+            "protocol-failed" => saved.protocol_failed = true,
+            "interrupted" => saved.turn_status = Some(TurnStatus::Interrupted),
+            _ => unreachable!(),
+        }
+        p.store
+            .db
+            .execute(
+                "UPDATE provider_states SET data=?1 WHERE attempt_id=?2",
+                rusqlite::params![serde_json::to_string(&saved).unwrap(), p.attempt.id],
+            )
+            .unwrap();
+        next_attempt(&mut p, assignment);
+        let mut next = connect(&mut p);
+        assert_ne!(next.state.session_id, first.state.session_id, "{boundary}");
+        assert_eq!(next.state.session_persisted, boundary != "review");
+        assert!(next.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn missing_saved_transcript_fails_instead_of_starting_an_unrelated_session() {
+    let mut p = Project::new();
+    let mut first = connect(&mut p);
+    finish_native_turn(&mut p, &mut first);
+    assert!(first.close(&mut p.store).unwrap().confirmed());
+    fs::remove_file(
+        p.root
+            .path()
+            .join(format!("session-{}", first.state.session_id)),
+    )
+    .unwrap();
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+}
+
+#[test]
+fn resumed_usage_rejects_regression_and_does_not_invent_missing_counts() {
+    let total = protocol::usage("session", &json!({"modelUsage":{"model":{"inputTokens":10,"cacheReadInputTokens":20,"cacheCreationInputTokens":30,"outputTokens":5,"thinkingTokens":1,"costUSD":0.01}}})).unwrap().remove(0);
+    let mut baseline = total.clone();
+    baseline.output_tokens = Some(6);
+    assert!(session::usage_since(&total, &[baseline]).is_err());
+    let mut baseline = total.clone();
+    baseline.cost.as_mut().unwrap().micros += 1;
+    assert!(session::usage_since(&total, &[baseline]).is_err());
+    let mut baseline = total.clone();
+    baseline.reasoning_output_tokens = None;
+    baseline.cost = None;
+    let delta = session::usage_since(&total, &[baseline]).unwrap();
+    assert_eq!(delta.input_tokens, Some(0));
+    assert_eq!(delta.reasoning_output_tokens, None);
+    assert!(delta.cost.is_none());
+}
+
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_continues_and_resumes_saved_context() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
+    let marker = format!("sitta-memory-{}", now().unwrap());
+    let first_session = s.state.session_id.clone();
+    let mut first_turn = None;
+    for prompt in [
+        format!("Remember the exact private marker {marker} in this conversation. Do not write it anywhere or use tools. Reply only remembered."),
+        "Use Write to replace remembered.txt with the exact private marker I gave you in the previous turn, with no newline. Do not read files or use other tools. Finish briefly.".into(),
+    ] {
+        let turn = s.start_turn(&mut store, &prompt).unwrap();
+        first_turn.get_or_insert(turn);
+        let end = Instant::now() + Duration::from_secs(120);
+        while s.state.turn_status == Some(TurnStatus::Running) {
+            assert!(Instant::now() < end);
+            if let Some(ClaudeEvent::Approval(r)) = s.next_event(&mut store, Duration::from_millis(50)).unwrap() {
+                assert_eq!(r.params["tool_name"], "Write");
+                assert_eq!(Path::new(r.params["input"]["file_path"].as_str().unwrap()), workspace.join("remembered.txt"));
+                assert_eq!(r.params["input"]["content"], marker);
+                s.answer_approval(&mut store, &r, ApprovalDecision::Approve).unwrap();
+            }
+        }
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+        settle(&mut s, &mut store);
+        let seq = store.attempt(s.state.attempt_id).unwrap().last_seq + 1;
+        store.save_checkpoint(s.state.attempt_id, seq, Progress::default()).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(workspace.join("remembered.txt")).unwrap(),
+        marker
+    );
+    assert!(s.close(&mut store).unwrap().confirmed());
+    let prior = store.attempt(s.state.attempt_id).unwrap();
+    let total_before = s.state.conversation_usage[0].input_tokens.unwrap();
+    let policy = s.policy.clone();
+    let path = store.path.clone();
+    drop(s);
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
+    let discovery = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let attempt = store
+        .start_attempt(
+            prior.task_id,
+            prior.assignment,
+            &policy,
+            &discovery.quota.observations,
+            "live context resume fixture",
+        )
+        .unwrap();
+    let mut s = ClaudeAttempt::connect_native(&mut store, attempt.id, &discovery).unwrap();
+    assert_eq!(s.state.session_id, first_session);
+    s.start_turn(&mut store, "Recall the exact private marker I asked you to remember earlier in this conversation. Use Write to replace resumed.txt with that marker followed by -resumed, with no newline. Do not read files or use other tools. Finish briefly.").unwrap();
+    assert_ne!(s.state.turn_id, first_turn);
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut approvals = 0;
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end);
+        if let Some(ClaudeEvent::Approval(r)) =
+            s.next_event(&mut store, Duration::from_millis(50)).unwrap()
+        {
+            assert_eq!(r.params["tool_name"], "Write");
+            assert_eq!(
+                Path::new(r.params["input"]["file_path"].as_str().unwrap()),
+                workspace.join("resumed.txt")
+            );
+            assert_eq!(r.params["input"]["content"], format!("{marker}-resumed"));
+            s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
+                .unwrap();
+            approvals += 1;
+        }
+    }
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+    assert_eq!(approvals, 1);
+    settle(&mut s, &mut store);
+    assert_eq!(
+        fs::read_to_string(workspace.join("resumed.txt")).unwrap(),
+        format!("{marker}-resumed")
+    );
+    let total = s.state.conversation_usage[0].input_tokens.unwrap();
+    assert!(total > total_before);
+    assert_eq!(s.state.usage[0].input_tokens, Some(total - total_before));
+    assert!(s.close(&mut store).unwrap().confirmed());
+    let report = store.report(prior.task_id).unwrap();
+    assert_eq!(report.tokens.input_tokens, Some(total));
+    assert!(!report.tokens.incomplete);
+    eprintln!("Claude live context: same-connection turns=2, resumed turns=1, input before={total_before}, conversation total={total}, new attempt={}", total-total_before);
+}
+
+#[test]
+fn resume_does_not_skip_a_failed_attempt_or_reinterpret_old_saved_state() {
+    let mut p = Project::new();
+    for index in 0..2 {
+        if index > 0 {
+            let assignment = p.attempt.assignment.clone();
+            next_attempt(&mut p, assignment);
+        }
+        let mut s = connect(&mut p);
+        finish_native_turn(&mut p, &mut s);
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+    let mut latest = p.store.attempt(p.attempt.id).unwrap();
+    let mut owner = latest.clone();
+    owner.id += 1;
+    let state = session::previous(&p.store, &owner).unwrap().unwrap();
+    latest.outcome = Some(Outcome::Cancelled);
+    p.store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&latest).unwrap(), latest.id],
+        )
+        .unwrap();
+    assert!(session::previous(&p.store, &owner).unwrap().is_none());
+    let mut old = serde_json::to_value(state).unwrap();
+    old.as_object_mut().unwrap().remove("session_persisted");
+    old.as_object_mut().unwrap().remove("conversation_usage");
+    let old: ClaudeState = serde_json::from_value(old).unwrap();
+    assert!(!old.session_persisted);
+    assert!(old.conversation_usage.is_empty());
+}
+
+#[test]
+fn a_continuation_rechecks_quota_before_sending_the_next_turn() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    finish_native_turn(&mut p, &mut s);
+    p.mode("high");
+    assert!(s.start_turn(&mut p.store, "must not submit").is_err());
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("session-turns"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(s.state.turns_started, 1);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
