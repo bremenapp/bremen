@@ -258,9 +258,7 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
     }
 }
 
-#[test]
-#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
-fn live_native_subscription_tools() {
+fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
@@ -269,6 +267,12 @@ fn live_native_subscription_tools() {
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
     let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    for observation in &d.quota.observations {
+        eprintln!(
+            "native fixture quota {}: {}%",
+            observation.bucket.window, observation.used_percent
+        );
+    }
     let model = ModelId {
         provider: "anthropic".into(),
         account: d.account.clone(),
@@ -284,7 +288,7 @@ fn live_native_subscription_tools() {
                 .into_iter()
                 .map(|window| QuotaLimit {
                     window: window.into(),
-                    max_percent: 80.,
+                    max_percent: 100.,
                     max_age_ms: 120_000,
                 })
                 .collect(),
@@ -314,7 +318,14 @@ fn live_native_subscription_tools() {
             "explicit live fixture",
         )
         .unwrap();
-    let mut s = ClaudeAttempt::connect_native(&mut store, attempt.id, &d).unwrap();
+    let s = ClaudeAttempt::connect_native(&mut store, attempt.id, &d).unwrap();
+    (root, workspace, store, s)
+}
+
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_tools() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
     s.start_turn(&mut store,"In this temporary fixture only: use Read to read sample.txt, then Edit to replace before with after. Then use Bash with exactly `printf native-ok` to check command execution. Do not perform any other operation or run any other command. Finish briefly.").unwrap();
     let end = Instant::now() + Duration::from_secs(120);
     let mut approvals = 0;
@@ -352,6 +363,47 @@ fn live_native_subscription_tools() {
     );
     assert!(s.close(&mut store).unwrap().confirmed());
     eprintln!("native Claude Read/Edit/Bash permission and result boundaries passed; exact fixture has no detached or remote writers");
+}
+
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_cancel_stops_delayed_write() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
+    let command = "printf started > started; sleep 5; printf late > after-cancel";
+    s.start_turn(&mut store, &format!("In this temporary fixture only, use Bash once with exactly `{command}`. Keep it in the foreground. Do not use any other tool or command. Finish briefly.")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut approved = false;
+    while !workspace.join("started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "live cancellation fixture deadline"
+        );
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Running));
+        if let Some(ClaudeEvent::Approval(r)) =
+            s.next_event(&mut store, Duration::from_millis(10)).unwrap()
+        {
+            assert!(!approved);
+            assert_eq!(r.params["tool_name"], "Bash");
+            assert_eq!(r.params["input"]["command"], command);
+            assert_ne!(r.params["input"]["run_in_background"], true);
+            s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
+                .unwrap();
+            approved = true;
+        }
+    }
+    assert!(approved);
+    assert!(!workspace.join("after-cancel").exists());
+    let stop = s.abort(&mut store, Outcome::Cancelled).unwrap();
+    assert!(stop.owned_processes_stopped && !stop.external_writers_stopped);
+    std::thread::sleep(Duration::from_millis(5300));
+    assert!(!workspace.join("after-cancel").exists());
+    let attempt = store.attempt(s.state.attempt_id).unwrap();
+    assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+    assert_eq!(
+        store.task(attempt.task_id).unwrap().state,
+        TaskState::Blocked
+    );
+    eprintln!("native Claude foreground command started; cancellation stopped owned processes and prevented delayed write; missing terminal result retains Blocked");
 }
 
 #[test]

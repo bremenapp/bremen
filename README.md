@@ -244,7 +244,7 @@ SITTA_CLAUDE_BIN=/absolute/path/to/claude SITTA_CLAUDE_MODEL=claude-sonnet-5-5 \
   cargo test --workspace --locked claude::tests::live_subscription_edit_reuse_and_cancel -- --ignored --nocapture
 ```
 
-This opt-in test consumes subscription usage in a temporary project. Its caps and timeouts bound the fixture; they are not product task limits. See [the observed results](docs/integration-notes.md#제품-claude-어댑터-검증). The separate ignored `claude::tests::native_tools::live_native_subscription_tools` fixture checks native Read/Edit/Bash. Its model execution remains unverified because subscription admission rejected the latest attempt before a model call; see [native validation](docs/integration-notes.md#claude-native-도구-연결).
+This opt-in test consumes subscription usage in a temporary project. Its caps and timeouts bound the fixture; they are not product task limits. See [the observed results](docs/integration-notes.md#제품-claude-어댑터-검증). The ignored `claude::tests::native_tools::live_native_subscription_tools` and `live_native_subscription_cancel_stops_delayed_write` fixtures check native Read/Edit/Bash and cancellation of a foreground writer. Both have passed with a real subscription; the first cancellation attempt failed with a process-observation permission error that remains unexplained. See [native validation](docs/integration-notes.md#claude-native-도구-연결).
 
 ### Gemini adapter
 
