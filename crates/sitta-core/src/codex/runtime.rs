@@ -42,14 +42,22 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .and_then(Value::as_str)
         .map(Path::new)
         .context("Codex runtime check received no Codex home directory")?;
-    let host = host_program(&executable, home)?;
+    let managed = [
+        "CODEX_MANAGED_BY_VITE_PLUS",
+        "CODEX_MANAGED_BY_PNPM",
+        "CODEX_MANAGED_BY_NPM",
+        "CODEX_MANAGED_BY_BUN",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some());
+    let host = host_program(&executable, home, managed)?;
     handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
         "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))
 }
 
 // Mirrors install-context's Unix resolution in the validated releases. Resolve
 // symlinks before recognizing packaged, standalone and CodexCLI.app layouts.
-fn host_program(executable: &Path, home: &Path) -> Result<PathBuf> {
+fn host_program(executable: &Path, home: &Path, managed: bool) -> Result<PathBuf> {
     let executable = executable
         .canonicalize()
         .context("cannot resolve Codex executable")?;
@@ -67,11 +75,14 @@ fn host_program(executable: &Path, home: &Path) -> Result<PathBuf> {
         _ => None,
     }
     .filter(|p| p.join("bin").is_dir() && p.join("codex-package.json").is_file());
-    let standalone = home
-        .canonicalize()
-        .ok()
-        .map(|p| p.join("packages/standalone/releases"))
-        .is_some_and(|p| package.unwrap_or(dir).starts_with(p));
+    // Inherited package-manager flags override standalone ancestry, but do
+    // not change resource priority for an installation with package metadata.
+    let standalone = !managed
+        && home
+            .canonicalize()
+            .ok()
+            .map(|p| p.join("packages/standalone/releases"))
+            .is_some_and(|p| package.unwrap_or(dir).starts_with(p));
     if let Some(root) = package.or_else(|| standalone.then_some(dir)) {
         let resource = root.join("codex-resources/codex-code-mode-host");
         if resource.is_file() {

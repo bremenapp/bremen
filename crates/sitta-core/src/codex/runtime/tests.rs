@@ -20,13 +20,13 @@ fn resolves_the_cli_package_resource_before_the_legacy_helper() {
     fs::write(&legacy, "").unwrap();
     fs::write(&resource, "").unwrap();
     assert_eq!(
-        host_program(&alias, root.path()).unwrap(),
+        host_program(&alias, root.path(), false).unwrap(),
         resource.canonicalize().unwrap()
     );
     fs::remove_file(&resource).unwrap();
     fs::create_dir(&resource).unwrap();
     assert_eq!(
-        host_program(&alias, root.path()).unwrap(),
+        host_program(&alias, root.path(), false).unwrap(),
         legacy.canonicalize().unwrap()
     );
     // Metadata is required: an unrelated resources directory is not a package.
@@ -34,7 +34,7 @@ fn resolves_the_cli_package_resource_before_the_legacy_helper() {
     fs::write(&resource, "").unwrap();
     fs::remove_file(package.join("codex-package.json")).unwrap();
     assert_eq!(
-        host_program(&alias, root.path()).unwrap(),
+        host_program(&alias, root.path(), false).unwrap(),
         legacy.canonicalize().unwrap()
     );
 }
@@ -49,7 +49,7 @@ fn resolves_standalone_and_app_bundle_layouts() {
     fs::write(&cli, "").unwrap();
     fs::write(&host, "").unwrap();
     assert_eq!(
-        host_program(&cli, root.path()).unwrap(),
+        host_program(&cli, root.path(), false).unwrap(),
         host.canonicalize().unwrap()
     );
     fs::create_dir_all(release.join("bin")).unwrap();
@@ -58,7 +58,7 @@ fn resolves_standalone_and_app_bundle_layouts() {
     fs::create_dir_all(bundled.parent().unwrap()).unwrap();
     fs::write(&bundled, "").unwrap();
     assert_eq!(
-        host_program(&bundled, root.path()).unwrap(),
+        host_program(&bundled, root.path(), false).unwrap(),
         host.canonicalize().unwrap()
     );
 }
@@ -107,4 +107,39 @@ fn missing_and_non_executable_hosts_fail_without_a_handshake() {
         .unwrap_err()
         .to_string()
         .contains("cannot start"));
+}
+
+#[test]
+fn manager_override_uses_the_sibling_only_for_metadata_free_standalone_installs() {
+    let root = tempfile::tempdir().unwrap();
+    let release = root.path().join("packages/standalone/releases/0.159.2");
+    fs::create_dir_all(release.join("codex-resources")).unwrap();
+    let cli = release.join("codex");
+    let resource = release.join("codex-resources/codex-code-mode-host");
+    fs::write(&cli, "").unwrap();
+    fs::write(&resource, "").unwrap();
+    // An inherited manager flag overrides standalone ancestry in the official
+    // CLI. A resource cannot hide its missing sibling from the startup check.
+    let expected = release.canonicalize().unwrap().join("codex-code-mode-host");
+    let host = host_program(&cli, root.path(), true).unwrap();
+    assert_eq!(host, expected);
+    assert!(handshake(&host, root.path(), RPC_WAIT)
+        .unwrap_err()
+        .to_string()
+        .contains("missing"));
+    fs::write(&expected, "").unwrap();
+    assert_eq!(host_program(&cli, root.path(), true).unwrap(), expected);
+    assert_eq!(
+        host_program(&cli, root.path(), false).unwrap(),
+        resource.canonicalize().unwrap()
+    );
+    // Modern package resources retain priority even when the launcher is npm.
+    fs::create_dir(release.join("bin")).unwrap();
+    fs::write(release.join("codex-package.json"), "{}").unwrap();
+    let packaged_cli = release.join("bin/codex");
+    fs::write(&packaged_cli, "").unwrap();
+    assert_eq!(
+        host_program(&packaged_cli, root.path(), true).unwrap(),
+        resource.canonicalize().unwrap()
+    );
 }
