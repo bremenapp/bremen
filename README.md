@@ -206,6 +206,8 @@ A work role may resume its last compatible, successfully closed native thread af
 
 The lower-level `connect` API retains the earlier ephemeral, file-only path for existing callers and handoff fixtures. Its synchronous `sitta_read_file` and `sitta_write_file` tools read or replace UTF-8 files up to 256 KiB, reject symlinks, parent traversal and `.git`, and check previous hashes. Claude and Antigravity still use this shared file-tool contract. It has no native commands or interactive approvals; saved state supports inspection and handoff rather than conversation resumption.
 
+Use the complete official CLI distribution, including its matching `codex-code-mode-host` companion. A standalone CLI binary can pass discovery but fail when the model chooses a code-mode tool call; `--version` and a successful login do not verify that helper. The [interactive subscription verification](docs/integration-notes.md#codex-실계정-화면-검증) records this failure and the tested controls.
+
 To opt into the real subscription test, set an absolute path to the supported official client and explicitly choose an available model. This consumes subscription usage and checks only a small temporary project:
 
 ```sh
