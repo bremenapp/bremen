@@ -547,6 +547,16 @@ impl GeminiAttempt {
         self.wire.close_input();
         Ok(())
     }
+    /// New intent may supersede a file-result submission at a terminal boundary.
+    /// Discard only that unsent input; close still verifies isolation and output.
+    pub(crate) fn close_without_continuation(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        ensure!(
+            self.state.turn_status != Some(TurnStatus::Running) && !self.state.protocol_failed,
+            "Gemini file exchange has not reached a safe boundary"
+        );
+        self.continuation.take();
+        self.close(store)
+    }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         ensure!(
             self.running.is_some()
@@ -588,7 +598,8 @@ impl GeminiAttempt {
         }
         let provider = ProviderStop {
             attempt_id: Some(self.state.attempt_id),
-            provider_finished: self.state.turn_status.is_some() && !self.state.protocol_failed,
+            provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
+                && !self.state.protocol_failed,
             external_writers_stopped: self.state.isolation_verified && !self.state.protocol_failed,
             detail: "Gemini 제한된 에이전트·격리·턴 종료·입출력 종료를 확인했습니다".into(),
         };

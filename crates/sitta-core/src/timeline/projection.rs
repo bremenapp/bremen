@@ -14,6 +14,8 @@ pub(crate) fn audit(
     if !matches!(
         kind,
         "created"
+            | "user_message"
+            | "user_messages_applied"
             | "git_workspace_preparing"
             | "git_workspace_ready"
             | "admitted"
@@ -35,6 +37,18 @@ pub(crate) fn audit(
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
+        "user_message" => {
+            let mut e = entry(TimelineKind::Task, "사용자 메시지");
+            let id = raw["id"].as_i64().context("missing message ID")?;
+            e.detail = db.query_row(
+                "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
+                params![task_id, id],
+                |r| r.get(0),
+            )?;
+            e.reference = Some(TimelineReference::Message(id));
+            e
+        }
+        "user_messages_applied" => entry(TimelineKind::Task, "후속 메시지 반영"),
         "git_workspace_preparing" => {
             let mut e = entry(TimelineKind::Task, "작업 요청 · 작업 공간 준비");
             e.detail = store::task(db, task_id)?.request;
@@ -84,7 +98,7 @@ pub(crate) fn audit(
             e.detail = match outcome {
                 Outcome::Succeeded => "에이전트 실행이 정상 종료되었습니다.",
                 Outcome::Failed => "에이전트 실행이 실패했습니다.",
-                Outcome::Fallback => "다른 후보로 이어가기 위해 실행을 종료했습니다.",
+                Outcome::Fallback => "다음 실행으로 이어가기 위해 현재 실행을 종료했습니다.",
                 Outcome::Cancelled => "실행이 취소되었습니다.",
             }
             .into();

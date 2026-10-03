@@ -1,7 +1,7 @@
-// No action is retried: a lost response is resolved by reading current state.
+// No action is retried automatically. Manual message retries keep their receipt.
 export function startControls(context) {
   const $ = id => document.getElementById(id);
-  let state, token, busy = false, online = false, timer, questionRevision, boundaryChanged = false;
+  let state, token, busy = false, online = false, timer, messageReceipt, boundaryChanged = false;
   const labels = {
     command_permission: ['명령 실행 승인', '실행 파일·인자·작업 경로를 확인하세요. 이 명령 한 번에만 적용됩니다.'],
     codex_approval: ['Codex 요청 승인', '제공사가 요청한 권한과 범위를 확인하세요. 요청에 표시된 범위로 승인됩니다.'],
@@ -36,16 +36,13 @@ export function startControls(context) {
       $('approve').textContent = cleanup ? '외부 작업 종료 확인' : '승인';
       $('decline').textContent = cleanup ? '확인할 수 없음' : '거절';
     }
-    $('answer-form').hidden = !state.question;
-    $('control-question').textContent = state.question || '';
-    if (state.question && questionRevision !== state.workflow_revision) {
-      $('control-answer').value = '';
-      questionRevision = state.workflow_revision;
-    }
+    if (state.pending_messages) $('control-status').textContent += ` 후속 메시지 ${state.pending_messages}개를 저장했습니다. 현재 단계의 종료 확인 뒤 반영합니다.`;
+    $('answer-form').hidden = false;
+    $('control-question').textContent = state.question || '이 작업에 보낼 메시지';
     $('run').hidden = !state.can_run;
-    $('cancel').hidden = !state.running;
+    $('cancel').hidden = !state.can_cancel;
     $('run').disabled = disabled || !state.can_run;
-    $('cancel').disabled = disabled || state.cancelling;
+    $('cancel').disabled = disabled || !state.can_cancel || (state.cancelling && state.running);
     $('answer').disabled = disabled;
     $('control-answer').disabled = disabled;
     $('approve').disabled = $('decline').disabled = disabled || !prompt;
@@ -85,16 +82,22 @@ export function startControls(context) {
     busy = true;
     clearTimeout(timer);
     $('control-error').hidden = true;
-    const payload = {action, session:state.session, revision:state.revision, ...fields};
+    const payload = {action, session:state.session, ...(action === 'message' ? {} : {revision:state.revision}), ...fields};
     render();
     try {
       const response = await context.fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json', 'X-Sitta-Token':token}, body:JSON.stringify(payload)});
       const data = await response.json();
-      if (!response.ok) throw Error(data.error || '요청을 처리하지 못했습니다.');
+      if (!response.ok) {
+        const error = Error(data.error || '요청을 처리하지 못했습니다.');
+        error.staleQuestion = data.stale_question === true;
+        throw error;
+      }
+      return true;
     } catch (error) {
       $('control-error').textContent = error.message === 'Failed to fetch'
         ? '응답을 받지 못했습니다. 현재 실행 상태를 다시 확인합니다.' : error.message;
       $('control-error').hidden = false;
+      return error.staleQuestion ? null : false;
     } finally { busy = false; await poll(); }
   }
   $('run').addEventListener('click', () => send('run', {workflow_revision:state?.workflow_revision}));
@@ -102,9 +105,19 @@ export function startControls(context) {
   for (const [id, accept] of [['approve', true], ['decline', false]]) {
     $(id).addEventListener('click', () => { if (state?.pending) send('respond', {request_id:state.pending.id, accept}); });
   }
-  $('answer-form').addEventListener('submit', event => {
+  $('answer-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if ($('control-answer').value.trim()) send('answer', {workflow_revision:state?.workflow_revision, answer:$('control-answer').value});
+    const text = $('control-answer').value;
+    if (!text.trim()) return;
+    if (!messageReceipt || messageReceipt.text !== text) messageReceipt = {message_id:crypto.randomUUID(), text,
+      ...(state?.question ? {reply_to:state.workflow_revision} : {})};
+    const result = await send('message', messageReceipt);
+    if (result) {
+      if ($('control-answer').value === text) $('control-answer').value = '';
+      messageReceipt = undefined;
+    } else if (result === null) {
+      messageReceipt = undefined; // A stale question was rejected before receipt; the next submit binds the current question.
+    }
   });
   render();
   poll();

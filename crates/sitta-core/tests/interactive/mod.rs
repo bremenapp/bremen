@@ -661,3 +661,469 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
     }
     Ok(())
 }
+
+fn send_message(c: &mut TaskController, id: &str, text: &str) -> Result<()> {
+    c.apply(Action::Message {
+        session: c.snapshot()?.session,
+        message_id: id.into(),
+        text: text.into(),
+        reply_to: None,
+    })
+}
+fn complete_response(p: &Project) -> Result<()> {
+    response(
+        p,
+        Provider::Codex,
+        &decision(
+            p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Follow-up handled".into(),
+                    evidence: "Inspected the requested fixture".into(),
+                    limitations: vec![],
+                },
+            },
+        ),
+        None,
+    )
+}
+
+#[test]
+fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result<()> {
+    for initial in ["completed", "question", "cancelled"] {
+        let (mut p, models, _) = fixture()?;
+        if initial == "completed" {
+            complete_response(&p)?;
+        } else {
+            response(
+                &p,
+                Provider::Codex,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Which output should change?".into(),
+                    },
+                ),
+                None,
+            )?;
+        }
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        wait(&c, &p, |s| !s.running)?;
+        if initial == "cancelled" {
+            p.store.cancel_task(p.task.id)?;
+        }
+        complete_response(&p)?;
+        send_message(&mut c, "followup", "Add validation to the same task")?;
+        wait(&c, &p, |s| !s.running && s.pending_messages == 0)?;
+        assert_eq!(
+            p.store.task(p.task.id)?.state,
+            TaskState::Completed,
+            "{initial}: {:?}",
+            c.snapshot()?
+        );
+        let attempts = p.store.report(p.task.id)?.attempts.len();
+        assert_eq!(attempts, 2);
+        assert_eq!(
+            p.store.user_messages(p.task.id, 0, 10)?[0].status,
+            "applied"
+        );
+        send_message(&mut c, "followup", "Add validation to the same task")?;
+        assert!(!c.snapshot()?.running);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), attempts);
+        let prompt = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
+        assert!(prompt.contains("Add validation to the same task"));
+        assert!(prompt.contains("previous_response"));
+        let threads = fs::read_to_string(p.root.path().join("codex/thread-requests"))?;
+        assert!(threads.contains("thread/resume"));
+    }
+    Ok(())
+}
+
+#[test]
+fn followup_during_command_permission_supersedes_the_unstarted_command() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![check()],
+                on_failure: first,
+                on_success: None,
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_permission")
+    })?;
+    complete_response(&p)?;
+    send_message(
+        &mut c,
+        "changed-plan",
+        "Do not run that command; inspect the code only",
+    )?;
+    wait(&c, &p, |s| !s.running && s.pending_messages == 0)?;
+    assert!(respond(&mut c, &mut p, &old, true).is_err());
+    assert!(p.store.commands(p.task.id)?.is_empty());
+    assert_eq!(
+        p.store.task(p.task.id)?.state,
+        TaskState::Completed,
+        "{:?}",
+        c.snapshot()?
+    );
+    Ok(())
+}
+
+#[test]
+fn followup_waits_for_command_cleanup_and_keeps_unknown_writers_blocked() -> Result<()> {
+    for confirmed in [true, false] {
+        let (mut p, models, first) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Check {
+                    commands: vec![check()],
+                    on_failure: first,
+                    on_success: None,
+                },
+            ),
+            None,
+        )?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let permission = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_permission")
+        })?;
+        respond(&mut c, &mut p, &permission, true)?;
+        wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_cleanup")
+        })?;
+        complete_response(&p)?;
+        send_message(&mut c, "after-command", "Now inspect the next case")?;
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        let cleanup = c.snapshot()?;
+        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "command_cleanup");
+        respond(&mut c, &mut p, &cleanup, confirmed)?;
+        wait(&c, &p, |s| !s.running)?;
+        assert_eq!(
+            p.store.report(p.task.id)?.attempts.len(),
+            if confirmed { 2 } else { 1 }
+        );
+        assert_eq!(
+            p.store.pending_messages(p.task.id)?,
+            if confirmed { 0 } else { 1 }
+        );
+        assert_eq!(
+            p.store.task(p.task.id)?.state,
+            if confirmed {
+                TaskState::Completed
+            } else {
+                TaskState::Blocked
+            },
+            "{:?}",
+            c.snapshot()?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn followup_during_native_approval_rejects_the_old_command() -> Result<()> {
+    let (mut p, models, _) = fixture()?;
+    complete_response(&p)?;
+    let plan = p.root.path().join("codex/workflow.json");
+    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    payload["native_commands"] = json!([["/usr/bin/touch", "obsolete-command"]]);
+    payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+    fs::write(plan, serde_json::to_vec(&payload)?)?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "codex_approval")
+    })?;
+    complete_response(&p)?;
+    send_message(
+        &mut c,
+        "avoid-command",
+        "Do not execute that command; inspect only",
+    )?;
+    let settled = wait(&c, &p, |s| {
+        !s.running
+            || s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "agent_cleanup")
+    })?;
+    if settled.pending.is_some() {
+        respond(&mut c, &mut p, &settled, true)?;
+    }
+    wait(&c, &p, |s| !s.running)?;
+    assert!(respond(&mut c, &mut p, &old, true).is_err());
+    assert!(!p.workspace.join("obsolete-command").exists());
+    assert_eq!(
+        p.store.task(p.task.id)?.state,
+        TaskState::Completed,
+        "{:?}",
+        c.snapshot()?
+    );
+    assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+    Ok(())
+}
+
+#[test]
+fn followup_replies_bind_to_the_question_and_retry_without_duplication() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Original question".into(),
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| !s.running && s.question.is_some())?;
+    p.store
+        .replan_workflow(p.task.id, first, "replace the question")?;
+    assert!(c
+        .apply(Action::Message {
+            session: old.session.clone(),
+            message_id: "old-reply".into(),
+            text: "yes".into(),
+            reply_to: Some(old.workflow_revision)
+        })
+        .unwrap_err()
+        .is::<sitta_core::StaleMessageQuestion>());
+    assert!(p.store.user_messages(p.task.id, 0, 10)?.is_empty());
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Current question".into(),
+            },
+        ),
+        None,
+    )?;
+    models.advance(&mut p, &mut Host::new())?;
+    let current = c.snapshot()?;
+    complete_response(&p)?;
+    c.apply(Action::Message {
+        session: current.session.clone(),
+        message_id: "new-reply".into(),
+        text: "yes".into(),
+        reply_to: Some(current.workflow_revision),
+    })?;
+    wait(&c, &p, |s| !s.running)?;
+    let messages = p.store.user_messages(p.task.id, 0, 10)?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].question.as_deref(), Some("Current question"));
+    let count = p.store.report(p.task.id)?.attempts.len();
+    c.apply(Action::Message {
+        session: current.session,
+        message_id: "new-reply".into(),
+        text: "yes".into(),
+        reply_to: Some(current.workflow_revision),
+    })?;
+    assert!(!c.snapshot()?.running);
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), count);
+    Ok(())
+}
+
+#[test]
+fn idle_cancel_withdraws_unconsumed_messages_after_admission_failure() -> Result<()> {
+    let (p, models, _) = fixture()?;
+    let mut c = TaskController::new(
+        &p.db,
+        p.task.id,
+        RuntimeConfig {
+            clients: vec![],
+            policy: models.policy,
+        },
+    )?;
+    assert!(!c.snapshot()?.can_cancel);
+    let original = c.snapshot()?;
+    assert!(c
+        .apply(Action::Cancel {
+            session: original.session.clone(),
+            revision: original.revision,
+        })
+        .is_err());
+    for (index, size) in [16 * 1024, 16 * 1024, 16 * 1024, 12 * 1024]
+        .into_iter()
+        .enumerate()
+    {
+        send_message(&mut c, &format!("unconsumed-{index}"), &"x".repeat(size))?;
+        let idle = wait(&c, &p, |s| !s.running)?;
+        assert!(idle.can_cancel);
+        assert_eq!(idle.pending_messages, 0);
+    }
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 4);
+    assert!(send_message(&mut c, "over-budget", &"x".repeat(8 * 1024)).is_err());
+    assert!(c
+        .apply(Action::Cancel {
+            session: original.session,
+            revision: original.revision,
+        })
+        .is_err());
+    let idle = c.snapshot()?;
+    c.apply(Action::Cancel {
+        session: idle.session,
+        revision: idle.revision,
+    })?;
+    assert!(!c.snapshot()?.can_cancel);
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
+    assert!(p
+        .store
+        .user_messages(p.task.id, 0, 10)?
+        .iter()
+        .all(|message| message.status == "cancelled"));
+    send_message(&mut c, "new-intent", &"y".repeat(16 * 1024))?;
+    let idle = wait(&c, &p, |s| !s.running)?;
+    assert!(idle.can_cancel);
+    assert!(!idle.cancelling);
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 1);
+    Ok(())
+}
+
+#[test]
+fn followup_after_native_command_requires_fresh_cleanup_not_the_old_approval() -> Result<()> {
+    for outcome in ["confirm", "decline", "cancel", "cancel_store", "close"] {
+        let (mut p, models, _) = fixture()?;
+        complete_response(&p)?;
+        let plan = p.root.path().join("codex/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+        let delayed_writer = matches!(outcome, "cancel" | "cancel_store" | "close");
+        let first_command = if delayed_writer {
+            json!(["/usr/bin/python3", "-c", "import subprocess; open('first-done','w').close(); subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('after-superseded-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"])
+        } else {
+            json!(["/usr/bin/touch", "first-done"])
+        };
+        payload["native_commands"] = json!([first_command, ["/usr/bin/touch", "second-unwanted"]]);
+        payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        fs::write(plan, serde_json::to_vec(&payload)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let first = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "codex_approval")
+        })?;
+        respond(&mut c, &mut p, &first, true)?;
+        let second = wait(&c, &p, |s| {
+            s.pending.as_ref().is_some_and(|p| {
+                p.kind == "codex_approval" && p.id != first.pending.as_ref().unwrap().id
+            })
+        })?;
+        assert!(p.workspace.join("first-done").exists());
+        complete_response(&p)?;
+        send_message(
+            &mut c,
+            "new-intent",
+            "Skip the next command and inspect the next case",
+        )?;
+        let cleanup = wait(&c, &p, |s| {
+            !s.running
+                || s.pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == "agent_cleanup")
+        })?;
+        assert!(cleanup.running, "{outcome}: {cleanup:?}");
+        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "agent_cleanup");
+        assert_ne!(
+            cleanup.pending.as_ref().unwrap().id,
+            second.pending.as_ref().unwrap().id
+        );
+        assert!(!p.workspace.join("second-unwanted").exists());
+        assert_eq!(p.store.pending_messages(p.task.id)?, 1);
+        // Even the current control revision cannot rebind the old approval ID
+        // to the new external-writer confirmation.
+        assert!(c
+            .apply(Action::Respond {
+                session: cleanup.session.clone(),
+                revision: cleanup.revision,
+                request_id: second.pending.as_ref().unwrap().id,
+                accept: true,
+            })
+            .is_err());
+        assert!(respond(&mut c, &mut p, &second, true).is_err());
+        assert_eq!(
+            c.snapshot()?.pending.as_ref().unwrap().id,
+            cleanup.pending.as_ref().unwrap().id
+        );
+        if outcome == "close" {
+            drop(c);
+            let end = Instant::now() + Duration::from_secs(15);
+            while p.store.report(p.task.id)?.attempts[0]
+                .attempt
+                .ended_ms
+                .is_none()
+            {
+                ensure!(
+                    Instant::now() < end,
+                    "superseded provider did not stop after controller close"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        } else {
+            match outcome {
+                "confirm" | "decline" => respond(&mut c, &mut p, &cleanup, outcome == "confirm")?,
+                "cancel" => c.apply(Action::Cancel {
+                    session: cleanup.session.clone(),
+                    revision: cleanup.revision,
+                })?,
+                "cancel_store" => p.store.cancel_task(p.task.id)?,
+                _ => unreachable!(),
+            }
+            let stopped = wait(&c, &p, |s| !s.running)?;
+            assert!(stopped.pending.is_none());
+            assert!(respond(&mut c, &mut p, &cleanup, true).is_err());
+        }
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        let evidence = attempt.stop.as_ref().unwrap();
+        assert!(evidence.owned_processes_stopped);
+        if outcome == "confirm" {
+            assert!(evidence.confirmed());
+            assert_eq!(report.task.state, TaskState::Completed);
+            assert_eq!(report.attempts.len(), 2);
+            assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+        } else {
+            assert!(!evidence.external_writers_stopped);
+            assert_eq!(report.task.state, TaskState::Blocked);
+            assert_eq!(report.attempts.len(), 1);
+            assert_eq!(
+                p.store.pending_messages(p.task.id)?,
+                usize::from(outcome == "decline")
+            );
+            assert!(p.store.resume_task(p.task.id).is_err());
+        }
+        if delayed_writer {
+            assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+            assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+            std::thread::sleep(Duration::from_millis(2200));
+            assert!(!p.workspace.join("after-superseded-cancel").exists());
+        }
+    }
+    Ok(())
+}

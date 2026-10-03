@@ -9,6 +9,19 @@ use std::{
 
 const APPLICATION_ID: i64 = 0x53495454;
 
+/// Admission stopped before submission because newer user intent is waiting.
+/// This is not evidence of a provider or protocol failure.
+#[derive(Debug)]
+pub(crate) struct PendingUserMessages;
+
+impl std::fmt::Display for PendingUserMessages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("new user messages must be applied before another provider turn or approval")
+    }
+}
+
+impl std::error::Error for PendingUserMessages {}
+
 pub(crate) struct WorkflowBoundary {
     pub checkpoint: Option<i64>,
     pub revision: i64,
@@ -20,6 +33,10 @@ pub(crate) fn check_workflow_boundary(
     boundary: Option<WorkflowBoundary>,
 ) -> Result<()> {
     if let Some(boundary) = boundary {
+        ensure!(
+            crate::messages::pending(db, task_id)? == 0,
+            "new user messages require replanning before dispatch"
+        );
         let revision: i64 = db.query_row(
             "SELECT revision FROM orchestrations WHERE task_id=?1",
             [task_id],
@@ -385,7 +402,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 14, "database requires a newer Sitta version");
+        ensure!(version <= 15, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -457,6 +474,9 @@ impl Store {
         }
         if version < 14 {
             crate::timeline::migrate(&tx)?;
+        }
+        if version < 15 {
+            crate::messages::migrate(&tx)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -667,6 +687,10 @@ impl Store {
         );
         let task = task(&tx, value.task_id)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
+        ensure!(
+            crate::messages::pending(&tx, task.id)? == 0,
+            PendingUserMessages
+        );
         if check_artifacts {
             let saved =
                 latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
@@ -1243,6 +1267,10 @@ impl Store {
 }
 
 pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> Result<()> {
+    ensure!(
+        crate::messages::pending(db, id)? == 0,
+        "new user messages have not been applied"
+    );
     let task = task(db, id)?;
     ensure!(
         task.state == TaskState::Waiting,

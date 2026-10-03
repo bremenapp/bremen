@@ -109,7 +109,8 @@ fn serve(
                 stream,
                 409,
                 "application/json; charset=utf-8",
-                &serde_json::to_vec(&serde_json::json!({"error":error.to_string()}))?,
+                &serde_json::to_vec(&serde_json::json!({"error":error.to_string(),
+                    "stale_question":error.is::<sitta_core::StaleMessageQuestion>()}))?,
             ),
         };
     }
@@ -167,6 +168,7 @@ fn serve(
             let id: i64 = param("id").context("missing identity")?.parse()?;
             let reference = match param("kind") {
                 Some("tool") => TimelineReference::Tool(id),
+                Some("message") => TimelineReference::Message(id),
                 Some("command") => TimelineReference::Command(id),
                 Some("verification") => TimelineReference::Verification(id),
                 _ => anyhow::bail!("unknown reference"),

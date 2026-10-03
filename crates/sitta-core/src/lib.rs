@@ -24,6 +24,7 @@ mod git_workspace;
 mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;
+mod messages;
 mod model;
 #[cfg(target_os = "macos")]
 pub mod orchestration;
@@ -40,6 +41,7 @@ pub mod timeline;
 mod workspace;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
+pub use messages::{StaleMessageQuestion, UserMessage};
 pub use model::*;
 pub use policy::*;
 pub use selection::*;

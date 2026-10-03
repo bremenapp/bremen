@@ -329,7 +329,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store.db.execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=4;").unwrap();
+    p.store.db.execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; PRAGMA user_version=4;").unwrap();
     p.reopen();
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
     p.store.complete_task(p.task.id, verified).unwrap();

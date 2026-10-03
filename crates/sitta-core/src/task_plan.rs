@@ -107,6 +107,18 @@ fn save(db: &Connection, task_id: i64, plan: &TaskPlanState) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn invalidate_evidence(db: &Connection, task_id: i64) -> Result<()> {
+    if let Some(mut plan) = read(db, task_id)? {
+        plan.evidence.clear();
+        save(db, task_id, &plan)?;
+    }
+    db.execute(
+        "UPDATE verifications SET valid=0 WHERE task_id=?1",
+        [task_id],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result<()> {
     let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
     // The orchestration role can be called to explain or amend a plan, including

@@ -982,7 +982,7 @@ impl ClaudeAttempt {
         }
         let provider = ProviderStop {
             attempt_id: Some(self.state.attempt_id),
-            provider_finished: self.state.turn_status.is_some()
+            provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
                 && self.state.queue_cleared
                 && !self.state.protocol_failed,
             external_writers_stopped: self.state.isolation_verified
