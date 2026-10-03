@@ -48,6 +48,35 @@ fn output(db: &Connection, id: i64, stream: OutputStream) -> Result<CommandOutpu
     )?)
 }
 
+pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
+    let mut value = run(db, id)?;
+    owns(db, &value)?;
+    if value.stop_requested != Some(Outcome::Cancelled) {
+        value.stop_requested = Some(outcome);
+    }
+    if value.ended_ms.is_some() && outcome == Outcome::Cancelled {
+        value.outcome = Some(Outcome::Cancelled);
+    }
+    save(db, &value)?;
+    state(
+        db,
+        value.task_id,
+        if value.ended_ms.is_some() {
+            TaskState::Blocked
+        } else {
+            TaskState::Stopping
+        },
+    )?;
+    audit(
+        db,
+        value.task_id,
+        None,
+        "command_stop_requested",
+        &(id, value.stop_requested),
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn command(&self, id: i64) -> Result<CommandRun> {
         run(&self.db, id)
@@ -296,31 +325,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = run(&tx, id)?;
-        owns(&tx, &value)?;
-        if value.stop_requested != Some(Outcome::Cancelled) {
-            value.stop_requested = Some(outcome);
-        }
-        if value.ended_ms.is_some() && outcome == Outcome::Cancelled {
-            value.outcome = Some(Outcome::Cancelled);
-        }
-        save(&tx, &value)?;
-        state(
-            &tx,
-            value.task_id,
-            if value.ended_ms.is_some() {
-                TaskState::Blocked
-            } else {
-                TaskState::Stopping
-            },
-        )?;
-        audit(
-            &tx,
-            value.task_id,
-            None,
-            "command_stop_requested",
-            &(id, value.stop_requested),
-        )?;
+        stop_command(&tx, id, outcome)?;
         tx.commit()?;
         Ok(())
     }

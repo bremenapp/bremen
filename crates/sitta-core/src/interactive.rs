@@ -1,0 +1,507 @@
+//! A single-task application controller. Only an explicit client action starts
+//! a worker; pending permissions are scoped to one live request and never replayed.
+use crate::{
+    codex::{ApprovalDecision, CodexApproval},
+    orchestration as flow, *,
+};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfig {
+    pub clients: Vec<flow::Client>,
+    pub policy: Policy,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Prompt {
+    pub id: u64,
+    pub kind: &'static str,
+    pub detail: Value,
+}
+impl Prompt {
+    fn survives_cancel(&self) -> bool {
+        // Local commands have already stopped before this prompt. A native
+        // session is still owned and must be allowed to abort on cancellation.
+        self.kind == "command_cleanup"
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    pub session: String,
+    pub revision: u64,
+    pub workflow_revision: i64,
+    pub running: bool,
+    pub cancelling: bool,
+    pub pending: Option<Prompt>,
+    pub status: Option<String>,
+    pub can_run: bool,
+    pub question: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Run {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+    },
+    Answer {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        answer: String,
+    },
+    Cancel {
+        session: String,
+        revision: u64,
+    },
+    Respond {
+        session: String,
+        revision: u64,
+        request_id: u64,
+        accept: bool,
+    },
+}
+impl Action {
+    fn session(&self) -> &str {
+        match self {
+            Self::Run { session, .. }
+            | Self::Answer { session, .. }
+            | Self::Cancel { session, .. }
+            | Self::Respond { session, .. } => session,
+        }
+    }
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Run { revision, .. }
+            | Self::Answer { revision, .. }
+            | Self::Cancel { revision, .. }
+            | Self::Respond { revision, .. } => *revision,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    revision: u64,
+    running: bool,
+    cancelling: bool,
+    closed: bool,
+    next_request: u64,
+    pending: Option<Prompt>,
+    answer: Option<bool>,
+    status: Option<String>,
+}
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    ready: Condvar,
+}
+
+pub struct TaskController {
+    store: Store,
+    session: String,
+    task_id: i64,
+    config: RuntimeConfig,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+impl TaskController {
+    /// The trusted host supplies the existing task, configured team and policy.
+    /// Opening the controller neither discovers providers nor starts execution.
+    pub fn new(path: &Path, task_id: i64, config: RuntimeConfig) -> Result<Self> {
+        let store = Store::open(path)?;
+        store
+            .workflow(task_id)?
+            .context("실행할 작업이 준비되지 않았습니다")?;
+        ensure!(
+            config.clients.iter().all(|c| c.executable.is_absolute()),
+            "실행 파일은 절대 경로여야 합니다"
+        );
+        Ok(Self {
+            store,
+            session: crate::identity::fresh()?,
+            task_id,
+            config,
+            shared: Arc::default(),
+            worker: None,
+        })
+    }
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let store = &self.store;
+        let state = self.shared.state.lock().unwrap();
+        let task = store.task(self.task_id)?;
+        let flow = store
+            .workflow(self.task_id)?
+            .context("작업 실행 정보를 찾을 수 없습니다")?;
+        let idle = !state.running
+            && flow.active.is_none()
+            && matches!(task.state, TaskState::Ready | TaskState::Waiting);
+        let question = if idle {
+            match &flow.action {
+                flow::Action::Ask { question } => Some(question.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(Snapshot {
+            session: self.session.clone(),
+            revision: state.revision,
+            workflow_revision: flow.revision,
+            running: state.running,
+            cancelling: state.cancelling,
+            pending: state.pending.clone(),
+            status: if state.cancelling && !state.running {
+                Some(
+                    if task.state == TaskState::Interrupted {
+                        "작업 실행을 취소했습니다"
+                    } else {
+                        "취소를 저장했습니다. 파일 쓰기 종료 확인이 필요합니다"
+                    }
+                    .into(),
+                )
+            } else {
+                state.status.clone()
+            },
+            can_run: idle && question.is_none(),
+            question,
+        })
+    }
+    pub fn apply(&mut self, action: Action) -> Result<()> {
+        ensure!(
+            action.session() == self.session,
+            "이전 실행기의 요청입니다. 화면을 새로고침하세요"
+        );
+        let store = &mut self.store;
+        let mut state = self.shared.state.lock().unwrap();
+        ensure!(
+            state.revision == action.revision(),
+            "작업 상태가 바뀌었습니다. 갱신된 화면에서 다시 선택하세요"
+        );
+        match action {
+            Action::Cancel { .. } => {
+                ensure!(state.running && !state.cancelling, "취소할 실행이 없습니다");
+                // Commit before acknowledging the click or waking the worker.
+                store.cancel_task(self.task_id)?;
+                state.cancelling = true;
+                if state.pending.as_ref().is_some_and(|p| !p.survives_cancel()) {
+                    state.pending = None;
+                    state.answer = Some(false);
+                }
+                state.revision += 1;
+                self.shared.ready.notify_all();
+                return Ok(());
+            }
+            Action::Respond {
+                request_id, accept, ..
+            } => {
+                let prompt = state.pending.as_ref().context("이미 처리된 요청입니다")?;
+                ensure!(
+                    prompt.id == request_id && state.answer.is_none(),
+                    "이미 처리됐거나 다른 실행의 요청입니다"
+                );
+                ensure!(
+                    !state.cancelling || prompt.survives_cancel(),
+                    "취소한 실행은 승인할 수 없습니다"
+                );
+                state.pending = None;
+                state.answer = Some(accept);
+                state.revision += 1;
+                self.shared.ready.notify_all();
+                return Ok(());
+            }
+            _ => {}
+        }
+        ensure!(!state.running, "이미 실행 중입니다");
+        let mut saved = store
+            .workflow(self.task_id)?
+            .context("작업 실행 정보를 찾을 수 없습니다")?;
+        match action {
+            Action::Run {
+                workflow_revision, ..
+            } => ensure!(
+                saved.revision == workflow_revision,
+                "실행할 내용이 바뀌었습니다. 다시 불러오세요"
+            ),
+            Action::Answer {
+                workflow_revision,
+                answer,
+                ..
+            } => {
+                store.answer_workflow_at(self.task_id, Some(workflow_revision), &answer)?;
+                saved = store.workflow(self.task_id)?.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        ensure!(
+            saved.active.is_none()
+                && !matches!(saved.action, flow::Action::Ask { .. })
+                && matches!(
+                    store.task(self.task_id)?.state,
+                    TaskState::Ready | TaskState::Waiting
+                ),
+            "실행 전에 중단된 작업의 종료 확인과 재개가 필요합니다"
+        );
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        state.running = true;
+        state.cancelling = false;
+        state.status = None;
+        state.answer = None;
+        state.revision += 1;
+        let (path, task_id, config, shared, revision) = (
+            self.store.path.clone(),
+            self.task_id,
+            self.config.clone(),
+            self.shared.clone(),
+            saved.revision,
+        );
+        let worker = thread::Builder::new()
+            .name("sitta-task".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&path, task_id, &config, shared.clone(), revision)
+                }));
+                let status = match result {
+                    Ok(Ok(status)) => match status {
+                        flow::Status::Completed => "작업을 완료했습니다".into(),
+                        flow::Status::Interrupted => "작업이 중단되었습니다".into(),
+                        flow::Status::AwaitingInput(_) => "답변을 기다리고 있습니다".into(),
+                        flow::Status::Paused(error) => format!("실행을 멈췄습니다: {error}"),
+                        flow::Status::Advanced => unreachable!(),
+                    },
+                    Ok(Err(error)) => format!("실행을 멈췄습니다: {error:#}"),
+                    Err(_) => {
+                        "실행기가 종료되었습니다. 작업을 재개하기 전에 종료 상태를 확인해야 합니다"
+                            .into()
+                    }
+                };
+                let mut state = shared.state.lock().unwrap();
+                state.running = false;
+                state.pending = None;
+                state.answer = None;
+                state.status = Some(status);
+                state.revision += 1;
+                shared.ready.notify_all();
+            });
+        match worker {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => {
+                state.running = false;
+                state.status = Some(error.to_string());
+                state.revision += 1;
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for TaskController {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.running {
+            let _ = self.store.cancel_task(self.task_id);
+        }
+        state.closed = true;
+        state.cancelling = true;
+        self.shared.ready.notify_all();
+    }
+}
+
+fn run(
+    path: &Path,
+    task_id: i64,
+    config: &RuntimeConfig,
+    shared: Arc<Shared>,
+    mut revision: i64,
+) -> Result<flow::Status> {
+    let mut store = Store::open(path)?;
+    let mut host = InteractiveHost {
+        shared,
+        policy_revision: config.policy.revision.clone(),
+        input_request: None,
+    };
+    if store.task(task_id)?.state == TaskState::Interrupted {
+        return Ok(flow::Status::Interrupted);
+    }
+    let (catalog, _) = flow::discover(&mut store, task_id, &config.clients)?;
+    loop {
+        let status = flow::advance_at(
+            &mut store,
+            task_id,
+            &config.clients,
+            &catalog,
+            &config.policy,
+            &mut host,
+            Some(revision),
+        )?;
+        if status != flow::Status::Advanced {
+            return Ok(status);
+        }
+        revision = store
+            .workflow(task_id)?
+            .context("작업 실행 정보를 찾을 수 없습니다")?
+            .revision;
+    }
+}
+
+struct InteractiveHost {
+    shared: Arc<Shared>,
+    policy_revision: String,
+    input_request: Option<u64>,
+}
+impl InteractiveHost {
+    fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
+        ensure!(
+            serde_json::to_vec(&detail)?.len() <= 256 * 1024,
+            "요청이 표시 한도를 넘었습니다. 승인하지 않고 실행을 멈춥니다"
+        );
+        let mut state = self.shared.state.lock().unwrap();
+        if state.closed || (state.cancelling && kind != "command_cleanup") {
+            return Ok(None);
+        }
+        ensure!(
+            state.pending.is_none() && state.answer.is_none(),
+            "다른 요청이 처리 중입니다"
+        );
+        state.next_request += 1;
+        state.pending = Some(Prompt {
+            id: state.next_request,
+            kind,
+            detail,
+        });
+        state.revision += 1;
+        self.shared.ready.notify_all();
+        Ok(Some(state.next_request))
+    }
+
+    fn poll_request(
+        &mut self,
+        kind: &'static str,
+        detail: impl FnOnce() -> Result<Value>,
+    ) -> Result<Option<bool>> {
+        if self.input_request.is_none() {
+            self.input_request = self.request(kind, detail()?)?;
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        let answer = if state.closed || state.cancelling {
+            false
+        } else if let Some(answer) = state.answer.take() {
+            answer
+        } else {
+            ensure!(
+                state.pending.as_ref().map(|p| p.id) == self.input_request,
+                "입력 요청이 바뀌었습니다"
+            );
+            return Ok(None);
+        };
+        self.input_request = None;
+        Ok(Some(answer))
+    }
+
+    fn ask(&self, kind: &'static str, detail: Value) -> Result<bool> {
+        if self.request(kind, detail)?.is_none() {
+            return Ok(false);
+        }
+        let mut state = self.shared.state.lock().unwrap();
+        loop {
+            if state.closed {
+                state.pending = None;
+                return Ok(false);
+            }
+            if let Some(answer) = state.answer.take() {
+                return Ok(answer);
+            }
+            state = self.shared.ready.wait(state).unwrap();
+        }
+    }
+}
+impl flow::Host for InteractiveHost {
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
+        let Some(allowed) = self.poll_request("command_permission", || {
+            serde_json::to_value(request).map_err(Into::into)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(CommandPermission {
+            policy_revision: self.policy_revision.clone(),
+            allowed,
+            reason: if allowed {
+                "사용자가 표시된 명령 한 번의 실행을 승인했습니다"
+            } else {
+                "사용자가 명령 실행을 허용하지 않았습니다"
+            }
+            .into(),
+        }))
+    }
+    fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
+        let accepted = self.poll_request("codex_approval", || Ok(json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params})))?;
+        if self.shared.state.lock().unwrap().cancelling {
+            return Ok(Some(ApprovalDecision::Cancel));
+        }
+        Ok(accepted.map(|accepted| {
+            if accepted {
+                ApprovalDecision::Approve
+            } else {
+                ApprovalDecision::Decline
+            }
+        }))
+    }
+    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+        let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;
+        Ok(CommandStop {
+            command_id: Some(command.id),
+            external_writers_stopped: confirmed,
+            detail: if confirmed {
+                "사용자가 이 명령에서 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+            } else {
+                "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
+            }
+            .into(),
+        })
+    }
+    fn agent_stop(
+        &mut self,
+        attempt: &Attempt,
+        turn: &str,
+        tools: &[AgentToolRun],
+    ) -> Result<Option<AgentStop>> {
+        let Some(confirmed) = self.poll_request("agent_cleanup", || {
+            Ok(json!({"attempt_id":attempt.id,"turn_id":turn,"tools":tools}))
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(AgentStop {
+            attempt_id: attempt.id,
+            turn_id: turn.into(),
+            external_writers_stopped: confirmed,
+            detail: if confirmed {
+                "사용자가 이 턴에서 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+            } else {
+                "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
+            }
+            .into(),
+        }))
+    }
+    fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+        let state = self.shared.state.lock().unwrap();
+        Ok(state.cancelling || state.closed)
+    }
+}

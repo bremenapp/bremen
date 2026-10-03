@@ -341,6 +341,39 @@ pub struct Store {
     #[cfg(target_os = "macos")]
     pub(crate) capture: crate::timeline::Capture,
 }
+pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
+    let mut value = attempt(db, id)?;
+    ensure!(
+        value.ended_ms.is_none() || outcome == Outcome::Cancelled,
+        "attempt already ended"
+    );
+    owns_lease(db, &value)?;
+    if value.stop_requested != Some(Outcome::Cancelled) {
+        value.stop_requested = Some(outcome);
+    }
+    if value.ended_ms.is_some() && outcome == Outcome::Cancelled {
+        value.outcome = Some(Outcome::Cancelled);
+    }
+    save_attempt(db, &value)?;
+    state(
+        db,
+        value.task_id,
+        if value.ended_ms.is_some() {
+            TaskState::Blocked
+        } else {
+            TaskState::Stopping
+        },
+    )?;
+    audit(
+        db,
+        value.task_id,
+        Some(id),
+        "stop_requested",
+        &value.stop_requested,
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1000,35 +1033,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = attempt(&tx, id)?;
-        ensure!(
-            value.ended_ms.is_none() || outcome == Outcome::Cancelled,
-            "attempt already ended"
-        );
-        owns_lease(&tx, &value)?;
-        if value.stop_requested != Some(Outcome::Cancelled) {
-            value.stop_requested = Some(outcome);
-        }
-        if value.ended_ms.is_some() && outcome == Outcome::Cancelled {
-            value.outcome = Some(Outcome::Cancelled);
-        }
-        save_attempt(&tx, &value)?;
-        state(
-            &tx,
-            value.task_id,
-            if value.ended_ms.is_some() {
-                TaskState::Blocked
-            } else {
-                TaskState::Stopping
-            },
-        )?;
-        audit(
-            &tx,
-            value.task_id,
-            Some(id),
-            "stop_requested",
-            &value.stop_requested,
-        )?;
+        stop_attempt(&tx, id, outcome)?;
         tx.commit()?;
         Ok(())
     }

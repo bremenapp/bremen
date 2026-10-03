@@ -169,25 +169,33 @@ pub trait Host {
     /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
     /// This callback has no permission or cancellation semantics.
     fn activity(&mut self, _activity: Activity<'_>) {}
-    fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission>;
+    /// Return promptly with None while input is pending. The core must keep
+    /// observing task cancellation before it admits a command.
+    fn command_permission(&mut self, request: &CommandRequest)
+        -> Result<Option<CommandPermission>>;
+    /// Called only after local process cleanup, with the workspace still leased.
+    /// This may wait for fresh evidence about detached/remote writers.
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
     /// Native permission requests retain their provider context. Ordinary tools
-    /// inside the admitted workspace sandbox do not call this hook.
+    /// inside the admitted workspace sandbox do not call this hook. Return promptly
+    /// with None while input is pending so the core can still enforce cancellation.
     fn codex_approval(
         &mut self,
         _request: &crate::codex::CodexApproval,
-    ) -> Result<crate::codex::ApprovalDecision> {
-        Ok(crate::codex::ApprovalDecision::Decline)
+    ) -> Result<Option<crate::codex::ApprovalDecision>> {
+        Ok(Some(crate::codex::ApprovalDecision::Decline))
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal
-    /// cleanup. There is no permissive default for arbitrary native commands.
+    /// cleanup. Return promptly with None while user input is pending: the core
+    /// must remain able to cancel the live provider and its owned processes.
+    /// There is no permissive default for arbitrary native commands.
     fn agent_stop(
         &mut self,
         _attempt: &Attempt,
         _turn_id: &str,
         _tools: &[AgentToolRun],
-    ) -> Result<AgentStop> {
+    ) -> Result<Option<AgentStop>> {
         anyhow::bail!("the host must confirm native agent writer termination")
     }
 }
@@ -343,6 +351,20 @@ pub fn advance(
     policy: &Policy,
     host: &mut impl Host,
 ) -> Result<Status> {
+    advance_at(store, task_id, clients, catalog, policy, host, None)
+}
+
+/// Start only the proposal revision shown to the caller. The normal claim also
+/// rejects changes between this read and admission.
+pub fn advance_at(
+    store: &mut Store,
+    task_id: i64,
+    clients: &[Client],
+    catalog: &[ModelCapabilities],
+    policy: &Policy,
+    host: &mut impl Host,
+    revision: Option<i64>,
+) -> Result<Status> {
     let task = store.task(task_id)?;
     if task.state == TaskState::Completed {
         return Ok(Status::Completed);
@@ -353,6 +375,10 @@ pub fn advance(
     let mut flow = store
         .workflow(task_id)?
         .context("task orchestration has not been initialized")?;
+    ensure!(
+        revision.is_none_or(|r| r == flow.revision),
+        "proposal changed; reload before starting"
+    );
     ensure!(
         flow.contract == 1,
         "saved workflow requires explicit replanning into role responsibilities"
@@ -727,7 +753,19 @@ fn check_step(
     ensure!(!commands.is_empty(), "a check action requires commands");
     let mut ids = Vec::new();
     for request in commands {
-        let permission = host.command_permission(&request)?;
+        let permission = loop {
+            if host.cancelled(Active::Task(flow.task_id))? {
+                store.cancel_task(flow.task_id)?;
+                return Ok(Status::Interrupted);
+            }
+            if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                return Ok(Status::Interrupted);
+            }
+            if let Some(permission) = host.command_permission(&request)? {
+                break permission;
+            }
+            std::thread::sleep(POLL);
+        };
         let mut running = RunningCommand::start_in_workflow(
             store,
             flow.task_id,
@@ -747,7 +785,8 @@ fn check_step(
             if host.cancelled(Active::Command(id))? {
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
-                let evidence = host.command_stop(&store.command(id)?)?;
+                let stopped = running.settle(store)?;
+                let evidence = host.command_stop(&stopped)?;
                 let run = running.cancel(store, evidence)?;
                 observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
@@ -760,7 +799,8 @@ fn check_step(
                 break;
             }
         }
-        let external = host.command_stop(&store.command(id)?)?;
+        let stopped = running.settle(store)?;
+        let external = host.command_stop(&stopped)?;
         let run = running.finish(store, external)?;
         observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(

@@ -20,6 +20,6 @@ jobs:
       - name: Check warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test product core
-        run: cargo test --workspace --locked
-      - name: Test timeline replay and display blocks
-        run: node --test crates/sitta-core/examples/timeline/model.test.mjs
+        run: cargo test --workspace --all-targets --locked
+      - name: Test timeline display and task controls
+        run: node --test crates/sitta-core/examples/timeline/*.test.mjs

@@ -1,0 +1,663 @@
+use super::*;
+use sitta_core::interactive::{Action, RuntimeConfig, Snapshot, TaskController};
+use std::time::{Duration, Instant};
+
+fn fixture() -> Result<(Project, Models, flow::ModelRequest)> {
+    let mut p = Project::new()?;
+    fs::write(p.workspace.join("api.py"), GOOD)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    Ok((p, models, first))
+}
+fn controller(p: &Project, models: &Models) -> Result<TaskController> {
+    TaskController::new(
+        &p.db,
+        p.task.id,
+        RuntimeConfig {
+            clients: models.clients.clone(),
+            policy: models.policy.clone(),
+        },
+    )
+}
+fn wait(
+    c: &TaskController,
+    _p: &Project,
+    predicate: impl Fn(&Snapshot) -> bool,
+) -> Result<Snapshot> {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let s = c.snapshot()?;
+        if predicate(&s) {
+            return Ok(s);
+        }
+        ensure!(
+            Instant::now() < end,
+            "controller did not reach expected state: {s:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn run(c: &mut TaskController, _p: &mut Project) -> Result<()> {
+    let s = c.snapshot()?;
+    c.apply(Action::Run {
+        session: s.session.clone(),
+        revision: s.revision,
+        workflow_revision: s.workflow_revision,
+    })
+}
+fn respond(c: &mut TaskController, _p: &mut Project, s: &Snapshot, accept: bool) -> Result<()> {
+    c.apply(Action::Respond {
+        session: s.session.clone(),
+        revision: s.revision,
+        request_id: s.pending.as_ref().unwrap().id,
+        accept,
+    })
+}
+#[test]
+fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
+    for outcome in [
+        "accept",
+        "decline",
+        "cancel",
+        "cancel_store",
+        "unconfirmed",
+        "cancel_cleanup",
+    ] {
+        let (mut p, models, first) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Check {
+                    commands: vec![check()],
+                    on_success: None,
+                    on_failure: first,
+                },
+            ),
+            None,
+        )?;
+        let mut c = controller(&p, &models)?;
+        assert!(c.snapshot()?.can_run);
+        assert!(p.store.report(p.task.id)?.attempts.is_empty());
+        run(&mut c, &mut p)?;
+        assert!(run(&mut c, &mut p).is_err());
+        let s = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_permission")
+        })?;
+        assert_eq!(
+            s.pending.as_ref().unwrap().detail,
+            serde_json::to_value(check())?
+        );
+        assert!(p.store.commands(p.task.id)?.is_empty());
+        assert!(c
+            .apply(Action::Respond {
+                session: s.session.clone(),
+                revision: s.revision,
+                request_id: s.pending.as_ref().unwrap().id + 1,
+                accept: true
+            })
+            .is_err());
+        if outcome == "cancel_store" {
+            p.store.cancel_task(p.task.id)?;
+            wait(&c, &p, |s| !s.running)?;
+        } else if outcome == "cancel" {
+            c.apply(Action::Cancel {
+                session: s.session.clone(),
+                revision: s.revision,
+            })?;
+            assert_eq!(
+                Store::open(&p.db)?.task(p.task.id)?.state,
+                TaskState::Interrupted
+            );
+        } else {
+            respond(&mut c, &mut p, &s, outcome != "decline")?;
+        }
+        assert!(respond(&mut c, &mut p, &s, true).is_err());
+        if matches!(outcome, "accept" | "unconfirmed" | "cancel_cleanup") {
+            let mut cleanup = wait(&c, &p, |s| {
+                s.pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == "command_cleanup")
+            })?;
+            if outcome == "cancel_cleanup" {
+                c.apply(Action::Cancel {
+                    session: cleanup.session.clone(),
+                    revision: cleanup.revision,
+                })?;
+                cleanup = c.snapshot()?;
+                assert_eq!(cleanup.pending.as_ref().unwrap().kind, "command_cleanup");
+            }
+            respond(&mut c, &mut p, &cleanup, outcome != "unconfirmed")?;
+        }
+        wait(&c, &p, |s| !s.running)?;
+        p.reopen()?;
+        let task = p.store.task(p.task.id)?;
+        match outcome {
+            "accept" => {
+                assert_eq!(task.state, TaskState::Completed);
+                assert!(p.store.cancel_task(task.id).is_err());
+                assert_eq!(p.store.commands(task.id)?.len(), 1);
+            }
+            "unconfirmed" => {
+                assert_eq!(task.state, TaskState::Blocked);
+                assert!(!p.store.commands(task.id)?[0]
+                    .stop
+                    .as_ref()
+                    .unwrap()
+                    .confirmed());
+            }
+            "cancel" | "cancel_store" | "cancel_cleanup" => {
+                assert_eq!(task.state, TaskState::Interrupted)
+            }
+            _ => assert_ne!(task.state, TaskState::Completed),
+        }
+        if outcome == "cancel" {
+            assert_eq!(
+                c.snapshot()?.status.as_deref(),
+                Some("작업 실행을 취소했습니다")
+            );
+        }
+        if matches!(outcome, "cancel" | "cancel_store" | "decline") {
+            assert!(p.store.commands(task.id)?.is_empty());
+        }
+        drop(c);
+        let c = controller(&p, &models)?;
+        assert!(!c.snapshot()?.can_run);
+        assert!(c.snapshot()?.pending.is_none());
+    }
+    Ok(())
+}
+#[test]
+fn control_native_approval_cancel_and_close_preserve_writer_ownership() -> Result<()> {
+    for outcome in ["accept", "decline", "cancel", "cancel_store", "close"] {
+        let (mut p, models, _) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let plan = p.root.path().join("codex/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+        payload["native_commands"] = json!([["/usr/bin/touch", "approved-marker"]]);
+        payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        fs::write(plan, serde_json::to_vec(&payload)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let s = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "codex_approval")
+        })?;
+        assert!(!p.workspace.join("approved-marker").exists());
+        if outcome == "close" {
+            drop(c);
+            let end = Instant::now() + Duration::from_secs(15);
+            while p.store.report(p.task.id)?.attempts[0]
+                .attempt
+                .ended_ms
+                .is_none()
+            {
+                ensure!(
+                    Instant::now() < end,
+                    "worker did not stop after controller close"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!controller(&p, &models)?.snapshot()?.can_run);
+            assert!(!p.workspace.join("approved-marker").exists());
+            continue;
+        }
+        if outcome == "cancel_store" {
+            p.store.cancel_task(p.task.id)?;
+            wait(&c, &p, |s| !s.running)?;
+        } else if outcome == "cancel" {
+            c.apply(Action::Cancel {
+                session: s.session.clone(),
+                revision: s.revision,
+            })?;
+            let a = &Store::open(&p.db)?.report(p.task.id)?.attempts[0].attempt;
+            assert_eq!(a.stop_requested, Some(Outcome::Cancelled));
+        } else {
+            respond(&mut c, &mut p, &s, outcome == "accept")?;
+        }
+        assert!(respond(&mut c, &mut p, &s, true).is_err());
+        let cleanup = wait(&c, &p, |s| {
+            !s.running
+                || s.pending
+                    .as_ref()
+                    .is_some_and(|p| p.kind == "agent_cleanup")
+        })?;
+        if cleanup.pending.is_some() {
+            respond(&mut c, &mut p, &cleanup, true)?;
+        } else {
+            assert_ne!(
+                outcome, "accept",
+                "executed native command requires external-writer confirmation"
+            );
+        }
+        wait(&c, &p, |s| !s.running)?;
+        assert_eq!(
+            p.workspace.join("approved-marker").exists(),
+            outcome == "accept"
+        );
+        if matches!(outcome, "cancel" | "cancel_store") {
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn control_answers_bind_to_the_displayed_question_revision() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "First question".into(),
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| !s.running && s.question.is_some())?;
+    p.store
+        .replan_workflow(p.task.id, first, "host replaced the question")?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "New question".into(),
+            },
+        ),
+        None,
+    )?;
+    assert!(c
+        .apply(Action::Run {
+            session: old.session.clone(),
+            revision: old.revision,
+            workflow_revision: old.workflow_revision
+        })
+        .is_err());
+    models.advance(&mut p, &mut Host::new())?;
+    assert!(c
+        .apply(Action::Answer {
+            session: old.session.clone(),
+            revision: old.revision,
+            workflow_revision: old.workflow_revision,
+            answer: "stale answer".into()
+        })
+        .is_err());
+    let current = c.snapshot()?;
+    assert_eq!(current.question.as_deref(), Some("New question"));
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Answered".into(),
+                    evidence: "Read the user's answer".into(),
+                    limitations: vec![],
+                },
+            },
+        ),
+        None,
+    )?;
+    c.apply(Action::Answer {
+        session: current.session.clone(),
+        revision: current.revision,
+        workflow_revision: current.workflow_revision,
+        answer: "Current answer".into(),
+    })?;
+    wait(&c, &p, |s| !s.running)?;
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    Ok(())
+}
+
+// Keep a prepared real database and protocol peers only when explicitly requested
+// for browser checks. Running the server never creates a fixture itself.
+#[test]
+fn export_control_fixture_when_requested() -> Result<()> {
+    let Ok(output) = std::env::var("SITTA_CONTROL_TEST_OUTPUT") else {
+        return Ok(());
+    };
+    ensure!(
+        !std::path::Path::new(&output).exists(),
+        "output already exists"
+    );
+    let (p, models, first) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![check()],
+                on_success: None,
+                on_failure: first,
+            },
+        ),
+        None,
+    )?;
+    let config = p.root.path().join("runtime.json");
+    fs::write(
+        &config,
+        serde_json::to_vec_pretty(&RuntimeConfig {
+            clients: models.clients,
+            policy: models.policy,
+        })?,
+    )?;
+    fs::write(
+        output,
+        serde_json::to_vec_pretty(&json!({"database":p.db,"config":config,"task":p.task.id}))?,
+    )?;
+    let _ = p.root.keep();
+    Ok(())
+}
+
+#[test]
+fn cancel_stops_owned_children_before_waiting_for_external_confirmation() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    let command = CommandRequest {
+        program:"/usr/bin/python3".into(),
+        args:vec!["-B".into(),"-c".into(),"import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(1); open('after-cancel','w').write('still running'); time.sleep(30)\"])".into()],
+        directory:".".into(),
+    };
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![command],
+                on_success: None,
+                on_failure: first,
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let permission = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_permission")
+    })?;
+    respond(&mut c, &mut p, &permission, true)?;
+    let before_cancel = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_cleanup")
+    })?;
+    c.apply(Action::Cancel {
+        session: before_cancel.session.clone(),
+        revision: before_cancel.revision,
+    })?;
+    let cleanup = c.snapshot()?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let wrote_after_cancel = p.workspace.join("after-cancel").exists();
+    let run = p.store.commands(p.task.id)?.remove(0);
+    assert_eq!(run.stop_requested, Some(Outcome::Cancelled));
+    assert_eq!(
+        run.process.as_ref().unwrap().phase,
+        ProcessPhase::GroupStopped
+    );
+    assert!(run.ended_ms.is_none());
+    assert!(p
+        .store
+        .reconcile_workspace(p.task.id, Progress::default())
+        .is_err());
+    respond(&mut c, &mut p, &cleanup, false)?;
+    wait(&c, &p, |s| !s.running)?;
+    ensure!(
+        !wrote_after_cancel,
+        "cancelled command kept writing while cleanup dialog awaited user input"
+    );
+    Ok(())
+}
+
+#[test]
+fn replaced_controller_rejects_old_approval_for_a_different_command() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![check()],
+                on_success: None,
+                on_failure: first.clone(),
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_permission")
+    })?;
+    respond(&mut c, &mut p, &old, false)?;
+    wait(&c, &p, |s| !s.running)?;
+    drop(c);
+    p.store.replan_workflow(
+        p.task.id,
+        first.clone(),
+        "new host replanned a different command",
+    )?;
+    let command = CommandRequest {
+        program: "/usr/bin/touch".into(),
+        args: vec!["unrelated-command-ran".into()],
+        directory: ".".into(),
+    };
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![command],
+                on_success: None,
+                on_failure: first,
+            },
+        ),
+        None,
+    )?;
+    let mut fresh = controller(&p, &models)?;
+    run(&mut fresh, &mut p)?;
+    let current = wait(&fresh, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_permission")
+    })?;
+    let accepted_old = respond(&mut fresh, &mut p, &old, true).is_ok();
+    assert_eq!(old.revision, current.revision);
+    assert_eq!(
+        old.pending.as_ref().unwrap().id,
+        current.pending.as_ref().unwrap().id
+    );
+    assert_ne!(old.session, current.session);
+    if accepted_old {
+        let cleanup = wait(&fresh, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_cleanup")
+        })?;
+        assert!(p.workspace.join("unrelated-command-ran").exists());
+        respond(&mut fresh, &mut p, &cleanup, false)?;
+    } else {
+        respond(&mut fresh, &mut p, &current, false)?;
+    }
+    wait(&fresh, &p, |s| !s.running)?;
+    ensure!(
+        !accepted_old,
+        "old approval authorized a different command in a replacement controller"
+    );
+    Ok(())
+}
+
+#[test]
+fn cancel_during_native_cleanup_stops_owned_children_without_another_answer() -> Result<()> {
+    for external_cancel in [false, true] {
+        let (mut p, models, _) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let path = p.root.path().join("codex/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        payload["native_commands"] = json!([["/usr/bin/python3", "-c", "import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('native-after-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"]]);
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let cleanup = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "agent_cleanup")
+        })?;
+        if external_cancel {
+            p.store.cancel_task(p.task.id)?;
+        } else {
+            c.apply(Action::Cancel {
+                session: cleanup.session.clone(),
+                revision: cleanup.revision,
+            })?;
+        }
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert!(stopped.pending.is_none());
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
+        assert!(!attempt.stop.as_ref().unwrap().external_writers_stopped);
+        assert_eq!(report.task.state, TaskState::Blocked);
+        std::thread::sleep(Duration::from_millis(2200));
+        assert!(!p.workspace.join("native-after-cancel").exists());
+        assert!(p.store.resume_task(p.task.id).is_err());
+        assert!(respond(&mut c, &mut p, &cleanup, true).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn all_actions_require_the_controller_instance_that_displayed_them() -> Result<()> {
+    let (p, models, _) = fixture()?;
+    let old = controller(&p, &models)?.snapshot()?;
+    let mut fresh = controller(&p, &models)?;
+    let current = fresh.snapshot()?;
+    assert_eq!(old.revision, current.revision);
+    assert_eq!(old.workflow_revision, current.workflow_revision);
+    assert_ne!(old.session, current.session);
+    let actions = [
+        Action::Run {
+            session: old.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+        },
+        Action::Cancel {
+            session: old.session.clone(),
+            revision: current.revision,
+        },
+        Action::Answer {
+            session: old.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            answer: "old answer".into(),
+        },
+        Action::Respond {
+            session: old.session,
+            revision: current.revision,
+            request_id: 1,
+            accept: true,
+        },
+    ];
+    for action in actions {
+        assert!(fresh
+            .apply(action)
+            .unwrap_err()
+            .to_string()
+            .contains("이전 실행기"));
+    }
+    assert_eq!(fresh.snapshot()?.revision, current.revision);
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Result<()> {
+    for event in ["quota", "terminal", "disconnect"] {
+        let (mut p, models, _) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let root = p.root.path().join("codex");
+        let path = root.join("workflow.json");
+        let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        plan["native_commands"] = json!([["/usr/bin/touch", "unapproved-native-effect"]]);
+        plan["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        plan["during_approval"] = json!(event);
+        fs::write(path, serde_json::to_vec(&plan)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let approval = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|r| r.kind == "codex_approval")
+        })?;
+        fs::write(root.join("release-approval-event"), "release")?;
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert!(stopped.pending.is_none());
+        assert!(respond(&mut c, &mut p, &approval, true).is_err());
+        assert!(!p.workspace.join("unapproved-native-effect").exists());
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
+        assert_ne!(report.task.state, TaskState::Completed);
+        if event == "quota" {
+            assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
+            assert_eq!(
+                fs::read_to_string(root.join("cancel-observed"))?,
+                "Fallback"
+            );
+        }
+    }
+    Ok(())
+}

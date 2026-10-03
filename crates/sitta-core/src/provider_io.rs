@@ -248,6 +248,10 @@ impl JsonLines {
         }
     }
 
+    pub fn has_partial_frame(&self) -> bool {
+        !self.bytes.is_empty() || !self.diagnostic_bytes.is_empty()
+    }
+
     pub fn close_input(&mut self) {
         self.stdin.take();
     }
