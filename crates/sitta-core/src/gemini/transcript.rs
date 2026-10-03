@@ -34,6 +34,17 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
+    pub fn resume(last_step: Option<u64>) -> Self {
+        Self {
+            last_step,
+            disabled: last_step.is_none(),
+            ..Self::default()
+        }
+    }
+    pub fn last_step(&self) -> Option<u64> {
+        (!self.disabled).then_some(self.last_step).flatten()
+    }
+
     pub fn read(&mut self, root: &Path, session: &str, turn: u64) -> Vec<ContentEvent> {
         // The session is provider input, not a filesystem path.
         if self.disabled

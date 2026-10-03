@@ -3419,3 +3419,87 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Gemini])?;
+    let first = request(
+        &models.catalog,
+        Provider::Gemini,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    let first_decision = decision(
+        &p,
+        flow::Action::Model {
+            request: first.clone(),
+        },
+    );
+    let mut second: flow::Decision = serde_json::from_str(&decision(
+        &p,
+        flow::Action::Check {
+            commands: vec![check()],
+            on_failure: first.clone(),
+            on_success: Some(Box::new(first)),
+        },
+    ))?;
+    second.plan = None;
+    p.mode(Provider::Gemini, "workflow")?;
+    let root = p.root.path().join("gemini");
+    fs::write(
+        root.join("workflow-native.json"),
+        serde_json::to_vec(&json!([
+            {"summary":first_decision,"actions":[{"name":"sitta_write_file","path":"api.py","content":BAD}]},
+            {"summary":serde_json::to_string(&second)?,"actions":[{"name":"sitta_write_file","path":"api.py","content":GOOD}]}
+        ]))?,
+    )?;
+    let mut host = Host::new();
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    let before = gemini::GeminiAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
+    assert_eq!(before.turns_started, 2);
+    assert!(before.session_digest.is_some());
+    assert_eq!(report.tokens.input_tokens, Some(200));
+    assert!(host
+        .activity
+        .iter()
+        .any(|a| a.ends_with(":true") && a.starts_with("decision:")));
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    p.reopen()?;
+    fs::remove_file(root.join("workflow-native.json"))?;
+    response(
+        &p,
+        Provider::Gemini,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "ready for a follow-up".into(),
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut host)?,
+        flow::Status::AwaitingInput("ready for a follow-up".into())
+    );
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 2);
+    let after = gemini::GeminiAttempt::saved(&p.store, report.attempts[1].attempt.id)?.unwrap();
+    assert_eq!(before.session_id, after.session_id);
+    assert_eq!((after.turns_started, after.reported_turns), (1, 3));
+    assert_eq!(report.tokens.input_tokens, Some(300));
+    assert_eq!(report.attempts[1].usage[0].input_tokens, Some(100));
+    assert!(!report.tokens.incomplete);
+    assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
+    let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(
+        p.db.with_file_name("tasks.sqlite.gemini")
+            .join(format!("{}.db", after.session_id)),
+    )?)?;
+    assert_eq!(snapshot["history"][0]["pid"], snapshot["history"][1]["pid"]);
+    assert_ne!(snapshot["history"][1]["pid"], snapshot["history"][2]["pid"]);
+    Ok(())
+}

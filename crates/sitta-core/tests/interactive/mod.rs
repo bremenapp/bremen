@@ -1329,6 +1329,90 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
 }
 
 #[test]
+fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Gemini])?;
+    let first = request(
+        &models.catalog,
+        Provider::Gemini,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    response(
+        &p,
+        Provider::Gemini,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Next?".into(),
+            },
+        ),
+        None,
+    )?;
+    let command = p.root.path().join("gemini/workflow-native-command");
+    fs::write(&command, "touch first-marker")?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let old = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|r| r.kind == "gemini_approval")
+    })?;
+    assert!(!p.workspace.join("first-marker").exists());
+    respond(&mut c, &mut p, &old, true)?;
+    let cleanup = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|r| r.kind == "agent_cleanup")
+    })?;
+    respond(&mut c, &mut p, &cleanup, true)?;
+    wait(&c, &p, |s| !s.running)?;
+    assert!(p.workspace.join("first-marker").exists());
+    let before = p.store.report(p.task.id)?.attempts[0].attempt.id;
+    let saved = gemini::GeminiAttempt::saved(&p.store, before)?.unwrap();
+    assert!(saved.session_digest.is_some());
+    drop(c);
+    p.reopen()?;
+    fs::write(&command, "touch second-marker")?;
+    let mut c = controller(&p, &models)?;
+    assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
+    send_message(&mut c, "after-restart", "Continue with the next command")?;
+    let pending = wait(&c, &p, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|r| r.kind == "gemini_approval")
+    })?;
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 2);
+    let after = report.attempts[1].attempt.id;
+    assert_eq!(
+        gemini::GeminiAttempt::saved(&p.store, after)?
+            .unwrap()
+            .session_id,
+        saved.session_id
+    );
+    assert!(respond(&mut c, &mut p, &old, true).is_err());
+    assert!(!p.workspace.join("second-marker").exists());
+    c.apply(Action::Cancel {
+        session: pending.session,
+        revision: pending.revision,
+    })?;
+    wait(&c, &p, |s| !s.running)?;
+    assert!(!p.workspace.join("second-marker").exists());
+    assert_eq!(p.store.attempt(after)?.outcome, Some(Outcome::Cancelled));
+    assert!(gemini::GeminiAttempt::saved(&p.store, after)?
+        .unwrap()
+        .session_digest
+        .is_none());
+    assert_eq!(
+        p.store.user_messages(p.task.id, 0, 10)?[0].status,
+        "cancelled"
+    );
+    Ok(())
+}
+
+#[test]
 fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() -> Result<()> {
     let (mut p, models, _) = fixture()?;
     response(

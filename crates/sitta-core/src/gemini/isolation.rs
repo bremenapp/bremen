@@ -75,6 +75,11 @@ pub(super) fn native_sandbox(root: &Path, workspace: &Path, writes: bool) -> Res
     ))
 }
 impl Profile {
+    pub fn protect(&mut self, path: &Path) -> Result<()> {
+        self.sandbox
+            .push_str(&format!("(deny file-write* (subpath {}))\n", quoted(path)?));
+        Ok(())
+    }
     /// Keep CLI discovery in its empty workspace. The assigned directory is
     /// passed in the task and granted by the OS profile, so its customizations
     /// cannot replace the immutable approval hook or enable plugins.
@@ -127,6 +132,7 @@ impl Profile {
             }))?,
         )?;
         self.sandbox = native_sandbox(&self.root, &workspace, writes)?;
+        self.protect(&self.cwd.clone())?;
         fs::create_dir(self.root.join("tmp"))?;
         self.native = true;
         let (account, data) = self
