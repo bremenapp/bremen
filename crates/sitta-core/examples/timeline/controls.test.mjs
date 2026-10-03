@@ -36,7 +36,7 @@ test(`controls preserve drafts, reject approval replay and stop after ${replacem
     assert.equal(nodes['control-answer'].value, 'Keep this draft');
     next = data({...question, revision:5, workflow_revision:8, question:'New question'});
     await poll();
-    assert.equal(nodes['control-answer'].value, '');
+    assert.equal(nodes['control-answer'].value, 'Keep this draft');
     next = data({...question, revision:8, running:true, question:null, pending:{id:2, kind:'codex_approval', detail:{command:'<script>unsafe()</script>'}}});
     await poll();
     assert.match(nodes['prompt-detail'].textContent, /<script>/);
@@ -72,3 +72,72 @@ test(`controls preserve drafts, reject approval replay and stop after ${replacem
   }
 });
 }
+
+test('follow-up composer stays available and retries a lost receipt with the same identity', async () => {
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
+  const posts = [];
+  let poll, loseResponse = true, failure;
+  let state = {session:'controller-1', revision:1, workflow_revision:2, running:false, cancelling:false, can_run:false, question:null, pending:null, pending_messages:0};
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    globalThis.document = {getElementById:id => nodes[id]};
+    globalThis.setTimeout = fn => {poll = fn; return 1;};
+    globalThis.clearTimeout = () => {};
+    startControls({isReady:() => true, hasChanged:() => false, fetch:async (url, options) => {
+      if (options.method === 'POST') {
+        posts.push(JSON.parse(options.body));
+        state = {...state, revision:state.revision + 1, running:true, pending_messages:1};
+        if (loseResponse) throw Error('Failed to fetch');
+        if (failure) return {ok:false, json:async () => failure};
+        return {ok:true, json:async () => ({ok:true})};
+      }
+      return {ok:true, json:async () => ({enabled:true, token:'host-1', state})};
+    }});
+    await flush();
+    assert.equal(nodes['answer-form'].hidden, false);
+    assert.equal(nodes.answer.disabled, false);
+    nodes['control-answer'].value = '이 작업의 오류 처리도 수정해';
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].action, 'message');
+    assert.equal(posts[0].session, 'controller-1');
+    assert.equal(posts[0].revision, undefined);
+    assert.equal(posts[0].workflow_revision, undefined);
+    assert.equal(nodes['control-answer'].value, '이 작업의 오류 처리도 수정해');
+    assert.match(nodes['control-status'].textContent, /메시지 1개/);
+    await poll();
+    assert.equal(posts.length, 1); // Never retry on a timer.
+    loseResponse = false;
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.deepEqual(posts[1], posts[0]);
+    assert.equal(nodes['control-answer'].value, '');
+    nodes['control-answer'].value = '별도 테스트도 추가해';
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.notEqual(posts[2].message_id, posts[0].message_id);
+    nodes['control-answer'].value = '저장 후 시작 실패 재시도';
+    failure = {error:'worker could not start'};
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    failure = undefined;
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.deepEqual(posts[4], posts[3]); // An HTTP error can follow a committed receipt.
+    state = {...state, running:false, question:'Old question', workflow_revision:20};
+    await poll();
+    nodes['control-answer'].value = 'yes';
+    failure = {error:'question changed', stale_question:true};
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.equal(posts[5].reply_to, 20);
+    assert.equal(nodes['control-answer'].value, 'yes');
+    state = {...state, running:false, question:'New question', workflow_revision:21};
+    failure = undefined;
+    await poll();
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.equal(posts[6].reply_to, 21);
+    assert.notEqual(posts[6].message_id, posts[5].message_id);
+  } finally {
+    for (const [key,value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  }
+});

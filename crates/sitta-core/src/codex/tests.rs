@@ -535,7 +535,7 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; PRAGMA user_version=2;",
+            "DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; PRAGMA user_version=2;",
         )
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();

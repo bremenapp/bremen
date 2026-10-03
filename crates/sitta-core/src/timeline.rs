@@ -59,6 +59,7 @@ pub enum TimelineKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum TimelineReference {
+    Message(i64),
     Tool(i64),
     Command(i64),
     Verification(i64),
@@ -282,8 +283,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && version == 14,
-            "timeline requires a Sitta schema v14 database"
+            app == 0x53495454 && (14..=15).contains(&version),
+            "timeline requires a Sitta schema v14 or v15 database"
         );
         Ok(Self { db })
     }
@@ -297,6 +298,11 @@ impl TimelineReader {
     }
     pub fn reference(&self, task_id: i64, reference: &TimelineReference) -> Result<String> {
         match reference {
+            TimelineReference::Message(id) => Ok(self.db.query_row(
+                "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
+                params![task_id, id],
+                |r| r.get(0),
+            )?),
             TimelineReference::Tool(id) => {
                 let raw: String = self.db.query_row(
                     "SELECT data FROM agent_tools WHERE task_id=?1 AND id=?2",

@@ -433,3 +433,137 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn followup_receipts_survive_restart_and_invalidate_old_completion() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let old_verification = f.flow.verification.unwrap();
+    assert!(f
+        .store
+        .send_message(id, "receipt-1", "Also inspect the error response")?);
+    assert!(!f
+        .store
+        .send_message(id, "receipt-1", "Also inspect the error response")?);
+    assert!(f
+        .store
+        .send_message(id, "receipt-1", "different request")
+        .is_err());
+    let path = f.store.path.clone();
+    f.store = Store::open(&path)?;
+    assert_eq!(f.store.pending_messages(id)?, 1);
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
+    assert!(f.store.complete_task(id, old_verification).is_err());
+    assert_eq!(f.store.user_messages(id, 0, 10)?[0].status, "applied");
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert!(f.flow.active.is_none());
+    assert!(matches!(f.flow.action, Action::Model { .. }));
+    Ok(())
+}
+
+#[test]
+fn followup_before_completion_cannot_be_certified_by_the_old_checks() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .send_message(id, "receipt", "Change the requested output")?;
+    assert!(f
+        .store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))
+        .is_err());
+    assert_ne!(f.store.task(id)?.state, TaskState::Completed);
+    assert_eq!(f.verification_count()?, 0);
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    Ok(())
+}
+
+#[test]
+fn followup_application_rolls_back_with_evidence_and_receipt() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store.send_message(id, "receipt", "New instructions")?;
+    let old_revision = f.flow.revision;
+    let old_evidence = f.store.task_plan(id)?.unwrap().evidence.len();
+    assert!(old_evidence > 0);
+    f.store.db.execute_batch("CREATE TRIGGER reject_message_application BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(FAIL,'injected follow-up save failure'); END;")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow).is_err());
+    assert_eq!(f.flow.revision, old_revision);
+    assert_eq!(f.store.pending_messages(id)?, 1);
+    assert_eq!(f.store.task_plan(id)?.unwrap().evidence.len(), old_evidence);
+    f.store
+        .db
+        .execute_batch("DROP TRIGGER reject_message_application;")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    Ok(())
+}
+
+#[test]
+fn cancellation_does_not_automatically_resume_queued_messages() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store.send_message(id, "before-stop", "Queued work")?;
+    f.store.cancel_task(id)?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.task(id)?.state, TaskState::Interrupted);
+    assert_eq!(f.store.user_messages(id, 0, 10)?[0].status, "cancelled");
+    f.store
+        .send_message(id, "after-stop", "Continue with the new instructions")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    let context = f
+        .store
+        .message_context(id, f.flow.user_message)?
+        .to_string();
+    assert!(!context.contains("Queued work"));
+    assert!(context.contains("Continue with the new instructions"));
+    Ok(())
+}
+
+#[test]
+fn followup_queued_after_completion_can_be_cancelled_before_dispatch() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let id = f.flow.task_id;
+    f.store.send_message(id, "queued", "More work")?;
+    f.store.cancel_task(id)?;
+    assert_eq!(f.store.task(id)?.state, TaskState::Interrupted);
+    assert_eq!(f.store.pending_messages(id)?, 0);
+    assert_eq!(f.store.user_messages(id, 0, 10)?[0].status, "cancelled");
+    Ok(())
+}
+
+#[test]
+fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    let original = serde_json::to_value(f.store.workflow(id)?)?;
+    let events: i64 = f.store.db.query_row(
+        "SELECT count(*) FROM timeline_entries WHERE task_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    f.store
+        .db
+        .execute_batch("DROP TABLE user_messages; PRAGMA user_version=14;")?;
+    f.store = Store::open(&f.store.path)?;
+    assert_eq!(serde_json::to_value(f.store.workflow(id)?)?, original);
+    assert_eq!(
+        f.store.db.query_row(
+            "SELECT count(*) FROM timeline_entries WHERE task_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0)
+        )?,
+        events
+    );
+    assert_eq!(f.store.pending_messages(id)?, 0);
+    f.store
+        .send_message(id, "first-new-message", "Inspect the next requirement")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    Ok(())
+}

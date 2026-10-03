@@ -146,6 +146,7 @@ impl Session {
                     if let Some(request) = s.pending_approval().cloned() {
                         if host.cancelled(Active::Model(attempt.id))?
                             || store.attempt(attempt.id)?.stop_requested.is_some()
+                            || store.pending_messages(attempt.task_id)? != 0
                         {
                             *answer = Some((request.clone(), ApprovalDecision::Cancel));
                         } else if answer.is_none() {

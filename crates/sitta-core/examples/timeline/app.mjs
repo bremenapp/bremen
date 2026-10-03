@@ -30,7 +30,7 @@ function card(entry) {
   const article = node('article', 'card');
   article.dataset.kind = entry.kind;
   const meta = node('div', 'meta'), identity = node('div', 'identity');
-  identity.append(node('span', 'badge', kinds[entry.kind] || '진행'), node('span', '', entry.source?.role ?? 'Sitta'));
+  identity.append(node('span', 'badge', kinds[entry.kind] || '진행'), node('span', '', entry.reference?.kind === 'message' ? '사용자' : entry.source?.role ?? 'Sitta'));
   if (entry.source) identity.append(node('span', 'model', `${entry.source.provider} · ${entry.source.model}`));
   const time = node('time', '', new Date(entry.at_ms).toLocaleTimeString('ko-KR', {hour:'2-digit',minute:'2-digit',second:'2-digit'}));
   time.dateTime = new Date(entry.at_ms).toISOString();

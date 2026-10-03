@@ -45,11 +45,19 @@ pub struct Snapshot {
     pub status: Option<String>,
     pub can_run: bool,
     pub question: Option<String>,
+    pub pending_messages: usize,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Message {
+        session: String,
+        message_id: String,
+        text: String,
+        #[serde(default)]
+        reply_to: Option<i64>,
+    },
     Run {
         session: String,
         revision: u64,
@@ -75,18 +83,20 @@ pub enum Action {
 impl Action {
     fn session(&self) -> &str {
         match self {
-            Self::Run { session, .. }
+            Self::Message { session, .. }
+            | Self::Run { session, .. }
             | Self::Answer { session, .. }
             | Self::Cancel { session, .. }
             | Self::Respond { session, .. } => session,
         }
     }
-    fn revision(&self) -> u64 {
+    fn revision(&self) -> Option<u64> {
         match self {
+            Self::Message { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
             | Self::Cancel { revision, .. }
-            | Self::Respond { revision, .. } => *revision,
+            | Self::Respond { revision, .. } => Some(*revision),
         }
     }
 }
@@ -141,6 +151,7 @@ impl TaskController {
         let store = &self.store;
         let state = self.shared.state.lock().unwrap();
         let task = store.task(self.task_id)?;
+        let pending_messages = store.pending_messages(self.task_id)?;
         let flow = store
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
@@ -174,8 +185,9 @@ impl TaskController {
             } else {
                 state.status.clone()
             },
-            can_run: idle && question.is_none(),
+            can_run: !state.running && (pending_messages != 0 || (idle && question.is_none())),
             question,
+            pending_messages,
         })
     }
     pub fn apply(&mut self, action: Action) -> Result<()> {
@@ -185,10 +197,28 @@ impl TaskController {
         );
         let store = &mut self.store;
         let mut state = self.shared.state.lock().unwrap();
+        let is_message = matches!(&action, Action::Message { .. });
         ensure!(
-            state.revision == action.revision(),
+            action
+                .revision()
+                .is_none_or(|revision| state.revision == revision),
             "작업 상태가 바뀌었습니다. 갱신된 화면에서 다시 선택하세요"
         );
+        if let Action::Message {
+            message_id,
+            text,
+            reply_to,
+            ..
+        } = &action
+        {
+            if !store.send_message_at(self.task_id, message_id, text, *reply_to)? {
+                return Ok(());
+            }
+            state.revision += 1;
+            if state.running {
+                return Ok(());
+            }
+        }
         match action {
             Action::Cancel { .. } => {
                 ensure!(state.running && !state.cancelling, "취소할 실행이 없습니다");
@@ -228,6 +258,7 @@ impl TaskController {
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
         match action {
+            Action::Message { .. } => {}
             Action::Run {
                 workflow_revision, ..
             } => ensure!(
@@ -245,12 +276,14 @@ impl TaskController {
             _ => unreachable!(),
         }
         ensure!(
-            saved.active.is_none()
-                && !matches!(saved.action, flow::Action::Ask { .. })
-                && matches!(
-                    store.task(self.task_id)?.state,
-                    TaskState::Ready | TaskState::Waiting
-                ),
+            is_message
+                || store.pending_messages(self.task_id)? != 0
+                || (saved.active.is_none()
+                    && !matches!(saved.action, flow::Action::Ask { .. })
+                    && matches!(
+                        store.task(self.task_id)?.state,
+                        TaskState::Ready | TaskState::Waiting
+                    )),
             "실행 전에 중단된 작업의 종료 확인과 재개가 필요합니다"
         );
         if let Some(worker) = self.worker.take() {
@@ -261,7 +294,7 @@ impl TaskController {
         state.status = None;
         state.answer = None;
         state.revision += 1;
-        let (path, task_id, config, shared, revision) = (
+        let (path, task_id, config, shared, mut revision) = (
             self.store.path.clone(),
             self.task_id,
             self.config.clone(),
@@ -270,11 +303,11 @@ impl TaskController {
         );
         let worker = thread::Builder::new()
             .name("sitta-task".into())
-            .spawn(move || {
+            .spawn(move || loop {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&path, task_id, &config, shared.clone(), revision)
                 }));
-                let status = match result {
+                let mut status = match result {
                     Ok(Ok(status)) => match status {
                         flow::Status::Completed => "작업을 완료했습니다".into(),
                         flow::Status::Interrupted => "작업이 중단되었습니다".into(),
@@ -289,12 +322,40 @@ impl TaskController {
                     }
                 };
                 let mut state = shared.state.lock().unwrap();
+                // Serialize the final inbox check with receipt, so a message
+                // racing worker shutdown either joins this worker or starts the next.
+                if !state.closed {
+                    let next = (|| -> Result<Option<i64>> {
+                        let mut store = Store::open(&path)?;
+                        let mut saved = store.workflow(task_id)?.context("missing workflow")?;
+                        Ok(store
+                            .apply_pending_messages(&mut saved)?
+                            .then_some(saved.revision))
+                    })();
+                    match next {
+                        Ok(Some(next)) => {
+                            revision = next;
+                            state.pending = None;
+                            state.answer = None;
+                            state.cancelling = false;
+                            drop(state);
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            status = format!(
+                                "메시지를 저장했습니다. 실행 전 확인이 필요합니다: {error:#}"
+                            )
+                        }
+                    }
+                }
                 state.running = false;
                 state.pending = None;
                 state.answer = None;
                 state.status = Some(status);
                 state.revision += 1;
                 shared.ready.notify_all();
+                break;
             });
         match worker {
             Ok(worker) => self.worker = Some(worker),
@@ -333,6 +394,13 @@ fn run(
         policy_revision: config.policy.revision.clone(),
         input_request: None,
     };
+    let mut saved = store
+        .workflow(task_id)?
+        .context("작업 실행 정보를 찾을 수 없습니다")?;
+    ensure!(saved.revision == revision, "작업 실행 정보가 바뀌었습니다");
+    if store.apply_pending_messages(&mut saved)? {
+        revision = saved.revision;
+    }
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
     }
@@ -346,7 +414,32 @@ fn run(
             &config.policy,
             &mut host,
             Some(revision),
-        )?;
+        )
+        .unwrap_or_else(|error| flow::Status::Paused(format!("{error:#}")));
+        // Input can arrive after the last boundary check, including during a
+        // completion transaction. Drain it only after the old owner has stopped.
+        let mut saved = store
+            .workflow(task_id)?
+            .context("작업 실행 정보를 찾을 수 없습니다")?;
+        let applied = if !host.shared.state.lock().unwrap().closed {
+            store.apply_pending_messages(&mut saved)?
+        } else {
+            false
+        };
+        {
+            let mut state = host.shared.state.lock().unwrap();
+            state.pending = None;
+            state.answer = None;
+            host.input_request = None;
+            if store.task(task_id)?.state == TaskState::Waiting {
+                state.cancelling = false;
+            }
+            state.revision += 1;
+        }
+        if applied {
+            revision = saved.revision;
+            continue;
+        }
         if status != flow::Status::Advanced {
             return Ok(status);
         }

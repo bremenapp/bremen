@@ -1,0 +1,211 @@
+//! Durable user input, separate from replaceable workflow proposals and the
+//! bounded display journal. Receiving input never proves an old writer stopped.
+use crate::store::*;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+
+const MESSAGE_LIMIT: usize = 16 * 1024;
+const CONTEXT_LIMIT: usize = 64 * 1024;
+
+/// The reply was rejected before receipt because its displayed question changed.
+#[derive(Debug)]
+pub struct StaleMessageQuestion;
+
+impl std::fmt::Display for StaleMessageQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("질문이 바뀌었습니다. 현재 질문을 확인한 뒤 다시 보내세요")
+    }
+}
+
+impl std::error::Error for StaleMessageQuestion {}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserMessage {
+    pub id: i64,
+    pub client_id: String,
+    pub at_ms: i64,
+    pub text: String,
+    pub reply_to: Option<i64>,
+    pub question: Option<String>,
+    /// pending, applied, or cancelled. Applied means delivered to the workflow,
+    /// not that the model finished fulfilling the message.
+    pub status: String,
+}
+
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE user_messages(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),client_id TEXT NOT NULL,at_ms INTEGER NOT NULL,text TEXT NOT NULL,reply_to INTEGER,question TEXT,context_bytes INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','applied','cancelled')),UNIQUE(task_id,client_id));
+        CREATE INDEX user_messages_pending ON user_messages(task_id,status,id);
+        PRAGMA user_version=15;")?;
+    Ok(())
+}
+
+pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
+    Ok(db
+        .query_row(
+            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending'",
+            [task_id],
+            |r| r.get::<_, i64>(0),
+        )?
+        .try_into()?)
+}
+
+pub(crate) fn cancel_pending(db: &Connection, task_id: i64) -> Result<()> {
+    db.execute(
+        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND status='pending'",
+        [task_id],
+    )?;
+    Ok(())
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessage> {
+    Ok(UserMessage {
+        id: r.get(0)?,
+        client_id: r.get(1)?,
+        at_ms: r.get(2)?,
+        text: r.get(3)?,
+        status: r.get(4)?,
+        reply_to: r.get(5)?,
+        question: r.get(6)?,
+    })
+}
+
+impl Store {
+    /// Idempotent receipt. Reusing an ID with different text is rejected. The
+    /// caller may show a saved receipt after a lost response without running it twice.
+    pub fn send_message(&mut self, task_id: i64, client_id: &str, text: &str) -> Result<bool> {
+        self.send_message_at(task_id, client_id, text, None)
+    }
+
+    /// A reply carries the displayed question revision. General messages do not
+    /// need a proposal revision, because they grant no pending execution approval.
+    pub fn send_message_at(
+        &mut self,
+        task_id: i64,
+        client_id: &str,
+        text: &str,
+        reply_to: Option<i64>,
+    ) -> Result<bool> {
+        ensure!(
+            !client_id.is_empty() && client_id.len() <= 128,
+            "invalid message identity"
+        );
+        ensure!(
+            !text.trim().is_empty() && text.len() <= MESSAGE_LIMIT,
+            "message is empty or exceeds 16 KiB"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<(String, Option<i64>)> = tx
+            .query_row(
+                "SELECT text,reply_to FROM user_messages WHERE task_id=?1 AND client_id=?2",
+                params![task_id, client_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(previous) = previous {
+            ensure!(
+                previous.0 == text && previous.1 == reply_to,
+                "message identity already belongs to another message"
+            );
+            return Ok(false);
+        }
+        let configured: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        ensure!(configured, "task orchestration has not been initialized");
+        let question = if let Some(revision) = reply_to {
+            let (current, data): (i64, String) = tx.query_row(
+                "SELECT revision,data FROM orchestrations WHERE task_id=?1",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let flow: serde_json::Value = serde_json::from_str(&data)?;
+            ensure!(
+                current == revision
+                    && flow["active"].is_null()
+                    && flow["action"]["kind"] == "ask"
+                    && matches!(
+                        task(&tx, task_id)?.state,
+                        crate::TaskState::Ready | crate::TaskState::Waiting
+                    ),
+                StaleMessageQuestion
+            );
+            Some(
+                flow["action"]["question"]
+                    .as_str()
+                    .context("missing question")?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        let queued: i64 = tx.query_row("SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending'", [task_id], |r| r.get(0))?;
+        let context_bytes =
+            serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192;
+        ensure!(
+            queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
+            "pending messages exceed 64 KiB of context; wait for them to be applied"
+        );
+        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
+        let id = tx.last_insert_rowid();
+        audit(
+            &tx,
+            task_id,
+            None,
+            "user_message",
+            &serde_json::json!({"id":id}),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn pending_messages(&self, task_id: i64) -> Result<usize> {
+        pending(&self.db, task_id)
+    }
+
+    /// Read authoritative messages in receipt order, independently of journal retention.
+    pub fn user_messages(
+        &self,
+        task_id: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<UserMessage>> {
+        ensure!(
+            (1..=256).contains(&limit),
+            "message page size must be 1..=256"
+        );
+        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
+        let messages = query
+            .query_map(params![task_id, after, limit as i64], row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(messages)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn message_context(
+        &self,
+        task_id: i64,
+        through: Option<i64>,
+    ) -> Result<serde_json::Value> {
+        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' ORDER BY id DESC")?;
+        let mut messages: Vec<UserMessage> = Vec::new();
+        let mut bytes = 0;
+        let mut omitted_before = None;
+        for result in query.query_map(params![task_id, through.unwrap_or(0)], row)? {
+            let message = result?;
+            let cost = serde_json::to_vec(&message)?.len();
+            if bytes + cost > CONTEXT_LIMIT {
+                omitted_before = Some(messages.last().context("message exceeds context limit")?.id);
+                break;
+            }
+            bytes += cost;
+            messages.push(message);
+        }
+        messages.reverse();
+        Ok(serde_json::json!({"messages":messages,"omitted_before":omitted_before}))
+    }
+}
