@@ -6,6 +6,7 @@
 use crate::file_tools as files;
 mod native;
 mod protocol;
+mod runtime;
 mod wire;
 
 use crate::{
@@ -124,14 +125,15 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
     Ok(spec)
 }
 
-fn initialize(wire: &mut Wire) -> Result<()> {
-    wire.call(
+fn initialize(wire: &mut Wire) -> Result<Value> {
+    let initialized = wire.call(
         "initialize",
         json!({"clientInfo":{"name":"sitta", "version":env!("CARGO_PKG_VERSION")},
         "capabilities":{"experimentalApi":true}}),
         metadata_event,
     )?;
-    wire.send(&json!({"method":"initialized"}))
+    wire.send(&json!({"method":"initialized"}))?;
+    Ok(initialized)
 }
 fn metadata_event(wire: &mut Wire, value: Value) -> Result<()> {
     wire.deny_request(&value)?;
@@ -218,7 +220,8 @@ impl CodexDiscovery {
         );
         let _guard = MetadataProcess(Some(child));
         let mut wire = wire?;
-        initialize(&mut wire)?;
+        let initialized = initialize(&mut wire)?;
+        runtime::check(&mut wire, &initialized, workspace)?;
         let account_value = wire.call(
             "account/read",
             json!({"refreshToken":false}),
@@ -382,7 +385,9 @@ impl CodexAttempt {
             commentary_items: HashSet::new(),
         };
         store.save_provider_state(id, &this.state)?;
-        initialize(&mut this.wire)?;
+        let initialized = initialize(&mut this.wire)?;
+        let workspace = store.task(attempt.task_id)?.workspace;
+        runtime::check(&mut this.wire, &initialized, &workspace)?;
         this.refresh_quota(store)?;
         let config = this.rpc(store, "config/read", json!({"includeLayers":false}))?;
         let config = config

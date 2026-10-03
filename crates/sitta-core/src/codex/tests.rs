@@ -5,11 +5,14 @@ use tempfile::TempDir;
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
 const SERVER: &str = include_str!("../../tests/support/codex.py");
+#[path = "../../tests/support/codex_runtime.rs"]
+mod runtime_fixture;
 
 #[test]
 fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
     for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
-        let mut p = Project::new(&format!("version-{version}"));
+        let mut p = Project::new("normal");
+        p.mode(&format!("version-{version}"));
         let connected = CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery);
         if matches!(version, "0.159.0" | "0.159.2") {
             let mut session = connected.unwrap();
@@ -49,6 +52,7 @@ impl Project {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
         fs::write(&executable, SERVER).unwrap();
+        runtime_fixture::install(root.path()).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
@@ -1408,4 +1412,42 @@ fn approval_receipts_cannot_cross_requests_or_turns_with_reused_provider_ids() {
         }
     }
     assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
+    let mut p = Project::new("normal");
+    let executable = p.root.path().join("codex-fixture");
+    let workspace = p.root.path().join("workspace");
+    let host = p.root.path().join("codex-code-mode-host");
+    fs::remove_file(&host).unwrap();
+    let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
+    assert!(format!("{error:#}").contains("codex-code-mode-host is missing"));
+    assert!(CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(!p.root.path().join("turn-requests").exists());
+    assert!(!p.root.path().join("thread-requests").exists());
+    p.mode("version-0.159.3");
+    let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
+    assert!(error.to_string().contains("validated CLI release"));
+}
+
+#[test]
+#[ignore = "requires SITTA_CODEX_BIN; checks installed runtime without model calls"]
+fn live_runtime_preflight_without_model_calls() {
+    let executable =
+        PathBuf::from(std::env::var_os("SITTA_CODEX_BIN").expect("set SITTA_CODEX_BIN"));
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let found = CodexDiscovery::read(&mut store, &executable, root.path()).unwrap();
+    assert!(!found.models.is_empty());
+    // An isolated hard link leaves the installed distribution untouched while
+    // reproducing the real CLI-only installation that previously spent a turn.
+    let isolated = root.path().join("codex");
+    fs::hard_link(&executable, &isolated).unwrap();
+    let error = CodexDiscovery::read(&mut store, &isolated, root.path()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("codex-code-mode-host is missing"),
+        "{error:#}"
+    );
+    println!("Complete installed runtime passed; isolated CLI without host blocked before account/model discovery.");
 }
