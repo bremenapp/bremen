@@ -58,6 +58,26 @@ def native_work(plan):
                       'command':item['command'],'cwd':os.getcwd(),'reason':'fixture permission request'}
             params.update(approval.get('params', {}))
             send({'id':'native-approval','method':approval.get('method','item/commandExecution/requestApproval'),'params':params})
+            during_approval = plan.get('during_approval')
+            if during_approval:
+                while not (root/'release-approval-event').exists(): time.sleep(.005)
+                if plan.get('ignored_before_approval_event'):
+                    notify('thread/status/changed', {'threadId':thread_id,'status':{'type':'active'}})
+                if during_approval == 'quota':
+                    notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}})
+                elif during_approval == 'partial_quota':
+                    event = json.dumps({'method':'account/rateLimits/updated','params':{'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}}})
+                    split = len(event)//2
+                    sys.stdout.write(event[:split]); sys.stdout.flush()
+                    (root/'approval-event-sent').write_text('partial')
+                    time.sleep(.2)
+                    sys.stdout.write(event[split:]+'\n'); sys.stdout.flush()
+                elif during_approval == 'terminal':
+                    item['status'] = 'declined'
+                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+                    complete('failed'); return
+                elif during_approval == 'disconnect': sys.exit(0)
+                (root/'approval-event-sent').write_text('sent')
             answer = json.loads(next(sys.stdin))
             if answer.get('method') == 'turn/interrupt':
                 db = sqlite3.connect(root/'tasks.sqlite')

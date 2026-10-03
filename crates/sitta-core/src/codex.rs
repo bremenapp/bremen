@@ -639,17 +639,40 @@ impl CodexAttempt {
     }
 
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<CodexEvent>> {
+        Ok(self.poll_event(store, wait, false)?.0)
+    }
+
+    /// `idle` means the open transport reached a complete-frame boundary with
+    /// no ready input. Consuming an ignored frame is progress, not proof of idle.
+    /// While draining an accepted approval, wait only for an unfinished frame;
+    /// otherwise process ready events without requiring a quiet time interval.
+    pub(crate) fn poll_event(
+        &mut self,
+        store: &mut Store,
+        wait: Duration,
+        draining: bool,
+    ) -> Result<(Option<CodexEvent>, bool)> {
+        let wait = if draining && !self.wire.has_partial_frame() {
+            Duration::ZERO
+        } else {
+            wait
+        };
         let deadline = Instant::now() + wait;
         loop {
             if let Some(event) = self.events.pop_front() {
-                return Ok(Some(event));
+                return Ok((Some(event), false));
             }
             let value = match self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))
             {
                 Ok(Some(value)) => value,
-                Ok(None) => return Ok(None),
+                Ok(None) => {
+                    return Ok((
+                        None,
+                        !self.wire.has_partial_frame() && !self.wire.output_closed(),
+                    ))
+                }
                 Err(error) => {
                     self.state.protocol_failed = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -662,7 +685,7 @@ impl CodexAttempt {
                 return Err(error);
             }
             if self.events.is_empty() && Instant::now() >= deadline {
-                return Ok(None);
+                return Ok((None, false));
             }
         }
     }

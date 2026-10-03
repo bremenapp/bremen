@@ -331,7 +331,7 @@ fn run(
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
-        provider_request: None,
+        input_request: None,
     };
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
@@ -360,7 +360,7 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
-    provider_request: Option<u64>,
+    input_request: Option<u64>,
 }
 impl InteractiveHost {
     fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
@@ -392,8 +392,8 @@ impl InteractiveHost {
         kind: &'static str,
         detail: impl FnOnce() -> Result<Value>,
     ) -> Result<Option<bool>> {
-        if self.provider_request.is_none() {
-            self.provider_request = self.request(kind, detail()?)?;
+        if self.input_request.is_none() {
+            self.input_request = self.request(kind, detail()?)?;
         }
         let mut state = self.shared.state.lock().unwrap();
         let answer = if state.closed || state.cancelling {
@@ -402,12 +402,12 @@ impl InteractiveHost {
             answer
         } else {
             ensure!(
-                state.pending.as_ref().map(|p| p.id) == self.provider_request,
+                state.pending.as_ref().map(|p| p.id) == self.input_request,
                 "입력 요청이 바뀌었습니다"
             );
             return Ok(None);
         };
-        self.provider_request = None;
+        self.input_request = None;
         Ok(Some(answer))
     }
 
@@ -429,9 +429,17 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
-    fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
-        let allowed = self.ask("command_permission", serde_json::to_value(request)?)?;
-        Ok(CommandPermission {
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
+        let Some(allowed) = self.poll_request("command_permission", || {
+            serde_json::to_value(request).map_err(Into::into)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(CommandPermission {
             policy_revision: self.policy_revision.clone(),
             allowed,
             reason: if allowed {
@@ -440,7 +448,7 @@ impl flow::Host for InteractiveHost {
                 "사용자가 명령 실행을 허용하지 않았습니다"
             }
             .into(),
-        })
+        }))
     }
     fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
         let accepted = self.poll_request("codex_approval", || Ok(json!({"attempt_id":request.attempt_id,"method":request.method,"params":request.params})))?;

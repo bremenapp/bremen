@@ -191,6 +191,12 @@ pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool
 }
 
 impl CodexAttempt {
+    /// The orchestration loop keeps pumping events while this request awaits
+    /// host input. Pending requests remain owned by this connection.
+    pub(crate) fn pending_approval(&self) -> Option<&CodexApproval> {
+        self.approvals.first()
+    }
+
     pub(super) fn native_approval(&mut self, store: &mut Store, value: Value) -> Result<()> {
         let params = value
             .get("params")

@@ -43,6 +43,7 @@ fn main() -> Result<()> {
             })
         })
         .transpose()?;
+    let page_id = http::token()?;
     let port: u16 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(0);
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let address = listener.local_addr()?;
@@ -63,6 +64,7 @@ fn main() -> Result<()> {
                     task_id,
                     &address.to_string(),
                     control.as_mut(),
+                    &page_id,
                 ) {
                     eprintln!("timeline connection: {error:#}");
                 }
@@ -78,6 +80,7 @@ fn serve(
     task_id: i64,
     host: &str,
     control: Option<&mut http::Control>,
+    page_id: &str,
 ) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -86,6 +89,14 @@ fn serve(
         return reply(stream, 403, "text/plain; charset=utf-8", b"Forbidden");
     }
     let target = request.target.as_str();
+    if target.starts_with("/api/") && !request.matches_page(page_id) {
+        return reply(
+            stream,
+            412,
+            "application/json; charset=utf-8",
+            br#"{"error":"The server changed. Reload the page to check the task."}"#,
+        );
+    }
     if target == "/api/control" {
         return match http::control(&request, host, control) {
             Ok(data) => reply(
@@ -106,7 +117,12 @@ fn serve(
         return reply(stream, 403, "text/plain; charset=utf-8", b"Forbidden");
     }
     if target == "/" {
-        return reply(stream, 200, "text/html; charset=utf-8", HTML.as_bytes());
+        return reply(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            HTML.replace("__SITTA_PAGE_ID__", page_id).as_bytes(),
+        );
     }
     if matches!(target, "/app.mjs" | "/model.mjs" | "/controls.mjs") {
         let script = if target == "/app.mjs" {
@@ -175,6 +191,7 @@ fn reply(stream: &mut TcpStream, status: u16, kind: &str, body: &[u8]) -> Result
         200 => "OK",
         403 => "Forbidden",
         409 => "Conflict",
+        412 => "Precondition Failed",
         _ => "Bad Request",
     };
     write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",body.len())?;

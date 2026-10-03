@@ -25,7 +25,7 @@ test(`controls preserve drafts, reject approval replay and stop after ${replacem
       return {ok:true, json:async () => next};
     };
     next = data(question);
-    startControls();
+    startControls({fetch:globalThis.fetch, isReady:() => true, hasChanged:() => false});
     await flush();
     nodes['control-answer'].value = 'Keep this draft';
     await poll();

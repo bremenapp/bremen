@@ -169,7 +169,10 @@ pub trait Host {
     /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
     /// This callback has no permission or cancellation semantics.
     fn activity(&mut self, _activity: Activity<'_>) {}
-    fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission>;
+    /// Return promptly with None while input is pending. The core must keep
+    /// observing task cancellation before it admits a command.
+    fn command_permission(&mut self, request: &CommandRequest)
+        -> Result<Option<CommandPermission>>;
     /// Called only after local process cleanup, with the workspace still leased.
     /// This may wait for fresh evidence about detached/remote writers.
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
@@ -750,7 +753,19 @@ fn check_step(
     ensure!(!commands.is_empty(), "a check action requires commands");
     let mut ids = Vec::new();
     for request in commands {
-        let permission = host.command_permission(&request)?;
+        let permission = loop {
+            if host.cancelled(Active::Task(flow.task_id))? {
+                store.cancel_task(flow.task_id)?;
+                return Ok(Status::Interrupted);
+            }
+            if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                return Ok(Status::Interrupted);
+            }
+            if let Some(permission) = host.command_permission(&request)? {
+                break permission;
+            }
+            std::thread::sleep(POLL);
+        };
         let mut running = RunningCommand::start_in_workflow(
             store,
             flow.task_id,

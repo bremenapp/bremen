@@ -75,13 +75,16 @@ impl flow::Host for Host {
         self.activity.push(label);
     }
 
-    fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
         self.calls += 1;
-        Ok(CommandPermission {
+        Ok(Some(CommandPermission {
             policy_revision: "fixture".into(),
             allowed: self.allow && *request == self.command,
             reason: "independent fixture invocation".into(),
-        })
+        }))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
@@ -1010,7 +1013,10 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
         replan: bool,
     }
     impl flow::Host for RacingHost {
-        fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
             let mut store = Store::open(&self.db)?;
             if self.replan {
                 let source = store.workflow(self.task)?.unwrap().source;
@@ -1074,7 +1080,10 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
 fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
     struct UncertainHost;
     impl flow::Host for UncertainHost {
-        fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
             Host::new().command_permission(request)
         }
         fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
@@ -1174,7 +1183,10 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         deadline: Instant,
     }
     impl flow::Host for LiveHost {
-        fn command_permission(&mut self, request: &CommandRequest) -> Result<CommandPermission> {
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
             // Inspect generated syntax without evaluating it before authorizing
             // this fixture's one command. Never claim arbitrary code is confined.
             let output = Command::new("/usr/bin/python3").args(["-B", "-c",
@@ -1480,7 +1492,7 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
 fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
     struct CancelTask;
     impl flow::Host for CancelTask {
-        fn command_permission(&mut self, _: &CommandRequest) -> Result<CommandPermission> {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
             panic!("cancelled task must not request a command")
         }
         fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
@@ -2176,7 +2188,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
         stopped: bool,
     }
     impl flow::Host for BoundaryHost {
-        fn command_permission(&mut self, _: &CommandRequest) -> Result<CommandPermission> {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
             unreachable!()
         }
         fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
@@ -2618,3 +2630,97 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
 
 #[path = "interactive/mod.rs"]
 mod interactive;
+
+#[test]
+fn accepted_native_approval_processes_queued_policy_events_before_submission() -> Result<()> {
+    struct ApprovalHost {
+        root: std::path::PathBuf,
+        calls: usize,
+        delay: bool,
+    }
+    impl flow::Host for ApprovalHost {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+        fn codex_approval(
+            &mut self,
+            _: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            self.calls += 1;
+            if self.delay && self.calls == 1 {
+                return Ok(None);
+            }
+            fs::write(self.root.join("release-approval-event"), "release")?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !self.root.join("approval-event-sent").exists() {
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "fixture did not emit quota event"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+    }
+    for delay in [false, true] {
+        for (event, ignored_prefix) in [("quota", false), ("quota", true), ("partial_quota", false)]
+        {
+            let mut p = Project::new()?;
+            let models = setup(&mut p, &[Provider::Codex])?;
+            let first = request(
+                &models.catalog,
+                Provider::Codex,
+                "orchestrator",
+                flow::Purpose::Work,
+            );
+            start(&mut p, first, &[])?;
+            response(
+                &p,
+                Provider::Codex,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Next?".into(),
+                    },
+                ),
+                None,
+            )?;
+            let root = p.root.path().join("codex");
+            let path = root.join("workflow.json");
+            let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            plan["native_commands"] = json!([["/usr/bin/touch", "over-quota-command"]]);
+            plan["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+            plan["during_approval"] = json!(event);
+            plan["ignored_before_approval_event"] = json!(ignored_prefix);
+            fs::write(path, serde_json::to_vec(&plan)?)?;
+            let mut host = ApprovalHost {
+                root,
+                calls: 0,
+                delay,
+            };
+            let _ = models.advance(&mut p, &mut host)?;
+            assert_eq!(host.calls, if delay { 2 } else { 1 });
+            assert!(!p.workspace.join("over-quota-command").exists());
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(
+                report.attempts[0].attempt.stop_requested,
+                Some(Outcome::Fallback)
+            );
+            assert!(
+                report.attempts[0]
+                    .attempt
+                    .stop
+                    .as_ref()
+                    .unwrap()
+                    .owned_processes_stopped
+            );
+        }
+    }
+    Ok(())
+}

@@ -80,6 +80,9 @@ impl Request {
             body,
         })
     }
+    pub fn matches_page(&self, page_id: &str) -> bool {
+        self.headers.get("x-sitta-page").map(String::as_str) == Some(page_id)
+    }
     fn authorized(&self, host: &str, token: &str) -> bool {
         self.allowed(host)
             && self.method == "POST"
@@ -137,6 +140,61 @@ mod tests {
     use super::*;
     fn parse(raw: &str) -> Result<Request> {
         Request::read(&mut raw.as_bytes())
+    }
+    #[test]
+    fn page_identity_binds_html_and_every_api_route() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("tasks.sqlite");
+        let mut store = sitta_core::Store::open(&database)?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let task = store.create_task("Task A", &workspace)?;
+        drop(store);
+        let reader = TimelineReader::open(&database)?;
+        let page_id = token()?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let host = listener.local_addr()?.to_string();
+        let exchange = |method: &str, target: &str, identity: Option<&str>| -> Result<String> {
+            let header = identity
+                .map(|id| format!("X-Sitta-Page: {id}\r\n"))
+                .unwrap_or_default();
+            let raw = format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\n{header}\r\n");
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| -> Result<String> {
+                    let mut stream = TcpStream::connect(&host)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                    stream.write_all(raw.as_bytes())?;
+                    let mut response = String::new();
+                    stream.read_to_string(&mut response)?;
+                    Ok(response)
+                });
+                let (mut stream, _) = listener.accept()?;
+                serve(&mut stream, &reader, task.id, &host, None, &page_id)?;
+                drop(stream);
+                client.join().unwrap()
+            })
+        };
+        let html = exchange("GET", "/", None)?;
+        assert!(html.starts_with("HTTP/1.1 200"));
+        assert!(html.contains(&format!("content=\"{page_id}\"")));
+        assert!(!html.contains("__SITTA_PAGE_ID__"));
+        for (method, target) in [
+            ("GET", "/api/control"),
+            ("POST", "/api/control"),
+            ("GET", "/api/timeline"),
+            ("GET", "/api/reference?kind=tool&id=1"),
+        ] {
+            for identity in [None, Some("previous-server")] {
+                assert!(exchange(method, target, identity)?.starts_with("HTTP/1.1 412"));
+            }
+        }
+        let timeline = exchange("GET", "/api/timeline", Some(&page_id))?;
+        assert!(timeline.starts_with("HTTP/1.1 200"));
+        assert!(timeline.contains("Task A"));
+        let control = exchange("GET", "/api/control", Some(&page_id))?;
+        assert!(control.starts_with("HTTP/1.1 200"));
+        assert!(control.contains("\"enabled\":false"));
+        Ok(())
     }
     #[test]
     fn mutations_require_current_token_json_and_exact_origin() -> Result<()> {

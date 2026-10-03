@@ -1,7 +1,20 @@
 import {startControls} from './controls.mjs';
-startControls();
 import {TimelineModel} from './model.mjs';
 const $ = id => document.getElementById(id);
+// The initial HTML fixes the task and server for this page, even if the first
+// control/history request fails. A fresh page is required to adopt a new server.
+const pageId = $('page-identity').content;
+let historyVerified = false, boundaryChanged = false;
+const controls = startControls({fetch:fetchPage, isReady:() => historyVerified, hasChanged:() => boundaryChanged});
+async function fetchPage(url, options = {}) {
+  const response = await fetch(url, {...options, headers:{...options.headers, 'X-Sitta-Page':pageId}});
+  if (response.status === 412) {
+    boundaryChanged = true;
+    controls.render();
+    throw Error('실행기가 바뀌었습니다. 화면을 새로고침해 작업을 다시 확인하세요.');
+  }
+  return response;
+}
 const model = new TimelineModel();
 const cards = new Map();
 let filter = 'all', timer, loading = false;
@@ -44,7 +57,7 @@ function card(entry) {
       const pre = node('pre', '', '불러오는 중…');
       details.append(pre);
       try {
-        const response = await fetch(`/api/reference?kind=${entry.reference.kind}&id=${entry.reference.id}`, {cache:'no-store'});
+        const response = await fetchPage(`/api/reference?kind=${entry.reference.kind}&id=${entry.reference.id}`, {cache:'no-store'});
         if (!response.ok) throw Error();
         pre.textContent = await response.json();
       } catch {
@@ -99,13 +112,13 @@ function render(all = model.blocks()) {
   $('notice').textContent = notices.join(' ');
 }
 async function poll() {
-  if (loading) return;
+  if (loading || boundaryChanged) return;
   loading = true;
   clearTimeout(timer);
   try {
     const cursor = model.cursor;
     const query = cursor ? `?after=${cursor.seq}&journal=${encodeURIComponent(cursor.journal)}` : '';
-    const response = await fetch('/api/timeline' + query, {cache:'no-store'});
+    const response = await fetchPage('/api/timeline' + query, {cache:'no-store'});
     if (!response.ok) throw Error();
     const page = await response.json();
     const previous = model.page;
@@ -126,15 +139,17 @@ async function poll() {
       $('model').textContent = agent ? `${agent.source.provider} · ${agent.source.model}` : '';
       render(blocks);
     }
+    historyVerified = true;
+    controls.render();
     $('connection').textContent = page.has_more ? '이전 기록 불러오는 중' : '기록 동기화됨';
     $('dot').style.background = 'var(--accent)';
     $('sync').textContent = `마지막 동기화 ${new Date().toLocaleTimeString('ko-KR')}`;
     timer = setTimeout(poll, page.has_more ? 0 : 1000);
   } catch {
-    $('connection').textContent = '연결 재시도 중';
+    $('connection').textContent = boundaryChanged ? '실행기가 바뀜' : '연결 재시도 중';
     $('dot').style.background = 'var(--warn)';
-    $('sync').textContent = '화면의 기록을 유지하고 다시 연결합니다. 기록이 바뀌었다면 다시 불러오기를 선택하세요.';
-    timer = setTimeout(poll, 2000);
+    $('sync').textContent = boundaryChanged ? '화면을 새로고침해 작업을 다시 확인하세요.' : '화면의 기록을 유지하고 다시 연결합니다. 기록이 바뀌었다면 다시 불러오기를 선택하세요.';
+    if (!boundaryChanged) timer = setTimeout(poll, 2000);
   } finally { loading = false; }
 }
 document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
@@ -143,7 +158,9 @@ document.querySelectorAll('[data-filter]').forEach(button => button.addEventList
   render();
 }));
 $('reconnect').addEventListener('click', () => {
-  if (loading) return;
+  if (loading || boundaryChanged) return;
+  historyVerified = false;
+  controls.render();
   model.reset();
   cards.clear();
   render();

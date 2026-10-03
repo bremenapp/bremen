@@ -65,6 +65,7 @@ fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
         "accept",
         "decline",
         "cancel",
+        "cancel_store",
         "unconfirmed",
         "cancel_cleanup",
     ] {
@@ -154,7 +155,9 @@ fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
                     .unwrap()
                     .confirmed());
             }
-            "cancel" | "cancel_cleanup" => assert_eq!(task.state, TaskState::Interrupted),
+            "cancel" | "cancel_store" | "cancel_cleanup" => {
+                assert_eq!(task.state, TaskState::Interrupted)
+            }
             _ => assert_ne!(task.state, TaskState::Completed),
         }
         if outcome == "cancel" {
@@ -163,7 +166,7 @@ fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
                 Some("작업 실행을 취소했습니다")
             );
         }
-        if matches!(outcome, "cancel" | "decline") {
+        if matches!(outcome, "cancel" | "cancel_store" | "decline") {
             assert!(p.store.commands(task.id)?.is_empty());
         }
         drop(c);
@@ -607,5 +610,54 @@ fn all_actions_require_the_controller_instance_that_displayed_them() -> Result<(
     }
     assert_eq!(fresh.snapshot()?.revision, current.revision);
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Result<()> {
+    for event in ["quota", "terminal", "disconnect"] {
+        let (mut p, models, _) = fixture()?;
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let root = p.root.path().join("codex");
+        let path = root.join("workflow.json");
+        let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        plan["native_commands"] = json!([["/usr/bin/touch", "unapproved-native-effect"]]);
+        plan["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        plan["during_approval"] = json!(event);
+        fs::write(path, serde_json::to_vec(&plan)?)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let approval = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|r| r.kind == "codex_approval")
+        })?;
+        fs::write(root.join("release-approval-event"), "release")?;
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert!(stopped.pending.is_none());
+        assert!(respond(&mut c, &mut p, &approval, true).is_err());
+        assert!(!p.workspace.join("unapproved-native-effect").exists());
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
+        assert_ne!(report.task.state, TaskState::Completed);
+        if event == "quota" {
+            assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
+            assert_eq!(
+                fs::read_to_string(root.join("cancel-observed"))?,
+                "Fallback"
+            );
+        }
+    }
     Ok(())
 }

@@ -70,16 +70,20 @@ impl Discovery {
     }
     pub fn connect(&self, store: &mut Store, id: i64) -> Result<Session> {
         match self {
-            Self::Codex(d) => {
-                CodexAttempt::connect_native(store, id, d).map(|s| Session::Codex(Box::new(s)))
-            }
+            Self::Codex(d) => CodexAttempt::connect_native(store, id, d).map(|s| Session::Codex {
+                run: Box::new(s),
+                answer: None,
+            }),
             Self::Claude(d) => ClaudeAttempt::connect(store, id, d).map(Session::Claude),
             Self::Gemini(d) => GeminiAttempt::connect(store, id, d).map(Session::Gemini),
         }
     }
 }
 pub(super) enum Session {
-    Codex(Box<CodexAttempt>),
+    Codex {
+        run: Box<CodexAttempt>,
+        answer: Option<(CodexApproval, ApprovalDecision)>,
+    },
     Claude(ClaudeAttempt),
     Gemini(GeminiAttempt),
 }
@@ -92,7 +96,7 @@ pub(super) enum Terminal {
 impl Session {
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         match self {
-            Self::Codex(s) => {
+            Self::Codex { run: s, .. } => {
                 s.start_turn(store, prompt)?;
             }
             Self::Claude(s) => {
@@ -122,8 +126,12 @@ impl Session {
             };
         }
         match self {
-            Self::Codex(s) => {
-                let event = s.next_event(store, wait)?;
+            Self::Codex { run: s, answer } => {
+                // An accepted answer waits until already queued provider events
+                // have been processed. Drain without waiting, retaining the exact
+                // receipt while quota, terminal and cancellation state can change.
+                let had_answer = answer.is_some();
+                let (event, idle) = s.poll_event(store, wait, had_answer)?;
                 if let Some(event) = &event {
                     observe(
                         store,
@@ -134,22 +142,27 @@ impl Session {
                         },
                     )?;
                 }
-                match event {
-                    Some(CodexEvent::Approval(request)) => {
-                        let decision = loop {
-                            if host.cancelled(Active::Model(attempt.id))?
-                                || store.attempt(attempt.id)?.stop_requested.is_some()
-                            {
-                                break ApprovalDecision::Cancel;
+                if s.state().turn_status == Some(codex::TurnStatus::Running) {
+                    if let Some(request) = s.pending_approval().cloned() {
+                        if host.cancelled(Active::Model(attempt.id))?
+                            || store.attempt(attempt.id)?.stop_requested.is_some()
+                        {
+                            *answer = Some((request.clone(), ApprovalDecision::Cancel));
+                        } else if answer.is_none() {
+                            *answer = host
+                                .codex_approval(&request)?
+                                .map(|decision| (request.clone(), decision));
+                        }
+                        if let Some((receipt, decision)) = answer.as_ref() {
+                            ensure!(receipt == &request, "pending Codex approval changed");
+                            if *decision != ApprovalDecision::Approve || (had_answer && idle) {
+                                s.answer_approval(store, receipt, *decision)?;
+                                *answer = None;
                             }
-                            if let Some(decision) = host.codex_approval(&request)? {
-                                break decision;
-                            }
-                            std::thread::sleep(POLL);
-                        };
-                        s.answer_approval(store, &request, decision)?;
-                        Ok((None, None))
+                        }
                     }
+                }
+                match event {
                     Some(CodexEvent::Message {
                         text,
                         complete: true,
@@ -207,10 +220,10 @@ impl Session {
         }
     }
     pub fn native(&self) -> bool {
-        matches!(self, Self::Codex(s) if s.state().native_tools)
+        matches!(self, Self::Codex { run: s, .. } if s.state().native_tools)
     }
     pub fn settled(&self) -> bool {
-        matches!(self, Self::Codex(s) if s.state().native_tools && !s.state().protocol_failed
+        matches!(self, Self::Codex { run: s, .. } if s.state().native_tools && !s.state().protocol_failed
             && s.state().turn_id.is_some() && s.state().settled_turn == s.state().turn_id)
     }
     pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
@@ -219,7 +232,7 @@ impl Session {
         if self.settled() {
             return Ok(());
         }
-        if let Self::Codex(s) = self {
+        if let Self::Codex { run: s, .. } = self {
             if s.state().native_tools {
                 let tools = s.settle_native(store)?;
                 let turn = s.state().turn_id.clone().context("missing native turn")?;
@@ -251,21 +264,21 @@ impl Session {
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         match self {
-            Self::Codex(s) => s.interrupt(store, Outcome::Cancelled),
+            Self::Codex { run: s, .. } => s.interrupt(store, Outcome::Cancelled),
             Self::Claude(s) => s.interrupt(store, Outcome::Cancelled),
             Self::Gemini(s) => s.interrupt(store, Outcome::Cancelled),
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
-            Self::Codex(s) => s.close(store),
+            Self::Codex { run: s, .. } => s.close(store),
             Self::Claude(s) => s.close(store),
             Self::Gemini(s) => s.close(store),
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
-            Self::Codex(s) => s.abort(store, Outcome::Failed),
+            Self::Codex { run: s, .. } => s.abort(store, Outcome::Failed),
             Self::Claude(s) => s.abort(store, Outcome::Failed),
             Self::Gemini(s) => s.abort(store, Outcome::Failed),
         }
