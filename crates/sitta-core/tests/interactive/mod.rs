@@ -4,6 +4,82 @@ use std::time::{Duration, Instant};
 
 mod recovery;
 
+#[test]
+fn model_decision_repair_survives_controller_restart_and_accepts_new_direction() -> Result<()> {
+    for cancel in [false, true] {
+        let (mut p, models, _) = fixture()?;
+        let mut invalid: serde_json::Value = serde_json::from_str(&decision(
+            &p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Done".into(),
+                    evidence: "Inspected the fixture".into(),
+                    limitations: vec![],
+                },
+            },
+        ))?;
+        invalid["plan"] = serde_json::Value::Null;
+        response(&p, Provider::Codex, &invalid.to_string(), None)?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert!(!stopped.can_run);
+        assert!(stopped.can_cancel);
+        assert!(stopped.status.as_deref().unwrap().contains("반복"));
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+        drop(c);
+        p.reopen()?;
+        let mut c = controller(&p, &models)?;
+        let restored = c.snapshot()?;
+        assert!(!restored.can_run);
+        assert!(restored.can_cancel);
+        let status = restored.status.as_deref().unwrap();
+        assert!(status.contains("반복") && status.contains("assign responsibilities"));
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+        if cancel {
+            c.apply(Action::Cancel {
+                session: restored.session,
+                revision: restored.revision,
+            })?;
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_none());
+            assert!(!c.snapshot()?.can_cancel);
+        } else {
+            response(
+                &p,
+                Provider::Codex,
+                &decision(
+                    &p,
+                    flow::Action::Complete {
+                        assessment: Assessment {
+                            summary: "Done".into(),
+                            evidence: "Inspected the fixture".into(),
+                            limitations: vec![],
+                        },
+                    },
+                ),
+                None,
+            )?;
+            send_message(&mut c, "repair-plan", "Record the missing plan and finish")?;
+            wait(&c, &p, |s| !s.running)?;
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+            assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_none());
+        }
+    }
+    Ok(())
+}
+
 fn fixture() -> Result<(Project, Models, flow::ModelRequest)> {
     let mut p = Project::new()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;

@@ -30,6 +30,7 @@ pub(crate) fn audit(
             | "command_process_transition"
             | "command_stop_requested"
             | "decision_accepted"
+            | "decision_rejected"
             | "agent_tool"
             | "workspace_reconciled"
     ) {
@@ -181,6 +182,18 @@ pub(crate) fn audit(
                 ),
             );
             e.reference = Some(TimelineReference::Tool(run.id));
+            e
+        }
+        "decision_rejected" => {
+            let mut e = entry(
+                TimelineKind::Error,
+                if raw["repeated"].as_bool() == Some(true) {
+                    "응답 오류 반복 · 후속 지시 대기"
+                } else {
+                    "응답 보완 요청 · 같은 담당 모델이 계속"
+                },
+            );
+            e.detail = raw["reason"].as_str().unwrap_or_default().into();
             e
         }
         "decision_accepted" => {

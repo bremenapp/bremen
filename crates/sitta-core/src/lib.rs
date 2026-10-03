@@ -29,6 +29,7 @@ mod model;
 #[cfg(target_os = "macos")]
 pub mod orchestration;
 mod policy;
+mod proposal;
 #[cfg(target_os = "macos")]
 mod provider_io;
 mod selection;

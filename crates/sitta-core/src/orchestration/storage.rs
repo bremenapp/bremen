@@ -30,6 +30,49 @@ fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     Ok(task)
 }
 
+// Accepting a proposal and asking its author to repair it share the same saved
+// execution boundary. Neither operation may conceal new work or unknown writers.
+fn decision_boundary(
+    db: &rusqlite::Connection,
+    flow: &Workflow,
+    attempt_id: i64,
+    input_command: Option<i64>,
+) -> Result<(Task, Checkpoint)> {
+    let task = writable(db, flow.task_id)?;
+    let previous = read(db, task.id)?.context("workflow disappeared")?;
+    ensure!(
+        previous.revision == flow.revision
+            && matches!(previous.active, Some(ActiveStep::Model(id)) if id == attempt_id),
+        "model decision belongs to another workflow dispatch"
+    );
+    ensure!(
+        task.team == Some(flow.team),
+        "team changed during model execution"
+    );
+    let current_command: Option<i64> = db.query_row(
+        "SELECT max(id) FROM commands WHERE task_id=?1",
+        [task.id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        current_command == input_command,
+        "commands changed after model input; inspect their results before continuing"
+    );
+    let saved = latest_checkpoint(db, task.id)?.context("missing model checkpoint")?;
+    let latest: i64 = db.query_row(
+        "SELECT max(id) FROM attempts WHERE task_id=?1",
+        [task.id],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        saved.attempt_id == Some(attempt_id)
+            && latest == attempt_id
+            && task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
+        "model result was superseded or its artifacts changed"
+    );
+    Ok((task, saved))
+}
+
 // Older workflows did not retain their bootstrap request across role handoffs.
 // Recover only the binding actually admitted for this pinned team; historical
 // attempts do not contain the model's alternative ordering, so never invent it.
@@ -133,6 +176,7 @@ impl Store {
             let mut flow =
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
             flow.active = Some(ActiveStep::Cancelled);
+            flow.decision_repair = None;
             update(&tx, &mut flow)?;
             state(&tx, task_id, TaskState::Interrupted)?;
             audit(&tx, task_id, None, "user_cancelled", &())?;
@@ -182,6 +226,7 @@ impl Store {
             last_response: None,
             consumed_user_message: None,
             orchestration_request: Some(bootstrap),
+            decision_repair: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -202,6 +247,7 @@ impl Store {
         crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
         cancelled.active = Some(ActiveStep::Cancelled);
+        cancelled.decision_repair = None;
         update(&tx, &mut cancelled)?;
         state(&tx, flow.task_id, TaskState::Interrupted)?;
         audit(&tx, flow.task_id, None, "user_cancelled", &())?;
@@ -275,38 +321,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = writable(&tx, flow.task_id)?;
-        let previous = read(&tx, task.id)?.context("workflow disappeared")?;
-        ensure!(
-            previous.revision == flow.revision
-                && matches!(previous.active, Some(ActiveStep::Model(id)) if id == attempt_id),
-            "model decision belongs to another workflow dispatch"
-        );
-        ensure!(
-            task.team == Some(flow.team),
-            "team changed during model execution"
-        );
-        let current_command: Option<i64> = tx.query_row(
-            "SELECT max(id) FROM commands WHERE task_id=?1",
-            [task.id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            current_command == input_command,
-            "commands changed after model input; inspect their results before continuing"
-        );
-        let saved = latest_checkpoint(&tx, task.id)?.context("missing model checkpoint")?;
-        let latest: i64 = tx.query_row(
-            "SELECT max(id) FROM attempts WHERE task_id=?1",
-            [task.id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            saved.attempt_id == Some(attempt_id)
-                && latest == attempt_id
-                && task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
-            "model result was superseded or its artifacts changed"
-        );
+        let (task, saved) = decision_boundary(&tx, flow, attempt_id, input_command)?;
         crate::task_plan::accept(
             &tx,
             &task,
@@ -328,7 +343,10 @@ impl Store {
             } => {
                 ensure!(
                     crate::task_plan::read(&tx, task.id)?.is_some(),
-                    "assign responsibilities before checking"
+                    Rejected::new(
+                        Issue::MissingPlan,
+                        "assign responsibilities before checking"
+                    )
                 );
                 crate::task_plan::authorize_role(&tx, &task, &on_failure.role)?;
                 if let Some(next) = on_success {
@@ -347,6 +365,7 @@ impl Store {
         }
         next.active = None;
         next.feedback.clear();
+        next.decision_repair = None;
         next.verification = None;
         next.checkpoint = Some(saved.id);
         update(&tx, &mut next)?;
@@ -356,6 +375,72 @@ impl Store {
             Some(attempt_id),
             "decision_accepted",
             &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response}),
+        )?;
+        tx.commit()?;
+        *flow = next;
+        Ok(())
+    }
+
+    /// Store feedback only after a successful, fully stopped attempt. The failed
+    /// acceptance transaction has rolled back every proposed action and result.
+    pub(crate) fn reject_workflow_decision(
+        &mut self,
+        flow: &mut Workflow,
+        attempt_id: i64,
+        input_command: Option<i64>,
+        response: &str,
+        error: &Rejected,
+    ) -> Result<()> {
+        ensure!(
+            response.len() <= DECISION_LIMIT,
+            "rejected decision exceeds the transport limit"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (task, saved) = decision_boundary(&tx, flow, attempt_id, input_command)?;
+        ensure!(
+            crate::messages::pending(&tx, task.id)? == 0,
+            "new user messages supersede model response repair"
+        );
+        let owner = attempt(&tx, attempt_id)?;
+        ensure!(
+            owner.task_id == task.id
+                && owner.outcome == Some(Outcome::Succeeded)
+                && owner.stop_requested.is_none()
+                && owner.stop.as_ref().is_some_and(StopEvidence::confirmed),
+            "response repair requires a successfully completed attempt"
+        );
+        ensure!(
+            owner
+                .assignment
+                .same_execution(&flow.source.assignment(flow.team)),
+            "response repair changed the admitted execution"
+        );
+        let mut request = flow.source.clone();
+        // Repair belongs to this author. Availability and quota are checked anew;
+        // failure must not silently spend a configured fallback on this feedback.
+        request.alternatives.clear();
+        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        let repair =
+            DecisionRepair::new(flow.decision_repair.as_ref(), attempt_id, error, response);
+        let mut next = flow.clone();
+        next.action = Action::Model { request };
+        // Keep a stopped dispatch marker on repetition so older readers that
+        // do not know decision_repair cannot execute the saved request either.
+        next.active = repair.repeated.then_some(ActiveStep::Dispatching);
+        next.checkpoint = Some(saved.id);
+        next.verification = None;
+        // Retain earlier feedback (such as a user's answer or a failed check).
+        // The rejected response and its reason are separate prompt data.
+        next.decision_repair = Some(repair);
+        update(&tx, &mut next)?;
+        crate::timeline::audit(
+            &tx,
+            task.id,
+            Some(attempt_id),
+            "decision_rejected",
+            &json!({"reason":error.reason, "repeated":next.decision_repair.as_ref().unwrap().repeated}),
         )?;
         tx.commit()?;
         *flow = next;
@@ -426,6 +511,7 @@ impl Store {
             next.last_response = decision.response.clone();
         }
         next.feedback.clear();
+        next.decision_repair = None;
         next.verification = None;
         next.checkpoint = Some(saved.id);
         update(&tx, &mut next)?;
@@ -569,6 +655,7 @@ impl Store {
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         flow.contract = 1;
+        flow.decision_repair = None;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
         flow.source = request.clone();
@@ -661,6 +748,7 @@ impl Store {
         )?;
         let mut next = flow.clone();
         next.contract = 1;
+        next.decision_repair = None;
         next.team = team.reference;
         next.checkpoint = Some(saved.id);
         next.feedback = match &flow.action {

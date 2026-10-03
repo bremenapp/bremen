@@ -1,5 +1,6 @@
 //! Role responsibilities and their attributed results. The model chooses scope;
 //! the store enforces team requirements, ownership and current review evidence.
+use crate::proposal::{Issue, Rejected};
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -126,8 +127,12 @@ pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result
     if team.config.orchestrator.as_deref() == Some(role) {
         return Ok(());
     }
-    let state =
-        read(db, task.id)?.context("the orchestration role must assign responsibilities first")?;
+    let state = read(db, task.id)?.ok_or_else(|| {
+        Rejected::new(
+            Issue::MissingPlan,
+            "the orchestration role must assign responsibilities first",
+        )
+    })?;
     ensure!(
         Some(state.team) == task.team,
         "team changed; replan responsibilities before execution"
@@ -231,9 +236,12 @@ pub(crate) fn accept(
     let mut current = apply_plan(db, task, &attempt, proposal)?;
     if let Some(assessment) = contribution {
         assessment.validate()?;
-        let current = current
-            .as_mut()
-            .context("assign responsibilities before reporting a role result")?;
+        let current = current.as_mut().ok_or_else(|| {
+            Rejected::new(
+                Issue::MissingPlan,
+                "assign responsibilities before reporting a role result",
+            )
+        })?;
         ensure!(
             current.team == team.reference,
             "role result belongs to an old team plan"
@@ -296,7 +304,11 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         |r| r.get(0),
     )?;
     let Some(current) = read(db, task.id)? else {
-        ensure!(!orchestrated, "the task has no responsibility plan");
+        if orchestrated {
+            return Err(
+                Rejected::new(Issue::MissingPlan, "the task has no responsibility plan").into(),
+            );
+        }
         if let Some(team) = task.team {
             ensure!(
                 !crate::teams::revision(db, team)?
@@ -319,7 +331,12 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
             .evidence
             .iter()
             .find(|r| r.role == duty.role)
-            .with_context(|| format!("responsibility is unfinished: {}", duty.role))?;
+            .ok_or_else(|| {
+                Rejected::new(
+                    Issue::UnfinishedRole,
+                    format!("responsibility is unfinished: {}", duty.role),
+                )
+            })?;
         if team.config.role(&duty.role)?.kind == RoleKind::Review {
             let mut tools = db.prepare(
                 "SELECT t.data,a.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2 ORDER BY t.id",

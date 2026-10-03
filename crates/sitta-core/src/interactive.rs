@@ -174,6 +174,7 @@ impl TaskController {
         let idle = owner.is_none()
             && !state.running
             && flow.active.is_none()
+            && !flow.decision_repair.as_ref().is_some_and(|r| r.repeated)
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let question = if idle {
             match &flow.action {
@@ -202,19 +203,38 @@ impl TaskController {
                     .into(),
                 )
             } else {
-                state.status.clone().or_else(|| match task.state {
-                    TaskState::Blocked => Some("파일 쓰기 종료 확인이 필요합니다".into()),
-                    TaskState::Interrupted => {
-                        Some("작업이 중단되었습니다. 후속 메시지를 보내 재개할 수 있습니다".into())
-                    }
-                    TaskState::Completed => Some("작업을 완료했습니다".into()),
-                    _ => None,
-                })
+                state
+                    .status
+                    .clone()
+                    .or_else(|| {
+                        if !matches!(task.state, TaskState::Ready | TaskState::Waiting | TaskState::Running) {
+                            return None;
+                        }
+                        let repair = flow.decision_repair.as_ref()?;
+                        Some(if state.running && !repair.repeated {
+                            format!("모델 응답을 보완하고 있습니다: {}", repair.reason)
+                        } else if flow.active.is_some() && !repair.repeated {
+                            "응답 보완 실행이 중단되었습니다. 진행 기록의 오류를 확인하고 후속 메시지로 재개하세요".into()
+                        } else {
+                            repair.status()
+                        })
+                    })
+                    .or_else(|| match task.state {
+                        TaskState::Blocked => Some("파일 쓰기 종료 확인이 필요합니다".into()),
+                        TaskState::Interrupted => Some(
+                            "작업이 중단되었습니다. 후속 메시지를 보내 재개할 수 있습니다".into(),
+                        ),
+                        TaskState::Completed => Some("작업을 완료했습니다".into()),
+                        _ => None,
+                    })
             },
             can_run: !state.running
                 && owner.is_none()
                 && (pending_messages != 0 || (idle && question.is_none())),
-            can_cancel: state.running || outstanding_messages != 0,
+            can_cancel: state.running
+                || outstanding_messages != 0
+                || (flow.decision_repair.is_some()
+                    && matches!(task.state, TaskState::Ready | TaskState::Waiting)),
             question,
             pending_messages,
         })
@@ -259,9 +279,18 @@ impl TaskController {
         }
         match action {
             Action::Cancel { .. } => {
+                let pending_repair = !state.running
+                    && store
+                        .workflow(self.task_id)?
+                        .is_some_and(|f| f.decision_repair.is_some())
+                    && matches!(
+                        store.task(self.task_id)?.state,
+                        TaskState::Ready | TaskState::Waiting
+                    );
                 ensure!(
                     (state.running && !state.cancelling)
-                        || (!state.running && store.outstanding_messages(self.task_id)? != 0),
+                        || (!state.running && store.outstanding_messages(self.task_id)? != 0)
+                        || pending_repair,
                     "취소할 실행이나 메시지가 없습니다"
                 );
                 // Commit before acknowledging the click or waking the worker.
