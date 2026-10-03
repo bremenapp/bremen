@@ -480,6 +480,9 @@ impl ClaudeAttempt {
         if self.state.native_tools {
             native::validate_rules(&self.rpc(store, "list_permission_rules", json!({}))?)?;
         }
+        self.refresh_quota_observation(store)
+    }
+    fn refresh_quota_observation(&mut self, store: &mut Store) -> Result<()> {
         let value = self.rpc(store, "get_usage", json!({"skip_behaviors":true}))?;
         let quota = protocol::quota(&self.state.account, &value, now()?)?;
         self.state.quota = merge_quota(store, &self.state.account, quota)?;
@@ -586,6 +589,11 @@ impl ClaudeAttempt {
             if let Some(event) = self.events.pop_front() {
                 return Ok((Some(event), false));
             }
+            if self.refresh_native_quota(store)? {
+                // The metadata RPC can retire approvals or end the turn. Deliver
+                // those events before an accepted host response may be sent.
+                continue;
+            }
             let value = match self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))
@@ -644,6 +652,12 @@ impl ClaudeAttempt {
                     .authorize(&self.assignment, &self.policy, now()?)
                     .is_err()
                     && self.state.turn_status == Some(TurnStatus::Running)
+                    && !(self.state.native_tools
+                        && self.state.quota.refresh_required(
+                            &self.assignment,
+                            &self.policy,
+                            now()?,
+                        ))
                 {
                     self.interrupt(store, Outcome::Fallback)?;
                 }

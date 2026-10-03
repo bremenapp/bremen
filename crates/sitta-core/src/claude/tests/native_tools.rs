@@ -258,6 +258,84 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
     }
 }
 
+fn expire_native_quota(s: &mut ClaudeAttempt) {
+    let expired = now().unwrap()
+        - s.policy.models[0]
+            .limits
+            .iter()
+            .map(|l| l.max_age_ms)
+            .max()
+            .unwrap()
+        - 1;
+    for observation in &mut s.state.quota.observations {
+        observation.observed_ms = expired;
+    }
+    s.state.quota.overage.as_mut().unwrap().observed_ms = expired;
+}
+
+#[test]
+fn native_delayed_approval_refreshes_metadata_only_when_due() {
+    for mode in ["", "native-refresh-rate"] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        let reads = || {
+            fs::read_to_string(p.root.path().join("usage-reads"))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        let before = reads();
+        assert!(!s.refresh_native_quota(&mut p.store).unwrap());
+        assert_eq!(reads(), before);
+        expire_native_quota(&mut s);
+        p.mode(mode);
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap();
+        assert_eq!(reads(), before + 1);
+        completed(&mut s, &mut p.store);
+        assert_eq!(
+            settle(&mut s, &mut p.store)[0].status,
+            AgentToolStatus::Completed
+        );
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+        assert_eq!(
+            fs::read_to_string(p.task.workspace.join("result.txt")).unwrap(),
+            "1"
+        );
+    }
+}
+
+#[test]
+fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
+    for mode in ["native-refresh-cancel", "high", "paid", "missing-extra"] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        expire_native_quota(&mut s);
+        p.store
+            .merge_provider_snapshot("anthropic", &s.state.account, |_| Ok(s.state.quota.clone()))
+            .unwrap();
+        p.mode(mode);
+        let result = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve);
+        if mode == "native-refresh-cancel" {
+            assert!(result.is_err());
+            assert!(!p.root.path().join("native-reply").exists());
+        } else {
+            result.unwrap();
+            completed(&mut s, &mut p.store);
+            let response: Value =
+                serde_json::from_slice(&fs::read(p.root.path().join("native-reply")).unwrap())
+                    .unwrap();
+            assert_eq!(response["response"]["response"]["behavior"], "deny");
+        }
+        assert!(!p.task.workspace.join("result.txt").exists());
+        s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
 fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
@@ -347,6 +425,11 @@ fn live_native_subscription_tools() {
             };
             eprintln!("native permission {name}: {allowed}");
             assert!(allowed, "unexpected fixture tool request: {r:?}");
+            if approvals == 0 {
+                // Exercise a fresh metadata query while the actual CLI waits
+                // for permission, without spending a minute waiting in a test.
+                expire_native_quota(&mut s);
+            }
             s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
                 .unwrap();
             approvals += 1;

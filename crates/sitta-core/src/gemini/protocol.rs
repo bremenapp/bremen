@@ -265,6 +265,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
             used_percent: (1.0 - remaining) * 100.0,
             observed_ms: at,
             resets_ms: reset,
+            window_not_started: false,
         });
     }
     Ok(GeminiQuota {

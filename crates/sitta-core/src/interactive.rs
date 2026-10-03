@@ -734,7 +734,13 @@ impl flow::Host for InteractiveHost {
         tools: &[AgentToolRun],
     ) -> Result<Option<AgentStop>> {
         let Some(confirmed) = self.poll_request("agent_cleanup", || {
-            Ok(json!({"attempt_id":attempt.id,"turn_id":turn,"tools":tools}))
+            // Full command inputs and outputs remain in the tool history. A
+            // long successful turn must not exceed the permission UI's limit.
+            Ok(json!({"attempt_id":attempt.id,"turn_id":turn,
+                "tool_count":tools.len(),
+                "executed_commands":tools.iter().filter(|r| r.status != AgentToolStatus::Declined && matches!(r.tool, AgentTool::Command { .. })).count(),
+                "first_tool_id":tools.first().map(|r| r.id),
+                "last_tool_id":tools.last().map(|r| r.id)}))
         })?
         else {
             return Ok(None);

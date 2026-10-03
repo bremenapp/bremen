@@ -84,6 +84,7 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                 used_percent: 0.0,
                 observed_ms: now(),
                 resets_ms: now() + 60_000,
+                window_not_started: false,
             }],
             "local process test",
         )

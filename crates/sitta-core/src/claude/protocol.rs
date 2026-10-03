@@ -92,6 +92,42 @@ pub struct ClaudeQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl ClaudeQuota {
+    /// Refresh only expired, otherwise usable evidence. A reported rejection,
+    /// enabled overage or reached cap still stops work without a metadata retry.
+    pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
+        let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
+            return false;
+        };
+        let Some(extra) = &self.overage else {
+            return false;
+        };
+        if self.blocked || !self.unsupported.is_empty() || !extra.disabled {
+            return false;
+        }
+        let mut stale = false;
+        for limit in &rule.limits {
+            let Some(observation) = self.observations.iter().find(|o| {
+                o.bucket.provider == a.model.provider
+                    && o.bucket.account == a.model.account
+                    && o.bucket.product == a.model.product
+                    && o.bucket.window == limit.window
+            }) else {
+                return false;
+            };
+            if observation.used_percent >= limit.max_percent {
+                return false;
+            }
+            stale |= (observation.observed_ms >= 0
+                && observation.observed_ms <= now
+                && now - observation.observed_ms > limit.max_age_ms)
+                || (observation.resets_ms > 0 && observation.resets_ms <= now)
+                || (extra.observed_ms >= 0
+                    && extra.observed_ms <= now
+                    && now - extra.observed_ms > limit.max_age_ms);
+        }
+        stale
+    }
+
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
@@ -174,6 +210,14 @@ impl ClaudeQuota {
                     .iter()
                     .find(|p| p.bucket == o.bucket && p.resets_ms > now)
                 {
+                    if o.window_not_started {
+                        // A cached dormant row cannot erase an observed active
+                        // window, even when its last reported usage was zero.
+                        self.blocked = true;
+                        rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
+                        *o = p.clone();
+                        continue;
+                    }
                     if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
                         self.blocked = true;
                         rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
@@ -220,6 +264,7 @@ fn observation(
         used_percent: used,
         observed_ms: now,
         resets_ms: reset,
+        window_not_started: false,
     })
 }
 pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
@@ -244,11 +289,44 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             .get("utilization")
             .and_then(Value::as_f64)
             .context("Claude 사용률이 없습니다")?;
-        let reset = OffsetDateTime::parse(text(w, "resets_at")?, &Rfc3339)?.unix_timestamp_nanos()
-            / 1_000_000;
-        result
-            .observations
-            .push(observation(account, key, used, reset.try_into()?, now)?);
+        let dormant = name == "five_hour"
+            && used == 0.0
+            && w.get("resets_at") == Some(&Value::Null)
+            && w.get("locked_reason").is_none_or(Value::is_null)
+            && q.get("limits")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    let matches: Vec<_> = rows
+                        .iter()
+                        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("session"))
+                        .collect();
+                    matches.len() == 1
+                        && matches[0].get("group").and_then(Value::as_str) == Some("session")
+                        && matches[0].get("percent").and_then(Value::as_f64) == Some(0.0)
+                        && matches[0].get("resets_at") == Some(&Value::Null)
+                        && matches[0].get("scope").is_none_or(Value::is_null)
+                        && matches[0].get("is_active").and_then(Value::as_bool) == Some(false)
+                });
+        let observed = if dormant {
+            QuotaObservation {
+                bucket: Bucket {
+                    provider: "anthropic".into(),
+                    account: account.into(),
+                    product: "claude-code".into(),
+                    window: key.into(),
+                },
+                used_percent: 0.0,
+                observed_ms: now,
+                resets_ms: 0,
+                window_not_started: true,
+            }
+        } else {
+            let reset = OffsetDateTime::parse(text(w, "resets_at")?, &Rfc3339)?
+                .unix_timestamp_nanos()
+                / 1_000_000;
+            observation(account, key, used, reset.try_into()?, now)?
+        };
+        result.observations.push(observed);
         if !w.get("locked_reason").is_none_or(Value::is_null) {
             result.blocked = true;
         }
@@ -292,6 +370,15 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                         .get("percent")
                         .and_then(Value::as_f64)
                         .context("Claude 한도 행에 사용률이 없습니다")?;
+                    if result
+                        .observations
+                        .iter()
+                        .any(|o| o.bucket.window == key && o.window_not_started)
+                    {
+                        // The exact inactive session row was checked together
+                        // with the legacy window above; no reset is invented.
+                        continue;
+                    }
                     let reset = OffsetDateTime::parse(text(row, "resets_at")?, &Rfc3339)?
                         .unix_timestamp_nanos()
                         / 1_000_000;

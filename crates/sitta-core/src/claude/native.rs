@@ -113,6 +113,39 @@ fn clipped(text: &str) -> String {
 }
 
 impl ClaudeAttempt {
+    pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
+        if !self.state.native_tools
+            || self.state.turn_status != Some(TurnStatus::Running)
+            || self.state.protocol_failed
+            || !self
+                .state
+                .quota
+                .refresh_required(&self.assignment, &self.policy, now()?)
+            || store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_some()
+        {
+            return Ok(false);
+        }
+        if let Err(error) = self.refresh_quota_observation(store) {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+            return Err(error);
+        }
+        self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
+        if self.state.turn_status == Some(TurnStatus::Running)
+            && self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+                .is_err()
+        {
+            self.interrupt(store, Outcome::Fallback)?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&ClaudeApproval> {
         self.native.approvals.first()
     }
@@ -270,6 +303,9 @@ impl ClaudeAttempt {
         request: &ClaudeApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        if decision == ApprovalDecision::Approve {
+            self.refresh_native_quota(store)?;
+        }
         let index = self
             .native
             .approvals

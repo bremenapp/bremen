@@ -114,6 +114,11 @@ for line in sys.stdin:
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':None,'ultracode':False}})
  elif name=='get_usage':
+  count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  if active and mode()=='native-refresh-cancel':
+   send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
+  if active and mode()=='native-refresh-rate':
+   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
   if mode()=='cancel-race':
    (root/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)

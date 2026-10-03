@@ -1313,3 +1313,47 @@ fn claude_native_approval_and_cleanup_follow_controller_input() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() -> Result<()> {
+    let (mut p, models, _) = fixture()?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Next?".into(),
+            },
+        ),
+        None,
+    )?;
+    let plan = p.root.path().join("codex/workflow.json");
+    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    payload["native_commands"] =
+        json!(vec![vec!["/usr/bin/python3", "-c", "print('x'*16384)"]; 17]);
+    fs::write(plan, serde_json::to_vec(&payload)?)?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let cleanup = wait(&c, &p, |s| {
+        !s.running
+            || s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "agent_cleanup")
+    })?;
+    let prompt = cleanup.pending.as_ref().expect("missing cleanup prompt");
+    assert_eq!(prompt.kind, "agent_cleanup");
+    assert_eq!(prompt.detail["tool_count"], 17);
+    assert_eq!(prompt.detail["executed_commands"], 17);
+    assert!(serde_json::to_vec(&prompt.detail)?.len() < 1024);
+    let tools = p.store.agent_tools(p.task.id, 0, 100)?;
+    assert_eq!(tools.len(), 17);
+    assert!(serde_json::to_vec(&tools)?.len() > 256 * 1024);
+    assert_eq!(prompt.detail["first_tool_id"], tools.first().unwrap().id);
+    assert_eq!(prompt.detail["last_tool_id"], tools.last().unwrap().id);
+    respond(&mut c, &mut p, &cleanup, true)?;
+    wait(&c, &p, |s| !s.running)?;
+    assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
+    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?, tools);
+    Ok(())
+}
