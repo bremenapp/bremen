@@ -1129,3 +1129,23 @@ fn followup_after_native_command_requires_fresh_cleanup_not_the_old_approval() -
     }
     Ok(())
 }
+
+#[test]
+fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
+    let (mut p, models, _) = fixture()?;
+    fs::remove_file(p.root.path().join("codex/codex-code-mode-host"))?;
+    let mut c = controller(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let stopped = wait(&c, &p, |s| !s.running)?;
+    assert!(stopped
+        .status
+        .as_deref()
+        .unwrap_or("")
+        .contains("codex-code-mode-host is missing"));
+    assert!(stopped.recovery.is_none());
+    assert!(stopped.pending.is_none());
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert!(!p.root.path().join("codex/turn-requests").exists());
+    assert!(!p.root.path().join("codex/thread-requests").exists());
+    Ok(())
+}

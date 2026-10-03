@@ -7,6 +7,7 @@ turn = None
 count = 0
 status = 'idle'
 native = False
+runtime = None
 thread_params = {}
 quota_epoch_path = root / 'quota-epoch'
 if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
@@ -126,8 +127,16 @@ for line in sys.stdin:
         continue
     method = message['method']; p = message.get('params',{}); i = message.get('id')
     if method == 'initialized': continue
+    if runtime is not None:
+        runtime.terminate(); runtime.wait(); runtime = None
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
-    if method == 'initialize': reply(i, {'userAgent':'fixture'})
+    if method == 'initialize':
+        version = mode()[8:] if mode().startswith('version-') else '0.159.2'
+        reply(i, {'userAgent':'Codex Desktop/'+version+' (fixture)', 'codexHome':str(root)})
+    elif method == 'server/diagnostics':
+        # Report a real native process path, as app-server does behind a wrapper.
+        runtime = subprocess.Popen([str(root/'native-runtime')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})
     elif method == 'account/read':
         reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
     elif method == 'account/rateLimits/read':

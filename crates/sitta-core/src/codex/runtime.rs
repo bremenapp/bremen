@@ -1,0 +1,179 @@
+//! Local, model-free startup checks for the pinned Codex releases.
+use super::*;
+use std::{
+    ffi::OsString,
+    io::{Read, Write},
+    os::{fd::AsRawFd, unix::ffi::OsStringExt},
+};
+
+pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<()> {
+    let version = initialized
+        .get("userAgent")
+        .and_then(Value::as_str)
+        .and_then(|s| s.split_once(" (").map(|(prefix, _)| prefix))
+        .and_then(|s| s.rsplit_once('/'))
+        .map(|(_, version)| version);
+    ensure!(
+        version.is_some_and(|v| CLI_VERSIONS.contains(&v)),
+        "Codex runtime check failed: use a validated CLI release ({})",
+        CLI_VERSIONS.join(", ")
+    );
+    // Query the server's PID, not the launcher's: npm and shell wrappers may
+    // start a binary from an entirely different installation directory.
+    let diagnostics = wire
+        .call("server/diagnostics", json!({}), metadata_event)
+        .context("Codex runtime check could not locate the running app-server")?;
+    let pid: i32 = diagnostics
+        .pointer("/process/id")
+        .and_then(Value::as_u64)
+        .and_then(|v| v.try_into().ok())
+        .filter(|v| *v > 0)
+        .context("Codex runtime check received no app-server process ID")?;
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    ensure!(
+        n > 0,
+        "Codex runtime check could not resolve the app-server executable"
+    );
+    buffer.truncate(buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len()));
+    let executable = PathBuf::from(OsString::from_vec(buffer));
+    let home = initialized
+        .get("codexHome")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .context("Codex runtime check received no Codex home directory")?;
+    let host = host_program(&executable, home)?;
+    handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
+        "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))
+}
+
+// Mirrors install-context's Unix resolution in the validated releases. Resolve
+// symlinks before recognizing packaged, standalone and CodexCLI.app layouts.
+fn host_program(executable: &Path, home: &Path) -> Result<PathBuf> {
+    let executable = executable
+        .canonicalize()
+        .context("cannot resolve Codex executable")?;
+    let dir = executable
+        .parent()
+        .context("Codex executable has no parent directory")?;
+    let package = match dir.file_name().and_then(|s| s.to_str()) {
+        Some("bin" | "codex-resources") => dir.parent(),
+        Some("MacOS") => dir
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|s| s == "Contents"))
+            .and_then(Path::parent)
+            .filter(|p| p.file_name().is_some_and(|s| s == "CodexCLI.app"))
+            .and_then(Path::parent),
+        _ => None,
+    }
+    .filter(|p| p.join("bin").is_dir() && p.join("codex-package.json").is_file());
+    let standalone = home
+        .canonicalize()
+        .ok()
+        .map(|p| p.join("packages/standalone/releases"))
+        .is_some_and(|p| package.unwrap_or(dir).starts_with(p));
+    if let Some(root) = package.or_else(|| standalone.then_some(dir)) {
+        let resource = root.join("codex-resources/codex-code-mode-host");
+        if resource.is_file() {
+            return Ok(resource);
+        }
+    }
+    if let Some(root) = package {
+        let legacy = root.join("bin/codex-code-mode-host");
+        if legacy.is_file() {
+            return Ok(legacy);
+        }
+    }
+    Ok(dir.join("codex-code-mode-host"))
+}
+
+fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
+    ensure!(host.is_file(), "codex-code-mode-host is missing");
+    let mut cmd = Command::new(host);
+    cmd.current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"] {
+        cmd.env_remove(name);
+    }
+    let mut child = cmd.spawn().context("cannot start codex-code-mode-host")?;
+    let mut stdin = child.stdin.take().context("missing host input")?;
+    let mut stdout = child.stdout.take().context("missing host output")?;
+    let _guard = MetadataProcess(Some(child));
+    let hello = serde_json::to_vec(&json!({"type":"connection/hello", "supportedVersions":[1],
+        "requiredCapabilities":[], "optionalCapabilities":[]}))?;
+    // This fixed, small message fits in a fresh pipe even if the host never reads.
+    stdin.write_all(&(hello.len() as u32).to_le_bytes())?;
+    stdin.write_all(&hello)?;
+    let deadline = Instant::now() + timeout;
+    let mut prefix = [0u8; 4];
+    read_frame_bytes(&mut stdout, &mut prefix, deadline)?;
+    let length = u32::from_le_bytes(prefix) as usize;
+    ensure!(
+        length <= 16 * 1024,
+        "code-mode host handshake exceeds the size limit"
+    );
+    let mut body = vec![0u8; length];
+    read_frame_bytes(&mut stdout, &mut body, deadline)?;
+    let reply: Value = serde_json::from_slice(&body).context("invalid code-mode host handshake")?;
+    ensure!(
+        reply.get("type").and_then(Value::as_str) == Some("connection/ready")
+            && reply.get("selectedVersion").and_then(Value::as_u64) == Some(1)
+            && reply
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .is_some(),
+        "code-mode host did not accept the supported protocol"
+    );
+    Ok(())
+}
+
+fn read_frame_bytes(
+    stdout: &mut std::process::ChildStdout,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+) -> Result<()> {
+    while !bytes.is_empty() {
+        ensure!(
+            Instant::now() < deadline,
+            "code-mode host handshake timed out"
+        );
+        let mut fd = libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe {
+            libc::poll(
+                &mut fd,
+                1,
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(i32::MAX as u128) as i32,
+            )
+        };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error).context("cannot wait for code-mode host");
+        }
+        if ready == 0 {
+            continue;
+        }
+        match stdout.read(bytes) {
+            Ok(0) => anyhow::bail!("code-mode host closed before completing its handshake"),
+            Ok(n) => bytes = &mut bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e).context("cannot read code-mode host handshake"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

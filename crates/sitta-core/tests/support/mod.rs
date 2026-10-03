@@ -1,3 +1,4 @@
+mod codex_runtime;
 use anyhow::{ensure, Context, Result};
 use sitta_core::{claude::*, codex::*, gemini::*, *};
 use std::{
@@ -329,6 +330,9 @@ impl Project {
                     )?;
                     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
                     symlink(&self.db, root.join("tasks.sqlite"))?;
+                    if provider == Provider::Codex {
+                        codex_runtime::install(&root)?;
+                    }
                 }
                 Provider::Gemini => {
                     let source = root.join("peer.c");
