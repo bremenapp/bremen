@@ -3231,7 +3231,9 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
 
 #[test]
 fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -> Result<()> {
-    struct Approver;
+    struct Approver {
+        ready: std::path::PathBuf,
+    }
     impl flow::Host for Approver {
         fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
             unreachable!()
@@ -3246,7 +3248,12 @@ fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -
             &mut self,
             _: &claude::ClaudeApproval,
         ) -> Result<Option<codex::ApprovalDecision>> {
-            Ok(Some(codex::ApprovalDecision::Approve))
+            // The tested boundary is an event already queued before the host
+            // approves, not a future event racing an otherwise valid grant.
+            Ok(self
+                .ready
+                .exists()
+                .then_some(codex::ApprovalDecision::Approve))
         }
     }
     for event in ["quota", "terminal", "disconnect"] {
@@ -3275,8 +3282,9 @@ fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -
         payload["native_command"] = json!("touch unapproved");
         payload["approval_event"] = json!(event);
         fs::write(path, serde_json::to_vec(&payload)?)?;
-        let _ = models.advance(&mut p, &mut Approver)?;
-        assert!(!p.workspace.join("unapproved").exists());
+        let ready = p.root.path().join("claude/approval-event-ready");
+        let _ = models.advance(&mut p, &mut Approver { ready })?;
+        assert!(!p.workspace.join("unapproved").exists(), "queued {event}");
         let report = p.store.report(p.task.id)?;
         assert!(
             report.attempts[0]

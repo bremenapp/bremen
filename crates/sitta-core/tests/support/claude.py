@@ -46,7 +46,9 @@ def native_tool(name,args):
  if plan.get('approval_event')=='quota':
   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
  elif plan.get('approval_event')=='terminal':complete()
- elif plan.get('approval_event')=='disconnect':sys.exit(0)
+ elif plan.get('approval_event')=='disconnect':
+  os.close(sys.stdout.fileno());(root/'approval-event-ready').touch();sys.exit(0)
+ if plan.get('approval_event'):(root/'approval-event-ready').touch()
 def native_result(allowed):
  import subprocess
  failed=not allowed;output='denied';structured={}
