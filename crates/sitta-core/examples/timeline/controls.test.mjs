@@ -4,7 +4,7 @@ import {startControls} from './controls.mjs';
 
 for (const replacement of ['server', 'controller', 'read-only']) {
 test(`controls preserve drafts, reject approval replay and stop after ${replacement} replacement`, async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','cancel','answer'];
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
   const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, f) {this.listeners[type] = f;}}]));
   const originals = {document:globalThis.document, fetch:globalThis.fetch, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   let poll, next, posts = [], pendingPost;
@@ -74,7 +74,7 @@ test(`controls preserve drafts, reject approval replay and stop after ${replacem
 }
 
 test('follow-up composer stays available and retries a lost receipt with the same identity', async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','cancel','answer'];
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
   const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
   const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   const posts = [];
@@ -143,7 +143,7 @@ test('follow-up composer stays available and retries a lost receipt with the sam
 });
 
 test('idle outstanding messages can be cancelled without enabling empty cancellation', async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','cancel','answer'];
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
   const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
   const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   const posts = [];
@@ -176,6 +176,54 @@ test('idle outstanding messages can be cancelled without enabling empty cancella
     assert.equal(nodes.cancel.disabled, true);
   } finally {
     for (const [key,value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  }
+});
+
+test('recovery binds the displayed owner, never retries, and leaves resume explicit', async () => {
+  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
+  let poll, offline = false;
+  const posts = [], flush = () => new Promise(resolve => setImmediate(resolve));
+  let state = {session:'controller-1', revision:7, workflow_revision:9, recovery:{attempt_id:12}, running:false, can_run:false, can_cancel:false, pending_messages:1};
+  try {
+    globalThis.document = {getElementById:id => nodes[id]};
+    globalThis.setTimeout = fn => {poll = fn; return 1;};
+    globalThis.clearTimeout = () => {};
+    startControls({isReady:() => true, hasChanged:() => false, fetch:async (url, options) => {
+      if (options.method === 'POST') { posts.push(JSON.parse(options.body)); throw Error('Failed to fetch'); }
+      if (offline) throw Error('offline');
+      return {ok:true, json:async () => ({enabled:true, token:'host-1', state})};
+    }});
+    await flush();
+    assert.equal(nodes.recover.hidden, false);
+    assert.equal(nodes.run.hidden, true);
+    nodes.recover.listeners.click();
+    await flush();
+    assert.deepEqual(posts, [{action:'recover', session:'controller-1', revision:7, workflow_revision:9, owner:{attempt_id:12}}]);
+    await poll();
+    assert.equal(posts.length, 1);
+    offline = true;
+    await poll();
+    assert.equal(nodes.recover.disabled, true);
+    nodes.recover.listeners.click();
+    assert.equal(posts.length, 1);
+    offline = false;
+    state = {...state, revision:8, recovery:null, running:true, recovering:true, can_cancel:true, pending:{id:3, kind:'recovery_cleanup', detail:{owner:{attempt_id:12}}}};
+    await poll();
+    assert.equal(nodes.recover.hidden, true);
+    assert.match(nodes['prompt-help'].textContent, /제공사 작업·대기열/);
+    assert.equal(nodes.cancel.textContent, '확인 중단');
+    assert.equal(nodes.approve.textContent, '이 실행의 종료 확인');
+    state = {...state, revision:9, running:false, recovering:false, pending:null, can_run:true};
+    await poll();
+    assert.equal(nodes.run.hidden, false);
+    assert.match(nodes['control-status'].textContent, /실행 버튼/);
+    assert.equal(posts.length, 1);
+  } finally {
+    for (const [key, value] of Object.entries(originals)) {
       if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
     }
   }

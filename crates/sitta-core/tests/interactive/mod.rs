@@ -2,6 +2,8 @@ use super::*;
 use sitta_core::interactive::{Action, RuntimeConfig, Snapshot, TaskController};
 use std::time::{Duration, Instant};
 
+mod recovery;
+
 fn fixture() -> Result<(Project, Models, flow::ModelRequest)> {
     let mut p = Project::new()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;

@@ -1,5 +1,7 @@
 //! A single-task application controller. Only an explicit client action starts
 //! a worker; pending permissions are scoped to one live request and never replayed.
+mod recovery;
+
 use crate::{
     codex::{ApprovalDecision, CodexApproval},
     orchestration as flow, *,
@@ -41,6 +43,8 @@ pub struct Snapshot {
     pub workflow_revision: i64,
     pub running: bool,
     pub cancelling: bool,
+    pub recovering: bool,
+    pub recovery: Option<ProcessOwner>,
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
@@ -70,6 +74,12 @@ pub enum Action {
         workflow_revision: i64,
         answer: String,
     },
+    Recover {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        owner: ProcessOwner,
+    },
     Cancel {
         session: String,
         revision: u64,
@@ -87,6 +97,7 @@ impl Action {
             Self::Message { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
+            | Self::Recover { session, .. }
             | Self::Cancel { session, .. }
             | Self::Respond { session, .. } => session,
         }
@@ -96,6 +107,7 @@ impl Action {
             Self::Message { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
+            | Self::Recover { revision, .. }
             | Self::Cancel { revision, .. }
             | Self::Respond { revision, .. } => Some(*revision),
         }
@@ -107,6 +119,7 @@ struct State {
     revision: u64,
     running: bool,
     cancelling: bool,
+    recovering: bool,
     closed: bool,
     next_request: u64,
     pending: Option<Prompt>,
@@ -157,7 +170,9 @@ impl TaskController {
         let flow = store
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
-        let idle = !state.running
+        let owner = recovery::owner(store, self.task_id)?;
+        let idle = owner.is_none()
+            && !state.running
             && flow.active.is_none()
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let question = if idle {
@@ -174,6 +189,8 @@ impl TaskController {
             workflow_revision: flow.revision,
             running: state.running,
             cancelling: state.cancelling,
+            recovering: state.recovering,
+            recovery: if state.running { None } else { owner },
             pending: state.pending.clone(),
             status: if state.cancelling && !state.running {
                 Some(
@@ -185,9 +202,18 @@ impl TaskController {
                     .into(),
                 )
             } else {
-                state.status.clone()
+                state.status.clone().or_else(|| match task.state {
+                    TaskState::Blocked => Some("파일 쓰기 종료 확인이 필요합니다".into()),
+                    TaskState::Interrupted => {
+                        Some("작업이 중단되었습니다. 후속 메시지를 보내 재개할 수 있습니다".into())
+                    }
+                    TaskState::Completed => Some("작업을 완료했습니다".into()),
+                    _ => None,
+                })
             },
-            can_run: !state.running && (pending_messages != 0 || (idle && question.is_none())),
+            can_run: !state.running
+                && owner.is_none()
+                && (pending_messages != 0 || (idle && question.is_none())),
             can_cancel: state.running || outstanding_messages != 0,
             question,
             pending_messages,
@@ -198,6 +224,15 @@ impl TaskController {
             action.session() == self.session,
             "이전 실행기의 요청입니다. 화면을 새로고침하세요"
         );
+        if let Action::Recover {
+            revision,
+            workflow_revision,
+            owner,
+            ..
+        } = action
+        {
+            return self.start_recovery(revision, workflow_revision, owner);
+        }
         let store = &mut self.store;
         let mut state = self.shared.state.lock().unwrap();
         let is_message = matches!(&action, Action::Message { .. });
@@ -218,7 +253,7 @@ impl TaskController {
                 return Ok(());
             }
             state.revision += 1;
-            if state.running {
+            if state.running || recovery::owner(store, self.task_id)?.is_some() {
                 return Ok(());
             }
         }
@@ -230,7 +265,9 @@ impl TaskController {
                     "취소할 실행이나 메시지가 없습니다"
                 );
                 // Commit before acknowledging the click or waking the worker.
-                store.cancel_task(self.task_id)?;
+                if !state.recovering {
+                    store.cancel_task(self.task_id)?;
+                }
                 state.cancelling = true;
                 if state.pending.as_ref().is_some_and(|p| !p.survives_cancel()) {
                     state.pending = None;
@@ -261,6 +298,10 @@ impl TaskController {
             _ => {}
         }
         ensure!(!state.running, "이미 실행 중입니다");
+        ensure!(
+            recovery::owner(store, self.task_id)?.is_none(),
+            "실행 전에 중단된 작업의 종료 확인이 필요합니다"
+        );
         let mut saved = store
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
@@ -379,7 +420,7 @@ impl TaskController {
 impl Drop for TaskController {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().unwrap();
-        if state.running {
+        if state.running && !state.recovering {
             let _ = self.store.cancel_task(self.task_id);
         }
         state.closed = true;
