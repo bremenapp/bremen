@@ -64,7 +64,8 @@ def hook(value):
         if mode() == 'native-hook-args' and 'toolCall' in request:
             request['toolCall']['args'] = request['toolCall']['args'] | {'TargetFile': str(workspace / 'different.txt')}
         peer.sendall(json.dumps(request).encode())
-        peer.shutdown(socket.SHUT_WR)
+        # A fast automatic reply may already have closed the peer. Read the
+        # buffered response directly; JSON completion does not require EOF.
         data = b''
         while not interrupted:
             if select.select([peer], [], [], .05)[0]:
