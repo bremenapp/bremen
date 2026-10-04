@@ -157,7 +157,13 @@ for line in sys.stdin:
             reply(i, {'data':[row], 'nextCursor':None})
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
-        reply(i, {'config':{'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}})
+        config = {'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}
+        config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
+        if mode() == 'agents-enabled': config['agents']['enabled'] = True
+        elif mode() == 'agents-missing': del config['agents']
+        elif mode() == 'agents-null': config['agents']['enabled'] = None
+        elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
+        reply(i, {'config':config})
     elif method in ['thread/start', 'thread/resume']:
         thread_params = p
         native = 'dynamicTools' not in p

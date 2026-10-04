@@ -77,6 +77,8 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
         "forced_login_method=\"chatgpt\"",
         "model_provider=\"openai\"",
         "notify=[]",
+        // Current CLIs use agents.enabled independently of the legacy flags.
+        "agents.enabled=false",
     ] {
         spec.args.extend(["-c".into(), value.into()]);
     }
@@ -393,6 +395,10 @@ impl CodexAttempt {
         let config = config
             .get("config")
             .context("Codex effective configuration is unavailable")?;
+        ensure!(
+            config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
+            "Codex subagent isolation was not applied"
+        );
         for feature in DISABLED {
             ensure!(
                 config

@@ -9,6 +9,39 @@ const SERVER: &str = include_str!("../../tests/support/codex.py");
 mod runtime_fixture;
 
 #[test]
+fn subagent_isolation_is_required_before_starting_a_thread() {
+    for native in [false, true] {
+        for mode in [
+            "agents-enabled",
+            "agents-missing",
+            "agents-null",
+            "agents-invalid",
+        ] {
+            let mut p = Project::new(mode);
+            let connected = if native {
+                CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+            } else {
+                CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery)
+            };
+            let error = connected
+                .err()
+                .expect("unverified delegation must be rejected");
+            assert!(
+                error.to_string().contains("subagent isolation"),
+                "{error:#}"
+            );
+            assert!(!p.root.path().join("thread-params").exists());
+            assert!(!p.root.path().join("turn-requests").exists());
+            let state = CodexAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap();
+            assert!(!state.isolation_verified);
+            assert_eq!(state.turns_started, 0);
+        }
+    }
+}
+
+#[test]
 fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
     for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
         let mut p = Project::new("normal");
