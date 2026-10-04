@@ -32,6 +32,8 @@ mod policy;
 mod proposal;
 #[cfg(target_os = "macos")]
 mod provider_io;
+#[cfg(target_os = "macos")]
+pub mod publication;
 mod selection;
 mod store;
 #[cfg(target_os = "macos")]

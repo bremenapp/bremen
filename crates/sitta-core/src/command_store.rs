@@ -48,6 +48,20 @@ fn output(db: &Connection, id: i64, stream: OutputStream) -> Result<CommandOutpu
     )?)
 }
 
+// Cancellation changes persisted state even on hosts without a Git runtime.
+pub(crate) fn mark_publication_cancelled(db: &Connection, id: i64) -> Result<()> {
+    let raw: String = db.query_row("SELECT data FROM publications WHERE id=?1", [id], |r| {
+        r.get(0)
+    })?;
+    let mut value: GitPublication = decode(raw)?;
+    value.cancelled = true;
+    db.execute(
+        "UPDATE publications SET data=?2 WHERE id=?1",
+        params![id, encode(&value)?],
+    )?;
+    audit(db, value.task_id, None, "publication", &value)
+}
+
 pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
     let mut value = run(db, id)?;
     owns(db, &value)?;
@@ -58,15 +72,21 @@ pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome)
         value.outcome = Some(Outcome::Cancelled);
     }
     save(db, &value)?;
-    state(
-        db,
-        value.task_id,
-        if value.ended_ms.is_some() {
-            TaskState::Blocked
-        } else {
-            TaskState::Stopping
-        },
-    )?;
+    if let Some(publication) = &value.publication {
+        if outcome == Outcome::Cancelled {
+            mark_publication_cancelled(db, publication.publication_id)?;
+        }
+    } else {
+        state(
+            db,
+            value.task_id,
+            if value.ended_ms.is_some() {
+                TaskState::Blocked
+            } else {
+                TaskState::Stopping
+            },
+        )?;
+    }
     audit(
         db,
         value.task_id,
@@ -103,6 +123,18 @@ impl Store {
         permission: &CommandPermission,
         boundary: Option<WorkflowBoundary>,
     ) -> Result<CommandRun> {
+        self.admit_command_for(task_id, request, permission, boundary, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn admit_command_for(
+        &mut self,
+        task_id: i64,
+        request: CommandRequest,
+        permission: &CommandPermission,
+        boundary: Option<WorkflowBoundary>,
+        publication: Option<(&PublicationCommand, &GitDeliveryStatus)>,
+    ) -> Result<CommandRun> {
         ensure!(permission.allowed, "command execution is not allowed");
         ensure!(
             !permission.policy_revision.trim().is_empty() && !permission.reason.trim().is_empty(),
@@ -129,10 +161,14 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, task_id)?;
-        ensure!(
-            matches!(task.state, TaskState::Ready | TaskState::Waiting),
-            "task cannot execute a command in this state"
-        );
+        if let Some((command, expected)) = publication {
+            crate::publication::admit(&tx, &self.path, task_id, command, expected)?;
+        } else {
+            ensure!(
+                matches!(task.state, TaskState::Ready | TaskState::Waiting),
+                "task cannot execute a command in this state"
+            );
+        }
         workspace_free(&tx, &task.workspace)?;
         let working_directory = task.workspace.join(&request.directory).canonicalize()?;
         ensure!(
@@ -162,6 +198,7 @@ impl Store {
         let value = CommandRun {
             id: tx.last_insert_rowid(),
             task_id,
+            publication: publication.map(|(command, _)| command.clone()),
             request,
             working_directory,
             policy_revision: permission.policy_revision.clone(),
@@ -188,11 +225,13 @@ impl Store {
             )?;
         }
         // A newer check, including a failed launch, must invalidate an earlier pass.
-        tx.execute(
-            "UPDATE verifications SET valid=0 WHERE task_id=?1",
-            [task_id],
-        )?;
-        state(&tx, task_id, TaskState::Running)?;
+        if publication.is_none() {
+            tx.execute(
+                "UPDATE verifications SET valid=0 WHERE task_id=?1",
+                [task_id],
+            )?;
+            state(&tx, task_id, TaskState::Running)?;
+        }
         audit(&tx, task_id, None, "command_admitted", &value)?;
         tx.commit()?;
         Ok(value)
@@ -283,6 +322,9 @@ impl Store {
             "command cannot launch"
         );
         let task = task(&tx, value.task_id)?;
+        if let Some(publication) = &value.publication {
+            crate::publication::verify(&tx, publication.publication_id)?;
+        }
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         ensure!(
             task.workspace.canonicalize()? == task.workspace
@@ -391,19 +433,33 @@ impl Store {
             let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
                 checkpoint(&tx, &task, None, previous.progress)?;
+                if value.publication.is_some() {
+                    tx.execute(
+                        "UPDATE verifications SET valid=0 WHERE task_id=?1",
+                        [task.id],
+                    )?;
+                }
             }
             value.final_revision = Some(revision);
             tx.execute("DELETE FROM command_leases WHERE command_id=?1", [id])?;
             state(
                 &tx,
                 task.id,
-                if value.outcome == Some(Outcome::Cancelled) {
+                if value.publication.is_some() {
+                    if value.final_revision.as_ref() == Some(&value.input_revision) {
+                        TaskState::Completed
+                    } else {
+                        // Cleanup is confirmed; permit fresh artifact checks.
+                        // The invalid verification still blocks old publication.
+                        TaskState::Waiting
+                    }
+                } else if value.outcome == Some(Outcome::Cancelled) {
                     TaskState::Interrupted
                 } else {
                     TaskState::Waiting
                 },
             )?;
-        } else {
+        } else if value.publication.is_none() {
             state(&tx, task.id, TaskState::Blocked)?;
         }
         save(&tx, &value)?;
@@ -455,6 +511,7 @@ pub(crate) fn record_command_verification(
         let value = run(db, *id)?;
         ensure!(
             value.task_id == task_id
+                && value.publication.is_none()
                 && value.ended_ms.is_some()
                 && value.stop_requested.is_none()
                 && matches!(value.outcome, Some(Outcome::Succeeded | Outcome::Failed))

@@ -377,6 +377,9 @@ pub struct CommandPermission {
 pub struct CommandRun {
     pub id: i64,
     pub task_id: i64,
+    /// Publication commands never count as artifact verification.
+    #[serde(default)]
+    pub publication: Option<PublicationCommand>,
     pub request: CommandRequest,
     pub working_directory: PathBuf,
     pub policy_revision: String,
@@ -390,6 +393,60 @@ pub struct CommandRun {
     pub stop: Option<StopEvidence>,
     pub process: Option<ProcessRecord>,
     pub final_revision: Option<String>,
+}
+
+/// A request to publish the completed task's current working changes. The
+/// trusted host separately authorizes each derived invocation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationRequest {
+    pub remote: String,
+    pub base: String,
+    pub commit_message: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicationStep {
+    Inspect,
+    Stage,
+    Commit,
+    Push,
+    CreatePullRequest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublicationCommand {
+    pub publication_id: i64,
+    pub step: PublicationStep,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublishedPullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: String,
+    pub head_commit: String,
+    pub base: String,
+}
+
+/// Durable observations, not reusable execution permission. A retry observes
+/// local and remote results before deciding which side effects remain.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GitPublication {
+    pub id: i64,
+    pub task_id: i64,
+    pub verification_id: i64,
+    pub request: PublicationRequest,
+    pub review: GitDeliveryStatus,
+    pub tree: String,
+    pub remote_url: String,
+    pub repository: String,
+    pub commit: Option<String>,
+    pub committed_review: Option<GitDeliveryStatus>,
+    pub pull_request: Option<PublishedPullRequest>,
+    pub cancelled: bool,
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

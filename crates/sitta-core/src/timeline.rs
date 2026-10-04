@@ -63,6 +63,7 @@ pub enum TimelineReference {
     Tool(i64),
     Command(i64),
     Verification(i64),
+    Publication(i64),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineStream {
@@ -283,8 +284,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=15).contains(&version),
-            "timeline requires a Sitta schema v14 or v15 database"
+            app == 0x53495454 && (14..=16).contains(&version),
+            "timeline requires a Sitta schema v14 through v16 database"
         );
         Ok(Self { db })
     }
@@ -386,6 +387,13 @@ impl TimelineReader {
                 } else {
                     format!("{:?}", v.checks)
                 })
+            }
+            TimelineReference::Publication(id) => {
+                let raw: String = self.db.query_row(
+                    "SELECT data FROM publications WHERE task_id=?1 AND id=?2", params![task_id, id], |r| r.get(0)
+                )?;
+                let value: GitPublication = decode(raw)?;
+                Ok(serde_json::to_string_pretty(&value)?)
             }
         }
         .map(|text| {

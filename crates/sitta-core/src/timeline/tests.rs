@@ -129,7 +129,7 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    store.db.execute_batch("DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages;PRAGMA user_version=13;").unwrap();
+    store.db.execute_batch("DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;PRAGMA user_version=13;").unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
     let store = Store::open(&path).unwrap();

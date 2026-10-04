@@ -329,7 +329,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store.db.execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; PRAGMA user_version=4;").unwrap();
+    p.store.db.execute_batch("DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=4;").unwrap();
     p.reopen();
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
     p.store.complete_task(p.task.id, verified).unwrap();
@@ -428,4 +428,19 @@ fn killed_host_retains_logs_and_recovers_without_replay_or_passing_evidence() {
     assert_eq!(before, fs::read(p.task.workspace.join("writes")).unwrap());
     assert_eq!(p.store.commands(p.task.id).unwrap().len(), 1);
     assert_eq!(p.run("pass").outcome, Some(Outcome::Succeeded));
+}
+
+#[test]
+fn terminal_output_can_close_shortly_after_the_leader_exits() {
+    let mut p = Project::new();
+    // This detached fixture never writes files or output; it only retains the
+    // pipe descriptors briefly, like an unrelated fork before its exec closes
+    // inherited descriptors. External writer evidence remains separate.
+    let run = p.run(
+        "import os,time\nif os.fork(): os._exit(0)\nos.setsid()\ntime.sleep(0.15)\nos._exit(0)",
+    );
+    assert!(run.stop.as_ref().unwrap().confirmed());
+    for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+        assert!(p.store.command_output(run.id, stream).unwrap().closed);
+    }
 }
