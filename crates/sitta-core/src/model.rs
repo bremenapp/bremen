@@ -117,6 +117,33 @@ pub struct GitDiff {
     pub truncated: bool,
 }
 
+/// Local Git state for reviewing a managed task before delivery. This is an
+/// observation, not permission to commit, push, or create a pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDeliveryStatus {
+    pub task_id: i64,
+    pub workspace: PathBuf,
+    pub task_branch: String,
+    pub branch: Option<String>,
+    pub head_commit: String,
+    pub baseline_commit: String,
+    pub workspace_revision: String,
+    /// Fingerprint of local status and index entries, including index flags.
+    pub git_revision: String,
+    pub changes: Vec<GitFileStatus>,
+    pub operation_in_progress: bool,
+}
+
+/// Native porcelain status: index/worktree XY, with '.' for unchanged and
+/// '??' for an untracked file. Rename detection is disabled (delete + add).
+/// A staged removal and untracked replacement can share the same path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFileStatus {
+    pub path: PathBuf,
+    pub status: String,
+    pub conflicted: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Succeeded,
