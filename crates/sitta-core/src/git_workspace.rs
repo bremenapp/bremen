@@ -23,12 +23,12 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-mod delivery;
+pub(crate) mod delivery;
 
 const METADATA_LIMIT: usize = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 1024 * 1024;
 
-struct Lock {
+pub(crate) struct Lock {
     file: File,
     child_running: Cell<bool>,
 }
@@ -44,6 +44,9 @@ impl Drop for Lock {
 }
 impl Lock {
     fn acquire(store: &Store) -> Result<Self> {
+        Self::at(&store.path.with_extension("git-lock"))
+    }
+    pub(crate) fn at(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -51,7 +54,7 @@ impl Lock {
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(store.path.with_extension("git-lock"))?;
+            .open(path)?;
         ensure!(
             unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
             "Git workspace operation is still owned by another process"
@@ -418,6 +421,7 @@ fn relative(bytes: &[u8]) -> Result<PathBuf> {
 struct PreviewPaths {
     selected: BTreeSet<PathBuf>,
     index_entries: Vec<u8>,
+    include_baseline: bool,
 }
 fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
@@ -459,6 +463,7 @@ fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     Ok(PreviewPaths {
         selected: paths,
         index_entries: entries,
+        include_baseline: true,
     })
 }
 // Index/baseline paths may now name directories or have a file in place of an
@@ -586,7 +591,14 @@ fn tree(
         lock,
         root,
         true,
-        &with_overrides(&["read-tree", &workspace.source_head]),
+        &with_overrides(&[
+            "read-tree",
+            if paths.include_baseline {
+                &workspace.source_head
+            } else {
+                "--empty"
+            },
+        ]),
         None,
         files,
         1024,
@@ -982,3 +994,68 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+// Publication follows the current index/ignore boundary; the task-wide diff
+// separately retains baseline files as verification inputs. No preview objects
+// or temporary index entries survive this read.
+impl Store {
+    pub(crate) fn publication_tree(&mut self, task_id: i64) -> Result<(String, String)> {
+        let lock = Lock::acquire(self)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
+        workspace_free(&tx, &value.directory)?;
+        let before =
+            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
+        let mut selected = paths(&lock, &value.directory, true)?;
+        selected.include_baseline = false;
+        let index = NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
+        fs::remove_file(index.path())?;
+        let objects = tempfile::tempdir_in(self.path.parent().unwrap())?;
+        let repository_objects = git_path(&lock, &value.directory, true, "objects")?;
+        let overrides = without_filters(&lock, &value.directory, true)?;
+        let current = tree(
+            &lock,
+            &value,
+            selected,
+            index.path(),
+            Some((objects.path(), &repository_objects)),
+            &overrides,
+        )?;
+        ensure!(
+            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
+                == before,
+            "workspace changed while preparing publication"
+        );
+        tx.commit()?;
+        Ok((current, before))
+    }
+}
+
+impl Store {
+    pub(crate) fn publication_metadata(
+        &self,
+        task_id: i64,
+        command: &[&str],
+        global_config: bool,
+    ) -> Result<Vec<u8>> {
+        let lock = Lock::acquire(self)?;
+        let value = load(&self.db, task_id)?.context("missing Git workspace")?;
+        workspace_free(&self.db, &value.directory)?;
+        metadata(&lock, &value.directory, !global_config, command)
+    }
+
+    pub(crate) fn publication_filters(&self, task_id: i64) -> Result<Vec<String>> {
+        let lock = Lock::acquire(self)?;
+        let value = load(&self.db, task_id)?.context("missing Git workspace")?;
+        workspace_free(&self.db, &value.directory)?;
+        without_filters(&lock, &value.directory, false)?
+            .into_iter()
+            .map(|s| {
+                s.into_string()
+                    .map_err(|_| anyhow::anyhow!("Git filter configuration must be UTF-8"))
+            })
+            .collect()
+    }
+}

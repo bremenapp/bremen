@@ -143,41 +143,12 @@ impl Store {
     /// Native status respects Git index flags; workspace_revision separately
     /// hashes actual task files, including files hidden by assume-unchanged.
     pub fn git_delivery_status(&mut self, task_id: i64) -> Result<GitDeliveryStatus> {
-        let lock = Lock::acquire(self)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
-        workspace_free(&tx, &value.directory)?;
-        let overrides = without_filters(&lock, &value.directory, true)?;
-        let before = observe(&lock, &value, &overrides)?;
-        let revision =
-            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
-        let after = observe(&lock, &value, &overrides)?;
-        ensure!(
-            before == after,
-            "Git state changed while reading delivery status"
-        );
-        ensure!(
-            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
-                == revision,
-            "workspace changed while reading delivery status"
-        );
-        validate(&value)?;
-        let task_branch = value.worktree.as_ref().unwrap().branch.clone();
+        let status = read(&tx, &self.path, task_id)?;
         tx.commit()?;
-        Ok(GitDeliveryStatus {
-            task_id,
-            workspace: value.directory,
-            task_branch,
-            branch: after.branch,
-            head_commit: after.head,
-            baseline_commit: value.source_head,
-            workspace_revision: revision,
-            git_revision: after.revision,
-            changes: after.changes,
-            operation_in_progress: after.operation,
-        })
+        Ok(status)
     }
 
     /// Recheck a local review before handing control to an authorized publisher.
@@ -200,4 +171,40 @@ impl Store {
         );
         Ok(())
     }
+}
+
+// Caller holds its admission/read transaction. Keep status and writer admission
+// in one transaction when binding a publication command to a reviewed state.
+pub(crate) fn read(db: &Connection, store_path: &Path, task_id: i64) -> Result<GitDeliveryStatus> {
+    let lock = Lock::at(&store_path.with_extension("git-lock"))?;
+    let value = load(db, task_id)?.context("task has no managed Git workspace")?;
+    workspace_free(db, &value.directory)?;
+    let overrides = without_filters(&lock, &value.directory, true)?;
+    let before = observe(&lock, &value, &overrides)?;
+    let revision =
+        crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
+    let after = observe(&lock, &value, &overrides)?;
+    ensure!(
+        before == after,
+        "Git state changed while reading delivery status"
+    );
+    ensure!(
+        crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
+            == revision,
+        "workspace changed while reading delivery status"
+    );
+    validate(&value)?;
+    let task_branch = value.worktree.as_ref().unwrap().branch.clone();
+    Ok(GitDeliveryStatus {
+        task_id,
+        workspace: value.directory,
+        task_branch,
+        branch: after.branch,
+        head_commit: after.head,
+        baseline_commit: value.source_head,
+        workspace_revision: revision,
+        git_revision: after.revision,
+        changes: after.changes,
+        operation_in_progress: after.operation,
+    })
 }

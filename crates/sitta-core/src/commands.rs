@@ -117,10 +117,54 @@ impl RunningCommand {
         boundary: Option<WorkflowBoundary>,
     ) -> Result<Self> {
         let admitted = store.admit_command(task_id, request, permission, boundary)?;
+        Self::spawn_admitted(store, admitted)
+    }
+
+    pub(crate) fn start_publication(
+        store: &mut Store,
+        command: &PublicationCommand,
+        expected: &GitDeliveryStatus,
+        request: CommandRequest,
+        permission: &CommandPermission,
+    ) -> Result<Self> {
+        let admitted = store.admit_command_for(
+            expected.task_id,
+            request,
+            permission,
+            None,
+            Some((command, expected)),
+        )?;
+        Self::spawn_admitted(store, admitted)
+    }
+
+    fn spawn_admitted(store: &mut Store, admitted: CommandRun) -> Result<Self> {
         let id = admitted.id;
         let mut spec = ProcessCommand::new(admitted.request.program);
         spec.args = admitted.request.args.into_iter().map(Into::into).collect();
         spec.working_directory = Some(admitted.working_directory);
+        if admitted.publication.is_some() {
+            // Resolve the admitted worktree, not a caller's alternate index/ref.
+            // Keep normal login/credential configuration for authorized transport.
+            spec.env_remove
+                .extend(std::env::vars_os().filter_map(|(key, _)| {
+                    (key.to_string_lossy().starts_with("GIT_")
+                        || key == "GH_REPO"
+                        || key == "GH_HOST"
+                        || key == "GH_DEBUG")
+                        .then_some(key)
+                }));
+            for (key, value) in [
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_NO_REPLACE_OBJECTS", "1"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GH_HOST", "github.com"),
+                ("GH_PROMPT_DISABLED", "1"),
+                ("GH_PAGER", "cat"),
+            ] {
+                spec.env.insert(key.into(), value.into());
+            }
+        }
         let mut process = RunningProcess::spawn_command(store, id, spec).with_context(|| {
             format!("command {id} did not start; inspect its record before recovery")
         })?;
@@ -200,10 +244,13 @@ impl RunningCommand {
         // A detached writer can retain a pipe. Bounded draining leaves that
         // stream incomplete until the host supplies fresh external cleanup.
         for _ in 0..8 {
-            self.drain(store, Duration::ZERO)?;
             if self.stdout.reader.is_none() && self.stderr.reader.is_none() {
                 break;
             }
+            // EOF can trail waitpid, including when another concurrent fork
+            // briefly inherited the pipe before exec. Allow readiness to arrive
+            // instead of spending all bounded attempts in a tight zero-wait loop.
+            self.drain(store, POLL_SLICE)?;
         }
         store.command(self.id)
     }

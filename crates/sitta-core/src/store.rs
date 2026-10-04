@@ -402,7 +402,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 15, "database requires a newer Sitta version");
+        ensure!(version <= 16, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -477,6 +477,9 @@ impl Store {
         }
         if version < 15 {
             crate::messages::migrate(&tx)?;
+        }
+        if version < 16 {
+            tx.execute_batch("CREATE TABLE publications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),verification_id INTEGER NOT NULL REFERENCES verifications(id),data TEXT NOT NULL,UNIQUE(task_id,verification_id)); PRAGMA user_version=16;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

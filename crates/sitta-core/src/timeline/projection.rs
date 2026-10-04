@@ -33,6 +33,7 @@ pub(crate) fn audit(
             | "decision_rejected"
             | "agent_tool"
             | "workspace_reconciled"
+            | "publication"
     ) {
         return Ok(());
     }
@@ -140,15 +141,38 @@ pub(crate) fn audit(
             let ProcessOwner::Command { command_id } = process.owner else {
                 anyhow::bail!("invalid command process identity")
             };
-            let mut e = entry(TimelineKind::Check, "검사 시작");
+            let run: CommandRun = store::decode(db.query_row(
+                "SELECT data FROM commands WHERE id=?1",
+                [command_id],
+                |r| r.get(0),
+            )?)?;
+            let mut e = if run.publication.is_some() {
+                entry(TimelineKind::Tool, "게시 명령 시작")
+            } else {
+                entry(TimelineKind::Check, "검사 시작")
+            };
             e.reference = Some(TimelineReference::Command(command_id));
             e
         }
         "command_admitted" | "command_ended" => {
             let run: CommandRun = serde_json::from_value(raw.clone())?;
             let mut e = entry(
-                TimelineKind::Check,
-                if kind == "command_admitted" {
+                if run.publication.is_some() {
+                    TimelineKind::Tool
+                } else {
+                    TimelineKind::Check
+                },
+                if run.publication.is_some() {
+                    if kind == "command_admitted" {
+                        "게시 명령 준비"
+                    } else if run.outcome == Some(Outcome::Succeeded)
+                        && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                    {
+                        "게시 명령 정상 종료"
+                    } else {
+                        "게시 명령 실패 또는 중단"
+                    }
+                } else if kind == "command_admitted" {
                     "검사 준비"
                 } else if run.outcome == Some(Outcome::Succeeded)
                     && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
@@ -160,6 +184,35 @@ pub(crate) fn audit(
             );
             e.reference = Some(TimelineReference::Command(run.id));
             e.detail = run.request.program.to_string_lossy().into_owned();
+            e
+        }
+        "publication" => {
+            let value: GitPublication = serde_json::from_value(raw.clone())?;
+            let mut e = if let Some(error) = &value.last_error {
+                let mut e = entry(TimelineKind::Error, "게시 확인 필요");
+                e.detail = error.clone();
+                e
+            } else if value.cancelled {
+                entry(TimelineKind::Waiting, "게시 취소")
+            } else if let Some(pr) = &value.pull_request {
+                let mut e = entry(
+                    TimelineKind::Result,
+                    match pr.state.as_str() {
+                        "merged" => "PR 머지 확인",
+                        "closed" => "닫힌 PR 확인",
+                        _ => "PR 게시 확인",
+                    },
+                );
+                e.detail = pr.url.clone();
+                e
+            } else if let Some(commit) = &value.commit {
+                let mut e = entry(TimelineKind::Tool, "게시 커밋 확인");
+                e.detail = commit.clone();
+                e
+            } else {
+                entry(TimelineKind::Tool, "게시 준비")
+            };
+            e.reference = Some(TimelineReference::Publication(value.id));
             e
         }
         "agent_tool" => {
