@@ -186,7 +186,7 @@ impl GeminiAttempt {
                 &workspace,
                 assignment.writes_workspace,
                 &discovery.account,
-                &native::child_instructions(store, &assignment)?,
+                &native::child_instructions(store, &assignment, &workspace)?,
             )?;
             if assignment.writes_workspace {
                 profile.protect(&session::directory(store))?;

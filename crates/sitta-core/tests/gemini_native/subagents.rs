@@ -193,7 +193,7 @@ fn live_native_child_read_report_and_cancel() -> Result<()> {
     let mut s = live_connect(&mut p)?;
     let session = s.state().session_id.clone();
     for cancel in [false, true] {
-        s.start_turn(&mut p.store, &format!("Use invoke_subagent exactly once to start one sitta-reader with Model inherit, Workspace inherit and Role Fixture Inspector. Give it this exact task: Read {} once with view_file and return the exact content, then finish. Do not read the file yourself. Wait for the child's automatic report, then finish with actions=[] and summary containing that report. Do not call manage_task or send_message.", p.task.workspace.join("fixture.txt").display()))?;
+        s.start_turn(&mut p.store, "Use invoke_subagent exactly once to start one sitta-reader with Model inherit, Workspace inherit and Role Fixture Inspector. Give it this exact task without adding an absolute path: Read fixture.txt from your assigned task workspace once with view_file and return the exact content, then finish. Do not read the file yourself. Wait for the child's automatic report, then finish with actions=[] and summary containing that report. Do not call manage_task or send_message.")?;
         let end = Instant::now() + Duration::from_secs(180);
         let mut spawns = 0;
         let mut reads = 0;
@@ -210,6 +210,14 @@ fn live_native_child_read_report_and_cancel() -> Result<()> {
                         Some("invoke_subagent") => {
                             spawns += 1;
                             ensure!(spawns == 1, "duplicate spawn");
+                            let prompt = r.params["input"]["Subagents"][0]["Prompt"]
+                                .as_str()
+                                .context("missing child prompt")?;
+                            ensure!(
+                                prompt.contains("fixture.txt")
+                                    && !prompt.contains(p.task.workspace.to_str().unwrap()),
+                                "parent supplied the workspace instead of testing helper context"
+                            );
                             s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
                         }
                         Some("view_file") => {
@@ -286,6 +294,34 @@ fn live_native_child_read_report_and_cancel() -> Result<()> {
             fs::read_dir(p.db.with_file_name("tasks.sqlite.gemini"))?.count() == 1,
             "child conversation persisted"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_child_report_errors_do_not_invalidate_observed_read_and_idle() -> Result<()> {
+    for mode in [
+        "native-child-report-malformed",
+        "native-child-report-partial",
+        "native-child-report-oversized",
+    ] {
+        let mut p = Project::new()?;
+        let mut s = spawn(&mut p, mode)?;
+        let r = approval(&mut s, &mut p.store)?;
+        s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
+        completed(&mut s, &mut p.store)?;
+        let runs = settle(&mut s, &mut p.store)?;
+        assert_eq!(runs[0].status, AgentToolStatus::Completed);
+        assert!(matches!(
+            &runs[0].tool,
+            AgentTool::Subagent {
+                result: None,
+                result_truncated: true,
+                ..
+            }
+        ));
+        assert!(s.close(&mut p.store)?.confirmed());
+        assert!(p.store.report(p.task.id)?.tokens.incomplete);
     }
     Ok(())
 }

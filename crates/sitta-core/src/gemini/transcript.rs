@@ -30,6 +30,8 @@ pub(super) fn child_report(root: &Path, session: &str) -> anyhow::Result<(Option
         kind: String,
         status: String,
         content: Option<String>,
+        #[serde(default)]
+        truncated_fields: Vec<String>,
     }
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -50,13 +52,13 @@ pub(super) fn child_report(root: &Path, session: &str) -> anyhow::Result<(Option
         let row: Report = serde_json::from_slice(&line)?;
         if row.source == "MODEL" && row.kind == "PLANNER_RESPONSE" && row.status == "DONE" {
             result = row.content.filter(|s| !s.trim().is_empty());
-            truncated = false;
+            truncated = row.truncated_fields.iter().any(|field| field == "content");
             if let Some(text) = &mut result {
                 let mut end = text.len().min(16 * 1024);
                 while !text.is_char_boundary(end) {
                     end -= 1;
                 }
-                truncated = end != text.len();
+                truncated |= end != text.len();
                 text.truncate(end);
             }
         }
@@ -418,5 +420,10 @@ mod child_tests {
         std::fs::write(&path, row(Some("earlier".into())) + &row(None)).unwrap();
         assert_eq!(child_report(root.path(), "child").unwrap(), (None, false));
         assert_eq!(child_report(root.path(), "missing").unwrap(), (None, false));
+        std::fs::write(&path, json!({"source":"MODEL", "type":"PLANNER_RESPONSE", "status":"DONE", "content":"provider prefix", "truncated_fields":["content"]}).to_string() + "\n").unwrap();
+        assert_eq!(
+            child_report(root.path(), "child").unwrap(),
+            (Some("provider prefix".into()), true)
+        );
     }
 }

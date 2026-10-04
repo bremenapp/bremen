@@ -141,6 +141,9 @@ def subagent(m):
     child_log = root / 'antigravity-cli/brain' / child / '.system_generated/logs/transcript_full.jsonl'
     child_log.parent.mkdir(parents=True, exist_ok=True)
     child_log.write_text(json.dumps({'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': report, 'thinking': 'never expose child thoughts'}) + '\n')
+    if m == 'native-child-report-malformed': child_log.write_text('not-json\n')
+    if m == 'native-child-report-partial': child_log.write_text('{"source":"MODEL"')
+    if m == 'native-child-report-oversized': child_log.write_text('x' * (4 * 1024 * 1024 + 1) + '\n')
     if m != 'native-child-no-stop':
         hook({'executionNum': 0, 'fullyIdle': m != 'native-child-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, child)
 

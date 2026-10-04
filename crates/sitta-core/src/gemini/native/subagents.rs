@@ -19,8 +19,13 @@ pub(super) struct ChildTool {
 pub(in crate::gemini) fn child_instructions(
     store: &Store,
     assignment: &Assignment,
+    workspace: &Path,
 ) -> Result<String> {
     let mut instructions = String::from("You are a read-only helper for the parent's current Sitta role. Inspect the assigned workspace using view_file, list_dir, find_by_name and grep_search. Return concise findings with file references and limitations, then finish. Your final response automatically returns to the parent. Do not write, execute commands, spawn agents, change models, or claim to complete another role. Do not send messages to other agents. Return a report, not a Sitta Decision object.");
+    instructions.push_str(&format!(
+        "\nAssigned task workspace: {}\nYour CLI working directory is an isolated configuration directory, not the task workspace. Resolve relative task paths against the assigned task workspace and use absolute paths for reads.",
+        serde_json::to_string(workspace)?
+    ));
     if let Some(execution) = &assignment.team {
         let team = store.team_revision(execution.team)?.config;
         let role = team
@@ -274,7 +279,11 @@ impl GeminiAttempt {
             } else {
                 AgentToolStatus::Completed
             };
-            let (report, clipped) = transcript::child_report(&self.profile.root, id)?;
+            // This log supplies display text, not the read/idle receipts above.
+            // Missing or damaged display evidence must not turn confirmed
+            // provider cleanup into a protocol failure or retain the lease.
+            let (report, clipped) =
+                transcript::child_report(&self.profile.root, id).unwrap_or((None, true));
             if let AgentTool::Subagent {
                 result,
                 result_truncated,
