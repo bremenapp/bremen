@@ -186,6 +186,7 @@ impl GeminiAttempt {
                 &workspace,
                 assignment.writes_workspace,
                 &discovery.account,
+                &native::child_instructions(store, &assignment, &workspace)?,
             )?;
             if assignment.writes_workspace {
                 profile.protect(&session::directory(store))?;
@@ -497,7 +498,9 @@ impl GeminiAttempt {
                         && text(step, "conversation_id")? == self.state.session_id,
                     "Gemini 이벤트가 현재 턴과 다릅니다"
                 );
-                if self.native.is_some() && matches!(text(step, "step_type")?, "tool" | "finish") {
+                if self.native.is_some()
+                    && matches!(text(step, "step_type")?, "tool" | "finish" | "subagent")
+                {
                     self.native_step(store, step)?;
                     return store.save_provider_state(self.state.attempt_id, &self.state);
                 }

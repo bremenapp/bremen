@@ -52,14 +52,16 @@ def record(index, source, kind, thinking=None):
 
 workspace = None
 
-def common():
-    brain = root / 'antigravity-cli/brain' / session
-    return {'conversationId': session, 'modelName': 'gemini-fixture', 'workspacePaths': [str(Path.cwd())], 'artifactDirectoryPath': str(brain), 'transcriptPath': str(brain / '.system_generated/logs/transcript_full.jsonl')}
+def common(identity=None):
+    identity = identity or session
+    brain = root / 'antigravity-cli/brain' / identity
+    return {'conversationId': identity, 'modelName': 'gemini-fixture', 'workspacePaths': [str(Path.cwd())], 'artifactDirectoryPath': str(brain), 'transcriptPath': str(brain / '.system_generated/logs/transcript_full.jsonl')}
 
-def hook(value):
+def hook(value, identity=None, post=False):
     with socket.socket(socket.AF_UNIX) as peer:
         peer.connect(str(root / 'config/g'))
-        request = common() | value
+        request = common(identity) | value
+        if post: request = {"postToolUse": request}
         if mode() == 'native-hook-session': request['conversationId'] = 'another-session'
         if mode() == 'native-hook-args' and 'toolCall' in request:
             request['toolCall']['args'] = request['toolCall']['args'] | {'TargetFile': str(workspace / 'different.txt')}
@@ -103,6 +105,48 @@ def tool(name, args):
     emit({'event': 'step_update', 'step_update': frame})
     record(index, 'MODEL', 'GENERIC')
 
+def subagent(m):
+    global step_index
+    index = step_index
+    step_index += 1
+    child = str(uuid.uuid4())
+    spec = {'TypeName': 'sitta-reader', 'Role': 'Fixture Inspector', 'Prompt': 'Read fixture.txt and return its contents.', 'Model': 'inherit', 'Workspace': 'inherit'}
+    for suffix, key, value in [('model', 'Model', 'other-model'), ('workspace', 'Workspace', '/tmp'), ('type', 'TypeName', 'other-agent')]:
+        if m == 'native-child-spawn-' + suffix: spec[key] = value
+    args = {'Subagents': [spec]}
+    frame = {'conversation_id': session, 'step_index': index, 'state': 'ACTIVE', 'step_type': 'subagent', 'tool_name': 'invoke_subagent', 'subagent_info': {'subagents': []}}
+    emit({'event': 'step_update', 'step_update': frame})
+    allowed = hook({'stepIdx': index, 'toolCall': {'name': 'invoke_subagent', 'args': args}}).get('decision') == 'allow'
+    frame['state'] = 'DONE' if allowed else 'ERROR'
+    if allowed:
+        frame['subagent_info']['subagents'] = [{'conversation_id': child, 'type_name': spec['TypeName'], 'role': spec['Role'], 'initial_prompt': spec['Prompt'], 'workspace_uris': ['file://' + str(Path.cwd())]}]
+    emit({'event': 'step_update', 'step_update': frame})
+    if not allowed: return
+    hook({'executionNum': 0, 'fullyIdle': False, 'terminationReason': 'NO_TOOL_CALL', 'error': ''})
+    name = {'native-child-write': 'write_to_file', 'native-child-command': 'run_command', 'native-child-nested': 'invoke_subagent'}.get(m, 'view_file')
+    path = workspace / 'fixture.txt'
+    if m == 'native-child-outside': path = base / 'mode'
+    call = {'stepIdx': 2, 'toolCall': {'name': name, 'args': {'AbsolutePath': str(path)}}}
+    if m == 'native-child-model': call['modelName'] = 'other-model'
+    actual_id = 'foreign-child' if m == 'native-child-foreign' else child
+    allowed = hook(call, actual_id).get('decision') == 'allow'
+    if interrupted: return
+    report = 'declined'
+    if allowed:
+        report = path.read_text()
+        if m != 'native-child-no-post':
+            if m == 'native-child-post-args': call['toolCall']['args']['AbsolutePath'] += '.changed'
+            hook(call | {'error': ''}, child, post=True)
+    if interrupted: return
+    child_log = root / 'antigravity-cli/brain' / child / '.system_generated/logs/transcript_full.jsonl'
+    child_log.parent.mkdir(parents=True, exist_ok=True)
+    child_log.write_text(json.dumps({'source': 'MODEL', 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': report, 'thinking': 'never expose child thoughts'}) + '\n')
+    if m == 'native-child-report-malformed': child_log.write_text('not-json\n')
+    if m == 'native-child-report-partial': child_log.write_text('{"source":"MODEL"')
+    if m == 'native-child-report-oversized': child_log.write_text('x' * (4 * 1024 * 1024 + 1) + '\n')
+    if m != 'native-child-no-stop':
+        hook({'executionNum': 0, 'fullyIdle': m != 'native-child-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, child)
+
 emit({'event': 'init', 'conversation_id': session, 'init': {'model': 'gemini-fixture', 'agent': 'sitta', 'permission_mode': 'always-proceed', 'cwd': str(Path.cwd()), 'json_schema': schema}})
 for line in sys.stdin:
     turn += 1
@@ -131,6 +175,8 @@ for line in sys.stdin:
             target = str(workspace / action['path'])
             if action['name'] == 'sitta_write_file': tool('write_to_file', {'TargetFile': target, 'CodeContent': action['content'], 'Overwrite': True})
             elif action['name'] == 'sitta_read_file': tool('view_file', {'AbsolutePath': target})
+    elif m.startswith('native-child'):
+        subagent(m)
     elif m == 'native-command':
         command = (base / 'native-command').read_text()
         tool('run_command', {'CommandLine': command, 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
@@ -139,7 +185,7 @@ for line in sys.stdin:
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
-    if m != 'native-no-stop':
+    if m not in ('native-no-stop', 'native-child-no-stop'):
         hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''})
     record(step_index, 'MODEL', 'PLANNER_RESPONSE', 'current thinking ' + str(total_turns))
     step_index += 1

@@ -15,7 +15,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
     p.mode(Provider::Gemini, mode)?;
     let discovery = client.discover(&mut p.store, &p.workspace)?;
     let mut assignment = discovery.assignment(&client);
-    assignment.writes_workspace = mode != "native-readonly";
+    assignment.writes_workspace = !matches!(mode, "native-readonly" | "native-child-readonly");
     let policy = Policy {
         revision: "native-boundary-fixture".into(),
         models: vec![ModelPolicy {
@@ -24,11 +24,15 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
             limits: vec![QuotaLimit {
                 window: "gemini-weekly".into(),
                 max_percent: 80.,
-                max_age_ms: if mode == "native-quota" { 1000 } else { 60_000 },
+                max_age_ms: if matches!(mode, "native-quota" | "native-child-quota") {
+                    1000
+                } else {
+                    60_000
+                },
             }],
         }],
     };
-    if mode == "native-messages" {
+    if matches!(mode, "native-messages" | "native-child-messages") {
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.preferences = ExecutionPreferences {
@@ -889,3 +893,6 @@ fn native_truncated_stream_requires_approval_of_full_hook_arguments() -> Result<
     );
     Ok(())
 }
+
+#[path = "gemini_native/subagents.rs"]
+mod subagents;

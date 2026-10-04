@@ -88,6 +88,7 @@ impl Profile {
         workspace: &Path,
         writes: bool,
         expected_account: &str,
+        child_instructions: &str,
     ) -> Result<super::bridge::Bridge> {
         let workspace = workspace.canonicalize()?;
         let socket = self.root.join("config/g");
@@ -107,22 +108,28 @@ impl Profile {
         // The CLI requires a hook timeout. Expiry fails closed and does not cap
         // the task or the running command; the host keeps cancellation active.
         let handler = json!({"type":"command","command":command,"timeout":86400});
+        let post_command = format!("{command} post");
+        let post_handler = json!({"type":"command","command":post_command,"timeout":86400});
         fs::write(
             self.root.join("config/hooks.json"),
             serde_json::to_vec(&json!({
                 "sitta-gate":{
                     "PreToolUse":[{"matcher":"*","hooks":[handler.clone()]}],
+                    "PostToolUse":[{"matcher":"*","hooks":[post_handler]}],
                     "Stop":[handler]
                 }
             }))?,
         )?;
         fs::write(self.root.join("config/agents/sitta.md"), concat!(
             "---\nname: sitta\ndescription: Sitta native development agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\n",
-            "tools: [view_file, list_dir, find_by_name, grep_search, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, finish]\n",
+            "tools: [view_file, list_dir, find_by_name, grep_search, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, invoke_subagent, finish]\n",
             "skills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: auto\n---\n",
             "Sitta coordinates the task, role, permissions, quota and verification. Use native tools in the assigned task workspace, which is specified in the user message and differs from your CLI working directory. Use absolute paths and the assigned workspace for command Cwd. ",
-            "Every tool is gated by Sitta. Do not delegate, change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles must not write or execute commands. ",
+            "Every tool is gated by Sitta. When useful, invoke one sitta-reader per tool call for read-only inspection within your current role. Use the inherited model and workspace; omit Model or set it to inherit. Wait for the automatic child result before finishing; do not poll or message other agents. Do not change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles must not write or execute commands. ",
             "Report actual tool results separately from your assessment. Call finish with the requested structured response, an empty actions array and the final response in summary.\n"
+        ))?;
+        fs::write(self.root.join("config/agents/sitta-reader.md"), format!(
+            "---\nname: sitta-reader\ndescription: Read-only inspection within the parent's current Sitta role.\nmainAgent: false\nsubagent: true\nmodel: inherit\ntools: [view_file, list_dir, find_by_name, grep_search, finish]\nskills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: off\n---\n{child_instructions}\n"
         ))?;
         fs::write(
             self.root.join("antigravity-cli/settings.json"),
@@ -135,19 +142,30 @@ impl Profile {
         self.protect(&self.cwd.clone())?;
         fs::create_dir(self.root.join("tmp"))?;
         self.native = true;
-        let (account, data) = self
+        let (account, mut data) = self
             .metadata("hooks")
             .context("Gemini 승인 훅 조회에 실패했습니다")?;
         // /hooks is metadata-only, and reports the resolved actions, source and
         // enabled state rather than merely echoing a settings file.
+        let mut expected = json!({"hooks":[{
+            "name":"sitta-gate","enabled":true,"source":self.root.join("config/hooks.json"),
+            "actions":[
+                {"event":"PreToolUse","matcher":"*","type":"command","command":command,"timeout_seconds":86400},
+                {"event":"PostToolUse","matcher":"*","type":"command","command":post_command,"timeout_seconds":86400},
+                {"event":"Stop","type":"command","command":command,"timeout_seconds":86400}
+            ]
+        }]});
+        // Hook action ordering is not an execution policy.
+        for value in [&mut data, &mut expected] {
+            if let Some(actions) = value
+                .pointer_mut("/hooks/0/actions")
+                .and_then(Value::as_array_mut)
+            {
+                actions.sort_by_cached_key(Value::to_string);
+            }
+        }
         ensure!(
-            data == json!({"hooks":[{
-                "name":"sitta-gate","enabled":true,"source":self.root.join("config/hooks.json"),
-                "actions":[
-                    {"event":"PreToolUse","matcher":"*","type":"command","command":command,"timeout_seconds":86400},
-                    {"event":"Stop","type":"command","command":command,"timeout_seconds":86400}
-                ]
-            }]}),
+            data == expected,
             "Gemini 승인 훅 구성이 적용되지 않았습니다"
         );
         ensure!(

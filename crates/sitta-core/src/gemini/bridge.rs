@@ -153,6 +153,7 @@ impl Bridge {
 pub(super) const ALLOW: &[u8] = br#"{"decision":"allow"}"#;
 pub(super) const DENY: &[u8] = br#"{"decision":"deny"}"#;
 pub(super) const STOP: &[u8] = br#"{"decision":"stop"}"#;
+pub(super) const OBSERVED: &[u8] = b"{}";
 
 pub(super) fn script(socket: &Path) -> Result<String> {
     let path = socket
@@ -167,6 +168,13 @@ pub(super) fn script(socket: &Path) -> Result<String> {
     // return nonzero: the pinned CLI rejects a failed PreToolUse hook.
     Ok(format!(
         r#"#!/bin/sh
+if [ "${{1-}}" = post ]; then
+  reply=$({{ printf '{{"postToolUse":'; /bin/cat; printf '}}'; }} | /usr/bin/nc -U {quoted}) || exit 1
+  [ "$reply" = '{{}}' ] || exit 1
+  printf %s "$reply"
+  exit
+fi
+[ -z "${{1-}}" ] || exit 1
 reply=$(/usr/bin/nc -U {quoted}) || exit 1
 case "$reply" in
   '{{"decision":"allow"}}'|'{{"decision":"deny"}}'|'{{"decision":"stop"}}') printf %s "$reply";;
@@ -186,45 +194,65 @@ mod tests {
 
     #[test]
     fn wrapper_accepts_only_exact_host_responses_and_fails_on_disconnect() {
-        for response in [
-            ALLOW,
-            DENY,
-            STOP,
-            b"",
-            b"{}",
-            b"not-json",
-            b"{\"decision\":\"allow\",\"extra\":true}",
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("g");
-            let listener = UnixListener::bind(&path).unwrap();
-            let script_path = root.path().join("gate.sh");
-            fs::write(&script_path, script(&path).unwrap()).unwrap();
-            let mut child = Command::new("/bin/sh")
-                .arg(script_path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"{\"toolCall\":{\"name\":\"write_to_file\"}}")
-                .unwrap();
-            let (mut peer, _) = listener.accept().unwrap();
-            let mut bytes = [0; 512];
-            assert!(peer.read(&mut bytes).unwrap() > 0);
-            peer.write_all(response).unwrap();
-            drop(peer);
-            let output = child.wait_with_output().unwrap();
-            assert_eq!(
-                output.status.success(),
-                [ALLOW, DENY, STOP].contains(&response)
-            );
-            if output.status.success() {
-                assert_eq!(output.stdout, response);
+        for post in [false, true] {
+            for response in [
+                ALLOW,
+                DENY,
+                STOP,
+                b"",
+                b"{}",
+                b"not-json",
+                b"{\"decision\":\"allow\",\"extra\":true}",
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("g");
+                let listener = UnixListener::bind(&path).unwrap();
+                let script_path = root.path().join("gate.sh");
+                fs::write(&script_path, script(&path).unwrap()).unwrap();
+                let mut command = Command::new("/bin/sh");
+                command.arg(script_path);
+                if post {
+                    command.arg("post");
+                }
+                let mut child = command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(b"{\"toolCall\":{\"name\":\"write_to_file\"}}")
+                    .unwrap();
+                let (mut peer, _) = listener.accept().unwrap();
+                let mut bytes = [0; 512];
+                let mut input = Vec::new();
+                loop {
+                    let count = peer.read(&mut bytes).unwrap();
+                    assert!(count > 0);
+                    input.extend_from_slice(&bytes[..count]);
+                    if serde_json::from_slice::<Value>(&input).is_ok() {
+                        break;
+                    }
+                }
+                let request: Value = serde_json::from_slice(&input).unwrap();
+                assert_eq!(request.get("postToolUse").is_some(), post);
+                peer.write_all(response).unwrap();
+                drop(peer);
+                let output = child.wait_with_output().unwrap();
+                assert_eq!(
+                    output.status.success(),
+                    if post {
+                        response == OBSERVED
+                    } else {
+                        [ALLOW, DENY, STOP].contains(&response)
+                    }
+                );
+                if output.status.success() {
+                    assert_eq!(output.stdout, response);
+                }
             }
         }
     }

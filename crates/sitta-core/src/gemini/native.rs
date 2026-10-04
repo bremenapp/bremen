@@ -1,6 +1,8 @@
 use super::*;
 use crate::codex::ApprovalDecision;
 use std::collections::BTreeMap;
+mod subagents;
+pub(super) use subagents::child_instructions;
 
 const TOOLS: &[&str] = &[
     "view_file",
@@ -12,6 +14,7 @@ const TOOLS: &[&str] = &[
     "multi_replace_file_content",
     "run_command",
     "manage_task",
+    "invoke_subagent",
     "finish",
 ];
 
@@ -20,6 +23,7 @@ pub struct GeminiApproval {
     identity: String,
     channel: u64,
     step: u64,
+    child: Option<String>,
     pub attempt_id: i64,
     pub turn_id: String,
     pub params: Value,
@@ -33,6 +37,7 @@ pub(super) struct NativeState {
     approvals: Vec<GeminiApproval>,
     pub(super) last_started: Option<u64>,
     stop_seen: bool,
+    children: BTreeMap<String, subagents::Child>,
 }
 struct Tool {
     name: String,
@@ -51,11 +56,13 @@ impl NativeState {
             approvals: Vec::new(),
             last_started: None,
             stop_seen: false,
+            children: BTreeMap::new(),
         }
     }
     pub fn clear_turn(&mut self) -> Result<()> {
         ensure!(
             self.tools.is_empty()
+                && self.children.is_empty()
                 && self.approvals.is_empty()
                 && self.waiting.is_empty()
                 && self.bridge.empty(),
@@ -150,6 +157,9 @@ impl GeminiAttempt {
         if let Some(info) = step.get("tool_info") {
             ensure!(info["name"] == name, "Gemini 도구 이름이 바뀌었습니다");
         }
+        if name == "invoke_subagent" && step["state"] != "ACTIVE" {
+            return self.finish_spawn(store, index, step);
+        }
         let native = self.native.as_mut().unwrap();
         ensure!(!native.stop_seen, "Gemini 종료 훅 뒤 도구가 도착했습니다");
         match text(step, "state")? {
@@ -199,7 +209,11 @@ impl GeminiAttempt {
                     tool.permission == Some(true) || failed,
                     "승인 없이 Gemini 도구가 실행됐습니다"
                 );
-                if let Some(i) = native.approvals.iter().position(|r| r.step == index) {
+                if let Some(i) = native
+                    .approvals
+                    .iter()
+                    .position(|r| r.child.is_none() && r.step == index)
+                {
                     let request = native.approvals.remove(i);
                     // A failed hook can finish before the user answers. Its
                     // exact receipt is retired; a late answer cannot grant it.
@@ -263,20 +277,38 @@ impl GeminiAttempt {
                     && self.state.settled_turn.is_none(),
                 "Gemini 훅이 실행 중인 턴에 속하지 않습니다"
             );
+            let post = value.get("postToolUse");
+            let hook = post.unwrap_or(&value);
+            let session = text(hook, "conversationId")?;
+            if session != self.state.session_id {
+                if !self.child_hook(store, channel, hook, post.is_some())? {
+                    self.native.as_mut().unwrap().waiting.push((channel, value));
+                }
+                continue;
+            }
             let brain = self
                 .profile
                 .root
                 .join("antigravity-cli/brain")
                 .join(&self.state.session_id);
             ensure!(
-                value["conversationId"] == self.state.session_id
-                    && value["modelName"] == self.assignment.model.model
-                    && value["workspacePaths"] == json!([self.profile.cwd])
-                    && value["artifactDirectoryPath"] == json!(brain)
-                    && value["transcriptPath"]
+                hook["modelName"] == self.assignment.model.model
+                    && hook["workspacePaths"] == json!([self.profile.cwd])
+                    && hook["artifactDirectoryPath"] == json!(brain)
+                    && hook["transcriptPath"]
                         == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
                 "Gemini 훅의 계정 실행·모델·작업 경로가 다릅니다"
             );
+            if post.is_some() {
+                // Parent completion is already supplied by the stream. Only
+                // child tools need the post-hook as their terminal witness.
+                self.native
+                    .as_mut()
+                    .unwrap()
+                    .bridge
+                    .reply(channel, bridge::OBSERVED)?;
+                continue;
+            }
             if value.get("toolCall").is_none() {
                 // The pinned CLI starts this execution counter at 0 for every
                 // user turn. This gate never asks the Stop hook to continue.
@@ -289,7 +321,14 @@ impl GeminiAttempt {
                 let native = self.native.as_mut().unwrap();
                 // Pipe and socket delivery may be reordered. Wait until all
                 // already emitted tool terminal frames have been processed.
-                if !native.tools.is_empty() {
+                if value["fullyIdle"] == false {
+                    // The parent may wait while children run, then wake with
+                    // their reports. This is not the end of the user turn.
+                    self.state.fully_idle = false;
+                    native.bridge.reply(channel, bridge::STOP)?;
+                    continue;
+                }
+                if !native.tools.is_empty() || !native.children.is_empty() {
                     native.waiting.push((channel, value));
                     continue;
                 }
@@ -356,6 +395,7 @@ impl GeminiAttempt {
                         paths: vec![text(input, "TargetFile")?.into()],
                     })
                 }
+                "invoke_subagent" => Some(subagents::tool(&self.assignment, input)),
                 _ => None,
             }
             .map(|tool| {
@@ -374,6 +414,7 @@ impl GeminiAttempt {
                 identity: crate::identity::fresh()?,
                 channel,
                 step: index,
+                child: None,
                 attempt_id: self.state.attempt_id,
                 turn_id: self.state.turn_id.clone().unwrap(),
                 params: json!({"tool_name":name,"input":input}),
@@ -394,6 +435,9 @@ impl GeminiAttempt {
     ) -> Result<()> {
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
+        }
+        if request.child.is_some() {
+            return self.answer_child(store, request, decision);
         }
         let native = self
             .native
@@ -465,6 +509,13 @@ impl GeminiAttempt {
                 decision
             };
         }
+        if tool.name == "invoke_subagent" && !subagents::valid_request(input) {
+            decision = if decision == ApprovalDecision::Approve {
+                ApprovalDecision::Decline
+            } else {
+                decision
+            };
+        }
         let allow = decision == ApprovalDecision::Approve;
         if allow {
             self.state
@@ -500,7 +551,11 @@ impl GeminiAttempt {
         let requests = std::mem::take(&mut native.approvals);
         for request in &requests {
             let _ = native.bridge.reply(request.channel, bridge::DENY);
-            if let Some(tool) = native.tools.get_mut(&request.step) {
+            if let Some(child) = &request.child {
+                if let Some(child) = native.children.get_mut(child) {
+                    child.tools.remove(&request.step);
+                }
+            } else if let Some(tool) = native.tools.get_mut(&request.step) {
                 tool.permission = Some(false);
             }
         }
@@ -524,6 +579,7 @@ impl GeminiAttempt {
                 && self.state.fully_idle
                 && native.stop_seen
                 && native.tools.is_empty()
+                && native.children.is_empty()
                 && native.approvals.is_empty()
                 && native.waiting.is_empty()
                 && native.bridge.empty(),
