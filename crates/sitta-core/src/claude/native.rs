@@ -84,6 +84,18 @@ pub(super) fn validate_rules(value: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
+    // The pinned CLI emits its internal Task name in init, while SDK tool
+    // frames and permission rules may use the public Agent alias.
+    let names: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            if name == "Task" {
+                json!("Agent")
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
     // Native distributions can provide search through Bash instead of Glob/Grep.
     ensure!(
         !names.is_empty()
@@ -97,7 +109,13 @@ pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == names.len(),
-        "Claude 도구 구성이 승인 범위를 벗어났습니다"
+        "Claude 도구 구성이 승인 범위를 벗어났습니다: {:?}",
+        names
+            .iter()
+            .take(32)
+            .filter_map(Value::as_str)
+            .map(|s| s.chars().take(128).collect::<String>())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -189,7 +207,7 @@ impl ClaudeAttempt {
                 "종료 확인 뒤 Claude 도구가 도착했습니다"
             );
             let name = text(block, "name")?;
-            if !TOOLS.contains(&name)
+            if !(TOOLS.contains(&name) || subagents::is_tool(name))
                 || (parent.is_some() && !subagents::READ_TOOLS.contains(&name))
             {
                 self.state.external_writers_possible = true;
@@ -230,7 +248,7 @@ impl ClaudeAttempt {
                 "Write" | "Edit" => Some(AgentTool::FileChange {
                     paths: vec![text(input, "file_path")?.into()],
                 }),
-                "Agent" => Some(self.subagent_tool(input)),
+                "Agent" | "Task" => Some(self.subagent_tool(input)),
                 _ => None,
             };
             let run = tool
@@ -369,7 +387,7 @@ impl ClaudeAttempt {
                 .get("requires_user_interaction")
                 .and_then(Value::as_bool)
                 == Some(true)
-            || (tool.name == "Agent" && !subagents::valid_request(&tool.input))
+            || (subagents::is_tool(&tool.name) && !subagents::valid_request(&tool.input))
         {
             decision = ApprovalDecision::Decline;
         }

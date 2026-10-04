@@ -233,6 +233,50 @@ fn activity_after_a_child_result_keeps_cleanup_unconfirmed() {
 }
 
 #[test]
+fn a_revoked_child_read_can_finish_without_a_read_result() {
+    let mut p = Project::new();
+    p.mode("native-child-cancel-read");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    let spawn = request(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &spawn, ApprovalDecision::Approve)
+        .unwrap();
+    let read = request(&mut s, &mut p.store);
+    assert_eq!(read.params["tool_name"], "Read");
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+}
+
+#[test]
+fn an_approved_child_read_still_requires_its_result() {
+    let mut p = Project::new();
+    p.mode("native-child-missing-read");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    for _ in 0..2 {
+        let a = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < end);
+        if s.next_event(&mut p.store, Duration::from_millis(10))
+            .is_err()
+        {
+            break;
+        }
+    }
+    assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
+}
+
+#[test]
 #[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
 fn live_native_child_result_survives_parent_resume() {
     let marker = format!("child-marker-{}", now().unwrap());
@@ -248,7 +292,7 @@ fn live_native_child_result_survives_parent_resume() {
             s.next_event(&mut store, Duration::from_millis(50)).unwrap()
         {
             match a.params["tool_name"].as_str().unwrap() {
-                "Agent" => {
+                "Agent" | "Task" => {
                     assert!(super::super::subagents::valid_request(&a.params["input"]));
                     spawns += 1;
                     assert_eq!(spawns, 1);
@@ -339,7 +383,7 @@ fn live_native_child_cancel_stops_pending_read() {
         if let Some(ClaudeEvent::Approval(a)) =
             s.next_event(&mut store, Duration::from_millis(50)).unwrap()
         {
-            if a.params["tool_name"] == "Agent" && !stopped {
+            if matches!(a.params["tool_name"].as_str(), Some("Agent" | "Task")) && !stopped {
                 assert!(super::super::subagents::valid_request(&a.params["input"]));
                 s.answer_approval(&mut store, &a, ApprovalDecision::Approve)
                     .unwrap();

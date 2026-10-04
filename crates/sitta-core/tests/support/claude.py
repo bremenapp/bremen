@@ -37,7 +37,7 @@ def models():
  if mode() in ['duplicate-models','conflicting-models']:
   rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
  return rows
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':native_tools if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
+def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active
  active=False
@@ -76,13 +76,14 @@ def child_start():
  cid='child-'+str(turn);pid='tool-'+str(turn)
  send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'sitta-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
+ send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
  name='Write' if mode()=='native-child-write' else 'Read'
  args={'file_path':str(Path('fixture.txt').absolute())}
  send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'message':{'id':'child-message','model':'wrong-model' if mode()=='native-child-model' else model,'content':[{'type':'tool_use','id':'read-'+str(turn),'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'child-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'read-'+str(turn),'input':args,'agent_id':'unknown' if mode()=='native-child-identity' else cid}})
 def child_done(allowed,read=True):
  cid='child-'+str(turn);pid='tool-'+str(turn)
- if read:send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
+ if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
  send({'type':'system','subtype':'task_updated','session_id':session,'task_id':cid,'patch':{'status':'completed' if allowed else 'killed'}})
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':not allowed,'content':'child report' if allowed else 'child cancelled'}]},'tool_use_result':{'status':'completed','agentId':cid,'resolvedModel':model,'modelsUsed':[model],'totalTokens':45}})
  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'running' if mode()=='native-child-late' else ('completed' if allowed else 'stopped'),'tool_use_id':pid,'summary':'done','output_file':''})
@@ -166,7 +167,9 @@ for line in sys.stdin:
  elif name=='mcp_status':reply(i,{'mcpServers':[] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
   (root/'child-stop-request').write_text(json.dumps(r));reply(i,{})
-  if active and mode()!='native-child-stop-ack':child_done(False,read=False)
+  if active and mode()!='native-child-stop-ack':
+   if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
+   child_done(False,read=False)
  elif name=='interrupt':
   if active:
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(root/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))

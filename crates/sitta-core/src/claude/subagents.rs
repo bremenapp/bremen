@@ -2,6 +2,10 @@
 //! not a new team assignment or an independent completion assessment.
 use super::*;
 
+pub(super) fn is_tool(name: &str) -> bool {
+    matches!(name, "Agent" | "Task")
+}
+
 pub(super) const NAME: &str = "sitta-reader";
 pub(super) const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep"];
 
@@ -104,7 +108,7 @@ impl ClaudeAttempt {
             .context("Claude 하위 실행의 부모 번호가 잘못됐습니다")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
-                && self.native.tools.get(id).is_some_and(|t| t.name == "Agent"
+                && self.native.tools.get(id).is_some_and(|t| is_tool(&t.name)
                     && t.permission == Some(true)
                     && valid_request(&t.input)),
             "승인된 Claude 위임에 속하지 않는 하위 실행입니다"
@@ -158,7 +162,7 @@ impl ClaudeAttempt {
                     .get_mut(parent)
                     .context("Claude 하위 실행에 해당하는 위임이 없습니다")?;
                 ensure!(
-                    tool.name == "Agent"
+                    is_tool(&tool.name)
                         && tool.permission == Some(true)
                         && value["subagent_type"] == NAME
                         && value["task_type"] == "local_agent"
@@ -179,7 +183,7 @@ impl ClaudeAttempt {
                     self.interrupt(store, outcome)?;
                 }
             }
-            "task_updated" | "task_notification" => {
+            "task_updated" | "task_progress" | "task_notification" => {
                 let status = value
                     .pointer("/patch/status")
                     .or_else(|| value.get("status"))
@@ -200,6 +204,12 @@ impl ClaudeAttempt {
                     .clone();
                 ensure!(
                     value
+                        .get("tool_use_id")
+                        .is_none_or(|v| v.as_str() == Some(&parent)),
+                    "Claude 하위 상태의 위임 번호가 다릅니다"
+                );
+                ensure!(
+                    value
                         .pointer("/patch/is_backgrounded")
                         .and_then(Value::as_bool)
                         != Some(true),
@@ -207,6 +217,8 @@ impl ClaudeAttempt {
                 );
                 if let Some(status) = status {
                     self.child_progress(&parent, format!("하위 실행 상태 · {status}"))?;
+                } else if value["subtype"] == "task_progress" {
+                    self.child_progress(&parent, "하위 실행 진행".into())?;
                 }
             }
             _ => anyhow::bail!("지원하지 않는 Claude 하위 실행 이벤트입니다"),
@@ -220,10 +232,20 @@ impl ClaudeAttempt {
         value: &Value,
         block: &Value,
     ) -> Result<()> {
-        let Some(tool) = self.native.tools.get(key).filter(|t| t.name == "Agent") else {
+        let Some(tool) = self.native.tools.get(key).filter(|t| is_tool(&t.name)) else {
             return Ok(());
         };
         let allowed = tool.permission == Some(true);
+        // The CLI cancels a waiting child permission, then returns the failed
+        // Agent result without a separate result for that unexecuted read.
+        // Only explicitly denied/revoked read calls can be retired this way.
+        if block["is_error"] == true {
+            self.native.tools.retain(|_, t| {
+                !(t.parent.as_deref() == Some(key)
+                    && t.permission == Some(false)
+                    && READ_TOOLS.contains(&t.name.as_str()))
+            });
+        }
         ensure!(
             !self
                 .native

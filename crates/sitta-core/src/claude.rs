@@ -805,7 +805,9 @@ impl ClaudeAttempt {
             }
             "status" | "compact_boundary" => {}
             "permission_denied" if self.state.native_tools => self.native_denied(v)?,
-            "task_started" | "task_updated" | "task_notification" if self.state.native_tools => {
+            "task_started" | "task_updated" | "task_progress" | "task_notification"
+                if self.state.native_tools =>
+            {
                 if let Err(error) = self.child_system(store, v) {
                     self.state.external_writers_possible = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
