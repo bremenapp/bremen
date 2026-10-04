@@ -94,7 +94,10 @@ impl<H: Host> Runner<'_, H> {
             .store
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        self.value.cancelled = storage::load(&tx, self.value.id)?.cancelled;
+        // Another controller can save approval while command permission is pending.
+        let current = storage::load(&tx, self.value.id)?;
+        self.value.cancelled = current.cancelled;
+        self.value.permission = current.permission;
         storage::save(&tx, &self.value)?;
         audit(&tx, self.value.task_id, None, "publication", &self.value)?;
         tx.commit()?;

@@ -87,6 +87,9 @@ impl Store {
         request: PublicationRequest,
     ) -> Result<GitPublication> {
         validate_request(&request)?;
+        // A publisher may be waiting for command permission before it has a
+        // command record. Do not replace the scope held by that live runner.
+        let _claim = crate::git_workspace::Lock::at(&self.path.with_extension("publication-lock"))?;
         self.check_git_delivery_status(expected)?;
         let (tree, revision) = self.publication_tree(expected.task_id)?;
         ensure!(
@@ -119,11 +122,33 @@ impl Store {
             )
             .optional()?
         {
-            let saved = load(&tx, id)?;
+            let mut saved = load(&tx, id)?;
+            if saved.request == request && saved.remote_url == remote_url {
+                return Ok(saved);
+            }
+            let started: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM commands WHERE task_id=?1 AND json_extract(data,'$.publication.publication_id')=?2)",
+                params![expected.task_id, id],
+                |row| row.get(0),
+            )?;
             ensure!(
-                saved.request == request && saved.remote_url == remote_url,
-                "a publication already exists for this verification; inspect and resume it"
+                saved.permission.is_none()
+                    && saved.commit.is_none()
+                    && saved.committed_review.is_none()
+                    && saved.pull_request.is_none()
+                    && !started,
+                "approved or started publication scope cannot change; inspect and resume it"
             );
+            saved.request = request;
+            saved.review = expected.clone();
+            saved.tree = tree;
+            saved.remote_url = remote_url;
+            saved.repository = repository;
+            saved.last_error = None;
+            // Preserve cancellation until the host explicitly resumes.
+            save(&tx, &saved)?;
+            audit(&tx, saved.task_id, None, "publication", &saved)?;
+            tx.commit()?;
             return Ok(saved);
         }
         tx.execute(
@@ -152,8 +177,12 @@ impl Store {
         Ok(value)
     }
 
-    /// The trusted application can retain an approval for this immutable scope.
-    pub fn authorize_publication(&mut self, id: i64, permission: CommandPermission) -> Result<()> {
+    /// Retain approval only for the scope the trusted application displayed.
+    pub fn authorize_publication(
+        &mut self,
+        expected: &GitPublication,
+        permission: CommandPermission,
+    ) -> Result<()> {
         ensure!(
             permission.allowed
                 && !permission.policy_revision.trim().is_empty()
@@ -163,7 +192,17 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = verify(&tx, id)?;
+        let mut value = verify(&tx, expected.id)?;
+        ensure!(
+            value.task_id == expected.task_id
+                && value.verification_id == expected.verification_id
+                && value.request == expected.request
+                && value.review == expected.review
+                && value.tree == expected.tree
+                && value.remote_url == expected.remote_url
+                && value.repository == expected.repository,
+            "publication scope changed; review it before approving"
+        );
         value.permission = Some(permission);
         save(&tx, &value)?;
         audit(&tx, value.task_id, None, "publication_authorized", &value)?;

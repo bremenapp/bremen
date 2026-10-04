@@ -226,6 +226,7 @@ fn another_controller_can_supersede_publication_without_accepting_stale_authorit
         db: PathBuf,
         task_id: i64,
         models: &'a Models,
+        revise: bool,
     }
     impl flow::Host for SupersedingHost<'_> {
         fn publication_permission(
@@ -248,10 +249,32 @@ fn another_controller_can_supersede_publication_without_accepting_stale_authorit
             )?;
             assert_eq!(status, flow::Status::Advanced);
             assert_eq!(other.task(self.task_id)?.state, TaskState::Completed);
-            assert!(matches!(
-                other.workflow(self.task_id)?.unwrap().action,
-                flow::Action::Reply
-            ));
+            if self.revise {
+                // Prepare the changed scope on the second controller while the
+                // first still holds its old approval prompt.
+                let error = flow::advance(
+                    &mut other,
+                    self.task_id,
+                    &self.models.clients,
+                    &self.models.catalog,
+                    &self.models.policy,
+                    &mut Host::new(),
+                )
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains("host must authorize"),
+                    "{error:#}"
+                );
+                assert_eq!(
+                    other.publications(self.task_id)?[0].request.title,
+                    "Corrected title"
+                );
+            } else {
+                assert!(matches!(
+                    other.workflow(self.task_id)?.unwrap().action,
+                    flow::Action::Reply
+                ));
+            }
             Ok(Some(CommandPermission {
                 policy_revision: "fixture".into(),
                 allowed: true,
@@ -268,41 +291,57 @@ fn another_controller_can_supersede_publication_without_accepting_stale_authorit
             Ok(false)
         }
     }
-    let (mut p, models) = fixture()?;
-    publication_response(&p)?;
-    p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Advanced
-    );
-    response(
-        &p,
-        Provider::Codex,
-        &serde_json::to_string(&flow::Decision {
-            response: Some("Result explained without publishing".into()),
-            plan: None,
-            contribution: None,
-            progress: Progress::default(),
-            action: flow::Action::Reply,
-        })?,
-        None,
-    )?;
-    let mut host = SupersedingHost {
-        db: p.db.clone(),
-        task_id: p.task.id,
-        models: &models,
-    };
-    let error = models.advance(&mut p, &mut host).unwrap_err();
-    assert!(
-        error.to_string().contains("no longer the requested"),
-        "{error:#}"
-    );
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    assert!(p
-        .store
-        .publications(p.task.id)?
-        .iter()
-        .all(|p| p.permission.is_none()));
+    for revise in [false, true] {
+        let (mut p, models) = fixture()?;
+        publication_response(&p)?;
+        p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Advanced
+        );
+        let mut changed = match p.store.workflow(p.task.id)?.unwrap().action {
+            flow::Action::Publish { request } => request,
+            _ => unreachable!(),
+        };
+        changed.title = "Corrected title".into();
+        response(
+            &p,
+            Provider::Codex,
+            &serde_json::to_string(&flow::Decision {
+                response: Some("Result explained without publishing".into()),
+                plan: None,
+                contribution: None,
+                progress: Progress::default(),
+                action: if revise {
+                    flow::Action::Publish { request: changed }
+                } else {
+                    flow::Action::Reply
+                },
+            })?,
+            None,
+        )?;
+        let mut host = SupersedingHost {
+            db: p.db.clone(),
+            task_id: p.task.id,
+            models: &models,
+            revise,
+        };
+        let error = models.advance(&mut p, &mut host).unwrap_err();
+        assert!(
+            error.to_string().contains(if revise {
+                "scope changed"
+            } else {
+                "no longer the requested"
+            }),
+            "{error:#}"
+        );
+        assert!(p.store.commands(p.task.id)?.is_empty());
+        assert!(p
+            .store
+            .publications(p.task.id)?
+            .iter()
+            .all(|p| p.permission.is_none()));
+    }
     Ok(())
 }
 
