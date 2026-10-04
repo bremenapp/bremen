@@ -13,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
 use std::{io::Write, path::Path, time::Duration};
-pub(crate) use storage::{admit, mark_cancelled, verify};
+pub(crate) use storage::{admit, verify};
 
 fn validate_request(request: &PublicationRequest) -> Result<()> {
     for (label, value, limit) in [
@@ -443,6 +443,7 @@ impl<H: Host> Runner<'_, H> {
                     "push",
                     "--porcelain",
                     "--no-verify",
+                    "--no-follow-tags",
                     "--",
                     &self.value.remote_url,
                     &format!(

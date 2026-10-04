@@ -158,6 +158,7 @@ impl RunningCommand {
                 ("GIT_NO_REPLACE_OBJECTS", "1"),
                 ("GIT_NO_LAZY_FETCH", "1"),
                 ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GIT_ATTR_NOSYSTEM", "1"),
                 ("GH_HOST", "github.com"),
                 ("GH_PROMPT_DISABLED", "1"),
                 ("GH_PAGER", "cat"),

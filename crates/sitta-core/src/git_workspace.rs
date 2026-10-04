@@ -1008,7 +1008,9 @@ impl Store {
         workspace_free(&tx, &value.directory)?;
         let before =
             crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
-        let mut selected = paths(&lock, &value.directory, true)?;
+        // Publication follows ordinary Git ignore rules, including the host
+        // global/XDG excludes. Task verification may cover additional inputs.
+        let mut selected = paths(&lock, &value.directory, false)?;
         selected.include_baseline = false;
         let index = NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
         fs::remove_file(index.path())?;

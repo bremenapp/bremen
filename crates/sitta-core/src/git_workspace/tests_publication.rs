@@ -11,6 +11,7 @@ struct Publisher {
     cancel: bool,
     lose_receipt: Option<PublicationStep>,
     change_on_approval: Option<PathBuf>,
+    change_on_stop: Option<PathBuf>,
     cancel_on_approval: bool,
 }
 impl Default for Publisher {
@@ -20,6 +21,7 @@ impl Default for Publisher {
             cancel: false,
             lose_receipt: None,
             change_on_approval: None,
+            change_on_stop: None,
             cancel_on_approval: false,
         }
     }
@@ -37,6 +39,9 @@ impl Host for Publisher {
         Ok(Some(value))
     }
     fn command_stop(&mut self, run: &CommandRun) -> Result<CommandStop> {
+        if let Some(path) = self.change_on_stop.take() {
+            fs::write(path, "changed during publication\n")?;
+        }
         if self.lose_receipt.is_some()
             && run
                 .publication
@@ -91,6 +96,9 @@ impl Fixture {
         Self::with_index_flag(false)
     }
     fn with_index_flag(flag: bool) -> Self {
+        Self::with_setup(flag, |_, _| {})
+    }
+    fn with_setup(flag: bool, setup: impl FnOnce(&mut Project, &Task)) -> Self {
         let mut p = Project::new();
         p.git(&["config", "user.name", "Fixture"]);
         p.git(&["config", "user.email", "fixture@example.test"]);
@@ -106,6 +114,7 @@ impl Fixture {
         p.git(&["push", remote.to_str().unwrap(), "main"]);
         let task = p.create();
         fs::write(task.workspace.join("tracked.txt"), "published\n").unwrap();
+        setup(&mut p, &task);
         finish(&mut p, &task);
         if flag {
             let source = std::mem::replace(&mut p.source, task.workspace.clone());
@@ -483,4 +492,122 @@ fn publication_does_not_run_repository_hooks_filters_or_fsmonitor() {
         .pull_request
         .is_some());
     assert!(!marker.exists());
+}
+
+#[test]
+fn publication_pushes_only_the_task_branch_when_follow_tags_is_configured() {
+    let mut f = Fixture::new();
+    f.p.git(&["tag", "-a", "private-release", "-m", "private tag"]);
+    f.p.git(&["config", "push.followTags", "true"]);
+    f.publish(&mut Publisher::default()).unwrap();
+    let tags =
+        f.p.git(&["--git-dir", f.remote.to_str().unwrap(), "tag", "--list"]);
+    assert!(
+        tags.is_empty(),
+        "publication unexpectedly pushed tags: {}",
+        String::from_utf8_lossy(&tags)
+    );
+}
+
+#[test]
+fn publication_preserves_global_ignore_rules_and_commit_identity() {
+    const CHILD: &str = "SITTA_PUBLICATION_IGNORE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        for use_explicit_file in [true, false] {
+            let profile = tempfile::tempdir().unwrap();
+            fs::create_dir_all(profile.path().join("xdg/git")).unwrap();
+            let rules = "generated.env\ntracked.txt\n";
+            fs::write(profile.path().join("xdg/git/ignore"), rules).unwrap();
+            fs::write(profile.path().join("ignore"), rules).unwrap();
+            let mut config = String::from(
+                "[user]\nname = Publication Identity\nemail = publication@example.test\n",
+            );
+            if use_explicit_file {
+                config.push_str(&format!(
+                    "[core]\nexcludesFile = {}\n",
+                    profile.path().join("ignore").display()
+                ));
+            }
+            fs::write(profile.path().join(".gitconfig"), config).unwrap();
+            let test = concat!(
+                module_path!(),
+                "::publication_preserves_global_ignore_rules_and_commit_identity"
+            );
+            let (_, test) = test.split_once("::").unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, "1")
+                .env("HOME", profile.path())
+                .env("XDG_CONFIG_HOME", profile.path().join("xdg"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+        return;
+    }
+    let mut f = Fixture::with_setup(false, |p, task| {
+        fs::write(task.workspace.join("generated.env"), "local-only config\n").unwrap();
+        p.git(&["config", "--unset", "user.name"]);
+        p.git(&["config", "--unset", "user.email"]);
+    });
+    let result = f.publish(&mut Publisher::default()).unwrap();
+    f.p.source = f.task.workspace.clone();
+    let names = f.p.git(&[
+        "ls-tree",
+        "-r",
+        "--name-only",
+        result.commit.as_ref().unwrap(),
+    ]);
+    assert!(!String::from_utf8_lossy(&names)
+        .lines()
+        .any(|name| name == "generated.env"));
+    assert_eq!(
+        f.p.git(&[
+            "show",
+            &format!("{}:tracked.txt", result.commit.as_ref().unwrap())
+        ]),
+        b"published\n"
+    );
+    assert_eq!(
+        f.p.git(&["log", "-1", "--format=%an"]),
+        b"Publication Identity\n"
+    );
+    assert!(f.task.workspace.join("generated.env").is_file());
+    f.p.reopen();
+    assert_eq!(
+        f.publish(&mut Publisher::default()).unwrap().commit,
+        result.commit
+    );
+    assert_eq!(f.count(PublicationStep::Commit), 1);
+}
+
+#[test]
+fn changed_files_after_publication_cleanup_can_be_reverified() {
+    let mut f = Fixture::new();
+    let mut host = Publisher {
+        change_on_stop: Some(f.task.workspace.join("tracked.txt")),
+        ..Publisher::default()
+    };
+    assert!(f.publish(&mut host).is_err());
+    assert_eq!(f.p.store.task(f.task.id).unwrap().state, TaskState::Waiting);
+    f.p.reopen();
+    f.p.store
+        .reconcile_workspace(f.task.id, Progress::default())
+        .unwrap();
+    let checked = run(&mut f.p.store, f.task.id, "from pathlib import Path; assert Path('tracked.txt').read_text() == 'changed during publication\\n'");
+    let id =
+        f.p.store
+            .record_command_verification(f.task.id, &[checked.id], "fresh artifact check")
+            .unwrap();
+    f.p.store.complete_task(f.task.id, id).unwrap();
+    assert_ne!(id, f.value.verification_id);
+    assert!(f.publish(&mut host).is_err());
+    assert_eq!(f.count(PublicationStep::Commit), 0);
+    assert_eq!(f.state()["creates"], 0);
 }

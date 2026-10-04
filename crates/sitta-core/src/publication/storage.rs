@@ -77,13 +77,6 @@ pub(crate) fn admit(
     Ok(())
 }
 
-pub(crate) fn mark_cancelled(db: &Connection, id: i64) -> Result<()> {
-    let mut value = load(db, id)?;
-    value.cancelled = true;
-    save(db, &value)?;
-    audit(db, value.task_id, None, "publication", &value)
-}
-
 impl Store {
     /// Freeze a local review and destination for a completed task. This records
     /// intent only; publish() still asks the trusted host to authorize commands.
@@ -174,7 +167,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        mark_cancelled(&tx, id)?;
+        crate::command_store::mark_publication_cancelled(&tx, id)?;
         let value = load(&tx, id)?;
         if let Some(command_id) = tx
             .query_row(

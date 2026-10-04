@@ -48,7 +48,20 @@ fn output(db: &Connection, id: i64, stream: OutputStream) -> Result<CommandOutpu
     )?)
 }
 
-#[cfg(target_os = "macos")]
+// Cancellation changes persisted state even on hosts without a Git runtime.
+pub(crate) fn mark_publication_cancelled(db: &Connection, id: i64) -> Result<()> {
+    let raw: String = db.query_row("SELECT data FROM publications WHERE id=?1", [id], |r| {
+        r.get(0)
+    })?;
+    let mut value: GitPublication = decode(raw)?;
+    value.cancelled = true;
+    db.execute(
+        "UPDATE publications SET data=?2 WHERE id=?1",
+        params![id, encode(&value)?],
+    )?;
+    audit(db, value.task_id, None, "publication", &value)
+}
+
 pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
     let mut value = run(db, id)?;
     owns(db, &value)?;
@@ -61,7 +74,7 @@ pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome)
     save(db, &value)?;
     if let Some(publication) = &value.publication {
         if outcome == Outcome::Cancelled {
-            crate::publication::mark_cancelled(db, publication.publication_id)?;
+            mark_publication_cancelled(db, publication.publication_id)?;
         }
     } else {
         state(
@@ -436,7 +449,9 @@ impl Store {
                     if value.final_revision.as_ref() == Some(&value.input_revision) {
                         TaskState::Completed
                     } else {
-                        TaskState::Blocked
+                        // Cleanup is confirmed; permit fresh artifact checks.
+                        // The invalid verification still blocks old publication.
+                        TaskState::Waiting
                     }
                 } else if value.outcome == Some(Outcome::Cancelled) {
                     TaskState::Interrupted
