@@ -284,8 +284,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=16).contains(&version),
-            "timeline requires a Sitta schema v14 through v16 database"
+            app == 0x53495454 && (14..=17).contains(&version),
+            "timeline requires a Sitta schema v14 through v17 database"
         );
         Ok(Self { db })
     }

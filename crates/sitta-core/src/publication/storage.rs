@@ -16,6 +16,21 @@ pub(super) fn save(db: &Connection, value: &GitPublication) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn has_step(
+    db: &Connection,
+    task_id: i64,
+    publication_id: i64,
+    step: PublicationStep,
+) -> Result<bool> {
+    // Any admitted attempt counts, including failed or interrupted commands.
+    // Publication must inspect their effects rather than replaying them blindly.
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM commands WHERE task_id=?1 AND json_extract(data,'$.publication.publication_id')=?2 AND json_extract(data,'$.publication.step')=json_extract(?3,'$'))",
+        params![task_id, publication_id, encode(&step)?],
+        |r| r.get(0),
+    )?)
+}
+
 fn completed(db: &Connection, task_id: i64, revision: &str) -> Result<i64> {
     ensure!(
         task(db, task_id)?.state == TaskState::Completed,

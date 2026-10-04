@@ -432,7 +432,7 @@ impl Store {
             let revision = task_workspace_revision(&tx, &task.workspace)?;
             let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
-                checkpoint(&tx, &task, None, previous.progress)?;
+                save_checkpoint_record(&tx, &task, None, previous.progress, revision.clone())?;
                 if value.publication.is_some() {
                     tx.execute(
                         "UPDATE verifications SET valid=0 WHERE task_id=?1",

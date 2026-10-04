@@ -124,6 +124,15 @@ fn commands_that_change_artifacts_and_later_edits_cannot_reuse_verification() {
     let mut p = Project::new();
     let changed = p.run("from pathlib import Path; Path('result').write_text('first')");
     assert!(p.verify(&[changed.id]).is_err());
+    let saved = p.store.handoff(p.task.id).unwrap().checkpoint.unwrap();
+    assert_eq!(
+        changed.final_revision.as_ref(),
+        Some(&saved.workspace_revision)
+    );
+    assert_eq!(
+        saved.workspace_revision,
+        workspace_revision(&p.task.workspace).unwrap()
+    );
     let check = p.run("from pathlib import Path; assert Path('result').read_text() == 'first'");
     let verified = p.verify(&[check.id]).unwrap();
     fs::write(p.task.workspace.join("result"), "second").unwrap();
@@ -443,4 +452,63 @@ fn terminal_output_can_close_shortly_after_the_leader_exits() {
     for stream in [OutputStream::Stdout, OutputStream::Stderr] {
         assert!(p.store.command_output(run.id, stream).unwrap().closed);
     }
+}
+
+#[test]
+fn schema_v16_upgrade_preserves_command_results_and_message_history() {
+    let mut p = Project::new();
+    let run = p.run("print('retained output')");
+    let events = serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap();
+    let command = serde_json::to_string(&p.store.command(run.id).unwrap()).unwrap();
+    // Include all message states and another task to exercise ordered pages.
+    let other = p.store.create_task("other", &p.task.workspace).unwrap();
+    for (id, task, status) in [
+        (1, p.task.id, "applied"),
+        (2, other.id, "pending"),
+        (3, p.task.id, "cancelled"),
+        (4, p.task.id, "pending"),
+    ] {
+        p.store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,?2,?3,0,?3,8,?4)",
+            rusqlite::params![id,task,format!("message-{id}"),status]).unwrap();
+    }
+    p.store.db.execute_batch("DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; PRAGMA user_version=16;").unwrap();
+    p.reopen();
+    assert_eq!(
+        serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap(),
+        events
+    );
+    assert_eq!(
+        serde_json::to_string(&p.store.command(run.id).unwrap()).unwrap(),
+        command
+    );
+    assert_eq!(
+        p.store
+            .command_output(run.id, OutputStream::Stdout)
+            .unwrap()
+            .bytes,
+        b"retained output\n"
+    );
+    let first = p.store.user_messages(p.task.id, 0, 2).unwrap();
+    assert_eq!(first.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(first[1].status, "cancelled");
+    assert_eq!(p.store.user_messages(p.task.id, 3, 2).unwrap()[0].id, 4);
+    assert_eq!(p.store.pending_messages(p.task.id).unwrap(), 1);
+    assert_eq!(p.store.commands(p.task.id).unwrap().len(), 1);
+    // Bound lookup work even as unrelated retained history grows.
+    for (sql, expected) in [
+        ("SELECT id FROM user_messages WHERE task_id=1 AND id>0 ORDER BY id LIMIT 2", "user_messages_task"),
+        ("SELECT data FROM events WHERE attempt_id=1 AND kind='admitted' ORDER BY id DESC LIMIT 1", "events_attempt_kind"),
+        ("SELECT 1 FROM commands WHERE task_id=1 AND json_extract(data,'$.publication.publication_id')=1 AND json_extract(data,'$.publication.step')='Stage' LIMIT 1", "commands_publication"),
+    ] {
+        let mut query = p.store.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan = query.query_map([], |r| r.get::<_, String>(3)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
+        assert!(plan.contains(expected) && !plan.contains("TEMP B-TREE"), "{plan}");
+    }
+    crate::timeline::TimelineReader::open(&p.store.path)
+        .unwrap()
+        .page(p.task.id, None, 10)
+        .unwrap();
+    p.reopen();
+    assert_eq!(p.store.user_messages(p.task.id, 0, 10).unwrap().len(), 3);
 }
