@@ -249,6 +249,58 @@ fn unapproved_publication_can_be_revised_but_old_scope_cannot_authorize_it() {
 }
 
 #[test]
+fn failed_publisher_preserves_approval_saved_by_another_controller() {
+    struct ConcurrentApproval {
+        db: PathBuf,
+        displayed: GitPublication,
+        approved: bool,
+    }
+    impl Host for ConcurrentApproval {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            Store::open(&self.db)?.authorize_publication(&self.displayed, permission())?;
+            self.approved = true;
+            let mut denied = permission();
+            denied.allowed = false;
+            Ok(Some(denied))
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            bail!("denied command must not start")
+        }
+        fn cancelled(&mut self, _: Active) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    let mut f = Fixture::new();
+    let mut host = ConcurrentApproval {
+        db: f.p.store.path.clone(),
+        displayed: f.value.clone(),
+        approved: false,
+    };
+    assert!(publish(&mut f.p.store, f.value.id, &f.gh, &mut host).is_err());
+    assert!(host.approved);
+    let saved = f.p.store.publication(f.value.id).unwrap();
+    assert!(saved.permission.is_some());
+    assert!(saved.last_error.is_some());
+    assert_eq!(f.count(PublicationStep::Stage), 0);
+    f.p.git(&[
+        "config",
+        "--unset",
+        &format!("url.{}.insteadOf", f.remote.display()),
+    ]);
+    let mut revised = request();
+    revised.title = "Must remain frozen after concurrent approval".into();
+    let review = f.p.store.git_delivery_status(f.task.id).unwrap();
+    assert!(f
+        .p
+        .store
+        .prepare_publication(&review, revised)
+        .unwrap_err()
+        .to_string()
+        .contains("approved or started"));
+}
+
+#[test]
 fn live_publisher_and_started_commands_prevent_scope_revision() {
     let mut f = Fixture::new();
     f.p.git(&[
