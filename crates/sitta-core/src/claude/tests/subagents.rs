@@ -1,0 +1,370 @@
+use super::*;
+
+fn request(s: &mut ClaudeAttempt, store: &mut Store) -> ClaudeApproval {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < end);
+        if let Some(ClaudeEvent::Approval(a)) =
+            s.next_event(store, Duration::from_millis(10)).unwrap()
+        {
+            return a;
+        }
+    }
+}
+
+fn settle(s: &mut ClaudeAttempt, store: &mut Store) {
+    s.settle_native(store).unwrap();
+    s.confirm_native_stop(
+        store,
+        &AgentStop {
+            attempt_id: s.state.attempt_id,
+            turn_id: s.state.turn_id.clone().unwrap(),
+            external_writers_stopped: true,
+            detail: "Fixture delegates only a read; no commands or external writers".into(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage() {
+    let mut p = Project::with_effort("high");
+    p.mode("native-child");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    let init: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("initialize")).unwrap()).unwrap();
+    assert_eq!(init["agents"]["sitta-reader"]["model"], "fixture-model");
+    assert_eq!(init["agents"]["sitta-reader"]["effort"], "high");
+    assert_eq!(
+        init["agents"]["sitta-reader"]["tools"],
+        json!(["Read", "Glob", "Grep"])
+    );
+    for _ in 0..2 {
+        s.start_turn(&mut p.store, "delegate one read-only inspection")
+            .unwrap();
+        let spawn = request(&mut s, &mut p.store);
+        assert_eq!(spawn.params["tool_name"], "Agent");
+        s.answer_approval(&mut p.store, &spawn, ApprovalDecision::Approve)
+            .unwrap();
+        let read = request(&mut s, &mut p.store);
+        assert_eq!(read.params["tool_name"], "Read");
+        assert!(read.params["agent_id"].as_str().is_some());
+        s.answer_approval(&mut p.store, &read, ApprovalDecision::Approve)
+            .unwrap();
+        completed(&mut s, &mut p.store);
+        settle(&mut s, &mut p.store);
+    }
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    let reopened = Store::open(&p.store.path).unwrap();
+    let tools = reopened.agent_tools(p.task.id, 0, 10).unwrap();
+    assert_eq!(tools.len(), 2);
+    for tool in &tools {
+        assert_eq!(tool.status, AgentToolStatus::Completed);
+        assert!(
+            matches!(&tool.tool,AgentTool::Subagent { model, effort, result:Some(result), reported_tokens:Some(45), provider_id:Some(_), .. } if model == "fixture-model" && effort == "high" && result == "child report")
+        );
+    }
+    let report = reopened.report(p.task.id).unwrap();
+    assert_eq!(report.tokens.input_tokens, Some(120));
+    assert_eq!(report.tokens.output_tokens, Some(10));
+    assert!(!report.tokens.incomplete);
+    assert_eq!(report.attempts.len(), 1);
+    let timeline = reopened.timeline(p.task.id, None, 100).unwrap();
+    assert!(timeline
+        .entries
+        .iter()
+        .any(|e| e.text.contains("하위 에이전트")));
+}
+
+#[test]
+fn native_spawn_overrides_are_declined_even_if_the_host_approves() {
+    for (key, value) in [
+        ("model", json!("other")),
+        ("resume", json!("old")),
+        ("run_in_background", json!(true)),
+        ("isolation", json!("worktree")),
+        ("cwd", json!("/tmp")),
+        ("subagent_type", json!("Explore")),
+        ("effort", json!("low")),
+    ] {
+        let mut p = Project::new();
+        p.mode("native-child");
+        let mut input =
+            json!({"subagent_type":"sitta-reader","prompt":"read fixture","description":"read"});
+        input[key] = value;
+        fs::write(p.root.path().join("child-input"), input.to_string()).unwrap();
+        let mut s =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "delegate").unwrap();
+        let a = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+            .unwrap();
+        completed(&mut s, &mut p.store);
+        settle(&mut s, &mut p.store);
+        assert!(!p.root.path().join("child-started").exists(), "{key}");
+        assert_eq!(
+            p.store.agent_tools(p.task.id, 0, 10).unwrap()[0].status,
+            AgentToolStatus::Declined
+        );
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn native_child_writes_model_drift_and_foreign_permissions_fail_closed() {
+    for mode in [
+        "native-child-write",
+        "native-child-model",
+        "native-child-identity",
+    ] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut s =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "delegate").unwrap();
+        let a = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < end);
+            if s.next_event(&mut p.store, Duration::from_millis(10))
+                .is_err()
+            {
+                break;
+            }
+        }
+        assert!(s.state.protocol_failed);
+        assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
+        assert!(!p.task.workspace.join("fixture.txt").exists());
+    }
+}
+
+#[test]
+fn cancellation_stops_children_and_never_replays_a_saved_spawn() {
+    let mut p = Project::new();
+    p.mode("native-child-hold");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    let a = request(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while s.native.children.is_empty() {
+        assert!(Instant::now() < end);
+        s.next_event(&mut p.store, Duration::from_millis(10))
+            .unwrap();
+    }
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(p.root.path().join("child-stop-request").exists());
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    let mut reopened = Store::open(&p.store.path).unwrap();
+    assert_eq!(
+        reopened.agent_tools(p.task.id, 0, 10).unwrap()[0].status,
+        AgentToolStatus::Failed
+    );
+    assert!(ClaudeAttempt::connect_native(&mut reopened, p.attempt.id, &p.discovery).is_err());
+    assert!(reopened.report(p.task.id).unwrap().tokens.incomplete);
+}
+
+#[test]
+fn cancelling_an_unapproved_spawn_does_not_start_a_child() {
+    let mut p = Project::new();
+    p.mode("native-child");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    let a = request(&mut s, &mut p.store);
+    p.store
+        .request_stop(p.attempt.id, Outcome::Cancelled)
+        .unwrap();
+    s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+        .unwrap();
+    assert!(!p.root.path().join("child-started").exists());
+    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+}
+
+#[test]
+fn a_stop_acknowledgment_alone_does_not_release_a_child() {
+    let mut p = Project::new();
+    p.mode("native-child-stop-ack");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    let a = request(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while s.native.children.is_empty() {
+        assert!(Instant::now() < end);
+        s.next_event(&mut p.store, Duration::from_millis(10))
+            .unwrap();
+    }
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut s, &mut p.store);
+    assert!(s.settle_native(&mut p.store).is_err());
+    assert!(!s
+        .abort(&mut p.store, Outcome::Cancelled)
+        .unwrap()
+        .confirmed());
+}
+
+#[test]
+fn activity_after_a_child_result_keeps_cleanup_unconfirmed() {
+    let mut p = Project::new();
+    p.mode("native-child-late");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    for _ in 0..2 {
+        let a = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < end);
+        if s.next_event(&mut p.store, Duration::from_millis(10))
+            .is_err()
+        {
+            break;
+        }
+    }
+    assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
+}
+
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_child_result_survives_parent_resume() {
+    let (_root, workspace, mut store, mut s) = super::native_tools::live_native_fixture();
+    let marker = format!("child-marker-{}", now().unwrap());
+    fs::write(workspace.join("sample.txt"), &marker).unwrap();
+    s.start_turn(&mut store, "Use Agent exactly once with subagent_type sitta-reader to read sample.txt with Read and return its complete text. Do not read it yourself. Use no other tools. Remember the helper's result and reply briefly.").unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut spawns = 0;
+    let mut reads = 0;
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end, "live child fixture deadline");
+        if let Some(ClaudeEvent::Approval(a)) =
+            s.next_event(&mut store, Duration::from_millis(50)).unwrap()
+        {
+            match a.params["tool_name"].as_str().unwrap() {
+                "Agent" => {
+                    assert!(super::super::subagents::valid_request(&a.params["input"]));
+                    spawns += 1;
+                    assert_eq!(spawns, 1);
+                }
+                "Read" => {
+                    assert!(a.params["agent_id"].is_string());
+                    assert_eq!(
+                        Path::new(a.params["input"]["file_path"].as_str().unwrap()),
+                        workspace.join("sample.txt")
+                    );
+                    reads += 1;
+                }
+                _ => panic!("unexpected tool request"),
+            }
+            s.answer_approval(&mut store, &a, ApprovalDecision::Approve)
+                .unwrap();
+        }
+    }
+    assert_eq!(spawns, 1);
+    assert!(reads > 0);
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+    settle(&mut s, &mut store);
+    let task = store.attempt(s.state.attempt_id).unwrap().task_id;
+    let child = store.agent_tools(task, 0, 10).unwrap();
+    assert_eq!(child.len(), 1);
+    assert!(
+        matches!(&child[0].tool, AgentTool::Subagent { result: Some(result), .. } if result.contains(&marker))
+    );
+    let session = s.state.session_id.clone();
+    let before = s.state.conversation_usage[0].input_tokens.unwrap();
+    let policy = s.policy.clone();
+    assert!(s.close(&mut store).unwrap().confirmed());
+    let prior = store.attempt(s.state.attempt_id).unwrap();
+    let path = store.path.clone();
+    drop(s);
+    drop(store);
+    fs::remove_file(workspace.join("sample.txt")).unwrap();
+    let mut store = Store::open(&path).unwrap();
+    let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
+    let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let attempt = store
+        .start_attempt(
+            task,
+            prior.assignment,
+            &policy,
+            &d.quota.observations,
+            "resume child result fixture",
+        )
+        .unwrap();
+    let mut s = ClaudeAttempt::connect_native(&mut store, attempt.id, &d).unwrap();
+    assert_eq!(s.state.session_id, session);
+    s.start_turn(&mut store, "Return only the exact marker that the sitta-reader helper reported in the earlier turn. Use no tools.").unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut answer = String::new();
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end);
+        match s.next_event(&mut store, Duration::from_millis(50)).unwrap() {
+            Some(ClaudeEvent::FinalAnswer { text }) => answer = text,
+            Some(ClaudeEvent::Approval(_)) => {
+                panic!("resume must not replay a spawn or read files")
+            }
+            _ => {}
+        }
+    }
+    // The terminal response is the provider's final result, independent of partial events.
+    while let Some(event) = s.events.pop_front() {
+        if let ClaudeEvent::FinalAnswer { text } = event {
+            answer = text;
+        }
+    }
+    assert!(answer.contains(&marker));
+    settle(&mut s, &mut store);
+    let total = s.state.conversation_usage[0].input_tokens.unwrap();
+    assert_eq!(s.state.usage[0].input_tokens, Some(total - before));
+    assert!(s.close(&mut store).unwrap().confirmed());
+    assert_eq!(store.agent_tools(task, 0, 10).unwrap().len(), 1);
+    assert_eq!(store.report(task).unwrap().tokens.input_tokens, Some(total));
+}
+
+#[test]
+#[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_child_cancel_stops_pending_read() {
+    let (_root, workspace, mut store, mut s) = super::native_tools::live_native_fixture();
+    s.start_turn(&mut store, "Use Agent exactly once with subagent_type sitta-reader to read sample.txt with Read and return its text. Do not read it yourself. Use no other tools.").unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut stopped = false;
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end);
+        if let Some(ClaudeEvent::Approval(a)) =
+            s.next_event(&mut store, Duration::from_millis(50)).unwrap()
+        {
+            if a.params["tool_name"] == "Agent" && !stopped {
+                assert!(super::super::subagents::valid_request(&a.params["input"]));
+                s.answer_approval(&mut store, &a, ApprovalDecision::Approve)
+                    .unwrap();
+            } else {
+                assert_eq!(a.params["tool_name"], "Read");
+                assert!(a.params["agent_id"].is_string());
+                assert_eq!(
+                    Path::new(a.params["input"]["file_path"].as_str().unwrap()),
+                    workspace.join("sample.txt")
+                );
+                s.interrupt(&mut store, Outcome::Cancelled).unwrap();
+                stopped = true;
+            }
+        }
+    }
+    assert!(stopped);
+    settle(&mut s, &mut store);
+    assert!(s.close(&mut store).unwrap().confirmed());
+    assert_eq!(
+        store.attempt(s.state.attempt_id).unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("sample.txt")).unwrap(),
+        "before\n"
+    );
+}

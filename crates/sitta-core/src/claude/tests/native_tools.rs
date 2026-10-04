@@ -336,7 +336,7 @@ fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
     }
 }
 
-fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
+pub(super) fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace).unwrap();

@@ -25,6 +25,7 @@ fn check() -> CommandRequest {
 }
 struct Host {
     allow: bool,
+    allow_children: bool,
     cancel: bool,
     calls: usize,
     command: CommandRequest,
@@ -34,6 +35,7 @@ impl Host {
     fn new() -> Self {
         Self {
             allow: true,
+            allow_children: false,
             cancel: false,
             calls: 0,
             command: check(),
@@ -92,11 +94,16 @@ impl flow::Host for Host {
         &mut self,
         request: &claude::ClaudeApproval,
     ) -> Result<Option<codex::ApprovalDecision>> {
-        Ok(Some(if request.params["tool_name"] == "Write" {
-            codex::ApprovalDecision::Approve
-        } else {
-            codex::ApprovalDecision::Decline
-        }))
+        Ok(Some(
+            if request.params["tool_name"] == "Write"
+                || (self.allow_children
+                    && matches!(request.params["tool_name"].as_str(), Some("Agent" | "Read")))
+            {
+                codex::ApprovalDecision::Approve
+            } else {
+                codex::ApprovalDecision::Decline
+            },
+        ))
     }
     fn gemini_approval(
         &mut self,
@@ -2599,10 +2606,14 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
 
 #[test]
 fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it() -> Result<()> {
-    for succeeds in [true, false] {
+    for (provider, succeeds) in [
+        (Provider::Codex, true),
+        (Provider::Codex, false),
+        (Provider::Claude, true),
+    ] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), GOOD)?;
-        let models = setup(&mut p, &[Provider::Codex])?;
+        let models = setup(&mut p, &[provider])?;
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(TeamRole {
@@ -2617,27 +2628,23 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         p.store.update_team(team.reference, config)?;
         let first = request(
             &models.catalog,
-            Provider::Codex,
+            provider,
             "orchestrator",
             flow::Purpose::Work,
         );
         let review = request(
             &models.catalog,
-            Provider::Codex,
+            provider,
             "verification",
             flow::Purpose::Review,
         );
-        let security = request(
-            &models.catalog,
-            Provider::Codex,
-            "security",
-            flow::Purpose::Review,
-        );
+        let security = request(&models.catalog, provider, "security", flow::Purpose::Review);
         start(&mut p, first, &[review.clone(), security.clone()])?;
         let mut host = Host::new();
+        host.allow_children = true;
         response(
             &p,
-            Provider::Codex,
+            provider,
             &decision(&p, flow::Action::Model { request: review }),
             None,
         )?;
@@ -2649,7 +2656,11 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
                 limitations: vec![],
             },
         };
-        let root = p.root.path().join("codex");
+        let root = p.root.path().join(if provider == Provider::Claude {
+            "claude"
+        } else {
+            "codex"
+        });
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
@@ -2667,7 +2678,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, complete), "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
+                "text": decision(&p, complete), "native_child": provider == Provider::Claude, "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
             }))?,
         )?;
         let status = models.advance(&mut p, &mut host)?;

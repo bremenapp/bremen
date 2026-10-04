@@ -320,6 +320,16 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::SubagentProgress {
+                        run_id,
+                        text,
+                    }) => {
+                        let mut e = entry(TimelineKind::Tool, "하위 에이전트 진행");
+                        e.detail = text.clone();
+                        e.source = Some(source(&self.db, a.id)?);
+                        e.reference = Some(TimelineReference::Tool(*run_id));
+                        self.observe_timeline(a.task_id, e)?;
+                    }
                     ProviderEvent::Claude(crate::claude::ClaudeEvent::ApprovalResolved {
                         decision,
                         ..

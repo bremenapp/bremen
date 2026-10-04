@@ -2,6 +2,14 @@
 
 2026-10-02의 Codex native 세션 검증과 2026-10-01의 제품 Codex·Claude 어댑터 검증, Gemini 실행 경로 조사·메타데이터 조회, Claude Pro 실험과 2026-09-29~30의 선행 실험을 정리한다. 모두 macOS arm64에서 기존 구독으로 수행했다. 작은 과제의 통과를 전체 제품·일반 개발 과제의 품질 검증으로 확대하지 않는다. 구현 책임과 완료 기준은 [구현 계획](implementation-plan.md)에 둔다.
 
+## Claude 읽기 전용 하위 에이전트
+
+2026-10-04, Claude Code 2.1.286의 SDK `initialize.agents`로 구체 모델·effort와 읽기 도구를 지정하는 경로를 확인했다. 실제 CLI의 메타데이터 응답은 등록한 단일 에이전트 이름·모델과 Agent 승인 규칙을 반환했다. effort는 등록 입력과 고정 버전의 처리 코드를 확인했으며 응답이 실제 추론 강도를 증명하지는 않는다. [공식 하위 에이전트 문서](https://code.claude.com/docs/en/sub-agents)와 [SDK 사용량 문서](https://code.claude.com/docs/en/agent-sdk/cost-tracking)를 근거로 구성과 부모 누적 사용량을 연결했다.
+
+로컬 프로토콜 테스트는 동일 모델·effort, 읽기 요청의 실행 귀속, 두 턴의 부모·자식 기록과 중복 없는 사용량, 임의 모델·재개·배경 옵션 거절, 자식 쓰기·모델 변경·다른 실행 번호 차단, 승인 전 취소와 실행 중 자식 중단을 검사한다. 정상 종료한 읽기 전용 리뷰의 하위 도구는 다른 리뷰의 근거를 무효화하지 않는다. 하위 결과는 제공사 도구 반환으로 부모에게 전달되며 Sitta에는 요청·결과와 부모 실행 참조를 저장한다. 기능과 API 제한은 [README](../README.md#claude-adapter)에 둔다.
+
+실계정 실행은 완료하지 못했다. 당시 `claude auth status`가 `loggedIn: false`를 반환했고 quota 조회도 유효한 구독 근거를 제공하지 않아 모델을 호출하지 않았다. 제품의 opt-in 테스트에 자식 결과의 부모 대화 재개와 자식 읽기 승인 대기 중 취소를 추가했다. 재로그인 후 이 테스트를 통과하기 전에는 실제 위임·종료·사용량 통합이 검증됐다고 간주하지 않는다. 새 의존성·상주 프로세스·자동 위임 호출은 추가하지 않았으며 토큰이나 속도 개선은 측정하지 않았다. 메타데이터 probe와 관측 요약은 [보관 브랜치](https://github.com/getsitta/sitta/tree/archive/claude-native-subagents-2026-10-04/experiments/claude-native-subagents-2026-10-04)에 남겼다.
+
 ## 제품 Codex 어댑터 검증
 
 ### Native 도구와 대화 유지
