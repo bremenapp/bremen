@@ -56,6 +56,18 @@ test('long UTF-8 blocks are bounded without broken characters', () => {
   assert.ok(!block.text.includes('\uFFFD'));
   assert.equal(block.truncated, true);
 });
+test('new parts cannot exceed the display bound through their separators', () => {
+  for (const remaining of [0, 1, 2, 3]) {
+    const model = new TimelineModel();
+    model.apply(page([event(1,'append','x'.repeat(BLOCK_BYTES - remaining)),
+      event(2,'append','한🙂',{part:1}),event(3,'end')], {capture_unfinished:false}));
+    const block = model.blocks()[0];
+    assert.ok(new TextEncoder().encode(block.text).length <= BLOCK_BYTES, `remaining=${remaining}`);
+    assert.ok(!block.text.includes('\uFFFD'));
+    assert.equal(block.truncated, true);
+    assert.equal(block.status, 'complete');
+  }
+});
 test('record count stays bounded; another database cursor is rejected', () => {
   const model = new TimelineModel();
   model.apply(page(Array.from({length:RETAIN+10}, (_,i)=>event(i+1,'replace',`${i}`,{item:`item-${i}`}))));
