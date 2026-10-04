@@ -235,9 +235,9 @@ fn activity_after_a_child_result_keeps_cleanup_unconfirmed() {
 #[test]
 #[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
 fn live_native_child_result_survives_parent_resume() {
-    let (_root, workspace, mut store, mut s) = super::native_tools::live_native_fixture();
     let marker = format!("child-marker-{}", now().unwrap());
-    fs::write(workspace.join("sample.txt"), &marker).unwrap();
+    let (_root, workspace, mut store, mut s) =
+        super::native_tools::live_native_fixture_with_sample(&marker);
     s.start_turn(&mut store, "Use Agent exactly once with subagent_type sitta-reader to read sample.txt with Read and return its complete text. Do not read it yourself. Use no other tools. Remember the helper's result and reply briefly.").unwrap();
     let end = Instant::now() + Duration::from_secs(120);
     let mut spawns = 0;
@@ -285,7 +285,6 @@ fn live_native_child_result_survives_parent_resume() {
     let path = store.path.clone();
     drop(s);
     drop(store);
-    fs::remove_file(workspace.join("sample.txt")).unwrap();
     let mut store = Store::open(&path).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
     let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
