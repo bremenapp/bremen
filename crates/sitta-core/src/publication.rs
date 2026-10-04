@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{io::Write, path::Path, time::Duration};
 pub(crate) use storage::{admit, verify};
 
-fn validate_request(request: &PublicationRequest) -> Result<()> {
+pub(crate) fn validate_request(request: &PublicationRequest) -> Result<()> {
     for (label, value, limit) in [
         ("remote", request.remote.as_str(), 256),
         ("base", request.base.as_str(), 1024),

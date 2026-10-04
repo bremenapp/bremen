@@ -366,7 +366,7 @@ pub struct CommandRequest {
 
 /// Trusted permission decision for this invocation, never supplied by model text.
 /// This authorizes execution; it is not an OS sandbox or a command classifier.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandPermission {
     pub policy_revision: String,
     pub allowed: bool,
@@ -430,7 +430,7 @@ pub struct PublishedPullRequest {
     pub base: String,
 }
 
-/// Durable observations, not reusable execution permission. A retry observes
+/// Durable observations and an optional host scope grant. A retry observes
 /// local and remote results before deciding which side effects remain.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitPublication {
@@ -447,6 +447,8 @@ pub struct GitPublication {
     pub pull_request: Option<PublishedPullRequest>,
     pub cancelled: bool,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub permission: Option<CommandPermission>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -53,6 +53,7 @@ pub struct Snapshot {
     pub can_cancel: bool,
     pub question: Option<String>,
     pub pending_messages: usize,
+    pub publication: Option<GitPublication>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,6 +174,8 @@ impl TaskController {
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
         let owner = recovery::owner(store, self.task_id)?;
+        let publishing = task.state == TaskState::Completed
+            && matches!(flow.action, flow::Action::Publish { .. });
         let idle = owner.is_none()
             && !state.running
             && flow.active.is_none()
@@ -197,7 +200,9 @@ impl TaskController {
             pending: state.pending.clone(),
             status: if state.cancelling && !state.running {
                 Some(
-                    if task.state == TaskState::Interrupted {
+                    if task.state == TaskState::Completed && publishing {
+                        "PR 게시를 취소했습니다"
+                    } else if task.state == TaskState::Interrupted {
                         "작업 실행을 취소했습니다"
                     } else {
                         "취소를 저장했습니다. 파일 쓰기 종료 확인이 필요합니다"
@@ -232,13 +237,17 @@ impl TaskController {
             },
             can_run: !state.running
                 && owner.is_none()
-                && (pending_messages != 0 || (idle && question.is_none())),
+                && (pending_messages != 0 || publishing || (idle && question.is_none())),
             can_cancel: state.running
                 || outstanding_messages != 0
                 || (flow.decision_repair.is_some()
                     && matches!(task.state, TaskState::Ready | TaskState::Waiting)),
             question,
             pending_messages,
+            publication: flow
+                .publication
+                .map(|id| store.publication(id))
+                .transpose()?,
         })
     }
     pub fn apply(&mut self, action: Action) -> Result<()> {
@@ -362,7 +371,9 @@ impl TaskController {
                     && matches!(
                         store.task(self.task_id)?.state,
                         TaskState::Ready | TaskState::Waiting
-                    )),
+                    ))
+                || (store.task(self.task_id)?.state == TaskState::Completed
+                    && matches!(saved.action, flow::Action::Publish { .. })),
             "실행 전에 중단된 작업의 종료 확인과 재개가 필요합니다"
         );
         if let Some(worker) = self.worker.take() {
@@ -483,13 +494,22 @@ fn run(
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
     }
-    let (catalog, _) = flow::discover(&mut store, task_id, &config.clients)?;
+    let mut catalog = None;
     loop {
+        // Publication retries do not require a provider. A later message can
+        // return to the orchestrator and discover its configured clients then.
+        let mut pending = store.workflow(task_id)?.context("missing workflow")?;
+        if store.apply_pending_messages(&mut pending)? {
+            revision = pending.revision;
+        }
+        if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
+            catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
+        }
         let status = flow::advance_at(
             &mut store,
             task_id,
             &config.clients,
-            &catalog,
+            catalog.as_deref().unwrap_or(&[]),
             &config.policy,
             &mut host,
             Some(revision),
@@ -687,6 +707,37 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
+    fn publication_permission(
+        &mut self,
+        publication: &GitPublication,
+    ) -> Result<Option<CommandPermission>> {
+        if let Some(permission) = &publication.permission {
+            if permission.allowed && permission.policy_revision == self.policy_revision {
+                return Ok(Some(permission.clone()));
+            }
+        }
+        let Some(allowed) = self.poll_request("publication_permission", || {
+            Ok(serde_json::to_value(publication)?)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(CommandPermission {
+            policy_revision: self.policy_revision.clone(),
+            allowed,
+            reason:
+                "사용자가 검증된 파일과 표시된 저장소·브랜치의 커밋·푸시·PR 게시를 승인했습니다"
+                    .into(),
+        }))
+    }
+    fn github_executable(&self) -> Result<std::path::PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("gh"))
+            .find(|p| p.is_file())
+            .context("GitHub CLI(gh)를 PATH에서 찾을 수 없습니다")
+    }
+
     fn command_permission(
         &mut self,
         request: &CommandRequest,

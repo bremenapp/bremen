@@ -9,7 +9,7 @@ fn finish_fixture_model(
     let time = now()?;
     let model = request.model.clone();
     store.claim_workflow(flow)?;
-    let attempt = store.start_attempt(
+    let attempt = store.start_attempt_in_workflow(
         flow.task_id,
         request.assignment(flow.team),
         &Policy {
@@ -37,6 +37,10 @@ fn finish_fixture_model(
             window_not_started: false,
         }],
         "storage fixture",
+        Some(WorkflowBoundary {
+            checkpoint: flow.checkpoint,
+            revision: flow.revision,
+        }),
     )?;
     flow.active = Some(ActiveStep::Model(attempt.id));
     store.save_workflow(flow)?;
@@ -436,7 +440,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
 }
 
 #[test]
-fn followup_receipts_survive_restart_and_invalidate_old_completion() -> Result<()> {
+fn followup_receipts_survive_restart_and_hold_old_completion_for_interpretation() -> Result<()> {
     let mut f = CompletedCheck::new()?;
     let id = f.flow.task_id;
     f.store
@@ -457,7 +461,8 @@ fn followup_receipts_survive_restart_and_invalidate_old_completion() -> Result<(
     assert_eq!(f.store.pending_messages(id)?, 1);
     assert!(f.store.apply_pending_messages(&mut f.flow)?);
     assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
-    assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
+    assert!(!f.store.task_plan(id)?.unwrap().evidence.is_empty());
+    assert_eq!(f.flow.completed_followup, Some(old_verification));
     assert!(f.store.complete_task(id, old_verification).is_err());
     assert_eq!(f.store.user_messages(id, 0, 10)?[0].status, "applied");
     assert!(!f.store.apply_pending_messages(&mut f.flow)?);
@@ -828,5 +833,190 @@ fn followup_binding_survives_other_roles_and_legacy_workflows_but_not_team_chang
         assert!(request.fallback.is_none());
         assert!(request.alternatives.is_empty());
     }
+    Ok(())
+}
+
+#[test]
+fn completed_followup_preserves_proof_only_for_publish_reply_and_questions() -> Result<()> {
+    for action in [
+        Action::Publish {
+            request: PublicationRequest {
+                remote: "origin".into(),
+                base: "main".into(),
+                commit_message: "feat: finish task".into(),
+                title: "Finish task".into(),
+                body: "Verified result".into(),
+            },
+        },
+        Action::Reply,
+        Action::Ask {
+            question: "Which branch?".into(),
+        },
+    ] {
+        let mut f = CompletedCheck::new()?;
+        let id = f.flow.task_id;
+        f.store
+            .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+        let original = f.flow.verification;
+        let proof = serde_json::to_value(f.store.task_plan(id)?)?;
+        f.store
+            .send_message(id, "followup", "Publish the completed result")?;
+        f.store.apply_pending_messages(&mut f.flow)?;
+        let Action::Model { request } = f.flow.action.clone() else {
+            unreachable!()
+        };
+        assert_eq!(request.purpose, Purpose::FollowUp);
+        assert!(!request.assignment(f.flow.team).writes_workspace);
+        let (input_command, _) = f.store.last_workflow_command(id)?;
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+        assert_eq!(serde_json::to_value(f.store.task_plan(id)?)?, proof);
+        let waiting = matches!(action, Action::Ask { .. });
+        f.store.accept_workflow_decision(
+            &mut f.flow,
+            attempt,
+            input_command,
+            Decision {
+                response: Some("Prepared the requested response".into()),
+                plan: None,
+                contribution: None,
+                progress: Progress::default(),
+                action,
+            },
+        )?;
+        assert_eq!(f.flow.verification, original);
+        assert_eq!(f.flow.completed_followup, original);
+        assert_eq!(
+            f.store.task(id)?.state,
+            if waiting {
+                TaskState::Waiting
+            } else {
+                TaskState::Completed
+            }
+        );
+        assert_eq!(serde_json::to_value(f.store.task_plan(id)?)?, proof);
+        assert_eq!(f.store.outstanding_messages(id)?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let old = f.flow.verification.unwrap();
+    let work = f.flow.source.clone();
+    f.store
+        .send_message(id, "change", "Change the error output before publishing")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    let (input, _) = f.store.last_workflow_command(id)?;
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    f.store.accept_workflow_decision(
+        &mut f.flow,
+        attempt,
+        input,
+        Decision {
+            response: None,
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: Action::Model { request: work },
+        },
+    )?;
+    assert!(f.flow.completed_followup.is_none());
+    assert!(f.flow.verification.is_none());
+    assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
+    assert!(f.store.complete_task(id, old).is_err());
+    Ok(())
+}
+
+#[test]
+fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
+    for change_files in [false, true] {
+        let mut f = CompletedCheck::new()?;
+        let id = f.flow.task_id;
+        f.store
+            .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+        f.store.send_message(id, "change", "Publish the result")?;
+        f.store.apply_pending_messages(&mut f.flow)?;
+        let Action::Model { request } = f.flow.action.clone() else {
+            unreachable!()
+        };
+        let (input, _) = f.store.last_workflow_command(id)?;
+        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+        let plan = (!change_files).then(|| f.store.task_plan(id).unwrap().unwrap().plan);
+        if change_files {
+            std::fs::write(
+                f.store.task(id)?.workspace.join("outside-change"),
+                "changed",
+            )?;
+        }
+        assert!(f
+            .store
+            .accept_workflow_decision(
+                &mut f.flow,
+                attempt,
+                input,
+                Decision {
+                    response: None,
+                    plan,
+                    contribution: None,
+                    progress: Progress::default(),
+                    action: Action::Reply,
+                }
+            )
+            .is_err());
+        assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_publication_also_cancels_queued_intent_before_any_record_exists() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    f.store.send_message(id, "publish", "Publish this result")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    let (input, _) = f.store.last_workflow_command(id)?;
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    f.store.accept_workflow_decision(
+        &mut f.flow,
+        attempt,
+        input,
+        Decision {
+            response: None,
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: Action::Publish {
+                request: PublicationRequest {
+                    remote: "origin".into(),
+                    base: "main".into(),
+                    commit_message: "feat: deliver".into(),
+                    title: "Deliver".into(),
+                    body: String::new(),
+                },
+            },
+        },
+    )?;
+    f.store
+        .send_message(id, "queued", "Change the destination")?;
+    let stale_revision = f.flow.revision;
+    f.store.cancel_task(id)?;
+    assert!(super::publication::check_revision(&f.store.db, id, stale_revision).is_err());
+    assert_eq!(f.store.user_messages(id, 0, 10)?[1].status, "cancelled");
+    assert_eq!(f.store.pending_messages(id)?, 0);
+    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
+    f.flow = f.store.workflow(id)?.unwrap();
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
     Ok(())
 }

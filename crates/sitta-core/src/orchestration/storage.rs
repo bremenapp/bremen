@@ -6,7 +6,7 @@ pub(super) enum Evidence<'a> {
     Assessment(&'a Assessment),
 }
 
-fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
+pub(super) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
             "SELECT revision,data FROM orchestrations WHERE task_id=?1",
@@ -116,7 +116,7 @@ fn previous_orchestration_request(
     Ok(None)
 }
 
-fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+pub(super) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
     let next = flow
         .revision
         .checked_add(1)
@@ -147,12 +147,25 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = task(&tx, task_id)?;
+        let publication = if current.state == TaskState::Completed {
+            read(&tx, task_id)?.filter(|f| matches!(f.action, Action::Publish { .. }))
+        } else {
+            None
+        };
         ensure!(
             current.state != TaskState::Completed
+                || publication.is_some()
                 || crate::messages::outstanding(&tx, task_id)? != 0,
             "completed task cannot be cancelled"
         );
         crate::messages::cancel_outstanding(&tx, task_id)?;
+        if let Some(id) = publication.as_ref().and_then(|f| f.publication) {
+            crate::command_store::mark_publication_cancelled(&tx, id)?;
+        }
+        if let Some(mut flow) = publication.clone() {
+            // Revoke an in-flight preparation even before it has linked a record.
+            update(&tx, &mut flow)?;
+        }
         let attempt: Option<i64> = tx
             .query_row(
                 "SELECT attempt_id FROM leases WHERE task_id=?1",
@@ -171,6 +184,9 @@ impl Store {
             stop_attempt(&tx, id, Outcome::Cancelled)?;
         } else if let Some(id) = command {
             crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
+        } else if publication.is_some() {
+            workspace_free(&tx, &current.workspace)?;
+            audit(&tx, task_id, None, "user_cancelled", &())?;
         } else {
             workspace_free(&tx, &current.workspace)?;
             let mut flow =
@@ -227,6 +243,8 @@ impl Store {
             consumed_user_message: None,
             orchestration_request: Some(bootstrap),
             decision_repair: None,
+            completed_followup: None,
+            publication: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -322,6 +340,16 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (task, saved) = decision_boundary(&tx, flow, attempt_id, input_command)?;
+        if flow.completed_followup.is_some() {
+            return super::publication::accept(tx, flow, &task, &saved, attempt_id, decision);
+        }
+        ensure!(
+            !matches!(decision.action, Action::Publish { .. } | Action::Reply),
+            Rejected::new(
+                Issue::Format,
+                "publish/reply requires a completed follow-up"
+            )
+        );
         crate::task_plan::accept(
             &tx,
             &task,
@@ -333,6 +361,7 @@ impl Store {
         )?;
         match &decision.action {
             Action::Ask { .. } => {}
+            Action::Publish { .. } | Action::Reply => unreachable!(),
             Action::Model { request } => {
                 crate::task_plan::authorize_role(&tx, &task, &request.role)?
             }
@@ -430,7 +459,9 @@ impl Store {
         // do not know decision_repair cannot execute the saved request either.
         next.active = repair.repeated.then_some(ActiveStep::Dispatching);
         next.checkpoint = Some(saved.id);
-        next.verification = None;
+        if next.completed_followup.is_none() {
+            next.verification = None;
+        }
         // Retain earlier feedback (such as a user's answer or a failed check).
         // The rejected response and its reason are separate prompt data.
         next.decision_repair = Some(repair);
@@ -662,6 +693,10 @@ impl Store {
         flow.action = Action::Model { request };
         flow.active = None;
         flow.verification = None;
+        if flow.completed_followup.take().is_some() {
+            crate::task_plan::invalidate_evidence(&tx, task_id)?;
+        }
+        flow.publication = None;
         flow.feedback = format!("Explicit replanning: {reason}. Earlier actions may already have executed. Inspect saved artifacts and actual command results; do not replay them on assumption.");
         ensure!(
             flow.feedback.len() <= DECISION_LIMIT,
@@ -738,6 +773,22 @@ impl Store {
             request.role == orchestrator,
             "saved orchestration request has another role"
         );
+        let completion = if flow.team == team.reference {
+            flow.completed_followup.or_else(|| {
+                (task.state == TaskState::Completed)
+                    .then_some(flow.verification)
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        request.purpose = if completion.is_some() {
+            Purpose::FollowUp
+        } else if team.config.role(orchestrator)?.kind == RoleKind::Review {
+            Purpose::Review
+        } else {
+            Purpose::Work
+        };
         request.instructions = instructions.into();
         request.reason = reason.into();
         request.validate(&team)?;
@@ -759,12 +810,16 @@ impl Store {
         next.orchestration_request = Some(request.clone());
         next.action = Action::Model { request };
         next.active = None;
-        next.verification = None;
+        next.completed_followup = completion;
+        next.verification = completion;
         next.user_message = Some(last);
         if flow.team != team.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task.id])?;
         }
-        crate::task_plan::invalidate_evidence(&tx, task.id)?;
+        if completion.is_none() {
+            next.publication = None;
+            crate::task_plan::invalidate_evidence(&tx, task.id)?;
+        }
         tx.execute(
             "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending'",
             [task.id],

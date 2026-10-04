@@ -4,8 +4,8 @@ import {startControls} from './controls.mjs';
 
 for (const replacement of ['server', 'controller', 'read-only']) {
 test(`controls preserve drafts, reject approval replay and stop after ${replacement} replacement`, async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
-  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, f) {this.listeners[type] = f;}}]));
+  const ids = ['controls','publication-link','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', removeAttribute(name) {delete this[name];}, listeners:{}, addEventListener(type, f) {this.listeners[type] = f;}}]));
   const originals = {document:globalThis.document, fetch:globalThis.fetch, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   let poll, next, posts = [], pendingPost;
   const question = {session:"controller-1", revision:4, workflow_revision:7, running:false, cancelling:false, can_run:false, question:'Which file?', pending:null};
@@ -74,8 +74,8 @@ test(`controls preserve drafts, reject approval replay and stop after ${replacem
 }
 
 test('follow-up composer stays available and retries a lost receipt with the same identity', async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
-  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const ids = ['controls','publication-link','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', removeAttribute(name) {delete this[name];}, listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
   const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   const posts = [];
   let poll, loseResponse = true, failure;
@@ -96,6 +96,16 @@ test('follow-up composer stays available and retries a lost receipt with the sam
       return {ok:true, json:async () => ({enabled:true, token:'host-1', state})};
     }});
     await flush();
+    assert.equal(nodes['publication-link'].hidden, true);
+    state = {...state, publication:{pull_request:{url:'https://github.com/fixture/project/pull/2', number:2, state:'merged'}}};
+    await poll();
+    assert.equal(nodes['publication-link'].hidden, false);
+    assert.equal(nodes['publication-link'].href, 'https://github.com/fixture/project/pull/2');
+    assert.match(nodes['publication-link'].textContent, /병합됨/);
+    state = {...state, publication:{pull_request:{url:'javascript:alert(1)', number:2}}};
+    await poll();
+    assert.equal(nodes['publication-link'].hidden, true);
+    assert.equal(nodes['publication-link'].href, undefined);
     assert.equal(nodes['answer-form'].hidden, false);
     assert.equal(nodes.answer.disabled, false);
     nodes['control-answer'].value = '이 작업의 오류 처리도 수정해';
@@ -143,8 +153,8 @@ test('follow-up composer stays available and retries a lost receipt with the sam
 });
 
 test('idle outstanding messages can be cancelled without enabling empty cancellation', async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
-  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const ids = ['controls','publication-link','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', removeAttribute(name) {delete this[name];}, listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
   const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   const posts = [];
   let poll;
@@ -182,8 +192,8 @@ test('idle outstanding messages can be cancelled without enabling empty cancella
 });
 
 test('recovery binds the displayed owner, never retries, and leaves resume explicit', async () => {
-  const ids = ['controls','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
-  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
+  const ids = ['controls','publication-link','control-status','control-error','control-prompt','prompt-title','prompt-help','prompt-detail','approve','decline','answer-form','control-question','control-answer','run','recover','cancel','answer'];
+  const nodes = Object.fromEntries(ids.map(id => [id, {hidden:false, disabled:false, value:'', textContent:'', removeAttribute(name) {delete this[name];}, listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}}]));
   const originals = {document:globalThis.document, setTimeout:globalThis.setTimeout, clearTimeout:globalThis.clearTimeout};
   let poll, offline = false;
   const posts = [], flush = () => new Promise(resolve => setImmediate(resolve));

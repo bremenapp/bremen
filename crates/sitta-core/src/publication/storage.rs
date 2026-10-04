@@ -33,7 +33,7 @@ fn completed(db: &Connection, task_id: i64, revision: &str) -> Result<i64> {
     let verification: Verification = decode(raw)?;
     let checkpoint = latest_checkpoint(db, task_id)?.context("missing completed checkpoint")?;
     ensure!(
-        verification.checkpoint_id == checkpoint.id
+        (verification.checkpoint_id == checkpoint.id || retains_verification(db, task_id, id)?)
             && verification.workspace_revision == revision
             && checkpoint.workspace_revision == revision,
         "completed artifacts changed; verify them again"
@@ -43,6 +43,7 @@ fn completed(db: &Connection, task_id: i64, revision: &str) -> Result<i64> {
 
 pub(crate) fn verify(db: &Connection, id: i64) -> Result<GitPublication> {
     let value = load(db, id)?;
+    crate::orchestration::publication::check_intent(db, &value)?;
     ensure!(
         !value.cancelled,
         "publication was cancelled; explicitly resume it before execution"
@@ -143,11 +144,31 @@ impl Store {
             pull_request: None,
             cancelled: false,
             last_error: None,
+            permission: None,
         };
         save(&tx, &value)?;
         audit(&tx, value.task_id, None, "publication", &value)?;
         tx.commit()?;
         Ok(value)
+    }
+
+    /// The trusted application can retain an approval for this immutable scope.
+    pub fn authorize_publication(&mut self, id: i64, permission: CommandPermission) -> Result<()> {
+        ensure!(
+            permission.allowed
+                && !permission.policy_revision.trim().is_empty()
+                && !permission.reason.trim().is_empty(),
+            "publication permission is missing"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut value = verify(&tx, id)?;
+        value.permission = Some(permission);
+        save(&tx, &value)?;
+        audit(&tx, value.task_id, None, "publication_authorized", &value)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn publication(&self, id: i64) -> Result<GitPublication> {
@@ -169,6 +190,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::command_store::mark_publication_cancelled(&tx, id)?;
         let value = load(&tx, id)?;
+        crate::orchestration::publication::cancel_linked_intent(&tx, &value)?;
         if let Some(command_id) = tx
             .query_row(
                 "SELECT command_id FROM command_leases WHERE task_id=?1",
@@ -197,10 +219,21 @@ impl Store {
     /// Explicit resume only clears cancellation. Writer cleanup and all command
     /// permissions must still be established afresh by the trusted caller.
     pub fn resume_publication(&mut self, id: i64) -> Result<()> {
+        self.resume_publication_at(id, None)
+    }
+
+    pub(crate) fn resume_publication_at(
+        &mut self,
+        id: i64,
+        workflow_revision: Option<i64>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut value = load(&tx, id)?;
+        if let Some(revision) = workflow_revision {
+            crate::orchestration::publication::check_revision(&tx, value.task_id, revision)?;
+        }
         workspace_free(&tx, &value.review.workspace)?;
         completed(&tx, value.task_id, &value.review.workspace_revision)?;
         value.cancelled = false;

@@ -22,6 +22,7 @@ impl std::fmt::Display for PendingUserMessages {
 
 impl std::error::Error for PendingUserMessages {}
 
+#[derive(Clone, Copy)]
 pub(crate) struct WorkflowBoundary {
     pub checkpoint: Option<i64>,
     pub revision: i64,
@@ -922,7 +923,18 @@ impl Store {
             input_checkpoint: Some(input.id),
         };
         save_attempt(&tx, &value)?;
-        crate::task_plan::invalidate_role(&tx, task_id, &value.assignment.role)?;
+        #[cfg(target_os = "macos")]
+        let preserve_role = crate::orchestration::publication::preserves_completion(
+            &tx,
+            task_id,
+            &value.assignment,
+            boundary,
+        )?;
+        #[cfg(not(target_os = "macos"))]
+        let preserve_role = false;
+        if !preserve_role {
+            crate::task_plan::invalidate_role(&tx, task_id, &value.assignment.role)?;
+        }
         tx.execute(
             "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
             params![task.workspace.to_str(), task_id, value.id],
@@ -1269,7 +1281,24 @@ impl Store {
     }
 }
 
+/// Read the retained-proof marker without depending on a platform adapter.
+pub(crate) fn retains_verification(db: &Connection, task_id: i64, id: i64) -> Result<bool> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let flow: serde_json::Value = raw.map(decode).transpose()?.unwrap_or_default();
+    Ok(flow["completed_followup"].as_i64() == Some(id))
+}
+
 pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> Result<()> {
+    ensure!(
+        !retains_verification(db, id, verification_id)?,
+        "follow-up intent must be accepted before retaining completion"
+    );
     ensure!(
         crate::messages::pending(db, id)? == 0,
         "new user messages have not been applied"

@@ -272,6 +272,8 @@ pub(crate) fn audit(
                     TimelineKind::Waiting,
                     action["question"].as_str().unwrap_or("사용자 답변 대기"),
                 ),
+                Some("publish") => entry(TimelineKind::Handoff, "검증된 결과의 PR 게시 요청 수락"),
+                Some("reply") => entry(TimelineKind::Handoff, "완료 결과에 대한 답변 수락"),
                 Some("check") => entry(TimelineKind::Handoff, "검사 실행 요청 수락"),
                 Some("complete") => entry(
                     TimelineKind::Handoff,
