@@ -10,6 +10,8 @@ use support::{Project, Provider, PROVIDERS};
 
 const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
 const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
+#[path = "conversational_publication/mod.rs"]
+mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
 fn check() -> CommandRequest {
@@ -2828,7 +2830,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
         for round in 0..2 {
             if round == 1 {
                 p.store
-                    .send_message(p.task.id, "next-message", "Inspect the error case too")?;
+                    .send_message(p.task.id, "next-message", "Explain the completed result")?;
                 p.reopen()?;
             }
             response(
@@ -2846,6 +2848,20 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                 ),
                 None,
             )?;
+            if round == 1 {
+                response(
+                    &p,
+                    provider,
+                    &serde_json::to_string(&flow::Decision {
+                        response: Some("Completed result explained".into()),
+                        plan: None,
+                        contribution: None,
+                        progress: Progress::default(),
+                        action: flow::Action::Reply,
+                    })?,
+                    None,
+                )?;
+            }
             assert_eq!(
                 models.advance(&mut p, &mut Host::new())?,
                 flow::Status::Advanced
@@ -3107,8 +3123,20 @@ fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Res
         for round in 0..2 {
             if round == 1 {
                 p.store
-                    .send_message(p.task.id, "followup", "Inspect the next case")?;
+                    .send_message(p.task.id, "followup", "Explain the completed result")?;
                 p.reopen()?;
+                response(
+                    &p,
+                    Provider::Codex,
+                    &serde_json::to_string(&flow::Decision {
+                        response: Some("Completed result explained".into()),
+                        plan: None,
+                        contribution: None,
+                        progress: Progress::default(),
+                        action: flow::Action::Reply,
+                    })?,
+                    None,
+                )?;
             }
             assert_eq!(
                 models.advance(&mut p, &mut Host::new())?,
@@ -3512,5 +3540,94 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     )?)?;
     assert_eq!(snapshot["history"][0]["pid"], snapshot["history"][1]["pid"]);
     assert_ne!(snapshot["history"][1]["pid"], snapshot["history"][2]["pid"]);
+    Ok(())
+}
+
+#[test]
+fn completed_followup_uses_a_proposed_configured_fallback() -> Result<()> {
+    let mut p = Project::new()?;
+    fs::write(p.workspace.join("api.py"), GOOD)?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
+    let target = request(
+        &models.catalog,
+        Provider::Gemini,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let team = p.store.default_team()?;
+    let mut config = team.config;
+    config.fallbacks = vec![TeamFallback {
+        id: "gemini".into(),
+        model: target.model,
+        effort: Preference::Fixed(target.effort),
+    }];
+    p.store.update_team(team.reference, config)?;
+    let mut first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    first.alternatives = vec![flow::FallbackChoice {
+        id: "gemini".into(),
+        effort: Effort::ModelDefined,
+        reason: "Configured available fallback".into(),
+    }];
+    start(&mut p, first, &[])?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Completed".into(),
+                    evidence: "Inspected API".into(),
+                    limitations: vec![],
+                },
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Advanced
+    );
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    p.mode(Provider::Codex, "quota-high")?;
+    response(
+        &p,
+        Provider::Gemini,
+        &serde_json::to_string(&flow::Decision {
+            response: Some("Explained result".into()),
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: flow::Action::Reply,
+        })?,
+        None,
+    )?;
+    p.store
+        .send_message(p.task.id, "followup", "Explain the completed result")?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Advanced
+    );
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let attempts = p.store.report(p.task.id)?.attempts;
+    assert_eq!(attempts.len(), 2);
+    let last = &attempts[1].attempt.assignment;
+    assert_eq!(last.model.provider, "google");
+    assert!(!last.writes_workspace);
+    assert_eq!(
+        last.team.as_ref().unwrap().fallback.as_deref(),
+        Some("gemini")
+    );
     Ok(())
 }

@@ -15,7 +15,7 @@ async function harness(scenario, run) {
     historyFails = scenario === 'history-failure' || scenario === 'initial-failure';
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {id, content:'page-A', hidden:true, disabled:false, value:'',
-      textContent:'', style:{}, children:[], listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}});
+      textContent:'', removeAttribute(name) {delete this[name];}, style:{}, children:[], listeners:{}, addEventListener(type, fn) {this.listeners[type] = fn;}});
     return nodes.get(id);
   }
   try {

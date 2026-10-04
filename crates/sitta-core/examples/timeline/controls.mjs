@@ -3,6 +3,7 @@ export function startControls(context) {
   const $ = id => document.getElementById(id);
   let state, token, busy = false, online = false, timer, messageReceipt, boundaryChanged = false;
   const labels = {
+    publication_permission: ['PR 게시 승인', '표시된 파일·저장소·브랜치와 커밋·PR 내용을 확인하세요. 이 게시 작업의 커밋·푸시·PR 생성과 같은 작업의 재개에 적용됩니다.'],
     command_permission: ['명령 실행 승인', '실행 파일·인자·작업 경로를 확인하세요. 이 명령 한 번에만 적용됩니다.'],
     claude_approval: ['Claude 도구 실행 승인', '표시된 도구와 인수로 이번 호출을 실행합니다. 명령은 작업 폴더 밖에도 영향을 줄 수 있습니다.'],
     gemini_approval: ['Antigravity 도구 실행 승인', '표시된 도구와 인수로 이번 호출을 실행합니다. 명령에서 시작한 외부 작업의 종료는 별도로 확인합니다.'],
@@ -21,6 +22,19 @@ export function startControls(context) {
         $('control-status').textContent = '실행기가 바뀌었습니다. 화면을 새로고침해 작업을 다시 확인하세요.';
       }
       return;
+    }
+    const publicationLink = $('publication-link');
+    if (publicationLink) {
+      const raw = state.publication?.pull_request?.url;
+      const safe = typeof raw === 'string' && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(raw);
+      publicationLink.hidden = !safe;
+      if (safe) {
+        const pr = state.publication.pull_request;
+        const status = {open:'열림', closed:'닫힘', merged:'병합됨'}[pr.state];
+        publicationLink.href = raw;
+        publicationLink.textContent = `PR #${pr.number}${status ? ` · ${status}` : ''} 열기`;
+      }
+      else publicationLink.removeAttribute('href');
     }
     const prompt = state.pending, cleanup = prompt?.kind.endsWith('_cleanup');
     $('controls').hidden = false;
