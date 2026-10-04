@@ -174,12 +174,15 @@ pub(super) fn advance(
     let mut value = if let Some(id) = flow.publication {
         let value = store.publication(id)?;
         ensure!(
-            value.task_id == flow.task_id
-                && value.request == *request
-                && Some(value.verification_id) == flow.completed_followup,
+            value.task_id == flow.task_id && Some(value.verification_id) == flow.completed_followup,
             "a publication already exists for this result; inspect and resume its saved scope"
         );
-        value
+        if value.request == *request {
+            value
+        } else {
+            let review = store.git_delivery_status(flow.task_id)?;
+            store.prepare_publication(&review, request.clone())?
+        }
     } else {
         let review = store.git_delivery_status(flow.task_id)?;
         store.prepare_publication(&review, request.clone())?
@@ -217,7 +220,7 @@ pub(super) fn advance(
     if !permission.allowed {
         return Ok(Status::Paused("PR 게시를 허용하지 않았습니다".into()));
     }
-    store.authorize_publication(value.id, permission.clone())?;
+    store.authorize_publication(&value, permission.clone())?;
     let gh = host.github_executable()?;
     let mut scoped = ScopedHost { host, permission };
     match crate::publication::publish(store, value.id, &gh, &mut scoped) {

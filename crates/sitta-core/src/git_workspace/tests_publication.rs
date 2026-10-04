@@ -196,6 +196,115 @@ else:
 }
 
 #[test]
+fn unapproved_publication_can_be_revised_but_old_scope_cannot_authorize_it() {
+    let mut f = Fixture::new();
+    f.p.git(&[
+        "config",
+        "--unset",
+        &format!("url.{}.insteadOf", f.remote.display()),
+    ]);
+    f.p.store.cancel_publication(f.value.id).unwrap();
+    let mut revised = request();
+    revised.commit_message = "fix: deliver corrected result".into();
+    revised.title = "Corrected title".into();
+    let review = f.p.store.git_delivery_status(f.task.id).unwrap();
+    let updated =
+        f.p.store
+            .prepare_publication(&review, revised.clone())
+            .unwrap();
+    assert_eq!(updated.id, f.value.id);
+    assert!(updated.cancelled);
+    assert!(updated.permission.is_none());
+    f.p.reopen();
+    f.p.store.resume_publication(updated.id).unwrap();
+    assert_eq!(f.p.store.publication(updated.id).unwrap().request, revised);
+    assert!(f
+        .p
+        .store
+        .authorize_publication(&f.value, permission())
+        .unwrap_err()
+        .to_string()
+        .contains("scope changed"));
+    assert!(f
+        .p
+        .store
+        .publication(updated.id)
+        .unwrap()
+        .permission
+        .is_none());
+    f.p.store
+        .authorize_publication(&updated, permission())
+        .unwrap();
+    assert!(f
+        .p
+        .store
+        .prepare_publication(&review, request())
+        .unwrap_err()
+        .to_string()
+        .contains("approved or started"));
+    let same = f.p.store.prepare_publication(&review, revised).unwrap();
+    assert!(same.permission.is_some());
+    assert_eq!(f.p.store.publications(f.task.id).unwrap().len(), 1);
+    assert_eq!(f.count(PublicationStep::Stage), 0);
+}
+
+#[test]
+fn live_publisher_and_started_commands_prevent_scope_revision() {
+    let mut f = Fixture::new();
+    f.p.git(&[
+        "config",
+        "--unset",
+        &format!("url.{}.insteadOf", f.remote.display()),
+    ]);
+    let mut revised = request();
+    revised.title = "Must not replace running scope".into();
+    let claim = Lock::at(&f.p.store.path.with_extension("publication-lock")).unwrap();
+    let review = f.p.store.git_delivery_status(f.task.id).unwrap();
+    assert!(f
+        .p
+        .store
+        .prepare_publication(&review, revised.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("owned by another"));
+    drop(claim);
+    // An admitted command freezes scope even before a commit receipt exists.
+    let mut running = RunningCommand::start_publication(
+        &mut f.p.store,
+        &PublicationCommand {
+            publication_id: f.value.id,
+            step: PublicationStep::Inspect,
+        },
+        &review,
+        CommandRequest {
+            program: "/usr/bin/true".into(),
+            args: vec![],
+            directory: ".".into(),
+        },
+        &permission(),
+    )
+    .unwrap();
+    while !running
+        .poll(&mut f.p.store, Duration::from_millis(5))
+        .unwrap()
+    {}
+    let id = running.id();
+    running.finish(&mut f.p.store, proof(id)).unwrap();
+    let saved = f.p.store.publication(f.value.id).unwrap();
+    assert!(saved.permission.is_none() && saved.commit.is_none());
+    let review = f.p.store.git_delivery_status(f.task.id).unwrap();
+    assert!(f
+        .p
+        .store
+        .prepare_publication(&review, revised)
+        .unwrap_err()
+        .to_string()
+        .contains("approved or started"));
+    assert_eq!(f.count(PublicationStep::Inspect), 1);
+    assert_eq!(f.state()["creates"], 0);
+}
+
+#[test]
 fn completed_task_publishes_without_turning_git_commands_into_checks() {
     let mut f = Fixture::new();
     let source_head = f.p.git(&["rev-parse", "HEAD"]);
