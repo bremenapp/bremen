@@ -158,7 +158,8 @@ document.querySelectorAll('[data-filter]').forEach(button => button.addEventList
   render();
 }));
 $('reconnect').addEventListener('click', () => {
-  if (loading || boundaryChanged) return;
+  if (boundaryChanged) { location.reload(); return; }
+  if (loading) return;
   historyVerified = false;
   controls.render();
   model.reset();
