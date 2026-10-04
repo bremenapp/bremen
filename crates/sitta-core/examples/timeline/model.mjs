@@ -62,11 +62,15 @@ export class TimelineModel {
       if (['append', 'replace'].includes(stream.operation)) {
         // Separators count against the same bound as text. Keep part identities
         // rather than guessing boundaries from arrival order or punctuation.
-        if (!block.parts.has(stream.part) && block.parts.size) block.bytes += 2;
-        const [part, bytes, cut] = clip(entry.text, Math.max(0, BLOCK_BYTES - block.bytes));
-        block.parts.set(stream.part, (block.parts.get(stream.part) ?? '') + part);
-        block.bytes += bytes;
-        block.truncated ||= cut;
+        const separator = !block.parts.has(stream.part) && block.parts.size ? 2 : 0;
+        const remaining = BLOCK_BYTES - block.bytes;
+        if (separator > remaining) block.truncated = true;
+        else {
+          const [part, bytes, cut] = clip(entry.text, remaining - separator);
+          block.parts.set(stream.part, (block.parts.get(stream.part) ?? '') + part);
+          block.bytes += separator + bytes;
+          block.truncated ||= cut;
+        }
       }
       block.truncated ||= entry.truncated;
       block.status = stream.status;
