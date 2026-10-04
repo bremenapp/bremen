@@ -25,7 +25,7 @@ pub enum AgentTool {
         paths: Vec<String>,
     },
     /// A read-only native helper within its parent's role. Reported child tokens
-    /// are observational: the provider's parent meter already includes them.
+    /// are observational; accounting uses the adapter's provider usage meters.
     Subagent {
         role: String,
         model: String,
