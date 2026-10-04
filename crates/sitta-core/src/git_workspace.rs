@@ -23,6 +23,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod delivery;
+
 const METADATA_LIMIT: usize = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 1024 * 1024;
 
