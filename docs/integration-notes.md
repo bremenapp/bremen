@@ -305,6 +305,12 @@ Sitta에서 상속한 `CODEX_MANAGED_BY_*` 환경변수가 있으면 공식 CLI�
 세 제공사의 로컬 피어로 파일 변경 후 응답 보완·DB 재개·완료와 사용량 보존을 확인했다. Codex는 정상 종료한 대화를 재개했고 명령을 다시 실행하지 않았다. 반복 오류, 현재 정책 재검사, 취소·후속 지시, 외부 파일·체크포인트 변경, 저장 실패, 종료 미확인과 화면 제어기 재시작을 검사했다. 실제 모델이 오류를 얼마나 잘 보완하는지와 추가 구독 소모는 이번 로컬 검증으로 판단하지 않는다.
 
 
+## Codex 서브에이전트 격리
+
+2026-10-04, 고정 CLI 0.159.2를 모델 호출 없이 조사했다. 기존 `--disable multi_agent --disable multi_agent_v2`는 `config/read`에서 모두 false였지만 `debug prompt-input`에는 위임 안내가 남았다. `agents.enabled=false`를 추가하면 유효 설정이 false로 나타나고 안내가 사라졌다. 제품은 두 연결 모드에서 이 값을 명시하고, 대화 시작·재개 전에 검사한다. 로컬 프로토콜 테스트는 설정 활성화·누락·null·문자열 값을 거부하고 대화와 모델 턴이 시작되지 않는지 확인한다. 일회성 재현 코드와 정제된 결과는 [보관 브랜치](https://github.com/getsitta/sitta/tree/archive/codex-agent-isolation-2026-10-04/probes/codex-agent-isolation)에 둔다. 실제 서브에이전트 실행이나 취소를 검증한 것은 아니다.
+
+Codex native 서브에이전트 활성화는 보류한다. [공식 문서](https://learn.chatgpt.com/docs/agent-configuration/subagents)에 따르면 자식 생성 시 부모 턴의 sandbox·승인 설정을 다시 적용하므로 custom agent의 읽기 전용 기본값만으로 권한을 분리할 수 없다. 고정 CLI의 생성된 app-server 스키마에는 spawn 전용 승인 요청이 없었다. [도구 훅](https://learn.chatgpt.com/docs/hooks#tool-coverage)은 `spawn_agent`를 관찰할 수 있지만 오류·시간 초과·잘못된 응답이 실행 차단을 보장하지 않아 단독 권한 경계로 채택하지 않았다. 현재 Sitta 계약에 맞는 실행 전 모델·추론 강도·권한 집행을 먼저 확보해야 하며, 이후 자식 사용량·부모 취소·재개 경계를 검증해야 한다. 이 결과는 Codex 자체의 서브에이전트 기능이 없다는 뜻이 아니다.
+
 ## Claude native 도구 연결
 
 2026-10-03 Claude Code 2.1.286과 [공식 Agent SDK 0.3.286 배포본](https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.286.tgz)의 타입을 기준으로 승인·도구 결과 경로를 연결했다. SDK·Node 의존성은 추가하지 않았다. [공식 권한 평가 순서](https://code.claude.com/docs/en/agent-sdk/permissions)에 따라 자동 승인보다 앞서 평가되는 도구별 `ask` 규칙과 stdio 권한 콜백을 사용한다. 실제 고정 버전 CLI의 모델 호출 없는 조회에서 `default` 모드, 활성 `flagSettings` 규칙, 외부 MCP 없음이 확인됐다. 구체 API·권한 범위·종료 조건은 [README의 Claude 계약](../README.md#claude-adapter)에 둔다.
