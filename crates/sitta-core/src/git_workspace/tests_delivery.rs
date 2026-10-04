@@ -172,3 +172,41 @@ fn active_and_unconfirmed_writers_block_delivery_until_cleanup() {
     crate::commands::recover(&mut p.store, id, proof(id)).unwrap();
     p.store.check_git_delivery_status(&before).unwrap();
 }
+
+#[test]
+fn staged_removal_can_share_a_path_with_an_untracked_file() {
+    let mut p = Project::new();
+    let task = p.create();
+    p.source = task.workspace.clone();
+    p.git(&["rm", "--cached", "tracked.txt"]);
+    let worktree = p.worktree(task.id);
+    let index = fs::read(worktree.git_directory.join("index")).unwrap();
+    let status = p.store.git_delivery_status(task.id).unwrap();
+    assert_eq!(
+        status.changes,
+        vec![
+            GitFileStatus {
+                path: "tracked.txt".into(),
+                status: "D.".into(),
+                conflicted: false
+            },
+            GitFileStatus {
+                path: "tracked.txt".into(),
+                status: "??".into(),
+                conflicted: false
+            },
+        ]
+    );
+    p.store.check_git_delivery_status(&status).unwrap();
+    assert_eq!(
+        fs::read(worktree.git_directory.join("index")).unwrap(),
+        index
+    );
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    fs::write(p.source.join("tracked.txt"), "replacement\n").unwrap();
+    assert!(p.store.check_git_delivery_status(&status).is_err());
+    let replacement = p.store.git_delivery_status(task.id).unwrap();
+    assert_eq!(replacement.changes, status.changes);
+    p.git(&["add", "tracked.txt"]);
+    assert!(p.store.check_git_delivery_status(&replacement).is_err());
+}

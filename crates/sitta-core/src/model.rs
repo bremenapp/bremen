@@ -136,6 +136,7 @@ pub struct GitDeliveryStatus {
 
 /// Native porcelain status: index/worktree XY, with '.' for unchanged and
 /// '??' for an untracked file. Rename detection is disabled (delete + add).
+/// A staged removal and untracked replacement can share the same path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitFileStatus {
     pub path: PathBuf,

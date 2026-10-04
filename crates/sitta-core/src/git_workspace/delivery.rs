@@ -59,11 +59,9 @@ fn parse(bytes: &[u8]) -> Result<(String, Option<String>, Vec<GitFileStatus>)> {
             });
         }
     }
+    // Git can report a staged removal and an untracked replacement at the
+    // same path. Preserve both records, in their native order for equal paths.
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    ensure!(
-        !changes.windows(2).any(|rows| rows[0].path == rows[1].path),
-        "duplicate Git status path"
-    );
     Ok((
         head.context("missing Git HEAD")?,
         branch.context("missing Git branch")?,
