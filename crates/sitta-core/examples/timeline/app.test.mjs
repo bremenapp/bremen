@@ -9,7 +9,8 @@ const history = {entries:[], cursor:{journal:'journal-A', task_id:1, seq:0}, omi
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function harness(scenario, run) {
-  const originals = Object.fromEntries(['document','fetch','setTimeout','clearTimeout'].map(key => [key, globalThis[key]]));
+  const originals = Object.fromEntries(['document','location','fetch','setTimeout','clearTimeout'].map(key => [key, globalThis[key]]));
+  let reloads = 0;
   const nodes = new Map(), timers = new Map(), posts = [], requests = [];
   let timerId = 0, server = 'A', controlFails = scenario.startsWith('control-failure') || scenario === 'initial-failure',
     historyFails = scenario === 'history-failure' || scenario === 'initial-failure';
@@ -20,6 +21,7 @@ async function harness(scenario, run) {
   }
   try {
     globalThis.document = {getElementById:node, querySelectorAll:() => []};
+    globalThis.location = {reload() {reloads++;}};
     globalThis.setTimeout = fn => {timers.set(++timerId, fn); return timerId;};
     globalThis.clearTimeout = id => timers.delete(id);
     globalThis.fetch = async (url, options = {}) => {
@@ -41,7 +43,7 @@ async function harness(scenario, run) {
     };
     await import(`./app.mjs?scenario=${scenario}`);
     await flush();
-    await run({node, posts, requests, replace:() => {server = 'B';},
+    await run({reloads:() => reloads, node, posts, requests, replace:() => {server = 'B';},
       recover:() => {controlFails = historyFails = false;},
       tick:async () => {const pending = [...timers.values()]; timers.clear(); await Promise.all(pending.map(fn => fn())); await flush();}});
   } finally {
@@ -52,7 +54,7 @@ async function harness(scenario, run) {
 }
 
 test('initial control failure cannot attach a replacement server to the displayed task', async () => {
-  await harness('control-failure', async ({node, posts, requests, replace, tick}) => {
+  await harness('control-failure', async ({node, posts, requests, replace, tick, reloads}) => {
     assert.equal(node('request').textContent, history.task.request);
     assert.equal(node('run').disabled, true);
     replace();
@@ -63,6 +65,7 @@ test('initial control failure cannot attach a replacement server to the displaye
     node('run').listeners.click();
     node('reconnect').listeners.click();
     await flush();
+    assert.equal(reloads(), 1);
     assert.equal(posts.length, 0);
     assert.ok(requests.every(({options}) => options.headers['X-Sitta-Page'] === 'page-A'));
   });
@@ -96,7 +99,7 @@ test('a read-only page cannot gain authority when its server is replaced', async
 });
 
 test('reloading history disables controls until the new read completes', async () => {
-  await harness('reconnect', async ({node, posts}) => {
+  await harness('reconnect', async ({node, posts, reloads}) => {
     assert.equal(node('run').disabled, false);
     node('reconnect').listeners.click();
     assert.equal(node('run').disabled, true);
@@ -104,6 +107,7 @@ test('reloading history disables controls until the new read completes', async (
     assert.equal(posts.length, 0);
     await flush();
     assert.equal(node('run').disabled, false);
+    assert.equal(reloads(), 0);
   });
 });
 
