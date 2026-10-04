@@ -1089,6 +1089,7 @@ fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
 }
 
 mod native_tools;
+mod subagents;
 
 fn dormant_quota_reply(weekly: f64) -> Value {
     let mut value = quota_reply(0.0, weekly);

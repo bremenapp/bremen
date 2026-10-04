@@ -577,6 +577,10 @@ pub enum ClaudeEvent {
         decision: Option<crate::codex::ApprovalDecision>,
     },
     Tool(crate::AgentToolRun),
+    SubagentProgress {
+        run_id: i64,
+        text: String,
+    },
     Content(crate::content::ContentEvent),
     /// The completed result body, separate from partial streaming text.
     FinalAnswer {

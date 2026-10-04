@@ -174,10 +174,10 @@ pub(crate) fn audit(
                 TimelineKind::Tool,
                 format!(
                     "{} · {label}",
-                    if matches!(run.tool, AgentTool::Command { .. }) {
-                        "명령"
-                    } else {
-                        "파일 변경"
+                    match run.tool {
+                        AgentTool::Command { .. } => "명령",
+                        AgentTool::FileChange { .. } => "파일 변경",
+                        AgentTool::Subagent { .. } => "읽기 전용 하위 에이전트",
                     }
                 ),
             );

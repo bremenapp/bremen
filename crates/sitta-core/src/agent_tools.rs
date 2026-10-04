@@ -24,6 +24,19 @@ pub enum AgentTool {
     FileChange {
         paths: Vec<String>,
     },
+    /// A read-only native helper within its parent's role. Reported child tokens
+    /// are observational: the provider's parent meter already includes them.
+    Subagent {
+        role: String,
+        model: String,
+        effort: String,
+        description: String,
+        prompt: String,
+        provider_id: Option<String>,
+        result: Option<String>,
+        result_truncated: bool,
+        reported_tokens: Option<i64>,
+    },
 }
 
 /// An adapter observation, not a claim that this tool independently verified the
@@ -76,6 +89,19 @@ impl Store {
                     paths.truncate(16);
                     for path in paths {
                         *path = path.chars().take(1024).collect();
+                    }
+                }
+                AgentTool::Subagent {
+                    prompt,
+                    result,
+                    result_truncated,
+                    ..
+                } => {
+                    *prompt = prompt.chars().take(4096).collect();
+                    if let Some(text) = result {
+                        let clipped: String = text.chars().take(4096).collect();
+                        *result_truncated |= clipped.len() < text.len();
+                        *text = clipped;
                     }
                 }
             }
@@ -151,6 +177,39 @@ impl Store {
                 ensure!(
                     before == after && old_directory == new_directory,
                     "agent command identity changed"
+                );
+            }
+            if let (
+                AgentTool::Subagent {
+                    role,
+                    model,
+                    effort,
+                    description,
+                    prompt,
+                    provider_id,
+                    ..
+                },
+                AgentTool::Subagent {
+                    role: next_role,
+                    model: next_model,
+                    effort: next_effort,
+                    description: next_description,
+                    prompt: next_prompt,
+                    provider_id: next_id,
+                    ..
+                },
+            ) = (&previous.tool, &run.tool)
+            {
+                ensure!(
+                    role == next_role
+                        && model == next_model
+                        && effort == next_effort
+                        && description == next_description
+                        && prompt == next_prompt
+                        && provider_id
+                            .as_ref()
+                            .is_none_or(|id| Some(id) == next_id.as_ref()),
+                    "subagent identity changed"
                 );
             }
             ensure!(

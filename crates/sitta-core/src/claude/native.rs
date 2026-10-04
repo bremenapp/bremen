@@ -1,6 +1,6 @@
 use super::*;
 
-const TOOLS: &[&str] = &["Read", "Write", "Edit", "Glob", "Grep", "Bash"];
+const TOOLS: &[&str] = &["Read", "Write", "Edit", "Glob", "Grep", "Bash", "Agent"];
 
 /// Provider context plus a connection-local identity. Never reconstruct approval
 /// from saved JSON or a model response; answer the exact emitted request.
@@ -16,13 +16,17 @@ pub struct ClaudeApproval {
 #[derive(Default)]
 pub(super) struct NativeState {
     approvals: Vec<ClaudeApproval>,
-    tools: BTreeMap<String, Tool>,
+    pub(super) tools: BTreeMap<String, Tool>,
+    pub(super) children: BTreeMap<String, String>,
+    pub(super) retired_children: VecDeque<String>,
+    pub(super) stop_requests: BTreeMap<String, String>,
 }
-struct Tool {
-    name: String,
-    input: Value,
-    permission: Option<bool>,
-    run: Option<AgentToolRun>,
+pub(super) struct Tool {
+    pub(super) name: String,
+    pub(super) input: Value,
+    pub(super) permission: Option<bool>,
+    pub(super) run: Option<AgentToolRun>,
+    pub(super) parent: Option<String>,
 }
 
 pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
@@ -37,7 +41,7 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     replace(&mut spec.args, "--tools", &TOOLS.join(","))?;
     replace(&mut spec.args, "--permission-mode", "default")?;
     replace(&mut spec.args, "--allowedTools", "")?;
-    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native Read, Write, Edit, Glob, Grep and Bash to inspect, edit and test the assigned workspace. Each tool request is authorized by the host. Keep commands in the foreground, report actual results separately from your assessment, and do not delegate or change configuration. A review role must remain read-only.")?;
+    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review role must remain read-only.")?;
     let i = spec.args.iter().position(|v| v == "--settings").unwrap() + 1;
     let mut settings: Value =
         serde_json::from_str(spec.args[i].to_str().context("invalid settings")?)?;
@@ -45,6 +49,9 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     spec.args[i] = serde_json::to_string(&settings)?.into();
     spec.args
         .extend(["--permission-prompt-tool".into(), "stdio".into()]);
+    spec.args.push("--forward-subagent-text".into());
+    spec.env
+        .insert("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS".into(), "1".into());
     spec.env
         .insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
     spec.env.insert(
@@ -77,6 +84,18 @@ pub(super) fn validate_rules(value: &Value) -> Result<()> {
     Ok(())
 }
 pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
+    // The pinned CLI emits its internal Task name in init, while SDK tool
+    // frames and permission rules may use the public Agent alias.
+    let names: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            if name == "Task" {
+                json!("Agent")
+            } else {
+                name.clone()
+            }
+        })
+        .collect();
     // Native distributions can provide search through Bash instead of Glob/Grep.
     ensure!(
         !names.is_empty()
@@ -90,7 +109,13 @@ pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == names.len(),
-        "Claude 도구 구성이 승인 범위를 벗어났습니다"
+        "Claude 도구 구성이 승인 범위를 벗어났습니다: {:?}",
+        names
+            .iter()
+            .take(32)
+            .filter_map(Value::as_str)
+            .map(|s| s.chars().take(128).collect::<String>())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -152,10 +177,10 @@ impl ClaudeAttempt {
 
     pub(super) fn native_assistant(&mut self, store: &mut Store, value: &Value) -> Result<()> {
         self.check_session(value)?;
+        let parent = self.child_parent(value)?;
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && value.get("parent_tool_use_id").is_none_or(Value::is_null),
-            "Claude 응답이 현재 주 실행에 속하지 않습니다"
+            self.state.turn_status == Some(TurnStatus::Running),
+            "Claude 응답이 현재 실행에 속하지 않습니다"
         );
         if let Some(model) = value.pointer("/message/model").and_then(Value::as_str) {
             ensure!(
@@ -170,6 +195,11 @@ impl ClaudeAttempt {
             .context("Claude 응답 내용이 없습니다")?;
         for block in blocks {
             if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                if let (Some(parent), Some(text)) =
+                    (&parent, block.get("text").and_then(Value::as_str))
+                {
+                    self.child_progress(parent, text.into())?;
+                }
                 continue;
             }
             ensure!(
@@ -177,7 +207,9 @@ impl ClaudeAttempt {
                 "종료 확인 뒤 Claude 도구가 도착했습니다"
             );
             let name = text(block, "name")?;
-            if !TOOLS.contains(&name) {
+            if !(TOOLS.contains(&name) || subagents::is_tool(name))
+                || (parent.is_some() && !subagents::READ_TOOLS.contains(&name))
+            {
                 self.state.external_writers_possible = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.interrupt(store, Outcome::Fallback)?;
@@ -216,6 +248,7 @@ impl ClaudeAttempt {
                 "Write" | "Edit" => Some(AgentTool::FileChange {
                     paths: vec![text(input, "file_path")?.into()],
                 }),
+                "Agent" | "Task" => Some(self.subagent_tool(input)),
                 _ => None,
             };
             let run = tool
@@ -244,8 +277,22 @@ impl ClaudeAttempt {
                     input: input.clone(),
                     permission: None,
                     run,
+                    parent: parent.clone(),
                 },
             );
+            if let Some(parent) = &parent {
+                self.child_progress(
+                    parent,
+                    format!(
+                        "{name} · {}",
+                        input
+                            .get("file_path")
+                            .or_else(|| input.get("pattern"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                    ),
+                )?;
+            }
         }
         Ok(())
     }
@@ -259,11 +306,11 @@ impl ClaudeAttempt {
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.state.isolation_verified
-                && !self.state.protocol_failed
-                && params.get("agent_id").is_none_or(Value::is_null),
+                && !self.state.protocol_failed,
             "Claude 도구 요청이 현재 주 실행에 속하지 않습니다"
         );
         let key = text(params, "tool_use_id")?;
+        self.check_child_permission(key, params)?;
         let tool = self
             .native
             .tools
@@ -340,6 +387,7 @@ impl ClaudeAttempt {
                 .get("requires_user_interaction")
                 .and_then(Value::as_bool)
                 == Some(true)
+            || (subagents::is_tool(&tool.name) && !subagents::valid_request(&tool.input))
         {
             decision = ApprovalDecision::Decline;
         }
@@ -413,15 +461,14 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn native_denied(&mut self, value: &Value) -> Result<()> {
+        self.check_child_permission(text(value, "tool_use_id")?, value)?;
         let tool = self
             .native
             .tools
             .get_mut(text(value, "tool_use_id")?)
             .context("Claude 거절에 해당하는 도구가 없습니다")?;
         ensure!(
-            tool.name == text(value, "tool_name")?
-                && tool.permission != Some(true)
-                && value.get("agent_id").is_none_or(Value::is_null),
+            tool.name == text(value, "tool_name")? && tool.permission != Some(true),
             "Claude 도구 거절이 기존 승인과 다릅니다"
         );
         tool.permission = Some(false);
@@ -432,18 +479,19 @@ impl ClaudeAttempt {
         self.check_session(value)?;
         ensure!(
             self.state.settled_turn.is_none()
-                && value.get("parent_tool_use_id").is_none_or(Value::is_null)
-                && self.native.tools.contains_key(text(value, "tool_use_id")?),
+                && self
+                    .native
+                    .tools
+                    .get(text(value, "tool_use_id")?)
+                    .is_some_and(|tool| tool.parent.as_deref()
+                        == value.get("parent_tool_use_id").and_then(Value::as_str)),
             "Claude 진행 이벤트에 해당하는 실행 중 도구가 없습니다"
         );
         Ok(())
     }
 
     pub(super) fn native_result(&mut self, store: &mut Store, value: &Value) -> Result<()> {
-        ensure!(
-            value.get("parent_tool_use_id").is_none_or(Value::is_null),
-            "Claude 하위 실행 결과입니다"
-        );
+        let parent = self.child_parent(value)?;
         let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) else {
             return Ok(());
         };
@@ -456,11 +504,13 @@ impl ClaudeAttempt {
                 "종료 확인 뒤 Claude 도구 결과가 도착했습니다"
             );
             let key = text(block, "tool_use_id")?;
+            self.finish_subagent(key, value, block)?;
             let mut tool = self
                 .native
                 .tools
                 .remove(key)
                 .context("Claude 도구 결과에 해당하는 요청이 없습니다")?;
+            ensure!(tool.parent == parent, "Claude 도구 결과의 부모가 다릅니다");
             let failed = block
                 .get("is_error")
                 .and_then(Value::as_bool)
@@ -528,7 +578,9 @@ impl ClaudeAttempt {
             !self.state.protocol_failed
                 && !self.state.external_writers_possible
                 && self.native.approvals.is_empty()
-                && self.native.tools.is_empty(),
+                && self.native.tools.is_empty()
+                && self.native.children.is_empty()
+                && self.native.stop_requests.is_empty(),
             "Claude 도구 종료를 확인할 수 없습니다"
         );
         store.agent_turn_tools(
@@ -549,6 +601,8 @@ impl ClaudeAttempt {
                 && !self.state.external_writers_possible
                 && self.native.approvals.is_empty()
                 && self.native.tools.is_empty()
+                && self.native.children.is_empty()
+                && self.native.stop_requests.is_empty()
                 && receipt.attempt_id == self.state.attempt_id
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
                 && receipt.external_writers_stopped

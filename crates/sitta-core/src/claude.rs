@@ -3,6 +3,7 @@
 mod display;
 mod native;
 mod session;
+mod subagents;
 use crate::codex::ApprovalDecision;
 pub use native::ClaudeApproval;
 mod protocol;
@@ -476,12 +477,13 @@ impl ClaudeAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
-        let init = self.rpc(
-            store,
-            "initialize",
-            json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}}),
-        )?;
+        let mut params = json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}});
         if self.state.native_tools {
+            params["agents"] = self.child_definition(store)?;
+        }
+        let init = self.rpc(store, "initialize", params)?;
+        if self.state.native_tools {
+            self.check_child_definition(&init)?;
             ensure!(
                 init.get("current_permission_mode").and_then(Value::as_str) == Some("default"),
                 "Claude 도구 승인 모드가 적용되지 않았습니다"
@@ -653,6 +655,16 @@ impl ClaudeAttempt {
         match text(&value, "type")? {
             "control_request" => return self.control_request(store, value),
             "control_response" => {
+                if wire::response_id(&value)
+                    .is_some_and(|id| self.native.stop_requests.contains_key(id))
+                {
+                    let id = wire::response_id(&value).unwrap().to_owned();
+                    // An acknowledgment requests a stop; only the tool result
+                    // and physical process cleanup establish termination.
+                    wire::response(value)?;
+                    self.native.stop_requests.remove(&id);
+                    return Ok(());
+                }
                 ensure!(
                     wire::response_id(&value) == self.interrupt_id.as_deref()
                         && self.interrupt_id.is_some(),
@@ -694,6 +706,9 @@ impl ClaudeAttempt {
             "result" => self.result(store, &value)?,
             "stream_event" => {
                 self.check_session(&value)?;
+                if self.state.native_tools && self.child_parent(&value)?.is_some() {
+                    return Ok(());
+                }
                 self.stream_display(&value)?;
                 if let Some(t) = value.pointer("/event/delta/text").and_then(Value::as_str) {
                     self.emit(ClaudeEvent::Message { text: t.into() })?;
@@ -716,10 +731,7 @@ impl ClaudeAttempt {
             }
             "tool_use_summary" if self.state.native_tools => {
                 self.check_session(&value)?;
-                ensure!(
-                    value.get("parent_tool_use_id").is_none_or(Value::is_null),
-                    "Claude 하위 실행이 감지됐습니다"
-                );
+                self.child_parent(&value)?;
             }
             "command_lifecycle" => {
                 self.check_session(&value)?;
@@ -793,6 +805,16 @@ impl ClaudeAttempt {
             }
             "status" | "compact_boundary" => {}
             "permission_denied" if self.state.native_tools => self.native_denied(v)?,
+            "task_started" | "task_updated" | "task_progress" | "task_notification"
+                if self.state.native_tools =>
+            {
+                if let Err(error) = self.child_system(store, v) {
+                    self.state.external_writers_possible = true;
+                    store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    return Err(error);
+                }
+            }
             // Progress estimates are neither billable usage nor writer activity.
             "thinking_tokens"
                 if v.get("estimated_tokens").and_then(Value::as_u64).is_some()
@@ -1076,6 +1098,7 @@ impl ClaudeAttempt {
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         store.request_stop(self.state.attempt_id, outcome)?;
+        self.interrupt_children()?;
         if self.interrupt_id.is_none() {
             self.interrupt_id = Some(
                 self.wire

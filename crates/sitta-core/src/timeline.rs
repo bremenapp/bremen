@@ -327,6 +327,13 @@ impl TimelineReader {
                         }
                     ),
                     AgentTool::FileChange { paths } => paths.join("\n"),
+                    AgentTool::Subagent { role, model, effort, description, prompt, provider_id, result, result_truncated, reported_tokens } => format!(
+                        "{description}\n부모 실행: {} · 턴: {} · 위임: {}\n역할: {role} · {model} · {effort}\n하위 실행: {}\n읽기 전용 · 하위 토큰: {} (부모 사용량에 포함, 별도 합산하지 않음)\n\n{prompt}\n\n{}{}",
+                        run.attempt_id, run.turn_id, run.item_id,
+                        provider_id.as_deref().unwrap_or("미보고"),
+                        reported_tokens.map(|v| v.to_string()).unwrap_or_else(|| "미보고".into()),
+                        result.unwrap_or_default(), if result_truncated { "\n[결과 일부 생략]" } else { "" }
+                    ),
                 })
             }
             TimelineReference::Command(id) => {

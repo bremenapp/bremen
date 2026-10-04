@@ -361,7 +361,7 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
                             AgentTool::Command {
                                 exit_code: Some(0),
                                 ..
-                            }
+                            } | AgentTool::Subagent { .. }
                         ),
                     "later native agent tools require renewed review"
                 );
