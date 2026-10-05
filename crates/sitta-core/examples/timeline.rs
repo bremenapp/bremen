@@ -2,7 +2,7 @@
 //! Bind only to loopback; never expose this development host.
 use anyhow::{ensure, Context, Result};
 use sitta_core::{
-    interactive::{RuntimeConfig, TaskController},
+    interactive::{RuntimeConfig, TaskController, TaskRuntime},
     timeline::{TimelineCursor, TimelineReader, TimelineReference},
 };
 #[path = "timeline/http.rs"]
@@ -35,10 +35,14 @@ fn main() -> Result<()> {
     let reader = TimelineReader::open(Path::new(&args[1]))?;
     let task_id: i64 = args[2].parse()?;
     reader.page(task_id, None, 1)?;
-    let mut control = config
-        .map(|config| -> Result<_> {
+    let mut runtime = config
+        .map(|config| TaskRuntime::new(Path::new(&args[1]), config))
+        .transpose()?;
+    let mut control = runtime
+        .as_mut()
+        .map(|runtime| -> Result<_> {
             Ok(http::Control {
-                controller: TaskController::new(Path::new(&args[1]), task_id, config)?,
+                controller: runtime.open_task(task_id)?,
                 token: http::token()?,
             })
         })
@@ -71,6 +75,9 @@ fn main() -> Result<()> {
             }
             Err(error) => eprintln!("timeline accept: {error}"),
         }
+    }
+    if let Some(runtime) = &mut runtime {
+        runtime.shutdown()?;
     }
     Ok(())
 }

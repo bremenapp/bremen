@@ -143,6 +143,12 @@ impl Store {
     /// Persist user cancellation for the current owner, or invalidate an idle
     /// proposal atomically. It never supplies evidence that a writer stopped.
     pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
+        self.cancel_task_inner(task_id, false)
+    }
+    pub(crate) fn cancel_task_on_shutdown(&mut self, task_id: i64) -> Result<()> {
+        self.cancel_task_inner(task_id, true)
+    }
+    fn cancel_task_inner(&mut self, task_id: i64, allow_completed: bool) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -152,6 +158,14 @@ impl Store {
         } else {
             None
         };
+        // Completion can commit before the worker clears its in-memory flag.
+        if allow_completed
+            && current.state == TaskState::Completed
+            && publication.is_none()
+            && crate::messages::outstanding(&tx, task_id)? == 0
+        {
+            return Ok(());
+        }
         ensure!(
             current.state != TaskState::Completed
                 || publication.is_some()

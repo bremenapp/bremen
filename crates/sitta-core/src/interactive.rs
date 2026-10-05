@@ -1,6 +1,8 @@
-//! A single-task application controller. Only an explicit client action starts
-//! a worker; pending permissions are scoped to one live request and never replayed.
+//! Application-owned execution with detachable task views. Only an explicit
+//! client action starts a worker; pending permissions are never replayed.
 mod recovery;
+mod runtime;
+pub use runtime::TaskRuntime;
 
 use crate::{
     claude::ClaudeApproval,
@@ -135,38 +137,34 @@ struct Shared {
     ready: Condvar,
 }
 
+#[derive(Default)]
+struct Execution {
+    shared: Arc<Shared>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// A view of a task owned by its application runtime.
 pub struct TaskController {
     store: Store,
     session: String,
     task_id: i64,
-    config: RuntimeConfig,
-    shared: Arc<Shared>,
-    worker: Option<JoinHandle<()>>,
+    config: Arc<RuntimeConfig>,
+    execution: Arc<Execution>,
+    // Compatibility constructor: this view also owns its application lifetime.
+    _owned_runtime: Option<TaskRuntime>,
 }
 impl TaskController {
-    /// The trusted host supplies the existing task, configured team and policy.
-    /// Opening the controller neither discovers providers nor starts execution.
+    /// Open a standalone task. Dropping it shuts down its private runtime.
+    /// Applications with replaceable views should use `TaskRuntime::open_task`.
     pub fn new(path: &Path, task_id: i64, config: RuntimeConfig) -> Result<Self> {
-        let store = Store::open(path)?;
-        store
-            .workflow(task_id)?
-            .context("실행할 작업이 준비되지 않았습니다")?;
-        ensure!(
-            config.clients.iter().all(|c| c.executable.is_absolute()),
-            "실행 파일은 절대 경로여야 합니다"
-        );
-        Ok(Self {
-            store,
-            session: crate::identity::fresh()?,
-            task_id,
-            config,
-            shared: Arc::default(),
-            worker: None,
-        })
+        let mut runtime = TaskRuntime::new(path, config)?;
+        let mut controller = runtime.open_task(task_id)?;
+        controller._owned_runtime = Some(runtime);
+        Ok(controller)
     }
     pub fn snapshot(&self) -> Result<Snapshot> {
         let store = &self.store;
-        let state = self.shared.state.lock().unwrap();
+        let state = self.execution.shared.state.lock().unwrap();
         let task = store.task(self.task_id)?;
         let pending_messages = store.pending_messages(self.task_id)?;
         let outstanding_messages = store.outstanding_messages(self.task_id)?;
@@ -176,7 +174,8 @@ impl TaskController {
         let owner = recovery::owner(store, self.task_id)?;
         let publishing = task.state == TaskState::Completed
             && matches!(flow.action, flow::Action::Publish { .. });
-        let idle = owner.is_none()
+        let idle = !state.closed
+            && owner.is_none()
             && !state.running
             && flow.active.is_none()
             && !flow.decision_repair.as_ref().is_some_and(|r| r.repeated)
@@ -198,7 +197,9 @@ impl TaskController {
             recovering: state.recovering,
             recovery: if state.running { None } else { owner },
             pending: state.pending.clone(),
-            status: if state.cancelling && !state.running {
+            status: if state.closed {
+                Some("앱 실행기를 종료했습니다".into())
+            } else if state.cancelling && !state.running {
                 Some(
                     if task.state == TaskState::Completed && publishing {
                         "PR 게시를 취소했습니다"
@@ -235,13 +236,15 @@ impl TaskController {
                         _ => None,
                     })
             },
-            can_run: !state.running
+            can_run: !state.closed
+                && !state.running
                 && owner.is_none()
                 && (pending_messages != 0 || publishing || (idle && question.is_none())),
-            can_cancel: state.running
-                || outstanding_messages != 0
-                || (flow.decision_repair.is_some()
-                    && matches!(task.state, TaskState::Ready | TaskState::Waiting)),
+            can_cancel: !state.closed
+                && (state.running
+                    || outstanding_messages != 0
+                    || (flow.decision_repair.is_some()
+                        && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
             question,
             pending_messages,
             publication: flow
@@ -265,7 +268,8 @@ impl TaskController {
             return self.start_recovery(revision, workflow_revision, owner);
         }
         let store = &mut self.store;
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.execution.shared.state.lock().unwrap();
+        ensure!(!state.closed, "앱 실행기를 종료했습니다");
         let is_message = matches!(&action, Action::Message { .. });
         ensure!(
             action
@@ -314,7 +318,7 @@ impl TaskController {
                     state.answer = Some(false);
                 }
                 state.revision += 1;
-                self.shared.ready.notify_all();
+                self.execution.shared.ready.notify_all();
                 return Ok(());
             }
             Action::Respond {
@@ -332,7 +336,7 @@ impl TaskController {
                 state.pending = None;
                 state.answer = Some(accept);
                 state.revision += 1;
-                self.shared.ready.notify_all();
+                self.execution.shared.ready.notify_all();
                 return Ok(());
             }
             _ => {}
@@ -376,7 +380,7 @@ impl TaskController {
                     && matches!(saved.action, flow::Action::Publish { .. })),
             "실행 전에 중단된 작업의 종료 확인과 재개가 필요합니다"
         );
-        if let Some(worker) = self.worker.take() {
+        if let Some(worker) = self.execution.worker.lock().unwrap().take() {
             let _ = worker.join();
         }
         state.running = true;
@@ -388,7 +392,7 @@ impl TaskController {
             self.store.path.clone(),
             self.task_id,
             self.config.clone(),
-            self.shared.clone(),
+            self.execution.shared.clone(),
             saved.revision,
         );
         let worker = thread::Builder::new()
@@ -448,7 +452,7 @@ impl TaskController {
                 break;
             });
         match worker {
-            Ok(worker) => self.worker = Some(worker),
+            Ok(worker) => *self.execution.worker.lock().unwrap() = Some(worker),
             Err(error) => {
                 state.running = false;
                 state.status = Some(error.to_string());
@@ -457,17 +461,6 @@ impl TaskController {
             }
         }
         Ok(())
-    }
-}
-impl Drop for TaskController {
-    fn drop(&mut self) {
-        let mut state = self.shared.state.lock().unwrap();
-        if state.running && !state.recovering {
-            let _ = self.store.cancel_task(self.task_id);
-        }
-        state.closed = true;
-        state.cancelling = true;
-        self.shared.ready.notify_all();
     }
 }
 
@@ -488,8 +481,14 @@ fn run(
         .workflow(task_id)?
         .context("작업 실행 정보를 찾을 수 없습니다")?;
     ensure!(saved.revision == revision, "작업 실행 정보가 바뀌었습니다");
-    if store.apply_pending_messages(&mut saved)? {
-        revision = saved.revision;
+    {
+        let state = host.shared.state.lock().unwrap();
+        if state.closed {
+            return Ok(flow::Status::Interrupted);
+        }
+        if store.apply_pending_messages(&mut saved)? {
+            revision = saved.revision;
+        }
     }
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
@@ -498,10 +497,17 @@ fn run(
     loop {
         // Publication retries do not require a provider. A later message can
         // return to the orchestrator and discover its configured clients then.
-        let mut pending = store.workflow(task_id)?.context("missing workflow")?;
-        if store.apply_pending_messages(&mut pending)? {
-            revision = pending.revision;
-        }
+        let pending = {
+            let state = host.shared.state.lock().unwrap();
+            if state.closed {
+                return Ok(flow::Status::Interrupted);
+            }
+            let mut pending = store.workflow(task_id)?.context("missing workflow")?;
+            if store.apply_pending_messages(&mut pending)? {
+                revision = pending.revision;
+            }
+            pending
+        };
         if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
             catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
         }
