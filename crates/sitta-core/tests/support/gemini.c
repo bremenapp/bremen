@@ -63,10 +63,12 @@ static void result(const char *status, const char *actions) {
     if (!strcmp(mode, "workflow")) workflow_file("workflow-summary.json", summary, sizeof(summary), "\"fixture\"");
     printf("{\"event\":\"result\",\"result\":{\"conversation_id\":\"fixture-session\","
            "\"status\":\"%s\",\"num_turns\":%u,\"json_schema\":%s,"
-           "\"structured_output\":{\"actions\":%s,\"summary\":%s,\"progress\":\"File proposal prepared.\"},"
-           "\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u,"
+           "\"structured_output\":{\"actions\":%s,\"summary\":%s,\"progress\":\"File proposal prepared.\"}",
+           status, turn, schema, actions, summary);
+    if (strcmp(mode, "no-usage")) printf(",\"usage\":{\"input_tokens\":%u,\"output_tokens\":%u,"
            "\"cache_read_tokens\":0,\"thinking_tokens\":0,\"total_tokens\":%u}}}\n",
-           status, turn, schema, actions, summary, turn * 100, turn * 10, turn * 110);
+           turn * 100, turn * 10, turn * 110);
+    else puts("}}");
 }
 
 int main(int argc, char **argv) {
@@ -129,6 +131,11 @@ int main(int argc, char **argv) {
     while (getline(&line, &capacity, stdin) >= 0) {
         turn++;
         read_mode();
+        if (!strcmp(mode, "early-eof") || !strcmp(mode, "truncated-eof")) {
+            if (!strcmp(mode, "truncated-eof")) fputs("{\"event\":", stdout);
+            free(line);
+            return 0;
+        }
         if (!strcmp(mode, "workflow")) {
             puts("{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"fixture-session\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"<thinking>must not reach display</thinking> {control JSON}\"}}");
             char actions[131072];

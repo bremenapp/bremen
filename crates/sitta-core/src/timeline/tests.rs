@@ -233,6 +233,77 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
+    use crate::orchestration::{Activity, ProviderEvent};
+
+    fn measure(chunks: usize) -> (usize, usize) {
+        let (root, mut store, task) = project();
+        let attempt = observed_attempt(task.id);
+        store.begin_timeline_turn(task.id).unwrap();
+        let cursor = store.timeline(task.id, None, 200).unwrap().cursor;
+        let chunk = "한🙂".repeat(16);
+        for _ in 0..chunks {
+            // Control the time boundary so this checks byte batching, not machine speed.
+            store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
+            let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+                "turn",
+                "output",
+                ContentKind::Output,
+                ContentOperation::Append,
+                chunk.clone(),
+            ));
+            store
+                .capture_activity(&Activity::Provider {
+                    attempt: &attempt,
+                    event: ProviderEvent::Codex(&event),
+                })
+                .unwrap();
+        }
+        store.end_timeline_turn(task.id).unwrap();
+        let stored_bytes: i64 = store.db.query_row(
+            "SELECT sum(length(CAST(data AS BLOB))) FROM timeline_entries WHERE task_id=?1 AND seq>?2",
+            params![task.id, cursor.seq], |r| r.get(0),
+        ).unwrap();
+        drop(store);
+
+        // A reader that was disconnected during the whole turn gets each byte
+        // once, without intermediate cumulative snapshots or lost UTF-8 boundaries.
+        let reader = TimelineReader::open(&root.path().join("tasks.sqlite")).unwrap();
+        let page = reader.page(task.id, Some(&cursor), 200).unwrap();
+        assert!(!page.has_more);
+        assert!(!page.capture_unfinished);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<String>(),
+            chunk.repeat(chunks)
+        );
+        assert!(page
+            .entries
+            .iter()
+            .all(|e| !e.truncated && e.text.len() <= TEXT_LIMIT));
+        assert!(page.entries.len() <= (chunks * chunk.len()).div_ceil(TEXT_LIMIT) + 2);
+        let end = page.entries.last().unwrap().stream.as_ref().unwrap();
+        assert_eq!(end.operation, ContentOperation::End);
+        assert_eq!(end.status, ContentStatus::Interrupted);
+        (
+            stored_bytes.try_into().unwrap(),
+            serde_json::to_vec(&page).unwrap().len(),
+        )
+    }
+
+    let (small_store, small_wire) = measure(256);
+    let (large_store, large_wire) = measure(512);
+    for (small, large) in [(small_store, large_store), (small_wire, large_wire)] {
+        assert!(large > small);
+        assert!(large * 10 < small * 22, "{small} -> {large} bytes");
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn observed_attempt(task_id: i64) -> Attempt {
     serde_json::from_value(serde_json::json!({"id":42,"task_id":task_id,"assignment":{"model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},"role":"review","billing":"Subscription","writes_workspace":false},"reason":"test capture","started_ms":0,"ended_ms":null,"last_seq":0,"stop_requested":null,"outcome":null,"stop":null,"previous_attempt":null,"previous_seq":null,"input_checkpoint":null})).unwrap()
 }
