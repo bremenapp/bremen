@@ -1,6 +1,9 @@
 use super::*;
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod tests;
+
 struct Task {
     execution: Arc<Execution>,
     cancel_pending: bool,
@@ -66,23 +69,18 @@ impl TaskRuntime {
         })
     }
 
-    /// Stop admission, persist cancellation, wake all workers, then join them.
+    /// Stop admission and wake every worker before persisting cancellation and
+    /// joining them. A blocked database write must not delay other stop signals.
     /// Recovery closure retains unconfirmed owners and queued input. Failed
     /// cancellation writes are reported and can be retried by calling again;
     /// execution still stops even when persistence fails.
     pub fn shutdown(&mut self) -> Result<()> {
         self.closed = true;
         let mut errors = Vec::new();
-        for (&task_id, task) in &mut self.tasks {
+        for task in self.tasks.values_mut() {
             let mut state = task.execution.shared.state.lock().unwrap();
             if !state.closed && state.running && !state.recovering {
                 task.cancel_pending = true;
-            }
-            if task.cancel_pending {
-                match self.store.cancel_task_on_shutdown(task_id) {
-                    Ok(()) => task.cancel_pending = false,
-                    Err(error) => errors.push(format!("작업 {task_id} 취소 저장: {error:#}")),
-                }
             }
             if !state.closed {
                 state.closed = true;
@@ -94,6 +92,14 @@ impl TaskRuntime {
             task.execution.shared.ready.notify_all();
         }
         // No state locks remain held, and every worker has received the signal.
+        for (&task_id, task) in &mut self.tasks {
+            if task.cancel_pending {
+                match self.store.cancel_task_on_shutdown(task_id) {
+                    Ok(()) => task.cancel_pending = false,
+                    Err(error) => errors.push(format!("작업 {task_id} 취소 저장: {error:#}")),
+                }
+            }
+        }
         for (&task_id, task) in &self.tasks {
             if let Some(worker) = task.execution.worker.lock().unwrap().take() {
                 if worker.join().is_err() {

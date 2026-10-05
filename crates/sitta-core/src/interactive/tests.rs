@@ -29,7 +29,7 @@ impl Drop for ReadHook {
     }
 }
 
-fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
+pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace)?;

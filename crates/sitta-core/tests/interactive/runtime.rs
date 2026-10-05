@@ -1,6 +1,8 @@
 use super::*;
 use sitta_core::interactive::TaskRuntime;
 
+mod crash;
+
 fn runtime(p: &Project, models: &Models) -> Result<TaskRuntime> {
     TaskRuntime::new(
         &p.db,
