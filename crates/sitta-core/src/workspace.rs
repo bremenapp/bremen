@@ -44,7 +44,12 @@ fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
     Ok(command.output()?)
 }
 
-fn git_revision(workspace: &Path, baseline: Option<&str>, hash: &mut Sha256) -> Result<()> {
+fn git_revision(
+    workspace: &Path,
+    baseline: Option<&str>,
+    hash: &mut Sha256,
+    buffer: &mut [u8],
+) -> Result<()> {
     let head = git(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     ensure!(
         head.status.success() || head.status.code() == Some(1),
@@ -135,7 +140,7 @@ fn git_revision(workspace: &Path, baseline: Option<&str>, hash: &mut Sha256) -> 
                 );
                 field(hash, b"directory-replacement");
             }
-            Ok(_) => hash_file(&workspace.join(path), hash)?,
+            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, buffer)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => field(hash, b"missing"),
             Err(e) => return Err(e.into()),
         }
@@ -143,8 +148,7 @@ fn git_revision(workspace: &Path, baseline: Option<&str>, hash: &mut Sha256) -> 
     Ok(())
 }
 
-fn hash_file(path: &Path, hash: &mut Sha256) -> Result<()> {
-    let meta = fs::symlink_metadata(path)?;
+fn hash_file(path: &Path, meta: &fs::Metadata, hash: &mut Sha256, buffer: &mut [u8]) -> Result<()> {
     field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
     if meta.file_type().is_symlink() {
         field(hash, b"symlink");
@@ -153,9 +157,8 @@ fn hash_file(path: &Path, hash: &mut Sha256) -> Result<()> {
         field(hash, b"file");
         let mut file_hash = Sha256::new();
         let mut file = fs::File::open(path)?;
-        let mut buffer = [0_u8; 16384];
         loop {
-            let count = file.read(&mut buffer)?;
+            let count = file.read(buffer)?;
             if count == 0 {
                 break;
             }
@@ -167,7 +170,7 @@ fn hash_file(path: &Path, hash: &mut Sha256) -> Result<()> {
     }
     Ok(())
 }
-fn walk(root: &Path, relative: &Path, hash: &mut Sha256) -> Result<()> {
+fn walk(root: &Path, relative: &Path, hash: &mut Sha256, buffer: &mut [u8]) -> Result<()> {
     let mut entries = fs::read_dir(root.join(relative))?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -176,17 +179,14 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256) -> Result<()> {
             continue;
         }
         let path = relative.join(entry.file_name());
-        let kind = entry.file_type()?;
+        let meta = fs::symlink_metadata(entry.path())?;
         field(hash, path.as_os_str().as_bytes());
-        if kind.is_dir() {
-            field(
-                hash,
-                &(fs::symlink_metadata(entry.path())?.permissions().mode() & 0o777).to_le_bytes(),
-            );
+        if meta.is_dir() {
+            field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
             field(hash, b"directory");
-            walk(root, &path, hash)?;
+            walk(root, &path, hash, buffer)?;
         } else {
-            hash_file(&entry.path(), hash)?;
+            hash_file(&entry.path(), &meta, hash, buffer)?;
         }
     }
     Ok(())
@@ -204,10 +204,14 @@ pub fn workspace_revision(workspace: &Path) -> Result<String> {
 pub(crate) fn revision_with_baseline(workspace: &Path, baseline: Option<&str>) -> Result<String> {
     ensure!(workspace.is_dir(), "workspace is not a directory");
     let mut hash = Sha256::new();
+    // Reuse scratch space across files; only bytes actually read enter the hash.
+    let mut buffer = [0_u8; 64 * 1024];
     if workspace.join(".git").try_exists()? {
-        git_revision(workspace, baseline, &mut hash).context("cannot fingerprint Git artifacts")?;
+        git_revision(workspace, baseline, &mut hash, &mut buffer)
+            .context("cannot fingerprint Git artifacts")?;
     } else {
-        walk(workspace, Path::new(""), &mut hash).context("cannot fingerprint workspace")?;
+        walk(workspace, Path::new(""), &mut hash, &mut buffer)
+            .context("cannot fingerprint workspace")?;
     }
     Ok(format!("{:x}", hash.finalize()))
 }
@@ -273,6 +277,60 @@ mod tests {
         fs::create_dir(root.path().join("cache"))?;
         fs::write(root.path().join("cache/output"), "generated")?;
         assert_ne!(workspace_revision(root.path())?, initial);
+        Ok(())
+    }
+
+    #[test]
+    fn content_checks_detect_same_size_same_time_edits_and_preserve_file_kinds() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("file");
+        fs::write(&path, b"original")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        let modified = fs::metadata(&path)?.modified()?;
+        let original = workspace_revision(root.path())?;
+        fs::write(&path, b"modified")?;
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)?;
+        assert_ne!(workspace_revision(root.path())?, original);
+        fs::write(&path, b"original")?;
+        assert_eq!(workspace_revision(root.path())?, original);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        assert_ne!(workspace_revision(root.path())?, original);
+        fs::remove_file(&path)?;
+        symlink("target", &path)?;
+        let link = workspace_revision(root.path())?;
+        fs::remove_file(&path)?;
+        symlink("another-target", &path)?;
+        assert_ne!(workspace_revision(root.path())?, link);
+        fs::remove_file(&path)?;
+        assert_ne!(workspace_revision(root.path())?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn stored_revision_format_survives_large_short_and_empty_files_in_one_scan() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("a-long"), vec![7_u8; 128 * 1024 + 13])?;
+        fs::write(root.path().join("b-short"), b"short")?;
+        fs::write(root.path().join("c-empty"), b"")?;
+        for name in ["a-long", "b-short", "c-empty"] {
+            fs::set_permissions(root.path().join(name), fs::Permissions::from_mode(0o644))?;
+        }
+        let first = workspace_revision(root.path())?;
+        // Fixed digest from the persisted field/content encoding, independent
+        // of scratch-buffer size and the temporary absolute workspace path.
+        assert_eq!(
+            first,
+            "afb31495d3fea156509ce0c21c119ce6a55867186c5faa9e014fad09429c8166"
+        );
+        // A buffer shared by files must never include a previous read's suffix.
+        fs::write(root.path().join("a-long"), vec![8_u8; 128 * 1024 + 13])?;
+        assert_ne!(workspace_revision(root.path())?, first);
+        fs::write(root.path().join("a-long"), vec![7_u8; 128 * 1024 + 13])?;
+        assert_eq!(workspace_revision(root.path())?, first);
         Ok(())
     }
 }

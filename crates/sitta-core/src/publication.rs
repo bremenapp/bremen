@@ -132,11 +132,7 @@ impl<H: Host> Runner<'_, H> {
         Ok(status)
     }
     fn has_step(&self, step: PublicationStep) -> Result<bool> {
-        Ok(self.store.commands(self.value.task_id)?.iter().any(|c| {
-            c.publication
-                .as_ref()
-                .is_some_and(|p| p.publication_id == self.value.id && p.step == step)
-        }))
+        storage::has_step(&self.store.db, self.value.task_id, self.value.id, step)
     }
     fn local(&self, args: &[&str]) -> Result<Vec<u8>> {
         let mut command = vec!["--no-replace-objects"];

@@ -160,6 +160,26 @@ pub(crate) fn checkpoint(
         "workspace identity changed"
     );
     let revision = task_workspace_revision(db, &task.workspace)?;
+    save_checkpoint_record(db, task, run, progress, revision)
+}
+
+/// Save a revision just observed after workspace identity validation in the same
+/// transaction. No execution or host callback may intervene before this write.
+pub(crate) fn save_checkpoint_record(
+    db: &Connection,
+    task: &Task,
+    run: Option<&Attempt>,
+    progress: Progress,
+    revision: String,
+) -> Result<Checkpoint> {
+    // Keep the cheap identity check at persistence even when the just-observed
+    // contents are reused. Replacing a managed worktree must still block it.
+    #[cfg(target_os = "macos")]
+    crate::git_workspace::validate_managed(db, &task.workspace)?;
+    ensure!(
+        task.workspace.canonicalize()? == task.workspace,
+        "workspace identity changed"
+    );
     db.execute(
         "INSERT INTO checkpoints(task_id,data) VALUES(?1,'{}')",
         [task.id],
@@ -403,7 +423,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 16, "database requires a newer Sitta version");
+        ensure!(version <= 17, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -481,6 +501,14 @@ impl Store {
         }
         if version < 16 {
             tx.execute_batch("CREATE TABLE publications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),verification_id INTEGER NOT NULL REFERENCES verifications(id),data TEXT NOT NULL,UNIQUE(task_id,verification_id)); PRAGMA user_version=16;")?;
+        }
+        if version < 17 {
+            // Lookup cost must depend on the requested task/execution, not the
+            // total retained history. Existing record JSON remains unchanged.
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS user_messages_task ON user_messages(task_id,id);
+                CREATE INDEX IF NOT EXISTS events_attempt_kind ON events(attempt_id,kind,id) WHERE attempt_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS commands_publication ON commands(task_id,json_extract(data,'$.publication.publication_id'),json_extract(data,'$.publication.step')) WHERE json_extract(data,'$.publication.publication_id') IS NOT NULL;
+                PRAGMA user_version=17;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
