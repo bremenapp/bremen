@@ -3,6 +3,7 @@ use sitta_core::interactive::{Action, RuntimeConfig, Snapshot, TaskController};
 use std::time::{Duration, Instant};
 
 mod recovery;
+mod runtime;
 
 #[test]
 fn model_decision_repair_survives_controller_restart_and_accepts_new_direction() -> Result<()> {

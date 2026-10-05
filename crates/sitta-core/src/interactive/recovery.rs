@@ -78,14 +78,15 @@ impl TaskController {
         workflow_revision: i64,
         target: ProcessOwner,
     ) -> Result<()> {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.execution.shared.state.lock().unwrap();
+        ensure!(!state.closed, "앱 실행기를 종료했습니다");
         ensure!(
             state.revision == revision,
             "작업 상태가 바뀌었습니다. 다시 불러오세요"
         );
         ensure!(!state.running, "이미 실행 중입니다");
         check(&self.store, self.task_id, workflow_revision, target)?;
-        if let Some(worker) = self.worker.take() {
+        if let Some(worker) = self.execution.worker.lock().unwrap().take() {
             let _ = worker.join();
         }
         state.running = true;
@@ -95,7 +96,11 @@ impl TaskController {
         state.answer = None;
         state.status = None;
         state.revision += 1;
-        let (path, task_id, shared) = (self.store.path.clone(), self.task_id, self.shared.clone());
+        let (path, task_id, shared) = (
+            self.store.path.clone(),
+            self.task_id,
+            self.execution.shared.clone(),
+        );
         let worker = thread::Builder::new().name("sitta-recovery".into()).spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 recover(&path, task_id, workflow_revision, target, shared.clone())
@@ -117,7 +122,7 @@ impl TaskController {
             shared.ready.notify_all();
         });
         match worker {
-            Ok(worker) => self.worker = Some(worker),
+            Ok(worker) => *self.execution.worker.lock().unwrap() = Some(worker),
             Err(error) => {
                 state.running = false;
                 state.recovering = false;

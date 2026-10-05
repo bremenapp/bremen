@@ -1,0 +1,113 @@
+use super::*;
+use std::collections::HashMap;
+
+struct Task {
+    execution: Arc<Execution>,
+    cancel_pending: bool,
+}
+
+/// The application owns one runtime per database and shares it across views.
+/// Workers and live approvals survive closing every view. This is not a daemon:
+/// call `shutdown` before application exit to observe persistence/join failures.
+pub struct TaskRuntime {
+    store: Store,
+    config: Arc<RuntimeConfig>,
+    tasks: HashMap<i64, Task>,
+    closed: bool,
+}
+
+impl TaskRuntime {
+    pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
+        ensure!(
+            config.clients.iter().all(|c| c.executable.is_absolute()),
+            "실행 파일은 절대 경로여야 합니다"
+        );
+        Ok(Self {
+            store: Store::open(path)?,
+            config: Arc::new(config),
+            tasks: HashMap::new(),
+            closed: false,
+        })
+    }
+
+    /// Attach a fresh view to the same worker and live request, without starting
+    /// a provider or restoring a previously submitted approval.
+    pub fn open_task(&mut self, task_id: i64) -> Result<TaskController> {
+        ensure!(!self.closed, "앱 실행기를 종료했습니다");
+        let store = Store::open(&self.store.path)?;
+        store
+            .workflow(task_id)?
+            .context("실행할 작업이 준비되지 않았습니다")?;
+        let session = crate::identity::fresh()?;
+        // Keep running tasks even without views; release completed, detached
+        // entries so browsing task history does not retain every execution.
+        self.tasks.retain(|_, task| {
+            if Arc::strong_count(&task.execution) > 1
+                || task.execution.shared.state.lock().unwrap().running
+            {
+                return true;
+            }
+            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+                let _ = worker.join();
+            }
+            false
+        });
+        let task = self.tasks.entry(task_id).or_insert_with(|| Task {
+            execution: Arc::default(),
+            cancel_pending: false,
+        });
+        Ok(TaskController {
+            store,
+            session,
+            task_id,
+            config: self.config.clone(),
+            execution: task.execution.clone(),
+            _owned_runtime: None,
+        })
+    }
+
+    /// Stop admission, persist cancellation, wake all workers, then join them.
+    /// Recovery closure retains unconfirmed owners and queued input. Failed
+    /// cancellation writes are reported and can be retried by calling again;
+    /// execution still stops even when persistence fails.
+    pub fn shutdown(&mut self) -> Result<()> {
+        self.closed = true;
+        let mut errors = Vec::new();
+        for (&task_id, task) in &mut self.tasks {
+            let mut state = task.execution.shared.state.lock().unwrap();
+            if !state.closed && state.running && !state.recovering {
+                task.cancel_pending = true;
+            }
+            if task.cancel_pending {
+                match self.store.cancel_task_on_shutdown(task_id) {
+                    Ok(()) => task.cancel_pending = false,
+                    Err(error) => errors.push(format!("작업 {task_id} 취소 저장: {error:#}")),
+                }
+            }
+            if !state.closed {
+                state.closed = true;
+                state.cancelling = true;
+                state.pending = None;
+                state.answer = None;
+                state.revision += 1;
+            }
+            task.execution.shared.ready.notify_all();
+        }
+        // No state locks remain held, and every worker has received the signal.
+        for (&task_id, task) in &self.tasks {
+            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+                if worker.join().is_err() {
+                    errors.push(format!("작업 {task_id} 실행기가 예기치 않게 종료됐습니다"));
+                }
+            }
+        }
+        ensure!(errors.is_empty(), "{}", errors.join("\n"));
+        Ok(())
+    }
+}
+
+impl Drop for TaskRuntime {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
