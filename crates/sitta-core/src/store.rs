@@ -562,6 +562,22 @@ impl Store {
     pub fn task(&self, id: i64) -> Result<Task> {
         task(&self.db, id)
     }
+
+    /// Recent tasks in one committed view. Page by the last returned ID, without
+    /// loading execution history or starting a runtime.
+    pub fn tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<Task>> {
+        ensure!(
+            (1..=100).contains(&limit),
+            "task page must contain 1–100 entries"
+        );
+        let tx = self.db.unchecked_transaction()?;
+        let mut query =
+            tx.prepare("SELECT id FROM tasks WHERE id < ?1 ORDER BY id DESC LIMIT ?2")?;
+        let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
+            r.get(0)
+        })?;
+        ids.map(|id| task(&tx, id?)).collect()
+    }
     pub fn attempt(&self, id: i64) -> Result<Attempt> {
         attempt(&self.db, id)
     }

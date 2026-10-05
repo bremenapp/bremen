@@ -20,6 +20,14 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
+    /// Includes workers whose last view has closed. A serialized application
+    /// host can use this to reject configuration changes while work is active.
+    pub fn has_active_work(&self) -> bool {
+        self.tasks
+            .values()
+            .any(|task| task.execution.shared.state.lock().unwrap().running)
+    }
+
     pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
         ensure!(
             config.clients.iter().all(|c| c.executable.is_absolute()),

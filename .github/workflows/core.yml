@@ -36,6 +36,9 @@ jobs:
     needs: quick
     runs-on: macos-14
     timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain
@@ -49,3 +52,5 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test product core
         run: cargo test --workspace --all-targets --locked
+      - name: Test native presentation and build the macOS app
+        run: ./scripts/test-macos.sh
