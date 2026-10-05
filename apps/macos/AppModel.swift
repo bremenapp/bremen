@@ -7,6 +7,7 @@ final class AppModel: ObservableObject {
   @Published var storage: JSON = .null
   @Published var browsingHistory = false
   @Published var historyHasMore = false
+  @Published var historyHasPrevious = true
   @Published var firstSequence: Int64 = 0
   @Published var lastSequence: Int64 = 0
   private var storageTicks = 0
@@ -136,6 +137,7 @@ final class AppModel: ObservableObject {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
     browsingHistory = false
+    historyHasPrevious = true
     firstSequence = 0
     lastSequence = 0
     selected = id
@@ -325,6 +327,7 @@ final class AppModel: ObservableObject {
       if let selected = self.selected { self.drafts[selected] = self.draft }
       self.generation += 1
       self.browsingHistory = false
+      self.historyHasPrevious = true
       self.firstSequence = 0
       self.lastSequence = 0
       self.selected = value["task_id"].int
@@ -429,6 +432,11 @@ final class AppModel: ObservableObject {
         "before": .integer(before),
       ])
     ) { page in
+      guard !page["entries"].items.isEmpty else {
+        self.historyHasPrevious = false
+        self.historyNotice = "더 이전에 저장된 기록이 없습니다."
+        return
+      }
       self.browsingHistory = true
       self.timeline = TimelineModel()
       self.timeline.apply(page, combineStreams: false)
@@ -436,6 +444,7 @@ final class AppModel: ObservableObject {
       self.events = self.timeline.rows
       self.firstSequence = page["entries"].items.first?["seq"].int ?? 0
       self.lastSequence = page["entries"].items.last?["seq"].int ?? 0
+      self.historyHasPrevious = self.firstSequence > max(1, page["omitted_through"].int + 1)
       self.historyNotice =
         page["omitted_through"] != .null ? "이전 버전에서 저장하지 않은 기록이 있습니다." : "저장된 이전 기록을 보고 있습니다."
     }

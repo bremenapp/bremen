@@ -426,6 +426,30 @@ impl Store {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.pragma_update(None, "foreign_keys", true)?;
+        let vacuum: i64 = db.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+        if vacuum != 2 {
+            // Pointer maps must be enabled before the first write transaction.
+            // Verify ownership before changing an existing database's format.
+            let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+            ensure!(version <= 18, "database requires a newer Sitta version");
+            let tables: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                (version == 0 && tables == 0 && app_id == 0)
+                    || (version > 0 && app_id == APPLICATION_ID),
+                "database is not a Sitta task store"
+            );
+            db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            if vacuum == 0 && tables != 0 {
+                // One format conversion on upgrade, before this store can run
+                // work. Later opens and maintenance only reclaim small batches.
+                db.execute_batch("VACUUM;")?;
+            }
+        }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;

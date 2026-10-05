@@ -171,10 +171,10 @@ private struct TaskView: View {
         }
         HStack {
           Button("이전 기록") { model.history(before: model.firstSequence) }.disabled(
-            !model.canAct || model.firstSequence <= 1)
+            !model.canAct || !model.historyHasPrevious || model.firstSequence <= 1)
           if model.browsingHistory {
             Button("다음 기록") { model.history(before: model.lastSequence + 101) }.disabled(
-              !model.canAct)
+              !model.canAct || !model.historyHasMore)
             Button("최신 기록") { model.openTask(id) }.disabled(model.busy || model.closing)
           } else {
             Button("기록 페이지 보기") { model.history(before: model.lastSequence + 1) }.disabled(

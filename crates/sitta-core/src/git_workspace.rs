@@ -758,6 +758,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_workspace_available(&tx, &source)?;
         let reference = crate::teams::choose(&tx, team)?;
         let directory = tempfile::Builder::new()
             .prefix("task-")
@@ -1065,6 +1066,79 @@ impl Store {
     }
 }
 
+// A nested repository can own history used by checkouts outside this store.
+// Walk one directory at a time, without following links or retaining all paths.
+fn ensure_no_nested_git(root: &Path) -> Result<()> {
+    fn ensure_not_bare(path: &Path) -> Result<()> {
+        let metadata = |name: &str| -> Result<Option<fs::Metadata>> {
+            match fs::symlink_metadata(path.join(name)) {
+                Ok(value) => Ok(Some(value)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        // Bare repositories have no .git marker. Also retain stores whose HEAD
+        // or object directory is a link; inspection must never follow it.
+        let bare = metadata("HEAD")?.is_some_and(|m| m.is_file() || m.is_symlink())
+            && metadata("objects")?.is_some_and(|m| m.is_dir() || m.is_symlink());
+        ensure!(
+            !bare,
+            "작업 폴더 안에 별도 Git 저장소가 있어 자동 정리할 수 없습니다"
+        );
+        Ok(())
+    }
+    // The original directory can itself become a bare repository after its
+    // checkout pointer is removed, without changing its directory identity.
+    ensure_not_bare(root)?;
+    let mut directories = vec![fs::read_dir(root)?];
+    while let Some(directory) = directories.last_mut() {
+        let Some(entry) = directory.next() else {
+            directories.pop();
+            continue;
+        };
+        let entry = entry?;
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            ensure!(
+                directories.len() == 1 && entry.file_name() == ".git",
+                "작업 폴더 안에 별도 Git 저장소가 있어 자동 정리할 수 없습니다"
+            );
+            continue; // The managed checkout's own .git pointer was validated.
+        }
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        ensure_not_bare(&path)?;
+        ensure!(
+            directories.len() < 128,
+            "작업 폴더가 너무 깊어 Git 저장소를 안전하게 확인할 수 없습니다"
+        );
+        directories.push(fs::read_dir(path)?);
+    }
+    Ok(())
+}
+
+fn validate_removal_registration(value: &GitWorkspace) -> Result<()> {
+    let worktree = value.worktree.as_ref().context("missing Git worktree")?;
+    ensure!(
+        Some(identity(&worktree.git_directory)?) == value.git_identity
+            && identity(&worktree.common_directory)? == worktree.common_identity
+            && Path::new(
+                String::from_utf8(admin_file(&worktree.git_directory.join("gitdir"), 16384)?)?
+                    .trim_end_matches('\n')
+            ) == value.directory.join(".git")
+            && connection(
+                &worktree.git_directory.join("commondir"),
+                &worktree.git_directory,
+                ""
+            )? == worktree.common_directory
+            && admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
+                == value.owner_token.as_bytes(),
+        "정리 중인 Git 작업 폴더의 소유권이 바뀌었습니다"
+    );
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
         let Some(value) = load(&self.db, id)? else {
@@ -1088,6 +1162,15 @@ impl Store {
         );
         let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
         ensure!(!shared, "다른 작업이 이 폴더를 사용하고 있습니다");
+        let shared_git: bool = tx.query_row("WITH paths(path) AS (SELECT json_extract(data,'$.worktree.common_directory') FROM git_workspaces WHERE task_id<>?1 UNION ALL SELECT json_extract(data,'$.worktree.git_directory') FROM git_workspaces WHERE task_id<>?1) SELECT EXISTS(SELECT 1 FROM paths WHERE path=?2 OR substr(path,1,length(?2)+1)=?2||'/')", params![id,value.directory.to_str()], |r| r.get(0))?;
+        ensure!(
+            !shared_git,
+            "작업 폴더 안에 다른 작업의 Git 저장소가 있어 자동 정리할 수 없습니다"
+        );
+        // The durable purging marker blocks restore and direct workspace reuse;
+        // the Git lock also excludes creating another managed reference. Release
+        // the database writer before scanning or removing a large checkout.
+        tx.commit()?;
         let worktree = value
             .worktree
             .as_ref()
@@ -1095,25 +1178,36 @@ impl Store {
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             return Ok(()); // Git removal succeeded before a database/crash failure.
         }
-        if fs::symlink_metadata(&value.directory).is_ok() {
-            validate(&value)?;
-        } else {
-            // A crash may happen between removing the checkout and its admin
-            // directory. Validate the remaining registration before retrying.
-            ensure!(
-                Some(identity(&worktree.git_directory)?) == value.git_identity
-                    && identity(&worktree.common_directory)? == worktree.common_identity
-                    && Path::new(
-                        String::from_utf8(admin_file(
-                            &worktree.git_directory.join("gitdir"),
-                            16384
-                        )?)?
-                        .trim_end_matches('\n')
-                    ) == value.directory.join(".git")
-                    && admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
-                        == value.owner_token.as_bytes(),
-                "정리 중인 Git 작업 폴더의 소유권이 바뀌었습니다"
-            );
+        match fs::symlink_metadata(&value.directory) {
+            Ok(_) => {
+                ensure!(
+                    identity(&value.directory)? == value.directory_identity,
+                    "정리 중인 작업 폴더가 다른 폴더로 바뀌었습니다"
+                );
+                let partial = match fs::symlink_metadata(value.directory.join(".git")) {
+                    Ok(_) => {
+                        validate(&value)?;
+                        false
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        validate_removal_registration(&value)?;
+                        true
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                ensure_no_nested_git(&value.directory)?;
+                if partial {
+                    // Git may have removed .git before a crash. It refuses to
+                    // remove a remaining checkout without that pointer, even
+                    // with --force. Finish only this verified original folder;
+                    // Git below still owns removal of the admin registration.
+                    fs::remove_dir_all(&value.directory)?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                validate_removal_registration(&value)?;
+            }
+            Err(e) => return Err(e.into()),
         }
         // Git removes the linked checkout and its own registration. Keep the
         // branch/objects in the user's shared repository; never prune globally.
@@ -1130,7 +1224,6 @@ impl Store {
             None,
             1024,
         )?;
-        tx.commit()?;
         Ok(())
     }
 }

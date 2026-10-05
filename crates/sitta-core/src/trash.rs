@@ -163,19 +163,37 @@ impl Store {
                     r.get(0)
                 })?;
         if reclaim > 0 && keep_running() {
-            // Reclaim freed pages only after a real purge, never on every timer.
-            // Busy readers leave the durable flag for the next maintenance pass.
+            // Bound each maintenance pass without rewriting retained history.
+            // Unfinished batches and busy readers retain the durable retry flag.
             let result = (|| -> Result<()> {
-                self.db.execute_batch("VACUUM;")?;
-                let busy: i64 = self
+                {
+                    // SQLite emits a row for each reclaimed page; consume the
+                    // statement to completion so this pass reaches its limit.
+                    let mut reclaim = self.db.prepare("PRAGMA incremental_vacuum(128)")?;
+                    let mut rows = reclaim.query([])?;
+                    while rows.next()?.is_some() {}
+                }
+                let remaining: i64 = self
                     .db
-                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+                    .pragma_query_value(None, "freelist_count", |r| r.get(0))?;
+                // A truncating checkpoint can otherwise hold the writer lock
+                // while waiting for readers. Retry on the next pass instead.
+                self.db.busy_timeout(std::time::Duration::ZERO)?;
+                let checkpoint = self
+                    .db
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        r.get::<_, i64>(0)
+                    });
+                self.db.busy_timeout(std::time::Duration::from_secs(3))?;
+                let busy = checkpoint?;
                 ensure!(busy == 0, "다른 읽기 작업이 끝난 뒤 저장 공간을 반환합니다");
-                // Preserve any purge committed by another store since this pass began.
-                self.db.execute(
-                    "UPDATE task_sequence SET reclaim_pending=max(0,reclaim_pending-?1)",
-                    [reclaim],
-                )?;
+                if remaining == 0 {
+                    // Preserve any purge committed since this pass began.
+                    self.db.execute(
+                        "UPDATE task_sequence SET reclaim_pending=max(0,reclaim_pending-?1)",
+                        [reclaim],
+                    )?;
+                }
                 Ok(())
             })();
             if let Err(e) = result {
@@ -195,7 +213,12 @@ impl Store {
             "UPDATE task_trash SET last_cleanup_ms=?2 WHERE task_id=?1",
             params![id, now()?],
         )?;
-        stopped(&tx, id, &task.workspace)?;
+        if let Err(error) = stopped(&tx, id, &task.workspace) {
+            // Keep this retry behind unvisited tasks even when a writer still
+            // owns the folder. A blocked batch must not starve later expiry.
+            tx.commit()?;
+            return Err(error);
+        }
         let changed = tx.execute(
             "UPDATE task_trash SET purging=1 WHERE task_id=?1 AND expires_ms<=?2",
             params![id, now()?],
@@ -538,5 +561,215 @@ mod tests {
         assert_eq!(page.omitted_through, Some(1));
         assert!(page.entries.is_empty());
         assert!(store.create_task("new", &task.workspace).unwrap().id > task.id);
+    }
+
+    #[test]
+    fn database_opens_enable_incremental_vacuum_once() {
+        let (root, store, task) = fixture();
+        let pragma = |store: &Store, name| {
+            store
+                .db
+                .pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(pragma(&store, "auto_vacuum"), 2);
+        let schema = pragma(&store, "schema_version");
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        assert_eq!(pragma(&store, "schema_version"), schema);
+        // Recreate the pre-incremental on-disk format while preserving records.
+        store
+            .db
+            .execute_batch("PRAGMA auto_vacuum=NONE; VACUUM;")
+            .unwrap();
+        assert_eq!(pragma(&store, "auto_vacuum"), 0);
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        assert_eq!(pragma(&store, "auto_vacuum"), 2);
+        assert_eq!(store.task(task.id).unwrap().request, task.request);
+        let converted = pragma(&store, "schema_version");
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        // VACUUM increments schema_version; unchanged means no repeated rewrite.
+        assert_eq!(pragma(&store, "schema_version"), converted);
+    }
+
+    #[test]
+    fn opening_foreign_database_does_not_convert_its_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("foreign.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE foreign_records(value TEXT); INSERT INTO foreign_records VALUES('keep');",
+        )
+        .unwrap();
+        assert!(Store::open(&path).is_err());
+        assert_eq!(
+            db.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT value FROM foreign_records", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "keep"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn blocked_expiry_batch_does_not_starve_other_tasks() {
+        let (root, mut store, first) = fixture();
+        let mut blocked = vec![first.id];
+        for _ in 1..50 {
+            blocked.push(store.create_task("old task", &first.workspace).unwrap().id);
+        }
+        for id in &blocked {
+            store.trash_task(*id).unwrap();
+            expire(&store, *id);
+        }
+        let other = root.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let unrelated = store.create_task("can expire", &other).unwrap();
+        store.trash_task(unrelated.id).unwrap();
+        expire(&store, unrelated.id);
+        // New work in the original project blocks all fifty old tasks.
+        let active = store.create_task("active", &first.workspace).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
+                [active.id],
+            )
+            .unwrap();
+        let command = store.db.last_insert_rowid();
+        store
+            .db
+            .execute(
+                "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
+                params![first.workspace.to_str(), active.id, command],
+            )
+            .unwrap();
+        assert_eq!(store.purge_expired_tasks().unwrap().len(), 50);
+        assert!(store
+            .trashed_tasks(None, 100)
+            .unwrap()
+            .iter()
+            .any(|t| t.task.id == unrelated.id));
+        store.purge_expired_tasks().unwrap();
+        let remaining = store.trashed_tasks(None, 100).unwrap();
+        assert_eq!(remaining.len(), 50);
+        assert!(!remaining.iter().any(|t| t.task.id == unrelated.id));
+        assert!(first.workspace.join("user.txt").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn incremental_reclamation_finishes_across_reopens() {
+        let (root, mut store, task) = fixture();
+        for _ in 0..256 {
+            store.db.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,lower(hex(randomblob(16))),0,?2,0,'applied')",params![task.id,"x".repeat(16000)]).unwrap();
+        }
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        store.purge_task(task.id).unwrap();
+        let free = |store: &Store| {
+            store
+                .db
+                .pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let pending = |store: &Store| {
+            store
+                .db
+                .query_row("SELECT reclaim_pending FROM task_sequence", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        let schema: i64 = store
+            .db
+            .pragma_query_value(None, "schema_version", |r| r.get(0))
+            .unwrap();
+        let mut previous = free(&store);
+        assert!(previous > 128);
+        for pass in 0..32 {
+            assert!(store.purge_expired_tasks().unwrap().is_empty());
+            let remaining = free(&store);
+            assert!((1..=128).contains(&(previous - remaining)));
+            if remaining == 0 {
+                assert_eq!(pending(&store), 0);
+                break;
+            }
+            assert!(pending(&store) > 0);
+            previous = remaining;
+            if pass == 0 {
+                drop(store);
+                store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+                assert_eq!(free(&store), remaining);
+                assert!(pending(&store) > 0);
+            }
+        }
+        assert_eq!(free(&store), 0);
+        assert_eq!(
+            store
+                .db
+                .pragma_query_value(None, "schema_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            schema
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn busy_checkpoint_retains_reclamation_without_waiting_for_reader() {
+        let (_root, mut store, task) = fixture();
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        store.purge_task(task.id).unwrap();
+        let mut reader = Connection::open(&store.path).unwrap();
+        let read = reader.transaction().unwrap();
+        read.query_row("SELECT reclaim_pending FROM task_sequence", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+        // Put newer content in the WAL after establishing the reader snapshot.
+        store
+            .db
+            .execute("UPDATE task_sequence SET value=value+1", [])
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert!(!store.purge_expired_tasks().unwrap().is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(
+            store
+                .db
+                .query_row("SELECT reclaim_pending FROM task_sequence", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap()
+                > 0
+        );
+        assert_eq!(
+            store
+                .db
+                .pragma_query_value(None, "busy_timeout", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            3000
+        );
+        store
+            .db
+            .execute("UPDATE task_sequence SET value=value+1", [])
+            .unwrap();
+        read.rollback().unwrap();
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT reclaim_pending FROM task_sequence", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 }
