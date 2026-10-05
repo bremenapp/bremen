@@ -218,7 +218,7 @@ impl AppHost {
         Ok(json!({ "tasks": tasks, "teams": self.store.teams()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
-            "projects": self.settings.projects, "active_work": self.runtime.has_active_work(),
+            "projects": self.settings.projects,
             "directory": self.directory, "closing": self.closing }))
     }
 

@@ -1,7 +1,5 @@
 use super::*;
-#[allow(dead_code)]
-#[path = "../../sitta-core/tests/support/mod.rs"]
-mod support;
+use crate::test_support as support;
 use sitta_core::interactive::{Action, Snapshot};
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};

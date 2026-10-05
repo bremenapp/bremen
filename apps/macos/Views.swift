@@ -289,7 +289,7 @@ private struct SettingsView: View {
               model.connect(provider: provider, executable: executable, percent: percent)
             }
             .disabled(
-              model.busy || model.home["active_work"].flag || executable.isEmpty
+              model.busy || executable.isEmpty
                 || model.project.isEmpty)
             Text(
               "저장된 연결: "

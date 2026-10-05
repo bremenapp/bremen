@@ -52,7 +52,7 @@ The caller supplies trusted policy and authorizes exact command invocations. Wor
 
 ### Native macOS app
 
-The current SwiftUI/AppKit screen is for validating the app connection; final UI, UX and visual design remain separate work. It links `sitta-desktop` and the Rust core into one process, with no web server, background service or new package dependency. Build on macOS with Swift 6 or later and the pinned Rust toolchain:
+The current SwiftUI/AppKit screen is for validating the app connection; final UI, UX and visual design remain separate work. It links `sitta-desktop` and the Rust core into one process, with no web server, background service or new package dependency. The native bridge clears the dispatch queue’s inherited signal mask while calling the core, so workers and provider subprocesses can receive termination signals, then restores the queue thread’s original mask. Build on macOS with Swift 6 or later and the pinned Rust toolchain:
 
 ```sh
 ./scripts/build-macos.sh
