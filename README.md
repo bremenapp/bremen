@@ -31,10 +31,12 @@ Sitta is in early development. `sitta-core` stores tasks, enforces assignment an
 The Rust toolchain is pinned in `rust-toolchain.toml`. The library uses SQLite for atomic state changes. Process supervision and the provider adapters target macOS. Ordinary checks need no provider installation, login or model call.
 
 ```sh
-cargo test --workspace --locked
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+./scripts/check.sh
 ```
+
+Run this on macOS before pushing code changes. It checks formatting, Clippy, all Rust targets and the timeline Node tests. Linux omits the macOS-specific modules, so it cannot validate the full product.
+
+GitHub Actions runs formatting and Node tests on Linux before starting the macOS Clippy and Rust tests. Root Markdown and `docs/` Markdown changes alone skip CI; the Actions page can run it manually. New commits cancel older runs for the same PR or branch. Successful `main` runs save a Rust dependency cache that PRs can restore, keeping cache writes out of short-lived PR branches. Both PR and `main` checks remain enabled to validate the merged result. If the free Actions allowance is exhausted, use the local command; changing CI does not restore that month's allowance.
 
 [`sitta-core`](crates/sitta-core/src/lib.rs) contains task/attempt state, checkpoints, workspace ownership, quota admission, usage records and verification gates. Default tests use local SQLite files, temporary projects, actual subprocesses and a protocol peer. The subscription integration tests are ignored unless explicitly selected.
 

@@ -2,24 +2,50 @@ name: Core checks
 
 on:
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**/*.md'
   push:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**/*.md'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  core:
-    runs-on: macos-14
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Check formatting
         run: cargo fmt --all --check
+      - name: Test timeline display and task controls
+        run: node --test crates/sitta-core/examples/timeline/*.test.mjs
+
+  core:
+    needs: quick
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test product core
         run: cargo test --workspace --all-targets --locked
-      - name: Test timeline display and task controls
-        run: node --test crates/sitta-core/examples/timeline/*.test.mjs
