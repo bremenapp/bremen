@@ -555,7 +555,7 @@ fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
         |r| r.get(0),
     )?;
     f.store.db.execute_batch(
-        "DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=14;",
+        "DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=14;",
     )?;
     f.store = Store::open(&f.store.path)?;
     assert_eq!(serde_json::to_value(f.store.workflow(id)?)?, original);

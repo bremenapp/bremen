@@ -41,6 +41,7 @@ pub mod supervisor;
 mod task_plan;
 mod teams;
 pub mod timeline;
+pub mod trash;
 mod workspace;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};

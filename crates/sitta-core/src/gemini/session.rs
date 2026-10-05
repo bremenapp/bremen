@@ -202,6 +202,53 @@ pub(super) fn usage_since(total: &Usage, before: Option<&Usage>) -> Result<Usage
     Ok(usage)
 }
 
+impl Store {
+    pub(crate) fn remove_trashed_gemini_sessions(&mut self, task_id: i64) -> Result<()> {
+        let directory = directory(self);
+        if !directory.try_exists()? {
+            return Ok(());
+        }
+        ensure!(
+            directory.canonicalize()? == directory,
+            "Gemini 대화 저장 경로가 변경됐습니다"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let purging: bool = tx.query_row(
+            "SELECT purging FROM task_trash WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        ensure!(purging, "작업이 영구 삭제 상태가 아닙니다");
+        let mut q = tx.prepare("SELECT DISTINCT json_extract(p.data,'$.session_id') FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id=?1 AND json_extract(a.data,'$.assignment.model.provider')='google' AND json_extract(p.data,'$.session_id') IS NOT NULL")?;
+        let sessions = q
+            .query_map([task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        for session in sessions {
+            let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id<>?1 AND json_extract(p.data,'$.session_id')=?2)", rusqlite::params![task_id,session], |r| r.get(0))?;
+            if shared {
+                continue;
+            }
+            let path = directory.join(filename(&session)?);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    ensure!(
+                        metadata.is_file() && !metadata.file_type().is_symlink(),
+                        "Gemini 대화 파일이 변경됐습니다"
+                    );
+                    fs::remove_file(path)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

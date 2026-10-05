@@ -27,6 +27,21 @@ pub(super) enum Request {
     Home {
         before: Option<i64>,
     },
+    Trash {
+        before: Option<i64>,
+    },
+    TrashTask {
+        task_id: i64,
+    },
+    RestoreTask {
+        task_id: i64,
+    },
+    Storage {},
+    History {
+        task_id: i64,
+        session: String,
+        before: Option<i64>,
+    },
     Connect {
         client: Client,
         workspace: PathBuf,
@@ -62,6 +77,7 @@ pub(super) enum Request {
         task_id: i64,
         session: String,
         cursor: Option<TimelineCursor>,
+        state_only: Option<bool>,
     },
     Action {
         task_id: i64,
@@ -121,13 +137,18 @@ pub(super) struct AppHost {
     runtime: TaskRuntime,
     view: Option<(i64, TaskController)>,
     closing: bool,
+    maintenance: Option<crate::storage::Maintenance>,
 }
 
 impl Drop for AppHost {
     fn drop(&mut self) {
         // Stop workers before the host's file claim is released by field drop.
         // Explicit Shutdown reports failures; this is only the unwind fallback.
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.request_stop();
+        }
         let _ = self.runtime.shutdown();
+        self.maintenance.take();
     }
 }
 
@@ -179,7 +200,9 @@ impl AppHost {
         let store = Store::open(&database)?;
         let reader = TimelineReader::open(&database)?;
         let runtime = TaskRuntime::new(&database, settings.runtime.clone())?;
+        let maintenance = Some(crate::storage::Maintenance::start(directory.clone())?);
         Ok(Self {
+            maintenance,
             directory,
             _claim: claim,
             settings,
@@ -219,7 +242,7 @@ impl AppHost {
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
             "projects": self.settings.projects,
-            "directory": self.directory, "closing": self.closing }))
+            "directory": self.directory, "closing": self.closing, "storage": self.maintenance.as_ref().map(|m|m.status()) }))
     }
 
     fn connect(&mut self, client: Client, workspace: &Path, max_percent: f64) -> Result<Value> {
@@ -346,7 +369,7 @@ impl AppHost {
     fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("작업을 선택하세요")?;
         Ok(
-            json!({ "control": controller.snapshot()?, "timeline": self.reader.page(*task_id, cursor, 100)? }),
+            json!({ "control": controller.snapshot()?, "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
         )
     }
 
@@ -362,8 +385,12 @@ impl AppHost {
     pub(super) fn dispatch(&mut self, request: Request) -> Result<Value> {
         if matches!(request, Request::Shutdown {}) {
             self.closing = true;
+            if let Some(maintenance) = &self.maintenance {
+                maintenance.request_stop();
+            }
             self.runtime.shutdown()?;
             self.view = None;
+            self.maintenance.take();
             return Ok(json!({ "stopped": true }));
         }
         ensure!(
@@ -373,6 +400,35 @@ impl AppHost {
         match request {
             Request::Open { .. } | Request::Shutdown {} => bail!("앱이 이미 열려 있습니다"),
             Request::Home { before } => self.home(before),
+            Request::Storage {} => Ok(serde_json::to_value(
+                self.maintenance.as_ref().map(|m| m.status()),
+            )?),
+            Request::Trash { before } => {
+                Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
+            }
+            Request::TrashTask { task_id } => {
+                self.runtime.close_task(task_id)?;
+                if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
+                    self.view = None;
+                }
+                self.store.trash_task(task_id)?;
+                self.home(None)
+            }
+            Request::RestoreTask { task_id } => {
+                self.store.restore_task(task_id)?;
+                self.home(None)
+            }
+            Request::History {
+                task_id,
+                session,
+                before,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.reader.history(task_id, before, 100)?,
+                )?)
+            }
+
             Request::Connect {
                 client,
                 workspace,
@@ -489,9 +545,16 @@ impl AppHost {
                 task_id,
                 session,
                 cursor,
+                state_only,
             } => {
                 self.check_view(task_id, &session)?;
-                self.current(cursor.as_ref())
+                if state_only == Some(true) {
+                    Ok(
+                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?}),
+                    )
+                } else {
+                    self.current(cursor.as_ref())
+                }
             }
             Request::Action { task_id, action } => {
                 let (id, controller) = self.view.as_mut().context("작업을 선택하세요")?;

@@ -46,6 +46,7 @@ impl TaskRuntime {
     pub fn open_task(&mut self, task_id: i64) -> Result<TaskController> {
         ensure!(!self.closed, "앱 실행기를 종료했습니다");
         let store = Store::open(&self.store.path)?;
+        store.task(task_id)?;
         store
             .workflow(task_id)?
             .context("실행할 작업이 준비되지 않았습니다")?;
@@ -75,6 +76,35 @@ impl TaskRuntime {
             execution: task.execution.clone(),
             _owned_runtime: None,
         })
+    }
+
+    /// Invalidate every attached controller and join the task before deletion.
+    pub fn close_task(&mut self, task_id: i64) -> Result<()> {
+        if let Some(task) = self.tasks.get_mut(&task_id) {
+            {
+                let mut state = task.execution.shared.state.lock().unwrap();
+                task.cancel_pending |= state.running && !state.recovering;
+                state.closed = true;
+                state.cancelling = true;
+                state.pending = None;
+                state.answer = None;
+                state.revision += 1;
+                task.execution.shared.ready.notify_all();
+            }
+            let saved = if task.cancel_pending {
+                self.store.cancel_task_on_shutdown(task_id)
+            } else {
+                Ok(())
+            };
+            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("작업 실행기가 예기치 않게 종료됐습니다"))?;
+            }
+            saved?;
+            self.tasks.remove(&task_id);
+        }
+        Ok(())
     }
 
     /// Stop admission and wake every worker before persisting cancellation and

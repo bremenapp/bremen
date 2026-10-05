@@ -3,6 +3,14 @@ import SwiftUI
 
 @MainActor
 final class AppModel: ObservableObject {
+  @Published var trash: JSON = .null
+  @Published var storage: JSON = .null
+  @Published var browsingHistory = false
+  @Published var historyHasMore = false
+  @Published var firstSequence: Int64 = 0
+  @Published var lastSequence: Int64 = 0
+  private var storageTicks = 0
+  private var storagePolling = false
   @Published var home: JSON = .null
   @Published var control: JSON = .null
   @Published var selected: Int64?
@@ -90,12 +98,25 @@ final class AppModel: ObservableObject {
   private func startTimer() {
     guard visible && timer == nil && !closing else { return }
     timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      Task { @MainActor in self?.poll() }
+      Task { @MainActor in
+        guard let self else { return }
+        self.poll()
+        self.storageTicks += 1
+        if self.storageTicks >= 10 && !self.busy && !self.closing && !self.storagePolling {
+          self.storagePolling = true
+          self.storageTicks = 0
+          self.native.call(.object(["op": .string("storage")])) { [weak self] result in
+            self?.storagePolling = false
+            if case .success(let value) = result { self?.storage = value }
+          }
+        }
+      }
     }
     timer?.tolerance = 0.25
   }
   private func updateHome(_ value: JSON) {
     home = value
+    storage = value["storage"]
     if selectedTeam == 0 { selectedTeam = value["default_team"]["id"].int }
     if project.isEmpty { project = value["projects"].items.first?.text ?? "" }
   }
@@ -114,6 +135,9 @@ final class AppModel: ObservableObject {
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
+    browsingHistory = false
+    firstSequence = 0
+    lastSequence = 0
     selected = id
     draft = drafts[id] ?? ""
     generation += 1
@@ -141,15 +165,20 @@ final class AppModel: ObservableObject {
     control = value["control"]
     connected = true
     let page = value["timeline"]
-    guard page != .null else { return }
+    guard page != .null && !browsingHistory else { return }
     cursor = page["cursor"]
+    if firstSequence == 0 { firstSequence = page["entries"].items.first?["seq"].int ?? 0 }
+    lastSequence = page["entries"].items.last?["seq"].int ?? lastSequence
     if page["omitted_through"] != .null || page["prior_history_unavailable"].flag {
-      historyNotice = "보관 범위를 벗어난 일부 진행 기록은 표시되지 않습니다."
+      historyNotice = "이전 버전에서 저장하지 않은 진행 기록이 있습니다."
     }
     if page["capture_unfinished"].flag { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
     timeline.apply(page)
     events = timeline.rows
-    if timeline.omitted { historyNotice = "화면에는 최근 진행 기록을 최대 200개 표시합니다. 생략·잘림 표시는 해당 기록에서 확인하세요." }
+    if timeline.omitted {
+      firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
+      historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
+    }
     if page["has_more"].flag { poll() }
   }
   func poll() {
@@ -161,7 +190,7 @@ final class AppModel: ObservableObject {
     native.call(
       .object([
         "op": .string("poll"), "task_id": .integer(selected), "session": control["session"],
-        "cursor": cursor,
+        "cursor": cursor, "state_only": .bool(browsingHistory),
       ])
     ) { [weak self] result in
       guard let self else { return }
@@ -295,6 +324,9 @@ final class AppModel: ObservableObject {
     ) { value in
       if let selected = self.selected { self.drafts[selected] = self.draft }
       self.generation += 1
+      self.browsingHistory = false
+      self.firstSequence = 0
+      self.lastSequence = 0
       self.selected = value["task_id"].int
       self.draft = ""
       self.events = []
@@ -330,6 +362,82 @@ final class AppModel: ObservableObject {
       self.detailTitle = "작업 변경"
       self.detail = $0.pretty
       self.showDetail = true
+    }
+  }
+  var storageLabel: String {
+    guard storage["bytes"] != .null else { return "저장 공간 확인 중…" }
+    return "저장 공간 "
+      + ByteCountFormatter.string(fromByteCount: storage["bytes"].int, countStyle: .file)
+  }
+  var storageHelp: String {
+    let date = Date(timeIntervalSince1970: Double(storage["measured_ms"].int) / 1000)
+    let measured =
+      storage["measured_ms"] == .null ? "아직 측정하지 않았습니다." : "마지막 측정: " + date.formatted()
+    return "휴지통을 포함한 Sitta 데이터입니다. 5분마다 확인합니다.\n" + measured
+      + (storage["error"].text.isEmpty ? "" : "\n" + storage["error"].text)
+  }
+  func refreshTrash(before: Int64? = nil) {
+    guard opened && !closing else { return }
+    native.call(.object(["op": .string("trash"), "before": before.map(JSON.integer) ?? .null])) {
+      [weak self] result in
+      switch result {
+      case .success(let value): self?.trash = value
+      case .failure(let failure): self?.error = failure.message
+      }
+    }
+  }
+  func trashTask(_ id: Int64) {
+    guard !busy && !closing else { return }
+    busy = true
+    error = nil
+    if selected == id {
+      generation += 1
+      connected = false
+    }
+    native.call(.object(["op": .string("trash_task"), "task_id": .integer(id)])) {
+      [weak self] result in
+      guard let self else { return }
+      switch result {
+      case .success(let value):
+        if self.selected == id {
+          self.generation += 1
+          self.selected = nil
+          self.control = .null
+          self.connected = false
+          self.events = []
+          self.draft = ""
+        }
+        self.drafts.removeValue(forKey: id)
+        self.updateHome(value)
+        self.refreshTrash()
+      case .failure(let failure): self.error = failure.message
+      }
+      self.finishedRequest()
+    }
+  }
+  func restoreTask(_ id: Int64) {
+    submit(.object(["op": .string("restore_task"), "task_id": .integer(id)])) {
+      self.updateHome($0)
+      self.refreshTrash()
+    }
+  }
+  func history(before: Int64) {
+    guard canAct, let selected else { return }
+    submit(
+      .object([
+        "op": .string("history"), "task_id": .integer(selected), "session": control["session"],
+        "before": .integer(before),
+      ])
+    ) { page in
+      self.browsingHistory = true
+      self.timeline = TimelineModel()
+      self.timeline.apply(page, combineStreams: false)
+      self.historyHasMore = page["has_more"].flag
+      self.events = self.timeline.rows
+      self.firstSequence = page["entries"].items.first?["seq"].int ?? 0
+      self.lastSequence = page["entries"].items.last?["seq"].int ?? 0
+      self.historyNotice =
+        page["omitted_through"] != .null ? "이전 버전에서 저장하지 않은 기록이 있습니다." : "저장된 이전 기록을 보고 있습니다."
     }
   }
   func pickFolder() {

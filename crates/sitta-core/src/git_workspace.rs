@@ -770,7 +770,7 @@ impl Store {
             .context("invalid workspace name")?
             .to_owned();
         tx.execute(
-            "INSERT INTO tasks(request,workspace,state) VALUES(?1,?2,?3)",
+            "INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)",
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();
@@ -1062,5 +1062,75 @@ impl Store {
                     .map_err(|_| anyhow::anyhow!("Git filter configuration must be UTF-8"))
             })
             .collect()
+    }
+}
+
+impl Store {
+    pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
+        let Some(value) = load(&self.db, id)? else {
+            return Ok(());
+        };
+        let lock = Lock::acquire(self)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let purging: bool = tx.query_row(
+            "SELECT purging FROM task_trash WHERE task_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        ensure!(purging, "작업이 영구 삭제 상태가 아닙니다");
+        let manager = self.path.with_extension("workspaces");
+        ensure!(
+            manager.canonicalize()? == manager
+                && value.directory.parent() == Some(manager.as_path()),
+            "Sitta 전용 작업 폴더가 아닙니다"
+        );
+        let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
+        ensure!(!shared, "다른 작업이 이 폴더를 사용하고 있습니다");
+        let worktree = value
+            .worktree
+            .as_ref()
+            .context("이전 형식의 작업 폴더는 자동 정리할 수 없습니다")?;
+        if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
+            return Ok(()); // Git removal succeeded before a database/crash failure.
+        }
+        if fs::symlink_metadata(&value.directory).is_ok() {
+            validate(&value)?;
+        } else {
+            // A crash may happen between removing the checkout and its admin
+            // directory. Validate the remaining registration before retrying.
+            ensure!(
+                Some(identity(&worktree.git_directory)?) == value.git_identity
+                    && identity(&worktree.common_directory)? == worktree.common_identity
+                    && Path::new(
+                        String::from_utf8(admin_file(
+                            &worktree.git_directory.join("gitdir"),
+                            16384
+                        )?)?
+                        .trim_end_matches('\n')
+                    ) == value.directory.join(".git")
+                    && admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
+                        == value.owner_token.as_bytes(),
+                "정리 중인 Git 작업 폴더의 소유권이 바뀌었습니다"
+            );
+        }
+        // Git removes the linked checkout and its own registration. Keep the
+        // branch/objects in the user's shared repository; never prune globally.
+        let mut arguments = args(&["--git-dir"]);
+        arguments.push(worktree.common_directory.as_os_str().to_owned());
+        arguments.extend(args(&["worktree", "remove", "--force", "--force", "--"]));
+        arguments.push(value.directory.as_os_str().to_owned());
+        git(
+            &lock,
+            &worktree.common_directory,
+            false,
+            &arguments,
+            None,
+            None,
+            1024,
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 }

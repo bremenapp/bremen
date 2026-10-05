@@ -74,6 +74,7 @@ func view(_ session: String) -> JSON {
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkCreateTaskDrafts()
+    checkTrashWhileDetached()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
@@ -164,4 +165,28 @@ private func checkNativeBridge() async throws {
     preconditionFailure("A closed native host accepted requests")
   }
   print("Native bridge round-trip checks passed")
+}
+
+@MainActor
+private func checkTrashWhileDetached() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", .object(["tasks": .array([])]))
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  model.draft = "unsent"
+  model.trashTask(1)
+  model.detached()
+  native.reply("trash_task", .object(["tasks": .array([])]))
+  precondition(model.selected == nil && model.draft.isEmpty && !model.connected)
+  model.shown()
+  precondition(!native.pending.contains { $0.request["op"].text == "open_task" })
+  model.restoreTask(1)
+  native.reply("restore_task", .object(["tasks": .array([.object(["id": .integer(1)])])]))
+  precondition(
+    model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })
+  model.shutdown { _ in }
+  native.reply("shutdown")
 }

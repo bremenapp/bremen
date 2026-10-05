@@ -64,6 +64,10 @@ pub(crate) fn now() -> Result<i64> {
         .try_into()?)
 }
 pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
+    crate::trash::ensure_active(db, id)?;
+    task_including_trash(db, id)
+}
+pub(crate) fn task_including_trash(db: &Connection, id: i64) -> Result<Task> {
     let (request, workspace, state, team): (String, String, String, Option<TeamRef>) = db.query_row(
         "SELECT t.request,t.workspace,t.state,s.team_id,s.revision FROM tasks t LEFT JOIN task_teams s ON s.task_id=t.id WHERE t.id=?1",
         [id],
@@ -202,6 +206,7 @@ pub(crate) fn save_checkpoint_record(
     Ok(value)
 }
 pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
+    crate::trash::ensure_workspace_available(db, workspace)?;
     #[cfg(target_os = "macos")]
     crate::git_workspace::validate_managed(db, workspace)?;
     ensure!(
@@ -424,7 +429,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 17, "database requires a newer Sitta version");
+        ensure!(version <= 18, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -511,6 +516,9 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS commands_publication ON commands(task_id,json_extract(data,'$.publication.publication_id'),json_extract(data,'$.publication.step')) WHERE json_extract(data,'$.publication.publication_id') IS NOT NULL;
                 PRAGMA user_version=17;")?;
         }
+        if version < 18 {
+            crate::trash::migrate(&tx)?;
+        }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -547,9 +555,10 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_workspace_available(&tx, &workspace)?;
         let reference = crate::teams::choose(&tx, team)?;
         tx.execute(
-            "INSERT INTO tasks(request,workspace,state) VALUES(?1,?2,?3)",
+            "INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)",
             params![request, path, encode(&TaskState::Ready)?],
         )?;
         let id = tx.last_insert_rowid();
@@ -572,7 +581,7 @@ impl Store {
         );
         let tx = self.db.unchecked_transaction()?;
         let mut query =
-            tx.prepare("SELECT id FROM tasks WHERE id < ?1 ORDER BY id DESC LIMIT ?2")?;
+            tx.prepare("SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) ORDER BY id DESC LIMIT ?2")?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)
         })?;

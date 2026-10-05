@@ -233,7 +233,8 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
         .dispatch(Request::Poll {
             task_id: p.task.id,
             session: old.session,
-            cursor: None
+            cursor: None,
+            state_only: None
         })
         .is_err());
     respond(&mut host, &fresh)?;
@@ -373,5 +374,48 @@ fn native_ui_fixture() -> Result<()> {
     )?;
     drop(host);
     println!("SITTA_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
+#[test]
+fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let old = snapshot(&host)?;
+    let home = host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    assert!(home["tasks"].as_array().unwrap().is_empty());
+    assert!(host
+        .dispatch(Request::OpenTask { task_id: p.task.id })
+        .is_err());
+    assert!(host
+        .dispatch(Request::Poll {
+            task_id: p.task.id,
+            session: old.session,
+            cursor: None,
+            state_only: None
+        })
+        .is_err());
+    let trash = host.dispatch(Request::Trash { before: None })?;
+    assert_eq!(trash["tasks"][0]["task"]["id"], p.task.id);
+    host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert!(!snapshot(&host)?.running);
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn trash_cancels_a_pending_approval_before_hiding_the_task() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "open('must-not-run','w').close()")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    assert!(!host.runtime.has_active_work());
+    assert!(!p.workspace.join("must-not-run").exists());
+    host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert!(!snapshot(&host)?.running);
+    assert!(respond(&mut host, &pending).is_err());
+    assert!(host.store.commands(p.task.id)?.is_empty());
     Ok(())
 }

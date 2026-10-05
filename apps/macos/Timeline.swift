@@ -31,7 +31,7 @@ struct TimelineModel {
   private var cursor: JSON = .null
   static let blockBytes = 16_384
 
-  mutating func apply(_ page: JSON) {
+  mutating func apply(_ page: JSON, combineStreams: Bool = true) {
     let next = page["cursor"]
     if cursor != .null
       && (cursor["journal"] != next["journal"] || cursor["task_id"] != next["task_id"])
@@ -47,7 +47,7 @@ struct TimelineModel {
       let sequence = entry["seq"].int
       if cursor != .null && sequence <= cursor["seq"].int { continue }
       let source = entry["source"]
-      let stream = entry["stream"]
+      let stream = combineStreams ? entry["stream"] : .null
       let key =
         stream == .null
         ? "event-\(sequence)"

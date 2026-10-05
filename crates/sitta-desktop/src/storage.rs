@@ -1,0 +1,160 @@
+//! One maintenance worker per app; no work is tied to an open view.
+use anyhow::Result;
+use serde::Serialize;
+use sitta_core::Store;
+use std::{
+    collections::HashSet,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Status {
+    bytes: Option<u64>,
+    measured_ms: Option<u128>,
+    error: Option<String>,
+}
+
+pub(super) struct Maintenance {
+    status: Arc<Mutex<Status>>,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+impl Maintenance {
+    pub fn start(directory: PathBuf) -> Result<Self> {
+        let status = Arc::new(Mutex::new(Status::default()));
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let shared = status.clone();
+        let signal = stop.clone();
+        let worker = thread::Builder::new()
+            .name("sitta-storage".into())
+            .spawn(move || loop {
+                if *signal.0.lock().unwrap() {
+                    break;
+                }
+                let result = (|| -> Result<(u64, Vec<String>)> {
+                    let mut store = Store::open(&directory.join("tasks.sqlite"))?;
+                    let errors = store.purge_expired_tasks_while(|| !*signal.0.lock().unwrap())?;
+                    let roots = [
+                        "settings.json",
+                        "desktop.lock",
+                        "tasks.sqlite",
+                        "tasks.sqlite-wal",
+                        "tasks.sqlite-shm",
+                        "tasks.sqlite.gemini",
+                        "tasks.workspaces",
+                        "tasks.git-lock",
+                        "tasks.process-locks",
+                    ]
+                    .map(|name| directory.join(name));
+                    let bytes = measure(&roots, &signal)?;
+                    Ok((bytes, errors))
+                })();
+                let mut value = shared.lock().unwrap();
+                match result {
+                    Ok((bytes, errors)) => {
+                        value.bytes = Some(bytes);
+                        value.measured_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_millis());
+                        value.error = (!errors.is_empty()).then(|| errors.join("\n"));
+                    }
+                    Err(e) => value.error = Some(format!("저장 공간 확인: {e:#}")),
+                }
+                drop(value);
+                let (stopped, _) = signal
+                    .1
+                    .wait_timeout_while(
+                        signal.0.lock().unwrap(),
+                        Duration::from_secs(300),
+                        |stop| !*stop,
+                    )
+                    .unwrap();
+                if *stopped {
+                    break;
+                }
+            })?;
+        Ok(Self {
+            status,
+            stop,
+            worker: Some(worker),
+        })
+    }
+    pub fn request_stop(&self) {
+        *self.stop.0.lock().unwrap() = true;
+        self.stop.1.notify_all();
+    }
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+}
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        self.request_stop();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
+    let mut paths = roots.to_vec();
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    while let Some(path) = paths.pop() {
+        anyhow::ensure!(!*stop.0.lock().unwrap(), "저장 공간 측정을 종료했습니다");
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(value) => value,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if !seen.insert((metadata.dev(), metadata.ino())) {
+            continue;
+        }
+        total = total
+            .checked_add(metadata.blocks().saturating_mul(512))
+            .ok_or_else(|| anyhow::anyhow!("저장 공간 합계가 너무 큽니다"))?;
+        // Links account for their own bytes, never for external project contents.
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            for entry in fs::read_dir(&path)? {
+                paths.push(entry?.path());
+            }
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measurement_does_not_follow_links_or_double_count_hardlinks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let external = tempfile::tempdir()?;
+        fs::write(root.path().join("file"), vec![1; 8192])?;
+        fs::write(external.path().join("external"), vec![1; 1024 * 1024])?;
+        std::os::unix::fs::symlink(external.path(), root.path().join("link"))?;
+        fs::hard_link(root.path().join("file"), root.path().join("duplicate"))?;
+        let expected = [
+            root.path().to_path_buf(),
+            root.path().join("file"),
+            root.path().join("link"),
+        ]
+        .iter()
+        .map(|p| fs::symlink_metadata(p).unwrap().blocks() * 512)
+        .sum::<u64>();
+        assert_eq!(
+            measure(
+                &[root.path().to_path_buf()],
+                &(Mutex::new(false), Condvar::new())
+            )?,
+            expected
+        );
+        Ok(())
+    }
+}
