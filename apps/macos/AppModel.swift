@@ -285,11 +285,12 @@ final class AppModel: ObservableObject {
     guard let team = teams.first(where: { $0["reference"]["id"].int == selectedTeam }) else {
       return
     }
+    let request = newRequest
     submit(
       .object([
         "op": .string("create_task"), "project": .string(project), "mode": .string(workspaceMode),
         "base": .string(base),
-        "team": team["reference"], "request": .string(newRequest),
+        "team": team["reference"], "request": .string(request),
       ])
     ) { value in
       if let selected = self.selected { self.drafts[selected] = self.draft }
@@ -302,8 +303,10 @@ final class AppModel: ObservableObject {
       self.historyNotice = ""
       self.applyView(value["view"])
       self.updateHome(value["home"])
-      self.newRequest = ""
-      done()
+      if self.newRequest == request {
+        self.newRequest = ""
+        done()
+      }
     }
   }
   func inspect(_ reference: JSON) {

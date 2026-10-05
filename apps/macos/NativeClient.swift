@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct NativeFailure: LocalizedError, Sendable {
@@ -13,6 +14,11 @@ protocol NativeCalling {
 }
 
 final class NativeClient: NativeCalling {
+  init() {
+    // Swift does not run Rust's process startup, which ignores SIGPIPE. Keep a
+    // closed provider pipe as an I/O error instead of terminating the whole app.
+    signal(SIGPIPE, SIG_IGN)
+  }
   // Only this serial queue enters the Rust host; neither SQLite nor shutdown
   // blocks AppKit's main run loop. There is no subprocess or network bridge.
   private let queue = DispatchQueue(label: "com.getsitta.desktop.core", qos: .userInitiated)

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 @MainActor
@@ -72,13 +73,45 @@ func view(_ session: String) -> JSON {
     precondition(model.closing && !model.canAct)
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
+    checkCreateTaskDrafts()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
 }
 
 @MainActor
+private func checkCreateTaskDrafts() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  let home: JSON = .object([
+    "teams": .array([.object(["reference": .object(["id": .integer(1)])])]),
+    "default_team": .object(["id": .integer(1)]),
+  ])
+  model.shown()
+  model.open()
+  native.reply("open", home)
+  model.newRequest = "submitted request"
+  var dismissed = false
+  model.createTask { dismissed = true }
+  precondition(native.request("create_task")["request"].text == "submitted request")
+  model.newRequest = "edited while creation was pending"
+  let created: JSON = .object([
+    "task_id": .integer(1), "view": view("created"), "home": home,
+  ])
+  native.reply("create_task", created)
+  precondition(model.selected == 1 && model.connected)
+  precondition(model.newRequest == "edited while creation was pending" && !dismissed)
+  model.createTask { dismissed = true }
+  native.reply("create_task", created)
+  precondition(model.newRequest.isEmpty && dismissed)
+  model.detached()
+  native.reply("detach")
+}
+
+@MainActor
 private func checkNativeBridge() async throws {
+  // Match a Swift/AppKit entry point, not Rust's SIGPIPE-ignoring main runtime.
+  signal(SIGPIPE, SIG_DFL)
   let client = NativeClient()
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
     "sitta-native-" + UUID().uuidString)
@@ -97,6 +130,34 @@ private func checkNativeBridge() async throws {
   } else {
     preconditionFailure("Duplicate native host was accepted")
   }
+  let peer = directory.appendingPathComponent("closed-input.py")
+  try """
+  #!/usr/bin/python3
+  import json, os, pathlib, sys, time
+  message = json.loads(sys.stdin.readline())
+  pathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))
+  os.close(0)
+  print(json.dumps({'id': message['id'], 'result': {
+      'userAgent': 'Codex Desktop/0.159.2 (fixture)', 'codexHome': '/tmp'
+  }}), flush=True)
+  time.sleep(60)
+  """.write(to: peer, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: peer.path)
+  let closedInput = await call(
+    .object([
+      "op": .string("connect"),
+      "client": .object(["provider": .string("codex"), "executable": .string(peer.path)]),
+      "workspace": .string(directory.path), "max_percent": .number(90),
+    ]))
+  if case .failure(let failure) = closedInput {
+    precondition(failure.message.contains("cannot send provider request"))
+  } else {
+    preconditionFailure("Closed provider input did not return an error")
+  }
+  let pidText = try String(
+    contentsOf: peer.deletingPathExtension().appendingPathExtension("pid"), encoding: .utf8)
+  precondition(kill(Int32(pidText)!, 0) == -1 && errno == ESRCH)
+  _ = try await call(.object(["op": .string("home")])).get()
   let stopped = try await call(.object(["op": .string("shutdown")])).get()
   precondition(stopped["stopped"].flag)
   if case .success = await call(.object(["op": .string("home")])) {
