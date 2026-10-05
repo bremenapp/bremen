@@ -195,6 +195,9 @@ for line in sys.stdin:
         if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
         if mode() not in ['early-events','start-reply-first']: reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        if mode() in ['early-eof','truncated-eof']:
+            if mode() == 'truncated-eof': print('{"method":', end='', flush=True)
+            sys.exit(0)
         if mode() == 'start-reply-first': continue
         if mode() == 'terminal-interrupt-race': complete('completed'); continue
         if mode() == 'workflow':

@@ -508,6 +508,81 @@ fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()
     Ok(())
 }
 
+#[test]
+fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> {
+    for (i, source) in PROVIDERS.into_iter().enumerate() {
+        for mode in ["early-eof", "truncated-eof"] {
+            let mut p = Project::new()?;
+            let client = p.fixture(source)?;
+            let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+            let d = client.discover(&mut p.store, &p.workspace)?;
+            let a = d.admit(&mut p.store, p.task.id, &client)?;
+            let mut session = d.connect(&mut p.store, a.id)?;
+            session.start(&mut p.store, "Save a known result first")?;
+            assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+            let saved = fs::read_to_string(p.workspace.join("result.txt"))?;
+            let usage = p.store.report(p.task.id)?.attempts[0].usage.clone();
+            assert!(!usage.is_empty());
+
+            p.mode(source, mode)?;
+            let result = session
+                .start(&mut p.store, "Disconnect before any terminal frame")
+                .and_then(|_| session.wait(&mut p.store, LOCAL_WAIT));
+            assert!(result.is_err(), "{source:?} {mode}: {result:?}");
+            let proof = session.abort(&mut p.store)?;
+            assert!(proof.owned_processes_stopped, "{source:?} {mode}");
+            assert!(!proof.confirmed(), "{source:?} {mode}");
+            drop(session);
+
+            p.reopen()?;
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+            assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, saved);
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts.len(), 1);
+            assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Failed));
+            assert_eq!(report.attempts[0].usage, usage);
+            assert!(report.tokens.incomplete);
+            let next_d = next.discover(&mut p.store, &p.workspace)?;
+            assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
+            assert!(p.store.resume_task(p.task.id).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_final_usage_preserves_unknown_or_prior_totals_for_every_adapter() -> Result<()> {
+    for source in PROVIDERS {
+        for prior_usage in [false, true] {
+            let mut p = Project::new()?;
+            let client = p.fixture(source)?;
+            let d = client.discover(&mut p.store, &p.workspace)?;
+            let a = d.admit(&mut p.store, p.task.id, &client)?;
+            let mut session = d.connect(&mut p.store, a.id)?;
+            if prior_usage {
+                session.start(&mut p.store, "Report a known cumulative meter")?;
+                assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+            }
+            let before = p.store.report(p.task.id)?;
+            p.mode(source, "no-usage")?;
+            session.start(&mut p.store, "Complete without a usage report")?;
+            assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+            assert!(session.close(&mut p.store)?.confirmed());
+            drop(session);
+            p.reopen()?;
+
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Succeeded));
+            assert_eq!(report.tokens.input_tokens, before.tokens.input_tokens);
+            assert_eq!(report.tokens.output_tokens, before.tokens.output_tokens);
+            assert_eq!(report.attempts[0].usage, before.attempts[0].usage);
+            assert!(report.tokens.incomplete, "{source:?} prior={prior_usage}");
+            assert!(report.attempts[0].usage.iter().all(|u| !u.is_final));
+        }
+    }
+    Ok(())
+}
+
 // Parse the generated Python without executing it. The expected expression is
 // built by the test, independently of each implementing model and its summary.
 fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {

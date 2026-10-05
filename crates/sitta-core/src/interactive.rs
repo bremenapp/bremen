@@ -2,6 +2,8 @@
 //! client action starts a worker; pending permissions are never replayed.
 mod recovery;
 mod runtime;
+#[cfg(test)]
+mod tests;
 pub use runtime::TaskRuntime;
 
 use crate::{
@@ -165,7 +167,13 @@ impl TaskController {
     pub fn snapshot(&self) -> Result<Snapshot> {
         let store = &self.store;
         let state = self.execution.shared.state.lock().unwrap();
+        // Every Store read below uses this connection. Keep one committed DB
+        // version while other connections update task, workflow and message rows.
+        // Runtime state is separately guarded; actions still revalidate on receipt.
+        let _read = store.db.unchecked_transaction()?;
         let task = store.task(self.task_id)?;
+        #[cfg(test)]
+        tests::after_task_read();
         let pending_messages = store.pending_messages(self.task_id)?;
         let outstanding_messages = store.outstanding_messages(self.task_id)?;
         let flow = store

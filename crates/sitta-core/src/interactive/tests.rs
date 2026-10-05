@@ -1,0 +1,120 @@
+use super::*;
+use rusqlite::params;
+
+thread_local! {
+    static AFTER_TASK_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn after_task_read() {
+    let hook = AFTER_TASK_READ.with_borrow_mut(Option::take);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+struct ReadHook;
+impl ReadHook {
+    fn install(hook: impl FnOnce() + 'static) -> Self {
+        AFTER_TASK_READ.with_borrow_mut(|slot| {
+            assert!(slot.is_none());
+            *slot = Some(Box::new(hook));
+        });
+        Self
+    }
+}
+impl Drop for ReadHook {
+    fn drop(&mut self) {
+        AFTER_TASK_READ.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+    let task = store.create_task("Read one committed state", &workspace)?;
+    // A display-only fixture; it has no provider or admitted execution.
+    let flow = json!({
+        "task_id":task.id, "revision":1, "team":{"id":1,"revision":1},
+        "checkpoint":null, "action":{"kind":"ask","question":"Before commit"},
+        "source":{"role":"orchestrator","model":{"provider":"fixture","account":"local",
+            "product":"fixture","model":"fixture"}, "effort":"low", "purpose":"work",
+            "instructions":"Inspect", "reason":"Fixture"},
+        "active":null, "feedback":"", "verification":null
+    });
+    store.db.execute(
+        "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+        params![task.id, flow.to_string()],
+    )?;
+    let controller = TaskController {
+        store,
+        session: "view".into(),
+        task_id: task.id,
+        config: Arc::new(RuntimeConfig {
+            clients: vec![],
+            policy: Policy {
+                revision: "fixture".into(),
+                models: vec![],
+            },
+        }),
+        execution: Arc::default(),
+        _owned_runtime: None,
+    };
+    Ok((root, controller, flow))
+}
+
+#[test]
+fn snapshot_does_not_mix_a_concurrent_commit_with_its_first_read() -> Result<()> {
+    let (_root, c, mut next) = fixture()?;
+    let mut writer = Store::open(&c.store.path)?;
+    let task_id = c.task_id;
+    next["revision"] = json!(2);
+    next["action"]["question"] = json!("After commit");
+    let _hook = ReadHook::install(move || {
+        let tx = writer.db.transaction().unwrap();
+        crate::store::state(&tx, task_id, TaskState::Interrupted).unwrap();
+        tx.execute(
+            "UPDATE orchestrations SET revision=2,data=?2 WHERE task_id=?1",
+            params![task_id, next.to_string()],
+        )
+        .unwrap();
+        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,'new',1,'Continue',8,'pending')", [task_id]).unwrap();
+        tx.commit().unwrap();
+    });
+
+    let before = c.snapshot()?;
+    assert_eq!(before.workflow_revision, 1);
+    assert_eq!(before.question.as_deref(), Some("Before commit"));
+    assert_eq!(before.pending_messages, 0);
+    assert!(!before.can_run && !before.can_cancel);
+    assert!(c.store.db.is_autocommit());
+
+    let after = c.snapshot()?;
+    assert_eq!(after.workflow_revision, 2);
+    assert_eq!(after.question, None);
+    assert_eq!(after.pending_messages, 1);
+    assert!(after.can_run && after.can_cancel);
+    assert!(after.status.as_deref().unwrap().contains("중단"));
+    assert!(c.store.db.is_autocommit());
+    Ok(())
+}
+
+#[test]
+fn failed_snapshot_releases_its_read_transaction() -> Result<()> {
+    let (_root, c, flow) = fixture()?;
+    c.store.db.execute(
+        "UPDATE orchestrations SET data='invalid JSON' WHERE task_id=?1",
+        [c.task_id],
+    )?;
+    assert!(c.snapshot().is_err());
+    assert!(c.store.db.is_autocommit());
+    c.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        params![c.task_id, flow.to_string()],
+    )?;
+    assert_eq!(c.snapshot()?.question.as_deref(), Some("Before commit"));
+    assert!(c.store.db.is_autocommit());
+    Ok(())
+}

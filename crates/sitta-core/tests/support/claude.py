@@ -110,6 +110,9 @@ for line in sys.stdin:
   continue
  if m['type']=='user':
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  if mode() in ['early-eof','truncated-eof']:
+   if mode()=='truncated-eof':print('{"type":',end='',flush=True)
+   sys.exit(0)
   with (root/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
   if mode().startswith('native-child'):
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'sitta-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
