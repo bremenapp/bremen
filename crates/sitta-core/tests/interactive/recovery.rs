@@ -273,3 +273,49 @@ fn missing_process_or_failed_release_cannot_unlock_the_workspace() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_input() -> Result<()> {
+    for shutdown in [false, true] {
+        let (mut p, models, old) = blocked_native()?;
+        drop(old);
+        let mut app = sitta_core::interactive::TaskRuntime::new(
+            &p.db,
+            RuntimeConfig {
+                clients: models.clients.clone(),
+                policy: models.policy.clone(),
+            },
+        )?;
+        let mut view = app.open_task(p.task.id)?;
+        let owner = view.snapshot()?.recovery;
+        send_message(&mut view, "recovery-queued", "Continue after confirmation")?;
+        recover(&mut view)?;
+        let old = recovery_prompt(&view, &p)?;
+        drop(view);
+        let mut view = app.open_task(p.task.id)?;
+        let current = view.snapshot()?;
+        assert!(current.recovering);
+        assert_eq!(
+            old.pending.as_ref().unwrap().id,
+            current.pending.as_ref().unwrap().id
+        );
+        assert_eq!(old.revision, current.revision);
+        assert!(respond(&mut view, &mut p, &old, true).is_err());
+        if shutdown {
+            app.shutdown()?;
+            let closed = view.snapshot()?;
+            assert!(!closed.running && !closed.can_run);
+            assert_eq!(closed.recovery, owner);
+            assert!(respond(&mut view, &mut p, &current, true).is_err());
+        } else {
+            respond(&mut view, &mut p, &current, true)?;
+            let done = wait(&view, &p, |s| !s.running)?;
+            assert!(done.recovery.is_none());
+            assert!(done.can_run);
+        }
+        assert_eq!(view.snapshot()?.pending_messages, 1);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 1);
+    }
+    Ok(())
+}
