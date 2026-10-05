@@ -1,0 +1,377 @@
+use super::*;
+use crate::test_support as support;
+use sitta_core::interactive::{Action, Snapshot};
+use std::time::{Duration, Instant};
+use support::{Project, Provider as FixtureProvider};
+
+fn fixture() -> Result<(Project, AppHost)> {
+    let p = Project::new()?;
+    let client = p.fixture(FixtureProvider::Codex)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Codex,
+            executable: client.executable,
+        },
+        workspace: p.workspace.clone(),
+        max_percent: 90.0,
+    })?;
+    host.dispatch(Request::ConfigureTeam {
+        expected: host.store.default_team()?.reference,
+        model: host.settings.catalog[0].model.clone(),
+        effort: "high".into(),
+    })?;
+    host.store
+        .select_task_team(p.task.id, host.store.default_team()?.reference.id)?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
+    Ok((p, host))
+}
+fn snapshot(host: &AppHost) -> Result<Snapshot> {
+    host.view.as_ref().unwrap().1.snapshot()
+}
+fn apply(host: &mut AppHost, action: Action) -> Result<Value> {
+    host.dispatch(Request::Action {
+        task_id: host.view.as_ref().unwrap().0,
+        action,
+    })
+}
+fn run(host: &mut AppHost) -> Result<()> {
+    let s = snapshot(host)?;
+    apply(
+        host,
+        Action::Run {
+            session: s.session,
+            revision: s.revision,
+            workflow_revision: s.workflow_revision,
+        },
+    )?;
+    Ok(())
+}
+fn respond(host: &mut AppHost, s: &Snapshot) -> Result<Value> {
+    apply(
+        host,
+        Action::Respond {
+            session: s.session.clone(),
+            revision: s.revision,
+            request_id: s.pending.as_ref().unwrap().id,
+            accept: true,
+        },
+    )
+}
+fn wait(host: &AppHost, predicate: impl Fn(&Snapshot) -> bool) -> Result<Snapshot> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let s = snapshot(host)?;
+        if predicate(&s) {
+            return Ok(s);
+        }
+        ensure!(Instant::now() < deadline, "unexpected state: {s:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
+    let workflow = host.store.workflow(p.task.id)?.unwrap();
+    let team = host.store.team_revision(workflow.team)?;
+    let plan = host
+        .store
+        .task_plan(p.task.id)?
+        .is_none()
+        .then(|| TaskPlan {
+            responsibilities: team
+                .config
+                .roles
+                .iter()
+                .filter(|r| r.required || r.id == workflow.source.role)
+                .map(|r| RoleResponsibility {
+                    role: r.id.clone(),
+                    scope: "Inspect the temporary project".into(),
+                    acceptance: "The local fixture completes".into(),
+                })
+                .collect(),
+            omitted: team
+                .config
+                .roles
+                .iter()
+                .filter(|r| !r.required && r.id != workflow.source.role)
+                .map(|r| OmittedRole {
+                    role: r.id.clone(),
+                    reason: "Unneeded for this fixture".into(),
+                })
+                .collect(),
+            reason: "Local app host test".into(),
+        });
+    let text = serde_json::to_string(&flow::Decision {
+        response: Some("로컬 앱 실행 확인".into()),
+        plan,
+        contribution: Some(Assessment {
+            summary: "Inspected fixture".into(),
+            evidence: "The temporary project was inspected".into(),
+            limitations: vec![],
+        }),
+        progress: Progress {
+            completed: vec!["inspected".into()],
+            remaining: vec![],
+            constraints: vec![],
+        },
+        action,
+    })?;
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({"text":text,"write":null}))?,
+    )?;
+    Ok(())
+}
+fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
+    response(
+        p,
+        host,
+        flow::Action::Check {
+            commands: vec![CommandRequest {
+                program: "/usr/bin/python3".into(),
+                args: vec!["-c".into(), code.into()],
+                directory: ".".into(),
+            }],
+            on_success: None,
+            on_failure: host.store.workflow(p.task.id)?.unwrap().source,
+        },
+    )
+}
+
+#[test]
+fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    assert!(AppHost::open(p.root.path()).is_err());
+    let team = host.store.default_team()?.reference;
+    let view = host.dispatch(Request::CreateTask {
+        project: p.workspace.clone(),
+        mode: WorkspaceMode::Current,
+        base: "HEAD".into(),
+        team,
+        request: "A saved task".into(),
+    })?;
+    let id = view["task_id"].as_i64().unwrap();
+    assert!(host.store.report(id)?.attempts.is_empty());
+    host.dispatch(Request::CopyTeam {
+        source: team,
+        name: "Another team".into(),
+    })?;
+    let copied = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.config.name == "Another team")
+        .unwrap();
+    host.dispatch(Request::DefaultTeam {
+        id: copied.reference.id,
+    })?;
+    assert!(host
+        .dispatch(Request::ConfigureTeam {
+            expected: team,
+            model: host.settings.catalog[0].model.clone(),
+            effort: "unsupported".into()
+        })
+        .is_err());
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.store.default_team()?.reference, copied.reference);
+    assert_eq!(reopened.settings.runtime.clients.len(), 1);
+    assert_eq!(
+        reopened.settings.projects,
+        vec![p.workspace.canonicalize()?]
+    );
+    reopened.dispatch(Request::OpenTask { task_id: id })?;
+    assert!(snapshot(&reopened)?.can_run);
+    assert!(!snapshot(&reopened)?.running);
+    assert!(reopened.store.report(id)?.attempts.is_empty());
+    // Exclusive cursor pagination neither repeats nor omits task IDs.
+    for n in 0..53 {
+        reopened
+            .store
+            .create_task(&format!("Task {n}"), &p.workspace)?;
+    }
+    let first = reopened.dispatch(Request::Home { before: None })?;
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 50);
+    let before = first["tasks"][49]["id"].as_i64().unwrap();
+    let second = reopened.dispatch(Request::Home {
+        before: Some(before),
+    })?;
+    assert_eq!(second["tasks"].as_array().unwrap().len(), 5);
+    assert!(second["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["id"].as_i64().unwrap() < before));
+    Ok(())
+}
+
+#[test]
+fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)")?;
+    run(&mut host)?;
+    let old = wait(&host, |s| s.pending.is_some())?;
+    host.dispatch(Request::Detach {})?;
+    assert!(host.runtime.has_active_work());
+    assert!(host
+        .dispatch(Request::Connect {
+            client: host.settings.runtime.clients[0].clone(),
+            workspace: p.workspace.clone(),
+            max_percent: 90.0
+        })
+        .is_err());
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let fresh = snapshot(&host)?;
+    assert_ne!(old.session, fresh.session);
+    assert_eq!(
+        old.pending.as_ref().unwrap().id,
+        fresh.pending.as_ref().unwrap().id
+    );
+    assert!(respond(&mut host, &old).is_err());
+    assert!(host
+        .dispatch(Request::Poll {
+            task_id: p.task.id,
+            session: old.session,
+            cursor: None
+        })
+        .is_err());
+    respond(&mut host, &fresh)?;
+    let end = Instant::now() + Duration::from_secs(10);
+    while !p.workspace.join("started").exists() {
+        ensure!(Instant::now() < end, "writer did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    host.dispatch(Request::Detach {})?;
+    host.dispatch(Request::Shutdown {})?;
+    assert!(!host.runtime.has_active_work());
+    let commands = host.store.commands(p.task.id)?;
+    assert!(commands[0].stop.as_ref().unwrap().owned_processes_stopped);
+    assert!(!commands[0].stop.as_ref().unwrap().confirmed());
+    drop(host);
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(!p.workspace.join("late-write").exists());
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert!(!snapshot(&host)?.running);
+    assert!(snapshot(&host)?.recovery.is_some());
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "print('check')")?;
+    run(&mut host)?;
+    wait(&host, |s| s.pending.is_some())?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    assert!(AppHost::open(p.root.path()).is_err());
+    assert!(!host.runtime.has_active_work());
+    assert!(host
+        .dispatch(Request::OpenTask { task_id: p.task.id })
+        .is_err());
+    db.execute_batch("DROP TRIGGER reject_cancel;")?;
+    host.dispatch(Request::Shutdown {})?;
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn followup_is_persisted_and_cancel_survives_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "print('check')")?;
+    run(&mut host)?;
+    let s = wait(&host, |s| s.pending.is_some())?;
+    apply(
+        &mut host,
+        Action::Message {
+            session: s.session,
+            message_id: "native-followup".into(),
+            text: "Use the new direction".into(),
+            reply_to: None,
+        },
+    )?;
+    let s = snapshot(&host)?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: s.session,
+            revision: s.revision,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert!(!snapshot(&host)?.running);
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    assert!(host.store.commands(p.task.id)?.is_empty());
+    let messages = host.store.user_messages(p.task.id, 0, 10)?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "Use the new direction");
+    Ok(())
+}
+
+#[test]
+fn worktree_creation_preserves_dirty_project() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Fixture"],
+        &["config", "user.email", "fixture@example.test"],
+    ] {
+        ensure!(
+            std::process::Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&p.workspace)
+                .args(args)
+                .status()?
+                .success(),
+            "git setup"
+        );
+    }
+    fs::write(p.workspace.join("file"), "original")?;
+    for args in [&["add", "file"][..], &["commit", "-qm", "fixture"]] {
+        ensure!(
+            std::process::Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&p.workspace)
+                .args(args)
+                .status()?
+                .success(),
+            "git commit"
+        );
+    }
+    fs::write(p.workspace.join("file"), "dirty")?;
+    let team = host.store.default_team()?.reference;
+    let value = host.dispatch(Request::CreateTask {
+        project: p.workspace.clone(),
+        mode: WorkspaceMode::GitWorktree,
+        base: "HEAD".into(),
+        team,
+        request: "Work separately".into(),
+    })?;
+    let task = host.store.task(value["task_id"].as_i64().unwrap())?;
+    assert_ne!(task.workspace, p.workspace);
+    assert_eq!(fs::read_to_string(task.workspace.join("file"))?, "original");
+    assert_eq!(fs::read_to_string(p.workspace.join("file"))?, "dirty");
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "creates a retained, offline-only data directory for native UI inspection"]
+fn native_ui_fixture() -> Result<()> {
+    let (p, host) = fixture()?;
+    command(
+        &p,
+        &host,
+        "import time; open('started','w').close(); time.sleep(60); open('late-write','w').close()",
+    )?;
+    drop(host);
+    println!("SITTA_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
