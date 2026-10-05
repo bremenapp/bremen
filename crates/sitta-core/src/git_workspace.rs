@@ -333,12 +333,15 @@ fn load(db: &Connection, id: i64) -> Result<Option<GitWorkspace>> {
         .optional()?;
     raw.map(decode).transpose()
 }
-pub(crate) fn revision(db: &Connection, workspace: &Path) -> Result<String> {
+pub(crate) fn for_workspace(db: &Connection, workspace: &Path) -> Result<Option<GitWorkspace>> {
     let raw: Option<String> = db.query_row(
         "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1",
         [workspace.to_str()], |r| r.get(0),
     ).optional()?;
-    let managed: Option<GitWorkspace> = raw.map(decode).transpose()?;
+    raw.map(decode).transpose()
+}
+pub(crate) fn revision(db: &Connection, workspace: &Path) -> Result<String> {
+    let managed = for_workspace(db, workspace)?;
     crate::workspace::revision_with_baseline(
         workspace,
         managed.as_ref().map(|v| v.source_head.as_str()),

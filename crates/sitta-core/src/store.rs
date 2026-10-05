@@ -163,8 +163,9 @@ pub(crate) fn checkpoint(
     save_checkpoint_record(db, task, run, progress, revision)
 }
 
-/// Save a revision just observed after workspace identity validation in the same
-/// transaction. No execution or host callback may intervene before this write.
+/// Save a freshly observed revision. Keep observation and persistence in one
+/// transaction, or retain the command lease and revalidate its workspace context
+/// in this transaction. No execution or host callback may intervene.
 pub(crate) fn save_checkpoint_record(
     db: &Connection,
     task: &Task,

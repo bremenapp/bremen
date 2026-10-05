@@ -78,7 +78,7 @@ pub enum GitWorkspacePhase {
 
 /// Git's linked-worktree storage. HEAD and index are private; objects, ordinary
 /// refs, configuration and remotes are shared with the source repository.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorktree {
     pub git_directory: PathBuf,
     pub common_directory: PathBuf,
@@ -90,7 +90,7 @@ pub struct GitWorktree {
 }
 
 /// A linked Git worktree on a task branch starting at source_head.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
     pub task_id: i64,
     pub source: PathBuf,
