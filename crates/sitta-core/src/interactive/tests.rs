@@ -156,3 +156,33 @@ fn failed_snapshot_releases_its_read_transaction() -> Result<()> {
     assert!(c.store.db.is_autocommit());
     Ok(())
 }
+
+#[test]
+fn trashed_task_rejects_new_input_until_restored() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let id = controller.task_id;
+    controller
+        .store
+        .send_message(id, "saved", "Keep this message")?;
+    let mut other = Store::open(&controller.store.path)?;
+    other.trash_task(id)?;
+    let before = controller.store.user_messages(id, 0, 10)?;
+    assert!(controller
+        .store
+        .send_message(id, "late", "Run this hidden request")
+        .is_err());
+    assert_eq!(
+        controller.store.user_messages(id, 0, 10)?.len(),
+        before.len()
+    );
+    other.restore_task(id)?;
+    assert!(!controller
+        .store
+        .send_message(id, "saved", "Keep this message")?);
+    assert!(controller
+        .store
+        .send_message(id, "late", "Run this hidden request")?);
+    assert_eq!(controller.store.user_messages(id, 0, 10)?.len(), 2);
+    assert!(!controller.snapshot()?.running);
+    Ok(())
+}
