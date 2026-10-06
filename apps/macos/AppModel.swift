@@ -10,8 +10,8 @@ final class AppModel: ObservableObject {
   @Published var historyHasPrevious = true
   @Published var firstSequence: Int64 = 0
   @Published var lastSequence: Int64 = 0
-  private var storageTicks = 0
-  private var storagePolling = false
+  private var refreshNeeded = false
+  private var refreshScheduled = false
   @Published var home: JSON = .null
   @Published var control: JSON = .null
   @Published var selected: Int64?
@@ -39,7 +39,6 @@ final class AppModel: ObservableObject {
   private var visible = false
   private var polling = false
   private var reattachRequested = false
-  private var timer: Timer?
   private var drafts: [Int64: String] = [:]
   private var messageReceipt: (task: Int64, text: String, reply: JSON, id: String)?
 
@@ -65,7 +64,7 @@ final class AppModel: ObservableObject {
       case .success(let home):
         self.opened = true
         self.updateHome(home)
-        self.startTimer()
+        self.startObserving()
       case .failure(let failure): self.error = failure.message
       }
     }
@@ -76,7 +75,7 @@ final class AppModel: ObservableObject {
     if opened {
       refreshHome()
       if busy { reattachRequested = true } else if let selected { openTask(selected) }
-      startTimer()
+      startObserving()
     }
   }
   func detached() {
@@ -84,8 +83,8 @@ final class AppModel: ObservableObject {
     generation += 1
     connected = false
     if let selected { drafts[selected] = draft }
-    timer?.invalidate()
-    timer = nil
+    native.setChangeHandler(nil)
+    refreshNeeded = false
     native.call(.object(["op": .string("detach")])) { _ in }
   }
   private func finishedRequest() {
@@ -95,25 +94,28 @@ final class AppModel: ObservableObject {
       refreshHome()
       if let selected { openTask(selected) }
     }
+    scheduleRefresh()
   }
-  private func startTimer() {
-    guard visible && timer == nil && !closing else { return }
-    timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-      Task { @MainActor in
-        guard let self else { return }
-        self.poll()
-        self.storageTicks += 1
-        if self.storageTicks >= 10 && !self.busy && !self.closing && !self.storagePolling {
-          self.storagePolling = true
-          self.storageTicks = 0
-          self.native.call(.object(["op": .string("storage")])) { [weak self] result in
-            self?.storagePolling = false
-            if case .success(let value) = result { self?.storage = value }
-          }
-        }
-      }
+  private func startObserving() {
+    guard visible && opened && !closing else { return }
+    native.setChangeHandler { [weak self] in self?.requestRefresh() }
+    requestRefresh()
+  }
+  private func requestRefresh() {
+    guard visible && opened && !closing else { return }
+    refreshNeeded = true
+    scheduleRefresh()
+  }
+  private func scheduleRefresh() {
+    guard refreshNeeded && !refreshScheduled && visible && opened && !closing && !busy && !polling
+    else { return }
+    refreshScheduled = true
+    // One scheduled refresh and one in-flight read, regardless of burst size.
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+      guard let self else { return }
+      self.refreshScheduled = false
+      if self.refreshNeeded { self.poll() }
     }
-    timer?.tolerance = 0.25
   }
   private func updateHome(_ value: JSON) {
     home = value
@@ -164,7 +166,8 @@ final class AppModel: ObservableObject {
     }
   }
   private func applyView(_ value: JSON) {
-    control = value["control"]
+    if value["storage"] != .null && storage != value["storage"] { storage = value["storage"] }
+    if control != value["control"] { control = value["control"] }
     connected = true
     let page = value["timeline"]
     guard page != .null && !browsingHistory else { return }
@@ -176,30 +179,37 @@ final class AppModel: ObservableObject {
     }
     if page["capture_unfinished"].flag { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
     timeline.apply(page)
-    events = timeline.rows
+    if events != timeline.rows { events = timeline.rows }
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
       historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
     }
-    if page["has_more"].flag { poll() }
+    if page["has_more"].flag { requestRefresh() }
   }
   func poll() {
-    guard visible && opened && !closing && !busy && !polling, let selected, control != .null else {
+    guard visible && opened && !closing && !busy && !polling else {
       return
     }
     polling = true
+    refreshNeeded = false
     let epoch = generation
-    native.call(
-      .object([
-        "op": .string("poll"), "task_id": .integer(selected), "session": control["session"],
+    let viewingTask = selected != nil && control != .null
+    let request: JSON =
+      viewingTask
+      ? .object([
+        "op": .string("poll"), "task_id": .integer(selected!), "session": control["session"],
         "cursor": cursor, "state_only": .bool(browsingHistory),
-      ])
+      ]) : .object(["op": .string("storage")])
+    native.call(
+      request
     ) { [weak self] result in
       guard let self else { return }
       self.polling = false
+      defer { self.scheduleRefresh() }
       guard self.generation == epoch && self.visible && !self.closing else { return }
       switch result {
-      case .success(let value): self.applyView(value)
+      case .success(let value):
+        if viewingTask { self.applyView(value) } else { self.storage = value }
       case .failure(let failure):
         self.connected = false
         self.error = failure.message
@@ -461,8 +471,8 @@ final class AppModel: ObservableObject {
     closing = true
     connected = false
     generation += 1
-    timer?.invalidate()
-    timer = nil
+    native.setChangeHandler(nil)
+    refreshNeeded = false
     native.call(.object(["op": .string("shutdown")])) { [weak self] result in
       switch result {
       case .success: completion(true)

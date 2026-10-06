@@ -66,6 +66,44 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
 }
 
 #[test]
+fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_root, original, _) = fixture()?;
+    let mut runtime = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut controller = runtime.open_task(original.task_id)?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let _subscription = original.store.observe_changes(move || {
+        seen.fetch_add(1, Ordering::Relaxed);
+    });
+    let mut host = InteractiveHost {
+        shared: controller.execution.shared.clone(),
+        policy_revision: "fixture".into(),
+        input_request: None,
+    };
+    assert_eq!(
+        host.poll_request("command_permission", || Ok(json!({})))?,
+        None
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let snapshot = controller.snapshot()?;
+    controller.apply(Action::Respond {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        request_id: snapshot.pending.unwrap().id,
+        accept: false,
+    })?;
+    assert_eq!(
+        host.poll_request("command_permission", || unreachable!())?,
+        Some(false)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    runtime.close_task(original.task_id)?;
+    assert!(calls.load(Ordering::Relaxed) > 2);
+    Ok(())
+}
+
+#[test]
 fn snapshot_does_not_mix_a_concurrent_commit_with_its_first_read() -> Result<()> {
     let (_root, c, mut next) = fixture()?;
     let mut writer = Store::open(&c.store.path)?;

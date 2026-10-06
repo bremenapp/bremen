@@ -8,6 +8,46 @@ use std::{
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
+#[derive(Default)]
+struct Observer {
+    callback: Option<extern "C" fn()>,
+    pending: bool,
+}
+static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
+    callback: None,
+    pending: false,
+});
+
+pub(crate) fn changed() {
+    let callback = {
+        let mut observer = OBSERVER.lock().unwrap_or_else(|error| error.into_inner());
+        if observer.pending {
+            return;
+        }
+        let Some(callback) = observer.callback else {
+            return;
+        };
+        observer.pending = true;
+        callback
+    };
+    callback();
+}
+
+/// Register a process-lifetime function that only schedules a native refresh.
+/// Passing None detaches it. An already dispatched hint may still arrive; it
+/// carries no state or authority. At most one hint waits for the next request.
+#[no_mangle]
+pub extern "C" fn sitta_desktop_observe(callback: Option<extern "C" fn()>) {
+    {
+        let mut observer = OBSERVER.lock().unwrap_or_else(|error| error.into_inner());
+        observer.callback = callback;
+        observer.pending = false;
+    }
+    if callback.is_some() {
+        changed();
+    }
+}
+
 // libdispatch workers block signals. Threads and provider subprocesses created
 // by the core would inherit that mask and could not receive SIGTERM. Scope the
 // ordinary execution mask to this call, then restore the borrowed queue thread.
@@ -67,6 +107,12 @@ fn dispatch(input: &[u8]) -> Result<Value> {
 /// `input` must point to a valid NUL-terminated UTF-8 string for this call.
 #[no_mangle]
 pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_char {
+    // Acknowledge before reading. A write during this request must produce the
+    // next hint, even if this request's snapshot does not include that write.
+    OBSERVER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .pending = false;
     let result = std::panic::catch_unwind(|| {
         anyhow::ensure!(!input.is_null(), "빈 앱 요청입니다");
         let _signals = ThreadSignals::unblocked()?;

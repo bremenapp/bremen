@@ -65,7 +65,16 @@ impl TaskRuntime {
             false
         });
         let task = self.tasks.entry(task_id).or_insert_with(|| Task {
-            execution: Arc::default(),
+            execution: Arc::new(Execution {
+                shared: Arc::new(Shared {
+                    state: Mutex::new(State {
+                        changes: Some(self.store.change_signal()),
+                        ..State::default()
+                    }),
+                    ..Shared::default()
+                }),
+                ..Execution::default()
+            }),
             cancel_pending: false,
         });
         Ok(TaskController {
@@ -88,7 +97,7 @@ impl TaskRuntime {
                 state.cancelling = true;
                 state.pending = None;
                 state.answer = None;
-                state.revision += 1;
+                state.changed();
                 task.execution.shared.ready.notify_all();
             }
             let saved = if task.cancel_pending {
@@ -125,7 +134,7 @@ impl TaskRuntime {
                 state.cancelling = true;
                 state.pending = None;
                 state.answer = None;
-                state.revision += 1;
+                state.changed();
             }
             task.execution.shared.ready.notify_all();
         }

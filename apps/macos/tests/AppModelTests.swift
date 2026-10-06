@@ -3,6 +3,8 @@ import Foundation
 
 @MainActor
 final class FakeNative: NativeCalling {
+  var changeHandler: (@MainActor @Sendable () -> Void)?
+  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?) { changeHandler = handler }
   struct Pending {
     let request: JSON
     let completion: @MainActor @Sendable (Result<JSON, NativeFailure>) -> Void
@@ -76,9 +78,57 @@ func view(_ session: String) -> JSON {
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
+    try await checkChangeRefresh()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkChangeRefresh() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", .object(["tasks": .array([])]))
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  // Initial catch-up and a burst share one read, rather than one per event.
+  for _ in 0..<1000 { native.changeHandler?() }
+  try await Task.sleep(nanoseconds: 200_000_000)
+  precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
+  for _ in 0..<1000 { native.changeHandler?() }
+  try await Task.sleep(nanoseconds: 150_000_000)
+  precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
+  native.reply("poll", view("one"))
+  try await Task.sleep(nanoseconds: 200_000_000)
+  // A hint received during an in-flight read must not be lost.
+  native.reply("poll", view("one"))
+  try await Task.sleep(nanoseconds: 1_100_000_000)
+  precondition(!native.pending.contains { $0.request["op"].text == "poll" })
+  model.action("run")
+  native.changeHandler?()
+  try await Task.sleep(nanoseconds: 150_000_000)
+  precondition(!native.pending.contains { $0.request["op"].text == "poll" })
+  native.reply("action", view("one"))
+  native.reply("poll", view("one"))
+  model.browsingHistory = true
+  native.changeHandler?()
+  try await Task.sleep(nanoseconds: 200_000_000)
+  precondition(native.request("poll")["state_only"].flag)
+  model.detached()
+  precondition(native.changeHandler == nil)
+  native.reply("poll", view("stale"))
+  native.reply("detach")
+  try await Task.sleep(nanoseconds: 150_000_000)
+  precondition(!model.connected && !native.pending.contains { $0.request["op"].text == "poll" })
+  model.shown()
+  native.reply("open_task", view("fresh"))
+  try await Task.sleep(nanoseconds: 200_000_000)
+  native.reply("poll", view("fresh"))
+  model.shutdown { _ in }
+  precondition(native.changeHandler == nil)
+  native.reply("shutdown")
 }
 
 @MainActor
@@ -170,6 +220,23 @@ private func checkNativeBridge() async throws {
   let request = JSON.object(["op": .string("open"), "directory": .string(directory.path)])
   let home = try await call(request).get()
   precondition(!home["teams"].items.isEmpty && home["tasks"].items.isEmpty)
+  let changes = ChangeCounter()
+  client.setChangeHandler { changes.count += 1 }
+  try await Task.sleep(nanoseconds: 100_000_000)
+  precondition(changes.count > 0)
+  _ = try await call(.object(["op": .string("home")])).get()
+  let before = changes.count
+  let copy: JSON = .object([
+    "op": .string("copy_team"), "source": home["default_team"], "name": .string("Change fixture"),
+  ])
+  _ = try await call(copy).get()
+  try await Task.sleep(nanoseconds: 100_000_000)
+  precondition(changes.count > before)
+  client.setChangeHandler(nil)
+  let detached = changes.count
+  _ = try await call(copy).get()
+  try await Task.sleep(nanoseconds: 100_000_000)
+  precondition(changes.count == detached)
   let duplicate = await call(request)
   if case .failure(let failure) = duplicate {
     precondition(failure.message.contains("이미"))
@@ -211,6 +278,8 @@ private func checkNativeBridge() async throws {
   }
   print("Native bridge round-trip checks passed")
 }
+
+@MainActor private final class ChangeCounter { var count = 0 }
 
 @MainActor
 private func checkTrashWhileDetached() {

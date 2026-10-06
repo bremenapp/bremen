@@ -1,6 +1,17 @@
 import Darwin
 import Foundation
 
+private let desktopChanges = Notification.Name("SittaDesktopChanges")
+private func desktopDidChange() {
+  // Rust may call from any writer thread. Never reenter Rust from its callback.
+  DispatchQueue.main.async { NotificationCenter.default.post(name: desktopChanges, object: nil) }
+}
+private final class NotificationObservation {
+  let token: NSObjectProtocol
+  init(_ token: NSObjectProtocol) { self.token = token }
+  deinit { NotificationCenter.default.removeObserver(token) }
+}
+
 struct NativeFailure: LocalizedError, Sendable {
   let message: String
   var errorDescription: String? { message }
@@ -8,12 +19,27 @@ struct NativeFailure: LocalizedError, Sendable {
 
 @MainActor
 protocol NativeCalling {
+  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?)
   func call(
     _ request: JSON,
     completion: @escaping @MainActor @Sendable (Result<JSON, NativeFailure>) -> Void)
 }
 
-final class NativeClient: NativeCalling {
+@MainActor final class NativeClient: NativeCalling {
+  private var observation: NotificationObservation?
+  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?) {
+    observation = nil
+    guard let handler else {
+      sitta_desktop_observe(nil)
+      return
+    }
+    observation = NotificationObservation(
+      NotificationCenter.default.addObserver(forName: desktopChanges, object: nil, queue: .main) {
+        _ in
+        MainActor.assumeIsolated { handler() }
+      })
+    sitta_desktop_observe(desktopDidChange)
+  }
   init() {
     // Swift does not run Rust's process startup, which ignores SIGPIPE. Keep a
     // closed provider pipe as an I/O error instead of terminating the whole app.

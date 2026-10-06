@@ -95,7 +95,7 @@ impl TaskController {
         state.pending = None;
         state.answer = None;
         state.status = None;
-        state.revision += 1;
+        state.changed();
         let (path, task_id, shared) = (
             self.store.path.clone(),
             self.task_id,
@@ -118,7 +118,7 @@ impl TaskController {
             state.pending = None;
             state.answer = None;
             state.status = Some(status);
-            state.revision += 1;
+            state.changed();
             shared.ready.notify_all();
         });
         match worker {
@@ -127,7 +127,7 @@ impl TaskController {
                 state.running = false;
                 state.recovering = false;
                 state.status = Some(error.to_string());
-                state.revision += 1;
+                state.changed();
                 return Err(error.into());
             }
         }
