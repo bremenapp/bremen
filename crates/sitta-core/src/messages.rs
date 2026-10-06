@@ -120,6 +120,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_active(&tx, task_id)?;
         let previous: Option<(String, Option<i64>)> = tx
             .query_row(
                 "SELECT text,reply_to FROM user_messages WHERE task_id=?1 AND client_id=?2",

@@ -270,7 +270,8 @@ fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
     db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
     assert!(host.dispatch(Request::Shutdown {}).is_err());
     assert!(AppHost::open(p.root.path()).is_err());
-    assert!(!host.runtime.has_active_work());
+    assert!(!snapshot(&host)?.running);
+    assert!(host.runtime.has_active_work()); // Cancellation still needs saving.
     assert!(host
         .dispatch(Request::OpenTask { task_id: p.task.id })
         .is_err());
@@ -510,5 +511,40 @@ fn trash_cancels_a_pending_approval_before_hiding_the_task() -> Result<()> {
     assert!(!snapshot(&host)?.running);
     assert!(respond(&mut host, &pending).is_err());
     assert!(host.store.commands(p.task.id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "open('must-not-run','w').close()")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+    assert!(host
+        .dispatch(Request::TrashTask { task_id: p.task.id })
+        .is_err());
+    assert!(!snapshot(&host)?.running);
+    assert!(host.runtime.has_active_work());
+    assert!(host.store.trashed_tasks(None, 50)?.is_empty());
+    let client = host.settings.runtime.clients[0].clone();
+    assert!(host.connect(client, &p.workspace, 90.0).is_err());
+    assert!(host
+        .dispatch(Request::OpenTask { task_id: p.task.id })
+        .is_err());
+    db.execute_batch("DROP TRIGGER reject_cancel;")?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    assert!(!snapshot(&host)?.running);
+    assert!(!host.runtime.has_active_work());
+    assert!(respond(&mut host, &pending).is_err());
+    assert!(!p.workspace.join("must-not-run").exists());
+    assert!(host.store.commands(p.task.id)?.is_empty());
+    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    assert!(!snapshot(&host)?.running);
     Ok(())
 }

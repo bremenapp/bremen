@@ -85,3 +85,68 @@ fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn failed_close_retains_cancellation_while_browsing_other_tasks() -> Result<()> {
+    let (_root, original, mut flow) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let workspace = app.store.task(original.task_id)?.workspace;
+    let other = app.store.create_task("Other task", &workspace)?;
+    flow["task_id"] = json!(other.id);
+    app.store.db.execute(
+        "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+        rusqlite::params![other.id, flow.to_string()],
+    )?;
+    let view = app.open_task(original.task_id)?;
+    view.execution.shared.state.lock().unwrap().running = true;
+    app.store.db.busy_timeout(std::time::Duration::ZERO)?;
+    let mut blocker = rusqlite::Connection::open(&original.store.path)?;
+    let blocked = blocker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    assert!(app.close_task(original.task_id).is_err());
+    // The worker has stopped, but its cancellation could not be saved.
+    view.execution.shared.state.lock().unwrap().running = false;
+    assert!(app.has_active_work());
+    drop(view);
+    blocked.rollback()?;
+    let _other = app.open_task(other.id)?;
+    app.shutdown()?;
+    assert_eq!(
+        app.store.task(original.task_id)?.state,
+        TaskState::Interrupted
+    );
+    assert!(!app.has_active_work());
+    Ok(())
+}
+
+#[test]
+fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -> Result<()> {
+    let (_root, original, _) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut old = app.open_task(original.task_id)?;
+    old.execution.shared.state.lock().unwrap().running = true;
+    app.store.db.busy_timeout(std::time::Duration::ZERO)?;
+    let mut blocker = rusqlite::Connection::open(&original.store.path)?;
+    let blocked = blocker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    assert!(app.close_task(original.task_id).is_err());
+    old.execution.shared.state.lock().unwrap().running = false;
+    // Reopening cannot bypass the failed write while the database stays locked.
+    assert!(app.open_task(original.task_id).is_err());
+    blocked.rollback()?;
+    let reopened = app.open_task(original.task_id)?;
+    assert_eq!(
+        app.store.task(original.task_id)?.state,
+        TaskState::Interrupted
+    );
+    assert!(!reopened.execution.shared.state.lock().unwrap().closed);
+    assert!(!reopened.snapshot()?.running);
+    assert!(!app.has_active_work());
+    assert!(old
+        .apply(Action::Message {
+            session: old.session.clone(),
+            message_id: "stale-view".into(),
+            text: "Continue".into(),
+            reply_to: None,
+        })
+        .is_err());
+    Ok(())
+}
