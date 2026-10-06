@@ -1,0 +1,214 @@
+import Foundation
+
+struct NativeFailure: LocalizedError, Sendable {
+  let message: String
+  var invalidResponse = false
+  var errorDescription: String? { message }
+}
+
+struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
+  let value: Reply
+  private enum Key: String, CodingKey { case ok, data, error }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    if try fields.decode(Bool.self, forKey: .ok) {
+      value = try fields.decode(Reply.self, forKey: .data)
+    } else {
+      let message = try fields.decode(String.self, forKey: .error)
+      guard !message.isEmpty else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .error, in: fields, debugDescription: "Empty error")
+      }
+      throw NativeFailure(message: message)
+    }
+  }
+  static func decode(_ data: Data) throws -> Reply {
+    do { return try JSONDecoder().decode(Self.self, from: data).value } catch is DecodingError {
+      throw NativeFailure(message: "앱 응답 형식이 올바르지 않습니다. 작업 화면을 다시 연결하세요.", invalidResponse: true)
+    }
+  }
+}
+
+// Each operation fixes its response type. Callers cannot pair a request with
+// an unrelated decoder or build action permissions from arbitrary JSON keys.
+protocol NativeRequest: Encodable, Sendable {
+  associatedtype Reply: Decodable & Sendable
+  static var operation: String { get }
+}
+struct RequestEnvelope<Request: NativeRequest>: Encodable {
+  let request: Request
+  private enum Key: String, CodingKey { case op }
+  func encode(to encoder: Encoder) throws {
+    try request.encode(to: encoder)
+    var fields = encoder.container(keyedBy: Key.self)
+    try fields.encode(Request.operation, forKey: .op)
+  }
+}
+
+enum NativeRequests {
+  struct Open: NativeRequest {
+    static let operation = "open"
+    typealias Reply = HomeReply
+    let directory: String
+  }
+  struct Home: NativeRequest {
+    static let operation = "home"
+    typealias Reply = HomeReply
+    var before: Int64? = nil
+  }
+  struct Storage: NativeRequest {
+    static let operation = "storage"
+    typealias Reply = StorageStatus
+  }
+  struct OpenTask: NativeRequest {
+    static let operation = "open_task"
+    typealias Reply = TaskViewReply
+    let task_id: Int64
+  }
+  struct PrepareTask: NativeRequest {
+    static let operation = "prepare_task"
+    typealias Reply = TaskViewReply
+    let task_id: Int64
+  }
+  struct Poll: NativeRequest {
+    static let operation = "poll"
+    typealias Reply = TaskViewReply
+    let task_id: Int64
+    let session: String
+    let cursor: TimelineCursor?
+  }
+  struct State: NativeRequest {
+    static let operation = "poll"
+    typealias Reply = StateReply
+    let task_id: Int64
+    let session: String
+    let state_only = true
+  }
+  struct History: NativeRequest {
+    static let operation = "history"
+    typealias Reply = TimelinePage
+    let task_id: Int64
+    let session: String
+    let before: Int64
+  }
+  struct Action: NativeRequest {
+    static let operation = "action"
+    typealias Reply = ActionReply
+    let task_id: Int64
+    let action: TaskAction
+  }
+  struct CreateTask: NativeRequest {
+    static let operation = "create_task"
+    typealias Reply = CreatedTaskReply
+    let project: String
+    let mode: String
+    let base: String
+    let team: TeamReference
+    let request: String
+  }
+  struct Connect: NativeRequest {
+    static let operation = "connect"
+    typealias Reply = ConnectionReply
+    let client: ClientConfiguration
+    let workspace: String
+    let max_percent: Double
+  }
+  struct ConfigureTeam: NativeRequest {
+    static let operation = "configure_team"
+    typealias Reply = HomeReply
+    let expected: TeamReference
+    let model: JSON
+    let effort: JSON
+  }
+  struct CopyTeam: NativeRequest {
+    static let operation = "copy_team"
+    typealias Reply = HomeReply
+    let source: TeamReference
+    let name: String
+  }
+  struct DefaultTeam: NativeRequest {
+    static let operation = "default_team"
+    typealias Reply = HomeReply
+    let id: Int64
+  }
+  struct Trash: NativeRequest {
+    static let operation = "trash"
+    typealias Reply = TrashReply
+    var before: Int64? = nil
+  }
+  struct TrashTask: NativeRequest {
+    static let operation = "trash_task"
+    typealias Reply = HomeReply
+    let task_id: Int64
+  }
+  struct RestoreTask: NativeRequest {
+    static let operation = "restore_task"
+    typealias Reply = HomeReply
+    let task_id: Int64
+  }
+  struct Reference: NativeRequest {
+    static let operation = "reference"
+    typealias Reply = String
+    let task_id: Int64
+    let session: String
+    let reference: TimelineReference
+  }
+  struct Diff: NativeRequest {
+    static let operation = "diff"
+    typealias Reply = JSON
+    let task_id: Int64
+    let session: String
+  }
+  struct Detach: NativeRequest {
+    static let operation = "detach"
+    typealias Reply = DetachReply
+  }
+  struct Shutdown: NativeRequest {
+    static let operation = "shutdown"
+    typealias Reply = ShutdownReply
+  }
+}
+
+enum TaskAction: Encodable, Sendable {
+  case run(session: String, revision: UInt64, workflow: Int64)
+  case cancel(session: String, revision: UInt64)
+  case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
+  case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
+  case message(session: String, id: String, text: String, reply: Int64?)
+  private enum Key: String, CodingKey {
+    case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text,
+      reply_to
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .run(let session, let revision, let workflow):
+      try fields.encode("run", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+    case .cancel(let session, let revision):
+      try fields.encode("cancel", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+    case .recover(let session, let revision, let workflow, let owner):
+      try fields.encode("recover", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(owner, forKey: .owner)
+    case .respond(let session, let revision, let request, let accept):
+      try fields.encode("respond", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(request, forKey: .request_id)
+      try fields.encode(accept, forKey: .accept)
+    case .message(let session, let id, let text, let reply):
+      try fields.encode("message", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(id, forKey: .message_id)
+      try fields.encode(text, forKey: .text)
+      try fields.encodeIfPresent(reply, forKey: .reply_to)
+    }
+  }
+}

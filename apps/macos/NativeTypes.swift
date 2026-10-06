@@ -1,0 +1,197 @@
+import Foundation
+
+// A nullable wire field is still required to be present. Synthesized Optional
+// decoding would also accept a missing key, hiding an incompatible core reply.
+@propertyWrapper
+struct RequiredNullable<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+  var wrappedValue: Value?
+  init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+  init(from decoder: Decoder) throws {
+    let value = try decoder.singleValueContainer()
+    wrappedValue = try value.decodeNil() ? nil : value.decode(Value.self)
+  }
+  func encode(to encoder: Encoder) throws {
+    var value = encoder.singleValueContainer()
+    if let wrappedValue { try value.encode(wrappedValue) } else { try value.encodeNil() }
+  }
+}
+
+struct TeamReference: Codable, Equatable, Sendable {
+  let id: Int64
+  let revision: Int64
+}
+
+enum ProcessOwner: Codable, Equatable, Sendable {
+  case attempt(Int64)
+  case command(Int64)
+  private enum Key: String, CodingKey { case attempt_id, command_id }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    guard fields.contains(.attempt_id) != fields.contains(.command_id) else {
+      throw DecodingError.dataCorrupted(
+        .init(codingPath: decoder.codingPath, debugDescription: "Expected one process owner"))
+    }
+    self =
+      try fields.contains(.attempt_id)
+      ? .attempt(fields.decode(Int64.self, forKey: .attempt_id))
+      : .command(fields.decode(Int64.self, forKey: .command_id))
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .attempt(let id): try fields.encode(id, forKey: .attempt_id)
+    case .command(let id): try fields.encode(id, forKey: .command_id)
+    }
+  }
+}
+
+struct ApprovalPrompt: Codable, Equatable, Sendable {
+  let id: UInt64
+  let kind: String
+  let detail: JSON
+}
+
+struct ControlSnapshot: Codable, Equatable, Sendable {
+  let session: String
+  let revision: UInt64
+  let workflow_revision: Int64
+  let running: Bool
+  let cancelling: Bool
+  let recovering: Bool
+  @RequiredNullable var recovery: ProcessOwner?
+  @RequiredNullable var pending: ApprovalPrompt?
+  @RequiredNullable var status: String?
+  let can_run: Bool
+  let can_cancel: Bool
+  @RequiredNullable var question: String?
+  let pending_messages: UInt64
+  // Publication and approval detail are displayed evidence, not action inputs.
+  @RequiredNullable var publication: JSON?
+}
+
+struct StorageStatus: Codable, Equatable, Sendable {
+  @RequiredNullable var bytes: UInt64?
+  @RequiredNullable var measured_ms: UInt64?
+  @RequiredNullable var error: String?
+}
+
+struct TimelineCursor: Codable, Equatable, Sendable {
+  let journal: String
+  let task_id: Int64
+  let seq: Int64
+}
+struct TimelineSource: Codable, Equatable, Sendable {
+  let attempt_id: Int64
+  let role: String
+  let provider: String
+  let model: String
+}
+struct TimelineReference: Codable, Equatable, Sendable {
+  enum Kind: String, Codable, Sendable { case message, tool, command, verification, publication }
+  let kind: Kind
+  let id: Int64
+}
+struct TimelineStream: Codable, Equatable, Sendable {
+  enum Operation: String, Codable, Sendable { case start, append, replace, end }
+  enum Status: String, Codable, Sendable { case streaming, complete, interrupted }
+  let turn_id: String
+  let item_id: String
+  let part: UInt32
+  let operation: Operation
+  let status: Status
+}
+struct TimelineEntry: Codable, Equatable, Sendable {
+  let seq: Int64
+  let at_ms: Int64
+  @RequiredNullable var source: TimelineSource?
+  let kind: String
+  let text: String
+  let detail: String
+  @RequiredNullable var reference: TimelineReference?
+  let truncated: Bool
+  // Rust deliberately omits stream for non-stream entries.
+  let stream: TimelineStream?
+}
+struct TimelineTask: Codable, Equatable, Sendable {
+  let id: Int64
+  let request: String
+  let request_truncated: Bool
+  let state: String
+}
+struct TimelinePage: Codable, Equatable, Sendable {
+  let cursor: TimelineCursor
+  let entries: [TimelineEntry]
+  let has_more: Bool
+  @RequiredNullable var omitted_through: Int64?
+  let prior_history_unavailable: Bool
+  let capture_unfinished: Bool
+  let task: TimelineTask
+}
+
+struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
+  let id: Int64
+  let request: String
+  let prepared: Bool
+  let state: String
+}
+struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
+  let reference: TeamReference
+  let config: JSON
+  var id: Int64 { reference.id }
+}
+struct ClientConfiguration: Codable, Equatable, Sendable {
+  let provider: String
+  let executable: String
+}
+struct HomeReply: Decodable, Sendable {
+  let tasks: [TaskRow]
+  let teams: [TeamRow]
+  let default_team: TeamReference
+  let clients: [ClientConfiguration]
+  let catalog: [JSON]
+  let projects: [String]
+  let storage: StorageStatus
+}
+struct TrashReply: Decodable, Sendable {
+  struct Row: Decodable, Sendable, Identifiable {
+    struct Task: Decodable, Sendable {
+      let id: Int64
+      let request: String
+    }
+    let task: Task
+    let deleted_ms: Int64
+    let expires_ms: Int64
+    let purging: Bool
+    var id: Int64 { task.id }
+  }
+  let tasks: [Row]
+}
+struct TaskViewReply: Decodable, Sendable {
+  let control: ControlSnapshot
+  let timeline: TimelinePage
+  let storage: StorageStatus
+}
+struct StateReply: Decodable, Sendable {
+  let control: ControlSnapshot
+  let storage: StorageStatus
+}
+struct ActionReply: Decodable, Sendable { let control: ControlSnapshot }
+struct CreatedTaskReply: Decodable, Sendable {
+  let task_id: Int64
+  let view: TaskViewReply
+  let home: HomeReply
+}
+struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
+struct ShutdownReply: Decodable, Sendable {
+  let stopped: Bool
+  private enum Key: String, CodingKey { case stopped }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    stopped = try fields.decode(Bool.self, forKey: .stopped)
+    guard stopped else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .stopped, in: fields, debugDescription: "Shutdown was not acknowledged")
+    }
+  }
+}
+struct DetachReply: Decodable, Sendable { let detached: Bool }

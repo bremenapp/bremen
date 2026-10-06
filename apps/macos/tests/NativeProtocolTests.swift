@@ -1,0 +1,180 @@
+import Foundation
+
+private func changing(_ object: JSON, _ key: String, to value: JSON?) -> JSON {
+  guard case .object(var fields) = object else { preconditionFailure("Expected object") }
+  fields[key] = value
+  return .object(fields)
+}
+private func responseData(_ value: JSON) throws -> Data {
+  try JSONEncoder().encode(JSON.object(["ok": .bool(true), "data": value]))
+}
+private func rejects<Value: Decodable & Sendable>(_ type: Value.Type, _ value: JSON) throws {
+  do {
+    _ = try NativeResponse<Value>.decode(responseData(value))
+    preconditionFailure("Invalid \(type) reply was accepted")
+  } catch let failure as NativeFailure { precondition(failure.invalidResponse) }
+}
+private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> JSON {
+  try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(RequestEnvelope(request: request)))
+}
+
+@main struct NativeProtocolTests {
+  static func main() throws {
+    let control = fixtureControl("session")
+    for key in [
+      "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
+      "recovery", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
+      "publication",
+    ] {
+      try rejects(ControlSnapshot.self, changing(control, key, to: nil))
+    }
+    for bad in [JSON.string("false"), .integer(0), .null] {
+      try rejects(ControlSnapshot.self, changing(control, "running", to: bad))
+    }
+    try rejects(ControlSnapshot.self, changing(control, "revision", to: .number(1.5)))
+    try rejects(ControlSnapshot.self, changing(control, "revision", to: .integer(-1)))
+    try rejects(
+      ControlSnapshot.self, changing(control, "pending", to: fixtureJSON(#"{"id":1,"detail":{}}"#)))
+    try rejects(
+      ControlSnapshot.self,
+      changing(control, "recovery", to: fixtureJSON(#"{"attempt_id":1,"command_id":2}"#)))
+    try rejects(TaskViewReply.self, changing(view("session"), "timeline", to: nil))
+    try rejects(
+      TimelinePage.self,
+      changing(fixturePage(), "cursor", to: fixtureJSON(#"{"journal":"j","task_id":1}"#)))
+    try rejects(
+      TimelinePage.self,
+      changing(
+        fixturePage(), "entries", to: .array([changing(fixtureEntry(1), "seq", to: .string("1"))])))
+    try rejects(StorageStatus.self, changing(fixtureStorage(), "bytes", to: .string("10")))
+    try rejects(ShutdownReply.self, fixtureJSON(#"{"stopped":false}"#))
+    try rejects(ShutdownReply.self, .object([:]))
+    for malformed in [
+      #"{}"#, #"{"ok":1,"data":{}}"#, #"{"ok":true}"#, #"{"ok":false}"#,
+      #"{"ok":false,"error":""}"#,
+    ] {
+      do {
+        _ = try NativeResponse<ActionReply>.decode(Data(malformed.utf8))
+        preconditionFailure("Malformed envelope was accepted")
+      } catch let failure as NativeFailure { precondition(failure.invalidResponse) }
+    }
+    do {
+      _ = try NativeResponse<ActionReply>.decode(Data(#"{"ok":false,"error":"Denied"}"#.utf8))
+      preconditionFailure("Operation error was accepted")
+    } catch let failure as NativeFailure {
+      precondition(failure.message == "Denied" && !failure.invalidResponse)
+    }
+    // Unknown additive fields do not break the typed contract. Legitimate nulls
+    // remain distinct from missing fields; non-stream records omit stream.
+    _ = try NativeResponse<ControlSnapshot>.decode(
+      responseData(changing(control, "future", to: .bool(true))))
+    let page = try NativeResponse<TimelinePage>.decode(
+      responseData(fixturePage([fixtureEntry(1)], seq: 1)))
+    precondition(page.entries[0].stream == nil && page.entries[0].source == nil)
+    let owner = try JSONDecoder().decode(
+      ProcessOwner.self, from: Data(#"{"command_id":9007199254740993}"#.utf8))
+    precondition(owner == .command(9_007_199_254_740_993))
+    let maxRevision = try JSONDecoder().decode(
+      ControlSnapshot.self,
+      from:
+        Data(
+          String(data: JSONEncoder().encode(control), encoding: .utf8)!.replacingOccurrences(
+            of: "\"revision\":7", with: "\"revision\":18446744073709551615"
+          ).utf8))
+    precondition(maxRevision.revision == UInt64.max)
+    let maximum = try JSONEncoder().encode(
+      RequestEnvelope(
+        request: NativeRequests.Action(
+          task_id: 9_007_199_254_740_993,
+          action: .respond(
+            session: "session", revision: maxRevision.revision, request: UInt64.max, accept: false))
+      ))
+    let maximumText = String(decoding: maximum, as: UTF8.self)
+    precondition(
+      maximumText.contains("18446744073709551615") && maximumText.contains("9007199254740993"))
+
+    // Rust's host test supplies real serialized replies and decodes this test's
+    // generated requests. This catches drift in either language's DTOs.
+    let fixtures = try JSONDecoder().decode(
+      [String: JSON].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+    func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ name: String) throws -> Value {
+      try NativeResponse<Value>.decode(responseData(fixtures[name]!))
+    }
+    let home = try decode(HomeReply.self, "home")
+    let view = try decode(TaskViewReply.self, "view")
+    let state = try decode(StateReply.self, "state")
+    let action = try decode(ActionReply.self, "action")
+    let created = try decode(CreatedTaskReply.self, "created")
+    let trash = try decode(TrashReply.self, "trash")
+    _ = try decode(TimelinePage.self, "history")
+    _ = try decode(StorageStatus.self, "storage")
+    _ = try decode(ConnectionReply.self, "connection")
+    _ = try decode(ShutdownReply.self, "shutdown")
+    _ = try decode(DetachReply.self, "detach")
+    let stream = try decode(TimelineStream.self, "stream")
+    precondition(stream.status == .complete)
+    precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
+    precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
+    let id = view.timeline.task.id
+    let snapshot = state.control
+    let prompt = snapshot.pending!
+    let requests: [JSON] = try [
+      requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
+      requestJSON(NativeRequests.Home()), requestJSON(NativeRequests.Storage()),
+      requestJSON(NativeRequests.OpenTask(task_id: id)),
+      requestJSON(NativeRequests.PrepareTask(task_id: id)),
+      requestJSON(
+        NativeRequests.Poll(task_id: id, session: snapshot.session, cursor: view.timeline.cursor)),
+      requestJSON(NativeRequests.State(task_id: id, session: snapshot.session)),
+      requestJSON(NativeRequests.History(task_id: id, session: snapshot.session, before: 100)),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id,
+          action: .run(
+            session: snapshot.session, revision: snapshot.revision,
+            workflow: snapshot.workflow_revision))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id,
+          action: .respond(
+            session: snapshot.session, revision: snapshot.revision, request: prompt.id,
+            accept: false))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id, action: .cancel(session: snapshot.session, revision: snapshot.revision))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id,
+          action: .recover(
+            session: snapshot.session, revision: snapshot.revision,
+            workflow: snapshot.workflow_revision, owner: owner))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id,
+          action: .message(
+            session: snapshot.session, id: "message", text: "한국어 message", reply: nil))),
+      requestJSON(
+        NativeRequests.CreateTask(
+          project: "/tmp", mode: "current", base: "HEAD", team: home.default_team,
+          request: "request")),
+      requestJSON(
+        NativeRequests.Connect(
+          client: .init(provider: "codex", executable: "/tmp/peer"), workspace: "/tmp",
+          max_percent: 90)),
+      requestJSON(
+        NativeRequests.ConfigureTeam(
+          expected: home.default_team, model: home.catalog[0]["model"],
+          effort: fixtureJSON(#"{"kind":"level","value":"high"}"#))),
+      requestJSON(NativeRequests.CopyTeam(source: home.default_team, name: "Copy")),
+      requestJSON(NativeRequests.DefaultTeam(id: home.default_team.id)),
+      requestJSON(NativeRequests.Trash()), requestJSON(NativeRequests.TrashTask(task_id: id)),
+      requestJSON(NativeRequests.RestoreTask(task_id: id)),
+      requestJSON(
+        NativeRequests.Reference(
+          task_id: id, session: snapshot.session, reference: .init(kind: .message, id: 1))),
+      requestJSON(NativeRequests.Diff(task_id: id, session: snapshot.session)),
+      requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
+    ]
+    FileHandle.standardOutput.write(try JSONEncoder().encode(requests))
+  }
+}

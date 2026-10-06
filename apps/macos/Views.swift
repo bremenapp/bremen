@@ -6,7 +6,7 @@ struct WorkspaceView: View {
   @State private var newTask = false
   @State private var settings = false
   @State private var showingTrash = false
-  @State private var deleteTask: JSON = .null
+  @State private var deleteTask: TaskRow?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -24,18 +24,18 @@ struct WorkspaceView: View {
           Button("새 작업") { newTask = true }.disabled(!model.opened || model.busy || model.closing)
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
-              ForEach(model.taskRows, id: \.selfID) { task in
+              ForEach(model.taskRows) { task in
                 Button {
-                  model.openTask(task["id"].int, prepare: !task["prepared"].flag)
+                  model.openTask(task.id, prepare: !task.prepared)
                 } label: {
                   VStack(alignment: .leading, spacing: 4) {
-                    Text(task["request"].text).lineLimit(3).frame(
+                    Text(task.request).lineLimit(3).frame(
                       maxWidth: .infinity, alignment: .leading)
-                    Text("#\(task["id"].int) · \(stateName(task["state"].text))").font(.caption)
+                    Text("#\(task.id) · \(stateName(task.state))").font(.caption)
                       .foregroundStyle(.secondary)
-                    if !task["prepared"].flag { Text("선택하면 실행 준비").font(.caption) }
+                    if !task.prepared { Text("선택하면 실행 준비").font(.caption) }
                   }.padding(8).background(
-                    model.selected == task["id"].int ? Color.accentColor.opacity(0.12) : Color.clear
+                    model.selected == task.id ? Color.accentColor.opacity(0.12) : Color.clear
                   ).cornerRadius(6)
                 }.buttonStyle(.plain).disabled(model.busy || model.closing)
                   .contextMenu { Button("휴지통으로 이동", role: .destructive) { deleteTask = task } }
@@ -43,7 +43,7 @@ struct WorkspaceView: View {
             }
           }
           if model.taskRows.count == 50, let last = model.taskRows.last {
-            Button("이전 작업") { model.refreshHome(before: last["id"].int) }
+            Button("이전 작업") { model.refreshHome(before: last.id) }
           }
           Spacer(minLength: 0)
           Button("연결 및 팀 설정") { settings = true }.disabled(!model.opened || model.closing)
@@ -53,7 +53,7 @@ struct WorkspaceView: View {
           }.disabled(!model.opened || model.closing)
           Text(model.storageLabel).font(.caption).foregroundStyle(.secondary).help(
             model.storageHelp)
-          if !model.storage["error"].text.isEmpty {
+          if model.storage?.error != nil {
             Text("저장 공간 확인 필요").font(.caption).foregroundStyle(.orange).help(model.storageHelp)
           }
           Text("기능 검증용 화면").font(.caption).foregroundStyle(.secondary)
@@ -74,14 +74,14 @@ struct WorkspaceView: View {
     }
     .confirmationDialog(
       "작업을 휴지통으로 이동할까요?",
-      isPresented: Binding(get: { deleteTask != .null }, set: { if !$0 { deleteTask = .null } }),
+      isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
       titleVisibility: .visible
     ) {
       Button("휴지통으로 이동", role: .destructive) {
-        model.trashTask(deleteTask["id"].int)
-        deleteTask = .null
+        if let deleteTask { model.trashTask(deleteTask.id) }
+        deleteTask = nil
       }
-      Button("취소", role: .cancel) { deleteTask = .null }
+      Button("취소", role: .cancel) { deleteTask = nil }
     } message: {
       Text("실행 중인 작업은 멈춥니다. 기록과 Sitta 전용 작업 폴더는 30일 동안 복구할 수 있습니다. 원래 프로젝트 폴더는 유지됩니다.")
     }
@@ -108,29 +108,29 @@ private struct TrashView: View {
         .secondary)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 12) {
-          ForEach(model.trash["tasks"].items, id: \.trashID) { row in
+          ForEach(model.trash?.tasks ?? []) { row in
             HStack {
               VStack(alignment: .leading) {
-                Text(row["task"]["request"].text).lineLimit(3)
+                Text(row.task.request).lineLimit(3)
                 Text(
                   "복구 기한: "
-                    + Date(timeIntervalSince1970: Double(row["expires_ms"].int) / 1000).formatted()
+                    + Date(timeIntervalSince1970: Double(row.expires_ms) / 1000).formatted()
                 ).font(.caption)
               }
               Spacer()
-              Button("복구") { model.restoreTask(row["task"]["id"].int) }
+              Button("복구") { model.restoreTask(row.task.id) }
                 .disabled(
-                  model.busy || model.closing || row["purging"].flag
-                    || Double(row["expires_ms"].int) <= Date().timeIntervalSince1970 * 1000)
+                  model.busy || model.closing || row.purging
+                    || Double(row.expires_ms) <= Date().timeIntervalSince1970 * 1000)
             }
           }
         }
       }
-      if model.trash["tasks"].items.isEmpty { Text("휴지통이 비어 있습니다.") }
+      if model.trash?.tasks.isEmpty != false { Text("휴지통이 비어 있습니다.") }
       HStack {
         Button("새로 고침") { model.refreshTrash() }
-        if model.trash["tasks"].items.count == 50, let last = model.trash["tasks"].items.last {
-          Button("이전 작업") { model.refreshTrash(before: last["task"]["id"].int) }
+        if model.trash?.tasks.count == 50, let last = model.trash?.tasks.last {
+          Button("이전 작업") { model.refreshTrash(before: last.task.id) }
         }
         Spacer()
         Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
@@ -138,7 +138,6 @@ private struct TrashView: View {
     }.padding().frame(width: 650, height: 460)
   }
 }
-extension JSON { fileprivate var trashID: Int64 { self["task"]["id"].int } }
 
 private func stateName(_ value: String) -> String {
   [
@@ -146,7 +145,6 @@ private func stateName(_ value: String) -> String {
     "Blocked": "확인 필요", "Interrupted": "중단", "Completed": "완료",
   ][value] ?? value
 }
-extension JSON { fileprivate var selfID: Int64 { self["id"].int } }
 
 private struct TaskView: View {
   @ObservedObject var model: AppModel
@@ -156,13 +154,14 @@ private struct TaskView: View {
         HStack {
           Text("작업 #\(id)").font(.title2.bold())
           Spacer()
-          Button("변경 보기") { model.diff() }.disabled(!model.canAct || model.control["running"].flag)
+          Button("변경 보기") { model.diff() }.disabled(
+            !model.canAct || (model.control?.running ?? false))
           Button("새로 연결") { model.openTask(id) }.disabled(model.busy || model.closing)
         }
         Text(
-          model.control["status"].text.isEmpty
-            ? (model.control["running"].flag ? "실행 중" : "명시적으로 실행하거나 메시지를 보내세요")
-            : model.control["status"].text
+          (model.control?.status ?? "").isEmpty
+            ? ((model.control?.running ?? false) ? "실행 중" : "명시적으로 실행하거나 메시지를 보내세요")
+            : (model.control?.status ?? "")
         )
         .foregroundStyle(.secondary).textSelection(.enabled)
         if !model.connected { Text("작업 상태를 확인할 때까지 실행과 승인을 사용할 수 없습니다.").font(.caption) }
@@ -198,29 +197,29 @@ private struct TaskView: View {
                     Text(entry.detail).textSelection(.enabled).font(.caption)
                   }
                 }
-                if entry.reference != .null {
-                  Button("실행 근거 보기") { model.inspect(entry.reference) }.disabled(!model.canAct)
+                if let reference = entry.reference {
+                  Button("실행 근거 보기") { model.inspect(reference) }.disabled(!model.canAct)
                 }
               }.padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
             }
           }
         }
-        if model.control["pending"] != .null { ApprovalView(model: model) }
-        if !model.control["question"].text.isEmpty {
-          Text(model.control["question"].text).font(.headline).textSelection(.enabled)
+        if model.control?.pending != nil { ApprovalView(model: model) }
+        if !(model.control?.question ?? "").isEmpty {
+          Text((model.control?.question ?? "")).font(.headline).textSelection(.enabled)
         }
         HStack {
-          Button("실행") { model.action("run") }.disabled(
-            !model.canAct || !model.control["can_run"].flag)
-          Button("취소") { model.action("cancel") }.disabled(
-            !model.canAct || !model.control["can_cancel"].flag)
-          if model.control["recovery"] != .null {
-            Button("중단된 실행 확인") { model.action("recover") }.disabled(
-              !model.canAct || model.control["running"].flag)
+          Button("실행") { model.action(.run) }.disabled(
+            !model.canAct || !(model.control?.can_run ?? false))
+          Button("취소") { model.action(.cancel) }.disabled(
+            !model.canAct || !(model.control?.can_cancel ?? false))
+          if model.control?.recovery != nil {
+            Button("중단된 실행 확인") { model.action(.recover) }.disabled(
+              !model.canAct || (model.control?.running ?? false))
           }
           Spacer()
-          if model.control["pending_messages"].int > 0 {
-            Text("대기 메시지 \(model.control["pending_messages"].int)개").font(.caption)
+          if (model.control?.pending_messages ?? 0) > 0 {
+            Text("대기 메시지 \((model.control?.pending_messages ?? 0))개").font(.caption)
           }
         }
         TextEditor(text: $model.draft).frame(minHeight: 70, maxHeight: 100).border(
@@ -230,7 +229,7 @@ private struct TaskView: View {
         HStack {
           Text("메시지는 다음 실행 경계에서 반영됩니다. 즉시 멈추려면 취소하세요.").font(.caption).foregroundStyle(.secondary)
           Spacer()
-          Button(model.control["question"] == .null ? "메시지 보내기" : "답변 보내기") { model.sendMessage() }
+          Button(model.control?.question == nil ? "메시지 보내기" : "답변 보내기") { model.sendMessage() }
             .disabled(
               !model.canAct || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -246,7 +245,7 @@ private struct TaskView: View {
 
 private struct ApprovalView: View {
   @ObservedObject var model: AppModel
-  var cleanup: Bool { model.control["pending"]["kind"].text.contains("cleanup") }
+  var cleanup: Bool { model.control?.pending?.kind.contains("cleanup") ?? false }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(cleanup ? "실행 종료 확인" : "실행 승인 요청").font(.headline)
@@ -254,13 +253,15 @@ private struct ApprovalView: View {
         Text("이 실행의 제공사 작업과 분리·원격 쓰기가 모두 끝났음을 확인한 경우에만 종료를 확인하세요.").font(.caption)
       }
       ScrollView {
-        Text(model.control["pending"]["detail"].pretty).font(.system(.caption, design: .monospaced))
-          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        Text(model.control?.pending?.detail.pretty ?? "").font(
+          .system(.caption, design: .monospaced)
+        )
+        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(maxHeight: 170)
       HStack {
-        Button(cleanup ? "종료 미확인" : "거부") { model.action("respond", accept: false) }
-        Button(cleanup ? "모두 종료됨 확인" : "이 요청 허용") { model.action("respond", accept: true) }
+        Button(cleanup ? "종료 미확인" : "거부") { model.action(.respond(false)) }
+        Button(cleanup ? "모두 종료됨 확인" : "이 요청 허용") { model.action(.respond(true)) }
       }.disabled(!model.canAct)
     }.padding(12).background(Color.orange.opacity(0.08)).cornerRadius(8)
   }
@@ -279,8 +280,8 @@ private struct NewTaskView: View {
         Button("폴더 선택") { model.pickFolder() }
       }
       Picker("팀", selection: $model.selectedTeam) {
-        ForEach(model.teams, id: \.teamID) { team in
-          Text(team["config"]["name"].text).tag(team.teamID)
+        ForEach(model.teams) { team in
+          Text(team.config["name"].text).tag(team.id)
         }
       }
       Picker("작업 위치", selection: $model.workspaceMode) {
@@ -312,7 +313,6 @@ private struct NewTaskView: View {
     }.padding(24).frame(width: 600)
   }
 }
-extension JSON { fileprivate var teamID: Int64 { self["reference"]["id"].int } }
 
 private struct SettingsView: View {
   @ObservedObject var model: AppModel
@@ -324,12 +324,12 @@ private struct SettingsView: View {
   @State private var modelIndex = -1
   @State private var effort = ""
   @State private var copyName = ""
-  var team: JSON { model.teams.first { $0.teamID == teamID } ?? .null }
+  var team: TeamRow? { model.teams.first { $0.id == teamID } }
   var chosen: JSON {
     model.catalog.indices.contains(modelIndex) ? model.catalog[modelIndex] : .null
   }
   var currentEffort: String {
-    let value = team["config"]["preferences"]["effort"]["value"]
+    let value = (team?.config ?? .null)["preferences"]["effort"]["value"]
     return value["kind"].text == "model_defined" ? "모델 기본" : value["value"].text
   }
   var body: some View {
@@ -373,7 +373,7 @@ private struct SettingsView: View {
                 || model.project.isEmpty)
             Text(
               "저장된 연결: "
-                + model.home["clients"].items.map { $0["provider"].text }.joined(separator: ", ")
+                + (model.home?.clients ?? []).map(\.provider).joined(separator: ", ")
             )
             .font(.caption).foregroundStyle(.secondary)
             Text("실행할 때 계정과 한도를 다시 확인합니다. 연결 변경은 실행 중인 작업이 없을 때만 가능합니다.").font(.caption)
@@ -382,12 +382,13 @@ private struct SettingsView: View {
         GroupBox("팀") {
           VStack(alignment: .leading, spacing: 10) {
             Picker("팀", selection: $teamID) {
-              ForEach(model.teams, id: \.teamID) { Text($0["config"]["name"].text).tag($0.teamID) }
+              ForEach(model.teams) { Text($0.config["name"].text).tag($0.id) }
             }
             Text(
               "현재 기본 모델: "
-                + (team["config"]["preferences"]["model"]["value"]["model"].text.isEmpty
-                  ? "선택 필요" : team["config"]["preferences"]["model"]["value"]["model"].text)
+                + ((team?.config ?? .null)["preferences"]["model"]["value"]["model"].text.isEmpty
+                  ? "선택 필요"
+                  : (team?.config ?? .null)["preferences"]["model"]["value"]["model"].text)
             ).font(.caption)
             if !currentEffort.isEmpty { Text("현재 effort: " + currentEffort).font(.caption) }
             Picker("기본 모델", selection: $modelIndex) {
@@ -413,20 +414,20 @@ private struct SettingsView: View {
                   chosen["effort"]["kind"].text == "model_defined"
                   ? .object(["kind": .string("model_defined")])
                   : .object(["kind": .string("level"), "value": .string(effort)])
-                model.configureTeam(team, model: chosen["model"], effort: value)
+                if let team { model.configureTeam(team, model: chosen["model"], effort: value) }
               }.disabled(
                 model.busy || chosen == .null
                   || (chosen["effort"]["kind"].text == "levels" && effort.isEmpty))
               Button("기본 팀으로 지정") { model.defaultTeam(teamID) }.disabled(
-                model.busy || team == .null)
+                model.busy || team == nil)
             }
             Text("저장한 구성은 새 작업에 적용됩니다. 기존 작업과 역할별 개별 설정은 유지됩니다. 이 값은 제품 추천이 아닌 직접 선택입니다.").font(
               .caption
             ).foregroundStyle(.secondary)
             HStack {
               TextField("복제할 팀 이름", text: $copyName)
-              Button("팀 복제") { model.copyTeam(team, name: copyName) }.disabled(
-                model.busy || team == .null
+              Button("팀 복제") { if let team { model.copyTeam(team, name: copyName) } }.disabled(
+                model.busy || team == nil
                   || copyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
           }.padding(8)
@@ -440,7 +441,7 @@ private struct SettingsView: View {
       }.padding(24)
     }.frame(width: 650, height: 680)
       .onAppear {
-        teamID = model.home["default_team"]["id"].int
+        teamID = model.home?.default_team.id ?? 0
         loadExecutable()
       }
       .onChange(of: provider) { _, _ in loadExecutable() }
@@ -456,7 +457,7 @@ private struct SettingsView: View {
   }
   private func loadExecutable() {
     executable =
-      model.home["clients"].items.first { $0["provider"].text == provider }?["executable"].text
+      model.home?.clients.first { $0.provider == provider }?.executable
       ?? ""
   }
 }
