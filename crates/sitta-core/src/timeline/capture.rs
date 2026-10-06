@@ -20,11 +20,11 @@ impl Default for Capture {
     }
 }
 fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
-    // After a restart there is no in-memory active map. Fold the bounded journal
+    // After a restart there is no in-memory active map. Fold only the interrupted capture
     // before opening the next capture, and persist the missing interruption ends.
     let mut open = BTreeMap::new();
     let mut query =
-        db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")?;
+        db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 AND seq>(SELECT capture_start_seq FROM timeline_heads WHERE task_id=?1) ORDER BY seq")?;
     for raw in query.query_map([task_id], |row| row.get::<_, String>(0))? {
         let e: TimelineEntry = decode(raw?)?;
         let Some(stream) = &e.stream else { continue };
@@ -73,7 +73,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+            "UPDATE timeline_heads SET capture_open=1,capture_start_seq=seq WHERE task_id=?1",
             [task_id],
         )?;
         tx.commit()?;

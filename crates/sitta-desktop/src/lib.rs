@@ -9,3 +9,6 @@ mod host;
 #[allow(dead_code)]
 #[path = "../../sitta-core/tests/support/mod.rs"]
 mod test_support;
+
+#[cfg(target_os = "macos")]
+mod storage;

@@ -74,9 +74,55 @@ func view(_ session: String) -> JSON {
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkCreateTaskDrafts()
+    checkTrashWhileDetached()
+    checkHistoryBoundary()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkHistoryBoundary() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", .object(["tasks": .array([])]))
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  let entries: [JSON] = (501...600).map {
+    .object(["seq": .integer(Int64($0)), "kind": .string("task"), "text": .string("saved")])
+  }
+  model.history(before: 601)
+  native.reply(
+    "history",
+    .object([
+      "entries": .array(entries), "has_more": .bool(true),
+      "cursor": .object([
+        "journal": .string("journal"), "task_id": .integer(1), "seq": .integer(600),
+      ]),
+    ]))
+  precondition(model.events.count == 100 && model.historyHasPrevious && model.historyHasMore)
+  model.history(before: 501)
+  native.reply("history", .object(["entries": .array([]), "omitted_through": .integer(500)]))
+  // An old retention gap must not erase the current page or its forward boundary.
+  precondition(model.events.count == 100 && model.firstSequence == 501 && model.lastSequence == 600)
+  precondition(!model.historyHasPrevious && model.historyHasMore)
+  model.history(before: 701)
+  native.reply(
+    "history",
+    .object([
+      "entries": .array([
+        .object(["seq": .integer(700), "kind": .string("task"), "text": .string("latest")])
+      ]),
+      "has_more": .bool(false),
+      "cursor": .object([
+        "journal": .string("journal"), "task_id": .integer(1), "seq": .integer(700),
+      ]),
+    ]))
+  precondition(model.lastSequence == 700 && !model.historyHasMore && model.historyHasPrevious)
+  model.detached()
+  native.reply("detach")
 }
 
 @MainActor
@@ -164,4 +210,28 @@ private func checkNativeBridge() async throws {
     preconditionFailure("A closed native host accepted requests")
   }
   print("Native bridge round-trip checks passed")
+}
+
+@MainActor
+private func checkTrashWhileDetached() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", .object(["tasks": .array([])]))
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  model.draft = "unsent"
+  model.trashTask(1)
+  model.detached()
+  native.reply("trash_task", .object(["tasks": .array([])]))
+  precondition(model.selected == nil && model.draft.isEmpty && !model.connected)
+  model.shown()
+  precondition(!native.pending.contains { $0.request["op"].text == "open_task" })
+  model.restoreTask(1)
+  native.reply("restore_task", .object(["tasks": .array([.object(["id": .integer(1)])])]))
+  precondition(
+    model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })
+  model.shutdown { _ in }
+  native.reply("shutdown")
 }

@@ -696,7 +696,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE git_workspaces; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=5;")
+        .execute_batch("DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=5;")
         .unwrap();
     p.reopen();
     assert!(p.store.git_workspace(task.id).unwrap().is_none());
@@ -1185,7 +1185,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
+            "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
     p.store.db.pragma_update(None, "user_version", 6).unwrap();
@@ -1196,7 +1196,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        17
+        18
     );
     assert!(p
         .store
@@ -1294,7 +1294,7 @@ fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
+            "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
     p.store.db.pragma_update(None, "user_version", 7).unwrap();
@@ -1405,4 +1405,180 @@ fn starting_files_remain_verified_after_committed_index_removal() {
         fs::write(task.workspace.join("tracked.txt"), "base\n").unwrap();
         p.store.complete_task(task.id, verified).unwrap();
     }
+}
+
+fn expire_trash(store: &Store, task_id: i64) {
+    store
+        .db
+        .execute(
+            "UPDATE task_trash SET expires_ms=0 WHERE task_id=?1",
+            [task_id],
+        )
+        .unwrap();
+}
+
+#[test]
+fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
+    let mut p = Project::new();
+    let parent = p.create();
+    p.source = parent.workspace.join("nested");
+    fs::create_dir(&p.source).unwrap();
+    p.git(&["init", "-q"]);
+    fs::write(p.source.join("nested.txt"), "retained history").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "nested history"]);
+    let child = p.store.create_git_task("nested task", &p.source).unwrap();
+    let child_branch = p.worktree(child.id).branch;
+    let external = p.root.path().join("external");
+    p.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "external",
+        external.to_str().unwrap(),
+    ]);
+    p.store.trash_task(parent.id).unwrap();
+    for source in [&parent.workspace, &p.source] {
+        let error = p
+            .store
+            .create_git_task("retired source", source)
+            .unwrap_err();
+        assert!(error.to_string().contains("휴지통의 작업 폴더"));
+    }
+    expire_trash(&p.store, parent.id);
+    let errors = p.store.purge_expired_tasks().unwrap();
+    assert!(errors.iter().any(|e| e.contains("다른 작업의 Git 저장소")));
+    p.store.recover_git_workspace(child.id).unwrap();
+    p.git(&["-C", external.to_str().unwrap(), "status", "--porcelain"]);
+
+    // The child's retained branch and external checkout still need the common
+    // repository after the child itself has expired and left the database.
+    p.store.trash_task(child.id).unwrap();
+    expire_trash(&p.store, child.id);
+    p.store.purge_expired_tasks().unwrap();
+    assert!(!child.workspace.exists());
+    let errors = p.store.purge_expired_tasks().unwrap();
+    assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+    assert!(parent.workspace.exists());
+    p.git(&["rev-parse", "--verify", &child_branch]);
+    p.git(&["-C", external.to_str().unwrap(), "status", "--porcelain"]);
+}
+
+#[test]
+fn trash_retains_nested_git_pointer_and_bare_repository() {
+    for bare in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        let nested = task.workspace.join("nested");
+        if bare {
+            p.git(&["clone", "-q", "--bare", ".", nested.to_str().unwrap()]);
+        } else {
+            p.git(&["worktree", "add", "-q", nested.to_str().unwrap()]);
+            assert!(nested.join(".git").is_file());
+        }
+        p.store.trash_task(task.id).unwrap();
+        expire_trash(&p.store, task.id);
+        let errors = p.store.purge_expired_tasks().unwrap();
+        assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+        p.git(&[
+            "-C",
+            nested.to_str().unwrap(),
+            "rev-parse",
+            "--verify",
+            "HEAD",
+        ]);
+    }
+}
+
+#[test]
+fn trash_scan_does_not_follow_links() {
+    let mut p = Project::new();
+    let task = p.create();
+    std::os::unix::fs::symlink(&p.source, task.workspace.join("external")).unwrap();
+    p.store.trash_task(task.id).unwrap();
+    expire_trash(&p.store, task.id);
+    assert!(p.store.purge_expired_tasks().unwrap().is_empty());
+    assert!(!task.workspace.exists());
+    p.git(&["rev-parse", "--verify", "HEAD"]);
+}
+
+#[test]
+fn trash_resumes_partial_checkout_removal_only_for_original_directory() {
+    for replaced in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        let admin = p.worktree(task.id).git_directory;
+        p.store.trash_task(task.id).unwrap();
+        expire_trash(&p.store, task.id);
+        p.store
+            .db
+            .execute(
+                "UPDATE task_trash SET purging=1 WHERE task_id=?1",
+                [task.id],
+            )
+            .unwrap();
+        // Simulate interruption after Git unlinked .git but before the other
+        // checkout files and registration were removed.
+        fs::remove_file(task.workspace.join(".git")).unwrap();
+        if replaced {
+            fs::rename(&task.workspace, task.workspace.with_extension("saved")).unwrap();
+            fs::create_dir(&task.workspace).unwrap();
+            fs::write(task.workspace.join("user.txt"), "preserve replacement").unwrap();
+        }
+        let errors = p.store.purge_expired_tasks().unwrap();
+        if replaced {
+            assert!(!errors.is_empty());
+            assert!(task.workspace.join("user.txt").exists());
+            assert!(admin.exists());
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+            assert!(!task.workspace.exists());
+            assert!(!admin.exists());
+            assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
+        }
+        p.git(&["rev-parse", "--verify", "HEAD"]);
+    }
+}
+
+#[test]
+fn trash_retains_original_directory_converted_to_shared_bare_repository() {
+    let mut p = Project::new();
+    let task = p.create();
+    let original = identity(&task.workspace).unwrap();
+    p.store.trash_task(task.id).unwrap();
+    expire_trash(&p.store, task.id);
+    fs::remove_file(task.workspace.join(".git")).unwrap();
+    let bare = task.workspace.to_str().unwrap();
+    p.git(&["init", "-q", "--bare", "--initial-branch=main", bare]);
+    p.git(&[
+        "--git-dir",
+        bare,
+        "fetch",
+        "-q",
+        p.source.to_str().unwrap(),
+        "HEAD:refs/heads/main",
+    ]);
+    let external = p.root.path().join("external-bare-checkout");
+    p.git(&[
+        "--git-dir",
+        bare,
+        "worktree",
+        "add",
+        "-q",
+        external.to_str().unwrap(),
+        "main",
+    ]);
+    assert_eq!(identity(&task.workspace).unwrap(), original);
+    let errors = p.store.purge_expired_tasks().unwrap();
+    assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+    p.git(&[
+        "-C",
+        external.to_str().unwrap(),
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]);
+    assert!(task.workspace.join("objects").exists());
+    assert_eq!(p.store.trashed_tasks(None, 50).unwrap().len(), 1);
 }

@@ -5,6 +5,8 @@ struct WorkspaceView: View {
   @ObservedObject var model: AppModel
   @State private var newTask = false
   @State private var settings = false
+  @State private var showingTrash = false
+  @State private var deleteTask: JSON = .null
 
   var body: some View {
     VStack(spacing: 0) {
@@ -36,6 +38,7 @@ struct WorkspaceView: View {
                     model.selected == task["id"].int ? Color.accentColor.opacity(0.12) : Color.clear
                   ).cornerRadius(6)
                 }.buttonStyle(.plain).disabled(model.busy || model.closing)
+                  .contextMenu { Button("휴지통으로 이동", role: .destructive) { deleteTask = task } }
               }
             }
           }
@@ -44,6 +47,15 @@ struct WorkspaceView: View {
           }
           Spacer(minLength: 0)
           Button("연결 및 팀 설정") { settings = true }.disabled(!model.opened || model.closing)
+          Button("휴지통") {
+            model.refreshTrash()
+            showingTrash = true
+          }.disabled(!model.opened || model.closing)
+          Text(model.storageLabel).font(.caption).foregroundStyle(.secondary).help(
+            model.storageHelp)
+          if !model.storage["error"].text.isEmpty {
+            Text("저장 공간 확인 필요").font(.caption).foregroundStyle(.orange).help(model.storageHelp)
+          }
           Text("기능 검증용 화면").font(.caption).foregroundStyle(.secondary)
         }.padding().frame(minWidth: 220, idealWidth: 260, maxWidth: 330)
         TaskView(model: model).frame(minWidth: 520)
@@ -60,6 +72,20 @@ struct WorkspaceView: View {
         }.padding(10)
       }
     }
+    .confirmationDialog(
+      "작업을 휴지통으로 이동할까요?",
+      isPresented: Binding(get: { deleteTask != .null }, set: { if !$0 { deleteTask = .null } }),
+      titleVisibility: .visible
+    ) {
+      Button("휴지통으로 이동", role: .destructive) {
+        model.trashTask(deleteTask["id"].int)
+        deleteTask = .null
+      }
+      Button("취소", role: .cancel) { deleteTask = .null }
+    } message: {
+      Text("실행 중인 작업은 멈춥니다. 기록과 Sitta 전용 작업 폴더는 30일 동안 복구할 수 있습니다. 원래 프로젝트 폴더는 유지됩니다.")
+    }
+    .sheet(isPresented: $showingTrash) { TrashView(model: model, showing: $showingTrash) }
     .sheet(isPresented: $newTask) { NewTaskView(model: model, showing: $newTask) }
     .sheet(isPresented: $settings) { SettingsView(model: model, showing: $settings) }
     .sheet(isPresented: $model.showDetail) {
@@ -71,6 +97,48 @@ struct WorkspaceView: View {
     }
   }
 }
+
+private struct TrashView: View {
+  @ObservedObject var model: AppModel
+  @Binding var showing: Bool
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("휴지통").font(.title2.bold())
+      Text("삭제한 날부터 30일 동안 복구할 수 있습니다. 기간이 지나면 앱이 실행 중일 때 기록과 전용 작업 폴더를 정리합니다.").foregroundStyle(
+        .secondary)
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          ForEach(model.trash["tasks"].items, id: \.trashID) { row in
+            HStack {
+              VStack(alignment: .leading) {
+                Text(row["task"]["request"].text).lineLimit(3)
+                Text(
+                  "복구 기한: "
+                    + Date(timeIntervalSince1970: Double(row["expires_ms"].int) / 1000).formatted()
+                ).font(.caption)
+              }
+              Spacer()
+              Button("복구") { model.restoreTask(row["task"]["id"].int) }
+                .disabled(
+                  model.busy || model.closing || row["purging"].flag
+                    || Double(row["expires_ms"].int) <= Date().timeIntervalSince1970 * 1000)
+            }
+          }
+        }
+      }
+      if model.trash["tasks"].items.isEmpty { Text("휴지통이 비어 있습니다.") }
+      HStack {
+        Button("새로 고침") { model.refreshTrash() }
+        if model.trash["tasks"].items.count == 50, let last = model.trash["tasks"].items.last {
+          Button("이전 작업") { model.refreshTrash(before: last["task"]["id"].int) }
+        }
+        Spacer()
+        Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
+      }
+    }.padding().frame(width: 650, height: 460)
+  }
+}
+extension JSON { fileprivate var trashID: Int64 { self["task"]["id"].int } }
 
 private func stateName(_ value: String) -> String {
   [
@@ -100,6 +168,18 @@ private struct TaskView: View {
         if !model.connected { Text("작업 상태를 확인할 때까지 실행과 승인을 사용할 수 없습니다.").font(.caption) }
         if !model.historyNotice.isEmpty {
           Text(model.historyNotice).font(.caption).foregroundStyle(.secondary)
+        }
+        HStack {
+          Button("이전 기록") { model.history(before: model.firstSequence) }.disabled(
+            !model.canAct || !model.historyHasPrevious || model.firstSequence <= 1)
+          if model.browsingHistory {
+            Button("다음 기록") { model.history(before: model.lastSequence + 101) }.disabled(
+              !model.canAct || !model.historyHasMore)
+            Button("최신 기록") { model.openTask(id) }.disabled(model.busy || model.closing)
+          } else {
+            Button("기록 페이지 보기") { model.history(before: model.lastSequence + 1) }.disabled(
+              !model.canAct || model.lastSequence == 0)
+          }
         }
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 12) {

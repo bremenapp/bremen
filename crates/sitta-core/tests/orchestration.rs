@@ -1214,7 +1214,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=9;")?;
+    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1229,7 +1229,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        17
+        18
     );
     Ok(())
 }
@@ -1981,7 +1981,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=11;")?;
+    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
         [p.task.id],

@@ -56,6 +56,12 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
     }
     timeline.apply(page(records, seq: 220))
     precondition(timeline.rows.count == 200 && timeline.omitted)
+    var history = TimelineModel()
+    let fragments = (1...10).map { entry($0, "append", String(repeating: "a", count: 8192)) }
+    history.apply(page(fragments, seq: 10), combineStreams: false)
+    precondition(history.rows.count == 10)
+    precondition(history.rows.reduce(0) { $0 + $1.text.utf8.count } == 81_920)
+    precondition(history.rows.allSatisfy { !$0.truncated })
     print("Native timeline checks passed")
   }
 }

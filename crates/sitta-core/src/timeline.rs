@@ -1,4 +1,4 @@
-//! A bounded presentation journal. Records describe observations, never grant
+//! A persistent presentation journal. Records describe observations, never grant
 //! execution authority. State transitions are appended inside their state transaction.
 use crate::{
     store::{self, decode, encode},
@@ -17,9 +17,7 @@ pub(crate) use capture::Capture;
 #[cfg(test)]
 mod tests;
 
-// Product retention bounds, not limits on task execution. Old presentation
-// records expire; authoritative task/tool/check records are retained separately.
-const RETAIN: i64 = 2048;
+// Per-event display payload limits; the journal never ages out task history.
 const TEXT_LIMIT: usize = 8192;
 const DETAIL_LIMIT: usize = 2048;
 
@@ -146,7 +144,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         PRAGMA user_version=14;")?;
     Ok(())
 }
-/// Caller owns the transaction. The sequence, insertion and retention move
+/// Caller owns the transaction. The sequence and insertion move
 /// together, including when the surrounding state change rolls back.
 pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) -> Result<()> {
     db.execute(
@@ -181,17 +179,10 @@ pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) ->
         "INSERT INTO timeline_entries(task_id,seq,at_ms,data) VALUES(?1,?2,?3,?4)",
         params![task_id, value.seq, value.at_ms, encode(&value)?],
     )?;
-    let omitted = (value.seq - RETAIN).max(0);
     db.execute(
-        "UPDATE timeline_heads SET seq=?2,omitted=?3 WHERE task_id=?1",
-        params![task_id, value.seq, omitted],
+        "UPDATE timeline_heads SET seq=?2 WHERE task_id=?1",
+        params![task_id, value.seq],
     )?;
-    if omitted > 0 {
-        db.execute(
-            "DELETE FROM timeline_entries WHERE task_id=?1 AND seq<=?2",
-            params![task_id, omitted],
-        )?;
-    }
     Ok(())
 }
 
@@ -203,12 +194,31 @@ fn page(
     cursor: Option<&TimelineCursor>,
     limit: usize,
 ) -> Result<TimelinePage> {
+    read_page(db, task_id, cursor, limit, None)
+}
+
+fn read_page(
+    db: &Connection,
+    task_id: i64,
+    cursor: Option<&TimelineCursor>,
+    limit: usize,
+    before: Option<i64>,
+) -> Result<TimelinePage> {
+    ensure!(
+        before.is_none_or(|v| v > 0),
+        "timeline boundary must be positive"
+    );
     ensure!(
         (1..=200).contains(&limit),
         "timeline page size must be between 1 and 200"
     );
     let tx = db.unchecked_transaction()?;
-    let task = store::task(&tx, task_id)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let task = if version >= 18 {
+        store::task(&tx, task_id)?
+    } else {
+        store::task_including_trash(&tx, task_id)?
+    };
     let (request, request_truncated) = clip(&task.request, TEXT_LIMIT);
     let task = TimelineTask {
         id: task.id,
@@ -222,6 +232,7 @@ fn page(
         [task_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
+    let end = before.map_or(head, |v| (v - 1).min(head));
     let after = match cursor {
         Some(c) => {
             ensure!(
@@ -234,12 +245,18 @@ fn page(
             );
             c.seq
         }
-        None => 0,
+        None => {
+            if before.is_some() {
+                (end - limit as i64).max(0)
+            } else {
+                0
+            }
+        }
     };
     let mut query = tx.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT ?4")?;
     let entries = query
         .query_map(
-            params![task_id, after.max(omitted), head, limit as i64],
+            params![task_id, after.max(omitted), end, limit as i64],
             |r| r.get::<_, String>(0),
         )?
         .map(|r| decode(r?))
@@ -284,8 +301,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=17).contains(&version),
-            "timeline requires a Sitta schema v14 through v17 database"
+            app == 0x53495454 && (14..=18).contains(&version),
+            "timeline requires a Sitta schema v14 through v18 database"
         );
         Ok(Self { db })
     }
@@ -297,7 +314,24 @@ impl TimelineReader {
     ) -> Result<TimelinePage> {
         page(&self.db, task_id, cursor, limit)
     }
+    /// A bounded window ending before a sequence, or the latest window.
+    pub fn history(&self, task_id: i64, before: Option<i64>, limit: usize) -> Result<TimelinePage> {
+        read_page(
+            &self.db,
+            task_id,
+            None,
+            limit,
+            Some(before.unwrap_or(i64::MAX)),
+        )
+    }
+
     pub fn reference(&self, task_id: i64, reference: &TimelineReference) -> Result<String> {
+        let version: i64 = self
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version >= 18 {
+            crate::trash::ensure_active(&self.db, task_id)?;
+        }
         match reference {
             TimelineReference::Message(id) => Ok(self.db.query_row(
                 "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",

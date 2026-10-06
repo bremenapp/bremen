@@ -42,11 +42,11 @@ fn replay_cursor_survives_reopen_and_does_not_skip_new_commits() {
     assert!(reader.page(task.id, Some(&forged), 10).is_err());
 }
 #[test]
-fn retention_is_bounded_and_expired_cursors_report_the_gap() {
+fn history_survives_past_the_former_retention_limit() {
     let (_root, mut store, task) = project();
     let initial = store.timeline(task.id, None, 10).unwrap();
     let tx = store.db.transaction().unwrap();
-    for n in 0..RETAIN + 10 {
+    for n in 0..2058 {
         append(
             &tx,
             task.id,
@@ -63,10 +63,10 @@ fn retention_is_bounded_and_expired_cursors_report_the_gap() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(count, RETAIN);
+    assert_eq!(count, 2059);
     let first = store.timeline(task.id, Some(&initial.cursor), 17).unwrap();
-    assert_eq!(first.omitted_through, Some(11));
-    assert_eq!(first.entries[0].seq, 12);
+    assert_eq!(first.omitted_through, None);
+    assert_eq!(first.entries[0].seq, 2);
     assert!(first.has_more);
     let mut cursor = first.cursor;
     let mut total = first.entries.len();
@@ -79,7 +79,7 @@ fn retention_is_bounded_and_expired_cursors_report_the_gap() {
             break;
         }
     }
-    assert_eq!(total, RETAIN as usize);
+    assert_eq!(total, 2058);
     let tx = store.db.transaction().unwrap();
     append(&tx, task.id, entry(TimelineKind::Task, "after retention")).unwrap();
     tx.commit().unwrap();
@@ -129,7 +129,7 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    store.db.execute_batch("DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;PRAGMA user_version=13;").unwrap();
+    store.db.execute_batch("DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;PRAGMA user_version=13;").unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
     let store = Store::open(&path).unwrap();
@@ -427,4 +427,54 @@ fn restarting_capture_persists_interruption_of_saved_streams() {
             .status,
         ContentStatus::Interrupted
     );
+}
+
+#[test]
+fn history_windows_page_back_without_loading_or_losing_newer_records() {
+    let (root, mut store, task) = project();
+    let tx = store.db.transaction().unwrap();
+    for n in 0..350 {
+        append(
+            &tx,
+            task.id,
+            entry(TimelineKind::Explanation, format!("{n}")),
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let reader = TimelineReader::open(&root.path().join("tasks.sqlite")).unwrap();
+    let latest = reader.history(task.id, None, 100).unwrap();
+    assert_eq!(latest.entries.first().unwrap().seq, 252);
+    assert_eq!(latest.entries.last().unwrap().seq, 351);
+    let older = reader.history(task.id, Some(252), 100).unwrap();
+    assert_eq!(older.entries.first().unwrap().seq, 152);
+    assert_eq!(older.entries.last().unwrap().seq, 251);
+    assert_eq!(
+        reader.history(task.id, Some(5), 100).unwrap().entries.len(),
+        4
+    );
+    assert!(reader
+        .history(task.id, Some(1), 100)
+        .unwrap()
+        .entries
+        .is_empty());
+    assert!(reader.history(task.id, Some(i64::MIN), 100).is_err());
+    // Historical omissions remain honest and do not return entries after the boundary.
+    store
+        .db
+        .execute(
+            "DELETE FROM timeline_entries WHERE task_id=?1 AND seq<=200",
+            [task.id],
+        )
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET omitted=200 WHERE task_id=?1",
+            [task.id],
+        )
+        .unwrap();
+    let missing = reader.history(task.id, Some(100), 100).unwrap();
+    assert!(missing.entries.is_empty());
+    assert_eq!(missing.omitted_through, Some(200));
 }
