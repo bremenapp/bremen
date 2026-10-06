@@ -378,6 +378,99 @@ fn native_ui_fixture() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the Swift protocol checker built by scripts/test-macos.sh"]
+fn native_contract_matches_swift() -> Result<()> {
+    let checker = std::env::var_os("SITTA_NATIVE_CONTRACT_CHECK")
+        .context("missing Swift protocol checker")?;
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "print('must not execute without approval')")?;
+    let s = snapshot(&host)?;
+    let action = apply(
+        &mut host,
+        Action::Run {
+            session: s.session,
+            revision: s.revision,
+            workflow_revision: s.workflow_revision,
+        },
+    )?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let mut replies = serde_json::Map::new();
+    replies.insert("home".into(), host.home(None)?);
+    replies.insert("view".into(), host.current(None)?);
+    replies.insert("action".into(), action);
+    replies.insert(
+        "state".into(),
+        host.dispatch(Request::Poll {
+            task_id: p.task.id,
+            session: pending.session.clone(),
+            cursor: None,
+            state_only: Some(true),
+        })?,
+    );
+    replies.insert(
+        "history".into(),
+        host.dispatch(Request::History {
+            task_id: p.task.id,
+            session: pending.session,
+            before: Some(i64::MAX),
+        })?,
+    );
+    replies.insert("storage".into(), host.dispatch(Request::Storage {})?);
+    replies.insert(
+        "stream".into(),
+        serde_json::to_value(sitta_core::timeline::TimelineStream {
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            part: 0,
+            operation: sitta_core::content::ContentOperation::End,
+            status: sitta_core::content::ContentStatus::Complete,
+        })?,
+    );
+    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    replies.insert(
+        "trash".into(),
+        host.dispatch(Request::Trash { before: None })?,
+    );
+    // Exercise actual response constructors without a real provider or a model
+    // request. The pending local command above was never approved.
+    let client = host.settings.runtime.clients[0].clone();
+    replies.insert(
+        "connection".into(),
+        host.dispatch(Request::Connect {
+            client,
+            workspace: p.workspace.clone(),
+            max_percent: 90.0,
+        })?,
+    );
+    let team = host.store.default_team()?.reference;
+    replies.insert(
+        "created".into(),
+        host.dispatch(Request::CreateTask {
+            project: p.workspace.clone(),
+            mode: WorkspaceMode::Current,
+            base: "HEAD".into(),
+            team,
+            request: "Native contract fixture".into(),
+        })?,
+    );
+    replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
+    replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
+    let path = p.root.path().join("native-contract.json");
+    fs::write(&path, serde_json::to_vec(&replies)?)?;
+    let output = std::process::Command::new(checker).arg(path).output()?;
+    ensure!(
+        output.status.success(),
+        "Swift protocol checker failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(requests.len(), 25);
+    assert!(matches!(requests.last(), Some(Request::Shutdown {})));
+    println!("Rust/Swift native contract checks passed");
+    Ok(())
+}
+
+#[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;
     let old = snapshot(&host)?;

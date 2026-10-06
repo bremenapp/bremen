@@ -4,24 +4,24 @@ func json(_ value: String) -> JSON { try! JSONDecoder().decode(JSON.self, from: 
 func entry(_ seq: Int, _ op: String, _ text: String, part: Int = 0, status: String = "streaming")
   -> JSON
 {
-  .object([
-    "seq": .integer(Int64(seq)),
-    "source": json(#"{"attempt_id":1,"role":"worker","model":"fixture"}"#),
-    "kind": .string("answer"), "text": .string(text),
-    "stream": .object([
-      "turn_id": .string("turn"), "item_id": .string("item"), "part": .integer(Int64(part)),
-      "operation": .string(op), "status": .string(status),
-    ]),
+  var value = fixtureEntry(seq)
+  guard case .object(var fields) = value else { fatalError() }
+  fields["source"] = json(
+    #"{"attempt_id":1,"role":"worker","provider":"fixture","model":"fixture"}"#)
+  fields["kind"] = .string("answer")
+  fields["text"] = .string(text)
+  fields["stream"] = .object([
+    "turn_id": .string("turn"), "item_id": .string("item"), "part": .integer(Int64(part)),
+    "operation": .string(op), "status": .string(status),
   ])
+  value = .object(fields)
+  return value
 }
-func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "Running") -> JSON {
-  .object([
-    "cursor": .object([
-      "journal": .string("journal"), "task_id": .integer(1), "seq": .integer(Int64(seq)),
-    ]), "entries": .array(entries),
-    "capture_unfinished": .bool(capturing), "has_more": .bool(false),
-    "task": .object(["state": .string(state)]),
-  ])
+func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "Running")
+  -> TimelinePage
+{
+  fixtureDecode(
+    TimelinePage.self, fixturePage(entries, seq: Int64(seq), capturing: capturing, state: state))
 }
 @main struct TimelineTests {
   static func main() throws {
@@ -38,8 +38,9 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
     timeline.apply(first)  // duplicate polling must not duplicate deltas
     precondition(timeline.rows.count == 1 && timeline.rows[0].text == "first\n\nsecond")
     timeline.apply(
-      page([entry(4, "replace", "final"), entry(5, "end", "", status: "completed")], seq: 5))
-    precondition(timeline.rows[0].text == "final" && timeline.rows[0].status == "completed")
+      page([entry(4, "replace", "final"), entry(5, "end", "", status: "complete")], seq: 5))
+    precondition(timeline.rows[0].text == "final" && timeline.rows[0].status == .complete)
+    precondition(timeline.rows[0].notice.contains("출력 완료"))
     timeline.apply(first)  // a stale page cannot roll the cursor back
     precondition(timeline.rows[0].text == "final")
     timeline = TimelineModel()
@@ -48,11 +49,11 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
     precondition(timeline.rows[0].text.utf8.count <= TimelineModel.blockBytes)
     precondition(!timeline.rows[0].text.contains("�"))
     timeline.apply(page([], seq: 8, capturing: false, state: "Interrupted"))
-    precondition(timeline.rows[0].status == "interrupted")
-    timeline.apply(page([entry(9, "replace", "restored", status: "completed")], seq: 9))
+    precondition(timeline.rows[0].status == .interrupted)
+    timeline.apply(page([entry(9, "replace", "restored", status: "complete")], seq: 9))
     precondition(!timeline.rows[0].partial && !timeline.rows[0].truncated)
     let records: [JSON] = (10...220).map {
-      .object(["seq": .integer(Int64($0)), "kind": .string("task"), "text": .string("event")])
+      fixtureEntry($0, text: "event")
     }
     timeline.apply(page(records, seq: 220))
     precondition(timeline.rows.count == 200 && timeline.omitted)

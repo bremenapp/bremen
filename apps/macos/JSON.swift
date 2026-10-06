@@ -1,7 +1,7 @@
 import Foundation
 
-// A small typed JSON boundary keeps provider-specific display data out of the
-// native execution API. Numbers used as task IDs remain integers.
+// Opaque provider details, configuration and evidence retain their JSON shape.
+// Native control, identifiers and timeline fields use dedicated wire types.
 enum JSON: Codable, Equatable, Sendable {
   case object([String: JSON])
   case array([JSON])

@@ -3,8 +3,8 @@ import SwiftUI
 
 @MainActor
 final class AppModel: ObservableObject {
-  @Published var trash: JSON = .null
-  @Published var storage: JSON = .null
+  @Published var trash: TrashReply?
+  @Published var storage: StorageStatus?
   @Published var browsingHistory = false
   @Published var historyHasMore = false
   @Published var historyHasPrevious = true
@@ -12,8 +12,8 @@ final class AppModel: ObservableObject {
   @Published var lastSequence: Int64 = 0
   private var refreshNeeded = false
   private var refreshScheduled = false
-  @Published var home: JSON = .null
-  @Published var control: JSON = .null
+  @Published var home: HomeReply?
+  @Published var control: ControlSnapshot?
   @Published var selected: Int64?
   @Published var events: [EventRow] = []
   @Published var error: String?
@@ -33,18 +33,18 @@ final class AppModel: ObservableObject {
   @Published var base = "HEAD"
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
-  private var cursor: JSON = .null
+  private var cursor: TimelineCursor?
   private var timeline = TimelineModel()
   private var generation = 0
   private var visible = false
   private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
-  private var messageReceipt: (task: Int64, text: String, reply: JSON, id: String)?
+  private var messageReceipt: (task: Int64, text: String, reply: Int64?, id: String)?
 
-  var taskRows: [JSON] { home["tasks"].items }
-  var teams: [JSON] { home["teams"].items }
-  var catalog: [JSON] { home["catalog"].items }
+  var taskRows: [TaskRow] { home?.tasks ?? [] }
+  var teams: [TeamRow] { home?.teams ?? [] }
+  var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
 
   func open() {
@@ -56,7 +56,7 @@ final class AppModel: ObservableObject {
         .appendingPathComponent("Sitta", isDirectory: true)
     }
     busy = true
-    native.call(.object(["op": .string("open"), "directory": .string(root.path)])) {
+    native.call(NativeRequests.Open(directory: root.path)) {
       [weak self] result in
       guard let self else { return }
       self.finishedRequest()
@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
         self.opened = true
         self.updateHome(home)
         self.startObserving()
-      case .failure(let failure): self.error = failure.message
+      case .failure(let failure): self.failed(failure)
       }
     }
   }
@@ -85,7 +85,7 @@ final class AppModel: ObservableObject {
     if let selected { drafts[selected] = draft }
     native.setChangeHandler(nil)
     refreshNeeded = false
-    native.call(.object(["op": .string("detach")])) { _ in }
+    native.call(NativeRequests.Detach()) { _ in }
   }
   private func finishedRequest() {
     busy = false
@@ -117,21 +117,21 @@ final class AppModel: ObservableObject {
       if self.refreshNeeded { self.poll() }
     }
   }
-  private func updateHome(_ value: JSON) {
+  private func updateHome(_ value: HomeReply) {
     home = value
-    storage = value["storage"]
-    if selectedTeam == 0 { selectedTeam = value["default_team"]["id"].int }
-    if project.isEmpty { project = value["projects"].items.first?.text ?? "" }
+    storage = value.storage
+    if selectedTeam == 0 { selectedTeam = value.default_team.id }
+    if project.isEmpty { project = value.projects.first ?? "" }
   }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
-    native.call(.object(["op": .string("home"), "before": before.map(JSON.integer) ?? .null])) {
+    native.call(NativeRequests.Home(before: before)) {
       [weak self] result in
       guard let self else { return }
       if case .success(let value) = result {
         self.updateHome(value)
       } else if case .failure(let e) = result {
-        self.error = e.message
+        self.failed(e)
       }
     }
   }
@@ -148,100 +148,126 @@ final class AppModel: ObservableObject {
     let epoch = generation
     connected = false
     busy = true
-    control = .null
-    cursor = .null
+    control = nil
+    cursor = nil
     events = []
     timeline = TimelineModel()
     historyNotice = ""
-    native.call(
-      .object(["op": .string(prepare ? "prepare_task" : "open_task"), "task_id": .integer(id)])
-    ) { [weak self] result in
+    let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
+      [weak self] result in
       guard let self else { return }
       self.finishedRequest()
       guard self.generation == epoch && self.visible else { return }
       switch result {
       case .success(let value): self.applyView(value)
-      case .failure(let failure): self.error = failure.message
+      case .failure(let failure): self.failed(failure)
       }
     }
+    if prepare {
+      native.call(NativeRequests.PrepareTask(task_id: id), completion: completion)
+    } else {
+      native.call(NativeRequests.OpenTask(task_id: id), completion: completion)
+    }
   }
-  private func applyView(_ value: JSON) {
-    if value["storage"] != .null && storage != value["storage"] { storage = value["storage"] }
-    if control != value["control"] { control = value["control"] }
+  private func applyState(_ value: ControlSnapshot, storage: StorageStatus) {
+    if self.storage != storage { self.storage = storage }
+    if control != value { control = value }
     connected = true
-    let page = value["timeline"]
-    guard page != .null && !browsingHistory else { return }
-    cursor = page["cursor"]
-    if firstSequence == 0 { firstSequence = page["entries"].items.first?["seq"].int ?? 0 }
-    lastSequence = page["entries"].items.last?["seq"].int ?? lastSequence
-    if page["omitted_through"] != .null || page["prior_history_unavailable"].flag {
+  }
+  private func applyView(_ value: TaskViewReply) {
+    applyState(value.control, storage: value.storage)
+    guard !browsingHistory else { return }
+    let page = value.timeline
+    cursor = page.cursor
+    if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
+    lastSequence = page.entries.last?.seq ?? lastSequence
+    if page.omitted_through != nil || page.prior_history_unavailable {
       historyNotice = "이전 버전에서 저장하지 않은 진행 기록이 있습니다."
     }
-    if page["capture_unfinished"].flag { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
+    if page.capture_unfinished { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
     timeline.apply(page)
     if events != timeline.rows { events = timeline.rows }
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
       historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
     }
-    if page["has_more"].flag { requestRefresh() }
+    if page.has_more { requestRefresh() }
+  }
+  private func failed(_ failure: NativeFailure) {
+    if failure.invalidResponse { connected = false }
+    error = failure.message
   }
   func poll() {
-    guard visible && opened && !closing && !busy && !polling else {
-      return
+    guard visible && opened && !closing && !busy && !polling else { return }
+    if let selected, let control {
+      if browsingHistory {
+        readUpdate(NativeRequests.State(task_id: selected, session: control.session)) {
+          $0.applyState($1.control, storage: $1.storage)
+        }
+      } else {
+        readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor))
+        {
+          $0.applyView($1)
+        }
+      }
+    } else {
+      readUpdate(NativeRequests.Storage()) { $0.storage = $1 }
     }
+  }
+  private func readUpdate<Request: NativeRequest>(
+    _ request: Request,
+    apply: @escaping @MainActor @Sendable (AppModel, Request.Reply) -> Void
+  ) {
     polling = true
     refreshNeeded = false
     let epoch = generation
-    let viewingTask = selected != nil && control != .null
-    let request: JSON =
-      viewingTask
-      ? .object([
-        "op": .string("poll"), "task_id": .integer(selected!), "session": control["session"],
-        "cursor": cursor, "state_only": .bool(browsingHistory),
-      ]) : .object(["op": .string("storage")])
-    native.call(
-      request
-    ) { [weak self] result in
+    native.call(request) { [weak self] result in
       guard let self else { return }
       self.polling = false
       defer { self.scheduleRefresh() }
       guard self.generation == epoch && self.visible && !self.closing else { return }
       switch result {
-      case .success(let value):
-        if viewingTask { self.applyView(value) } else { self.storage = value }
+      case .success(let value): apply(self, value)
       case .failure(let failure):
         self.connected = false
-        self.error = failure.message
+        self.failed(failure)
       }
     }
   }
-  func action(_ name: String, accept: Bool? = nil) {
-    guard canAct, let selected else { return }
-    var action: [String: JSON] = [
-      "action": .string(name), "session": control["session"], "revision": control["revision"],
-    ]
-    if name == "run" || name == "recover" {
-      action["workflow_revision"] = control["workflow_revision"]
+  enum Action {
+    case run, cancel, recover
+    case respond(Bool)
+  }
+  func action(_ name: Action) {
+    guard canAct, let selected, let control else { return }
+    let action: TaskAction
+    switch name {
+    case .run:
+      action = .run(
+        session: control.session, revision: control.revision, workflow: control.workflow_revision)
+    case .cancel: action = .cancel(session: control.session, revision: control.revision)
+    case .recover:
+      guard let owner = control.recovery else { return }
+      action = .recover(
+        session: control.session, revision: control.revision, workflow: control.workflow_revision,
+        owner: owner)
+    case .respond(let accept):
+      guard let prompt = control.pending else { return }
+      action = .respond(
+        session: control.session, revision: control.revision, request: prompt.id, accept: accept)
     }
-    if name == "recover" { action["owner"] = control["recovery"] }
-    if let accept {
-      action["request_id"] = control["pending"]["id"]
-      action["accept"] = .bool(accept)
-    }
-    submit(
-      .object(["op": .string("action"), "task_id": .integer(selected), "action": .object(action)])
-    ) {
-      self.control = $0["control"]
+    submit(NativeRequests.Action(task_id: selected, action: action)) {
+      self.control = $0.control
       self.poll()
       self.refreshHome()
     }
   }
   func sendMessage() {
-    guard canAct, let selected, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    guard canAct, let selected, let control,
+      !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return }
     let text = draft
-    let reply = control["question"] == .null ? JSON.null : control["workflow_revision"]
+    let reply = control.question == nil ? nil : control.workflow_revision
     if messageReceipt?.task != selected || messageReceipt?.text != text
       || messageReceipt?.reply != reply
     {
@@ -251,13 +277,9 @@ final class AppModel: ObservableObject {
     busy = true
     let epoch = generation
     native.call(
-      .object([
-        "op": .string("action"), "task_id": .integer(selected),
-        "action": .object([
-          "action": .string("message"), "session": control["session"],
-          "message_id": .string(receipt.id), "text": .string(text), "reply_to": reply,
-        ]),
-      ])
+      NativeRequests.Action(
+        task_id: selected,
+        action: .message(session: control.session, id: receipt.id, text: text, reply: reply))
     ) { [weak self] result in
       guard let self else { return }
       self.finishedRequest()
@@ -267,15 +289,17 @@ final class AppModel: ObservableObject {
         if self.drafts[selected] == text { self.drafts[selected] = "" }
         if self.selected == selected && self.draft == text { self.draft = "" }
         if self.generation == epoch && self.visible {
-          self.control = value["control"]
+          self.control = value.control
           self.poll()
           self.refreshHome()
         }
-      case .failure(let failure): self.error = failure.message
+      case .failure(let failure): self.failed(failure)
       }
     }
   }
-  private func submit(_ request: JSON, success: @escaping @MainActor (JSON) -> Void) {
+  private func submit<Request: NativeRequest>(
+    _ request: Request, success: @escaping @MainActor @Sendable (Request.Reply) -> Void
+  ) {
     guard !busy && !closing else { return }
     busy = true
     error = nil
@@ -286,53 +310,43 @@ final class AppModel: ObservableObject {
       guard self.generation == epoch && self.visible && !self.closing else { return }
       switch result {
       case .success(let data): success(data)
-      case .failure(let failure): self.error = failure.message
+      case .failure(let failure): self.failed(failure)
       }
     }
   }
   func connect(provider: String, executable: String, percent: Double) {
     submit(
-      .object([
-        "op": .string("connect"),
-        "client": .object(["provider": .string(provider), "executable": .string(executable)]),
-        "workspace": .string(project), "max_percent": .number(percent),
-      ])
+      NativeRequests.Connect(
+        client: .init(provider: provider, executable: executable), workspace: project,
+        max_percent: percent)
     ) { value in
-      self.updateHome(value["home"])
+      self.updateHome(value.home)
       self.connected = false
       if let selected = self.selected { self.openTask(selected) }
     }
   }
-  func configureTeam(_ team: JSON, model: JSON, effort: JSON) {
-    submit(
-      .object([
-        "op": .string("configure_team"), "expected": team["reference"], "model": model,
-        "effort": effort,
-      ])
-    ) { self.updateHome($0) }
+  func configureTeam(_ team: TeamRow, model: JSON, effort: JSON) {
+    submit(NativeRequests.ConfigureTeam(expected: team.reference, model: model, effort: effort)) {
+      self.updateHome($0)
+    }
   }
-  func copyTeam(_ team: JSON, name: String) {
-    submit(
-      .object(["op": .string("copy_team"), "source": team["reference"], "name": .string(name)])
-    ) { self.updateHome($0) }
+  func copyTeam(_ team: TeamRow, name: String) {
+    submit(NativeRequests.CopyTeam(source: team.reference, name: name)) { self.updateHome($0) }
   }
   func defaultTeam(_ id: Int64) {
-    submit(.object(["op": .string("default_team"), "id": .integer(id)])) {
+    submit(NativeRequests.DefaultTeam(id: id)) {
       self.selectedTeam = id
       self.updateHome($0)
     }
   }
-  func createTask(done: @escaping () -> Void) {
-    guard let team = teams.first(where: { $0["reference"]["id"].int == selectedTeam }) else {
+  func createTask(done: @escaping @MainActor @Sendable () -> Void) {
+    guard let team = teams.first(where: { $0.reference.id == selectedTeam }) else {
       return
     }
     let request = newRequest
     submit(
-      .object([
-        "op": .string("create_task"), "project": .string(project), "mode": .string(workspaceMode),
-        "base": .string(base),
-        "team": team["reference"], "request": .string(request),
-      ])
+      NativeRequests.CreateTask(
+        project: project, mode: workspaceMode, base: base, team: team.reference, request: request)
     ) { value in
       if let selected = self.selected { self.drafts[selected] = self.draft }
       self.generation += 1
@@ -340,62 +354,57 @@ final class AppModel: ObservableObject {
       self.historyHasPrevious = true
       self.firstSequence = 0
       self.lastSequence = 0
-      self.selected = value["task_id"].int
+      self.selected = value.task_id
       self.draft = ""
       self.events = []
       self.timeline = TimelineModel()
-      self.cursor = .null
+      self.cursor = nil
       self.historyNotice = ""
-      self.applyView(value["view"])
-      self.updateHome(value["home"])
+      self.applyView(value.view)
+      self.updateHome(value.home)
       if self.newRequest == request {
         self.newRequest = ""
         done()
       }
     }
   }
-  func inspect(_ reference: JSON) {
-    guard canAct, let selected else { return }
+  func inspect(_ reference: TimelineReference) {
+    guard canAct, let selected, let control else { return }
     submit(
-      .object([
-        "op": .string("reference"), "task_id": .integer(selected), "session": control["session"],
-        "reference": reference,
-      ])
+      NativeRequests.Reference(task_id: selected, session: control.session, reference: reference)
     ) {
       self.detailTitle = "저장된 실행 근거"
-      self.detail = $0.pretty
+      self.detail = $0
       self.showDetail = true
     }
   }
   func diff() {
-    guard canAct, let selected else { return }
-    submit(
-      .object(["op": .string("diff"), "task_id": .integer(selected), "session": control["session"]])
-    ) {
+    guard canAct, let selected, let control else { return }
+    submit(NativeRequests.Diff(task_id: selected, session: control.session)) {
       self.detailTitle = "작업 변경"
       self.detail = $0.pretty
       self.showDetail = true
     }
   }
   var storageLabel: String {
-    guard storage["bytes"] != .null else { return "저장 공간 확인 중…" }
+    guard let bytes = storage?.bytes else { return "저장 공간 확인 중…" }
     return "저장 공간 "
-      + ByteCountFormatter.string(fromByteCount: storage["bytes"].int, countStyle: .file)
+      + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
   var storageHelp: String {
-    let date = Date(timeIntervalSince1970: Double(storage["measured_ms"].int) / 1000)
+    let date = Date(timeIntervalSince1970: Double(storage?.measured_ms ?? 0) / 1000)
     let measured =
-      storage["measured_ms"] == .null ? "아직 측정하지 않았습니다." : "마지막 측정: " + date.formatted()
+      storage?.measured_ms == nil ? "아직 측정하지 않았습니다." : "마지막 측정: " + date.formatted()
     return "휴지통을 포함한 Sitta 데이터입니다. 5분마다 확인합니다.\n" + measured
-      + (storage["error"].text.isEmpty ? "" : "\n" + storage["error"].text)
+      + (storage?.error.map { "\n" + $0 } ?? "")
   }
   func refreshTrash(before: Int64? = nil) {
     guard opened && !closing else { return }
-    native.call(.object(["op": .string("trash"), "before": before.map(JSON.integer) ?? .null])) {
+    native.call(NativeRequests.Trash(before: before)) {
       [weak self] result in
       switch result {
       case .success(let value): self?.trash = value
-      case .failure(let failure): self?.error = failure.message
+      case .failure(let failure): self?.failed(failure)
       }
     }
   }
@@ -407,7 +416,7 @@ final class AppModel: ObservableObject {
       generation += 1
       connected = false
     }
-    native.call(.object(["op": .string("trash_task"), "task_id": .integer(id)])) {
+    native.call(NativeRequests.TrashTask(task_id: id)) {
       [weak self] result in
       guard let self else { return }
       switch result {
@@ -415,7 +424,7 @@ final class AppModel: ObservableObject {
         if self.selected == id {
           self.generation += 1
           self.selected = nil
-          self.control = .null
+          self.control = nil
           self.connected = false
           self.events = []
           self.draft = ""
@@ -423,26 +432,22 @@ final class AppModel: ObservableObject {
         self.drafts.removeValue(forKey: id)
         self.updateHome(value)
         self.refreshTrash()
-      case .failure(let failure): self.error = failure.message
+      case .failure(let failure): self.failed(failure)
       }
       self.finishedRequest()
     }
   }
   func restoreTask(_ id: Int64) {
-    submit(.object(["op": .string("restore_task"), "task_id": .integer(id)])) {
+    submit(NativeRequests.RestoreTask(task_id: id)) {
       self.updateHome($0)
       self.refreshTrash()
     }
   }
   func history(before: Int64) {
-    guard canAct, let selected else { return }
-    submit(
-      .object([
-        "op": .string("history"), "task_id": .integer(selected), "session": control["session"],
-        "before": .integer(before),
-      ])
-    ) { page in
-      guard !page["entries"].items.isEmpty else {
+    guard canAct, let selected, let control else { return }
+    submit(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
+      page in
+      guard !page.entries.isEmpty else {
         self.historyHasPrevious = false
         self.historyNotice = "더 이전에 저장된 기록이 없습니다."
         return
@@ -450,13 +455,13 @@ final class AppModel: ObservableObject {
       self.browsingHistory = true
       self.timeline = TimelineModel()
       self.timeline.apply(page, combineStreams: false)
-      self.historyHasMore = page["has_more"].flag
+      self.historyHasMore = page.has_more
       self.events = self.timeline.rows
-      self.firstSequence = page["entries"].items.first?["seq"].int ?? 0
-      self.lastSequence = page["entries"].items.last?["seq"].int ?? 0
-      self.historyHasPrevious = self.firstSequence > max(1, page["omitted_through"].int + 1)
+      self.firstSequence = page.entries.first?.seq ?? 0
+      self.lastSequence = page.entries.last?.seq ?? 0
+      self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
       self.historyNotice =
-        page["omitted_through"] != .null ? "이전 버전에서 저장하지 않은 기록이 있습니다." : "저장된 이전 기록을 보고 있습니다."
+        page.omitted_through != nil ? "이전 버전에서 저장하지 않은 기록이 있습니다." : "저장된 이전 기록을 보고 있습니다."
     }
   }
   func pickFolder() {
@@ -467,13 +472,13 @@ final class AppModel: ObservableObject {
     panel.prompt = "프로젝트 선택"
     if panel.runModal() == .OK { project = panel.url?.path ?? "" }
   }
-  func shutdown(completion: @escaping (Bool) -> Void) {
+  func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
     closing = true
     connected = false
     generation += 1
     native.setChangeHandler(nil)
     refreshNeeded = false
-    native.call(.object(["op": .string("shutdown")])) { [weak self] result in
+    native.call(NativeRequests.Shutdown()) { [weak self] result in
       switch result {
       case .success: completion(true)
       case .failure(let failure):
