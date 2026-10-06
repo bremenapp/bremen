@@ -20,12 +20,12 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
-    /// Includes workers whose last view has closed. A serialized application
-    /// host can use this to reject configuration changes while work is active.
+    /// Includes detached workers and cancellation writes still awaiting retry.
+    /// Hosts must not replace the runtime while either responsibility remains.
     pub fn has_active_work(&self) -> bool {
         self.tasks
             .values()
-            .any(|task| task.execution.shared.state.lock().unwrap().running)
+            .any(|task| task.cancel_pending || task.execution.shared.state.lock().unwrap().running)
     }
 
     pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
@@ -50,11 +50,21 @@ impl TaskRuntime {
         store
             .workflow(task_id)?
             .context("실행할 작업이 준비되지 않았습니다")?;
+        // A failed close may have joined its worker without saving cancellation.
+        // Finish that close before returning a usable, fresh execution to a view.
+        if self
+            .tasks
+            .get(&task_id)
+            .is_some_and(|task| task.execution.shared.state.lock().unwrap().closed)
+        {
+            self.close_task(task_id)?;
+        }
         let session = crate::identity::fresh()?;
         // Keep running tasks even without views; release completed, detached
         // entries so browsing task history does not retain every execution.
         self.tasks.retain(|_, task| {
-            if Arc::strong_count(&task.execution) > 1
+            if task.cancel_pending
+                || Arc::strong_count(&task.execution) > 1
                 || task.execution.shared.state.lock().unwrap().running
             {
                 return true;
