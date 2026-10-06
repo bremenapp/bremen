@@ -384,6 +384,8 @@ pub struct Store {
     pub(crate) path: PathBuf,
     #[cfg(target_os = "macos")]
     pub(crate) capture: crate::timeline::Capture,
+    #[cfg(target_os = "macos")]
+    pub(crate) notifications: Box<crate::changes::DatabaseNotifications>,
 }
 pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
     let mut value = attempt(db, id)?;
@@ -548,9 +550,14 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
         // Leases survive restart until explicit stop reconciliation.
+        let path = path.canonicalize()?;
+        #[cfg(target_os = "macos")]
+        let notifications = crate::changes::install(&db, &path)?;
         Ok(Self {
             db,
-            path: path.canonicalize()?,
+            path,
+            #[cfg(target_os = "macos")]
+            notifications,
             #[cfg(target_os = "macos")]
             capture: crate::timeline::Capture::default(),
         })

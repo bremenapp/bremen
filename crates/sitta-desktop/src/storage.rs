@@ -25,7 +25,7 @@ pub(super) struct Maintenance {
     worker: Option<JoinHandle<()>>,
 }
 impl Maintenance {
-    pub fn start(directory: PathBuf) -> Result<Self> {
+    pub fn start(directory: PathBuf, changed: fn()) -> Result<Self> {
         let status = Arc::new(Mutex::new(Status::default()));
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let shared = status.clone();
@@ -67,6 +67,7 @@ impl Maintenance {
                     Err(e) => value.error = Some(format!("저장 공간 확인: {e:#}")),
                 }
                 drop(value);
+                changed();
                 let (stopped, _) = signal
                     .1
                     .wait_timeout_while(

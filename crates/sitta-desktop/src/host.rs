@@ -138,6 +138,7 @@ pub(super) struct AppHost {
     view: Option<(i64, TaskController)>,
     closing: bool,
     maintenance: Option<crate::storage::Maintenance>,
+    _changes: sitta_core::changes::ChangeSubscription,
 }
 
 impl Drop for AppHost {
@@ -200,8 +201,13 @@ impl AppHost {
         let store = Store::open(&database)?;
         let reader = TimelineReader::open(&database)?;
         let runtime = TaskRuntime::new(&database, settings.runtime.clone())?;
-        let maintenance = Some(crate::storage::Maintenance::start(directory.clone())?);
+        let changes = store.observe_changes(crate::bridge::changed);
+        let maintenance = Some(crate::storage::Maintenance::start(
+            directory.clone(),
+            crate::bridge::changed,
+        )?);
         Ok(Self {
+            _changes: changes,
             maintenance,
             directory,
             _claim: claim,
@@ -369,7 +375,7 @@ impl AppHost {
     fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("작업을 선택하세요")?;
         Ok(
-            json!({ "control": controller.snapshot()?, "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
+            json!({ "control": controller.snapshot()?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
         )
     }
 
@@ -550,7 +556,7 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 if state_only == Some(true) {
                     Ok(
-                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?}),
+                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
                     self.current(cursor.as_ref())

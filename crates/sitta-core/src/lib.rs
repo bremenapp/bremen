@@ -7,6 +7,8 @@
 //! adapter responsibilities.
 mod agent_tools;
 #[cfg(target_os = "macos")]
+pub mod changes;
+#[cfg(target_os = "macos")]
 pub mod claude;
 #[cfg(target_os = "macos")]
 pub mod codex;

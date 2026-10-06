@@ -1,6 +1,6 @@
 import Foundation
 
-struct EventRow: Identifiable {
+struct EventRow: Identifiable, Equatable {
   let id: String
   var source: String
   var kind: String

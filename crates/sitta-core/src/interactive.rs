@@ -123,6 +123,7 @@ impl Action {
 
 #[derive(Default)]
 struct State {
+    changes: Option<Arc<crate::changes::Signal>>,
     revision: u64,
     running: bool,
     cancelling: bool,
@@ -132,6 +133,14 @@ struct State {
     pending: Option<Prompt>,
     answer: Option<bool>,
     status: Option<String>,
+}
+impl State {
+    fn changed(&mut self) {
+        self.revision += 1;
+        if let Some(changes) = &self.changes {
+            changes.notify();
+        }
+    }
 }
 #[derive(Default)]
 struct Shared {
@@ -295,7 +304,7 @@ impl TaskController {
             if !store.send_message_at(self.task_id, message_id, text, *reply_to)? {
                 return Ok(());
             }
-            state.revision += 1;
+            state.changed();
             if state.running || recovery::owner(store, self.task_id)?.is_some() {
                 return Ok(());
             }
@@ -325,7 +334,7 @@ impl TaskController {
                     state.pending = None;
                     state.answer = Some(false);
                 }
-                state.revision += 1;
+                state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());
             }
@@ -343,7 +352,7 @@ impl TaskController {
                 );
                 state.pending = None;
                 state.answer = Some(accept);
-                state.revision += 1;
+                state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());
             }
@@ -395,7 +404,7 @@ impl TaskController {
         state.cancelling = false;
         state.status = None;
         state.answer = None;
-        state.revision += 1;
+        state.changed();
         let (path, task_id, config, shared, mut revision) = (
             self.store.path.clone(),
             self.task_id,
@@ -455,7 +464,7 @@ impl TaskController {
                 state.pending = None;
                 state.answer = None;
                 state.status = Some(status);
-                state.revision += 1;
+                state.changed();
                 shared.ready.notify_all();
                 break;
             });
@@ -464,7 +473,7 @@ impl TaskController {
             Err(error) => {
                 state.running = false;
                 state.status = Some(error.to_string());
-                state.revision += 1;
+                state.changed();
                 return Err(error.into());
             }
         }
@@ -547,7 +556,7 @@ fn run(
             if store.task(task_id)?.state == TaskState::Waiting {
                 state.cancelling = false;
             }
-            state.revision += 1;
+            state.changed();
         }
         if applied {
             revision = saved.revision;
@@ -639,7 +648,7 @@ impl InteractiveHost {
         // prompt and that response belong only to this resolved permission.
         state.pending = None;
         state.answer = None;
-        state.revision += 1;
+        state.changed();
         self.shared.ready.notify_all();
         Ok(())
     }
@@ -663,7 +672,7 @@ impl InteractiveHost {
             kind,
             detail,
         });
-        state.revision += 1;
+        state.changed();
         self.shared.ready.notify_all();
         Ok(Some(state.next_request))
     }
