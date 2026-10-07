@@ -287,6 +287,14 @@ impl Store {
             }
             Activity::Status {
                 task_id,
+                status: Status::QuotaWait { reason, .. },
+            } => {
+                let mut e = entry(TimelineKind::Waiting, "사용 한도 리셋 대기");
+                e.detail = reason.clone();
+                self.observe_timeline(*task_id, e)?;
+            }
+            Activity::Status {
+                task_id,
                 status: Status::Paused(reason),
             } => {
                 let mut e = entry(TimelineKind::Error, "작업 일시 중지");

@@ -186,3 +186,42 @@ fn trashed_task_rejects_new_input_until_restored() -> Result<()> {
     assert!(!controller.snapshot()?.running);
     Ok(())
 }
+
+#[test]
+fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
+    let far = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 3_600_000;
+    for (change, resumes) in [("message", true), ("cancel", true), ("close", false)] {
+        let shared = Arc::new(Shared::default());
+        let waiting = shared.clone();
+        let worker = std::thread::spawn(move || wait_for_reset(&waiting, far, "five_hour"));
+        let started = std::time::Instant::now();
+        loop {
+            let state = shared.state.lock().unwrap();
+            if let Some(until) = state.waiting_until {
+                assert!(until >= far);
+                assert!(state.status.as_deref().unwrap().contains("five_hour"));
+                break;
+            }
+            drop(state);
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        {
+            let mut state = shared.state.lock().unwrap();
+            match change {
+                "cancel" => state.cancelling = true,
+                "close" => state.closed = true,
+                _ => {}
+            }
+            state.changed();
+            shared.ready.notify_all();
+        }
+        assert_eq!(worker.join().unwrap(), resumes, "{change}");
+        let state = shared.state.lock().unwrap();
+        assert!(state.waiting_until.is_none() && state.status.is_none());
+    }
+}

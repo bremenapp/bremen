@@ -3631,3 +3631,36 @@ fn completed_followup_uses_a_proposed_configured_fallback() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Codex, "quota-high")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    let flow::Status::QuotaWait { resets_ms, reason } = models.advance(&mut p, &mut Host::new())?
+    else {
+        anyhow::bail!("expected a quota wait");
+    };
+    assert!(resets_ms > now);
+    assert!(reason.contains("quota limit reached"));
+    // Nothing ran, so the same dispatch can retry without replanning. Usage
+    // observed in this reset window does not drop, so the retry waits again.
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    p.mode(Provider::Codex, "workflow")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::QuotaWait { .. }
+    ));
+    Ok(())
+}

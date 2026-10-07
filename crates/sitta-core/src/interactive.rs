@@ -58,6 +58,9 @@ pub struct Snapshot {
     pub question: Option<String>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
+    /// While set, the worker waits for this reported quota reset (ms) and then
+    /// retries in this app session. Closing the app abandons the wait.
+    pub waiting_until: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +136,7 @@ struct State {
     pending: Option<Prompt>,
     answer: Option<bool>,
     status: Option<String>,
+    waiting_until: Option<i64>,
 }
 impl State {
     fn changed(&mut self) {
@@ -212,6 +216,7 @@ impl TaskController {
             running: state.running,
             cancelling: state.cancelling,
             recovering: state.recovering,
+            waiting_until: state.waiting_until,
             recovery: if state.running { None } else { owner },
             pending: state.pending.clone(),
             status: if state.closed {
@@ -305,6 +310,8 @@ impl TaskController {
                 return Ok(());
             }
             state.changed();
+            // A worker waiting for a quota reset applies new input right away.
+            self.execution.shared.ready.notify_all();
             if state.running || recovery::owner(store, self.task_id)?.is_some() {
                 return Ok(());
             }
@@ -418,12 +425,28 @@ impl TaskController {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&path, task_id, &config, shared.clone(), revision)
                 }));
+                if let Ok(Ok(flow::Status::QuotaWait { resets_ms, reason })) = &result {
+                    if wait_for_reset(&shared, *resets_ms, reason) {
+                        // Cancellation or new input may have changed the workflow.
+                        let current = Store::open(&path)
+                            .and_then(|store| store.workflow(task_id))
+                            .ok()
+                            .flatten();
+                        if let Some(saved) = current {
+                            revision = saved.revision;
+                            continue;
+                        }
+                    }
+                }
                 let mut status = match result {
                     Ok(Ok(status)) => match status {
                         flow::Status::Completed => "작업을 완료했습니다".into(),
                         flow::Status::Interrupted => "작업이 중단되었습니다".into(),
                         flow::Status::AwaitingInput(_) => "답변을 기다리고 있습니다".into(),
                         flow::Status::Paused(error) => format!("실행을 멈췄습니다: {error}"),
+                        flow::Status::QuotaWait { reason, .. } => {
+                            format!("한도 대기를 멈췄습니다: {reason}")
+                        }
                         flow::Status::Advanced => unreachable!(),
                     },
                     Ok(Err(error)) => format!("실행을 멈췄습니다: {error:#}"),
@@ -479,6 +502,50 @@ impl TaskController {
         }
         Ok(())
     }
+}
+
+/// Margin after the reported reset: provider usage counters can lag behind it.
+const RESET_MARGIN_MS: i64 = 5_000;
+/// A reset already in the past still waits this long, avoiding a tight retry.
+const MIN_RETRY_MS: i64 = 30_000;
+
+/// Wait in the live worker until the reported reset, a new message, cancellation
+/// or app shutdown. Returns true when the worker should run its loop again; that
+/// run re-checks fresh usage, applies messages and honours a saved cancellation.
+fn wait_for_reset(shared: &Shared, resets_ms: i64, reason: &str) -> bool {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64)
+    };
+    let wake = (resets_ms + RESET_MARGIN_MS).max(now() + MIN_RETRY_MS);
+    let mut state = shared.state.lock().unwrap();
+    if state.closed {
+        return false;
+    }
+    let messages = state.revision;
+    state.waiting_until = Some(wake);
+    state.status = Some(format!(
+        "사용 한도에 닿아 리셋을 기다립니다. 앱이 켜져 있으면 자동으로 이어갑니다: {reason}"
+    ));
+    state.changed();
+    loop {
+        let remaining = wake - now();
+        // Any state change (message, cancel, close) ends the wait early.
+        if state.closed || state.cancelling || remaining <= 0 || state.revision != messages + 1 {
+            break;
+        }
+        state = shared
+            .ready
+            .wait_timeout(state, std::time::Duration::from_millis(remaining as u64))
+            .unwrap()
+            .0;
+    }
+    state.waiting_until = None;
+    state.status = None;
+    let resume = !state.closed;
+    state.changed();
+    resume
 }
 
 fn run(
