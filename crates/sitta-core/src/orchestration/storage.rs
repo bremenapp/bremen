@@ -38,12 +38,21 @@ fn legacy_requests(value: &mut serde_json::Value, team: &TeamRevision) -> Result
             {
                 let fallback = fields.remove("fallback");
                 fields.remove("alternatives");
-                if fallback.as_ref().is_some_and(|v| v.is_string()) {
-                    let role = fields["role"].as_str().context("legacy role is missing")?;
+                let role = fields["role"].as_str().context("legacy role is missing")?;
+                if fallback.as_ref().is_some_and(|v| v.is_string())
+                    || team.config.runtime_models.contains_key(role)
+                {
                     let function = fields.get("function").and_then(|v| v.as_str());
-                    let (model, effort) = team.config.configured_execution(role, function)?;
-                    fields.insert("model".into(), serde_json::to_value(model)?);
-                    fields.insert("effort".into(), serde_json::to_value(effort)?);
+                    let choices = team.config.execution_preferences(role, function)?;
+                    // A legacy fallback-only configuration may have no primary.
+                    // Keep its history readable; normal validation still refuses
+                    // execution until the pinned configuration is concrete.
+                    if let (Preference::Fixed(model), Preference::Fixed(effort)) =
+                        (choices.model, choices.effort)
+                    {
+                        fields.insert("model".into(), serde_json::to_value(model)?);
+                        fields.insert("effort".into(), serde_json::to_value(effort)?);
+                    }
                 }
             }
             for child in fields.values_mut() {

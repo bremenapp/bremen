@@ -29,7 +29,8 @@ pub struct UserMessage {
     pub reply_to: Option<i64>,
     pub question: Option<String>,
     /// pending, applied, or cancelled. Applied means delivered to the workflow,
-    /// not that the model finished fulfilling the message.
+    /// not that the model finished fulfilling an instruction. Limit answers
+    /// are applied directly by the runtime and need no model decision.
     pub status: String,
 }
 
@@ -67,7 +68,7 @@ fn consumed(db: &Connection, task_id: i64) -> Result<i64> {
 
 pub(crate) fn outstanding(db: &Connection, task_id: i64) -> Result<usize> {
     Ok(db.query_row(
-        "SELECT (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)",
+        "SELECT (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='applied' AND context_bytes>0 AND id>?2)",
         params![task_id, consumed(db, task_id)?],
         |r| r.get::<_, i64>(0),
     )?.try_into()?)
@@ -75,7 +76,7 @@ pub(crate) fn outstanding(db: &Connection, task_id: i64) -> Result<usize> {
 
 pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
     db.execute(
-        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND id>?2))",
+        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND context_bytes>0 AND id>?2))",
         params![task_id, consumed(db, task_id)?],
     )?;
     Ok(())
@@ -175,8 +176,14 @@ impl Store {
             None
         };
         let queued: i64 = tx.query_row("SELECT (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)", params![task_id, consumed(&tx, task_id)?], |r| r.get(0))?;
-        let context_bytes =
-            serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192;
+        // Limit answers are handled in this transaction, not delivered to a
+        // model. Zero context bytes marks these receipts as already handled
+        // without advancing past any older, still-unseen user instructions.
+        let context_bytes = if limit.is_some() {
+            0
+        } else {
+            serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192
+        };
         ensure!(
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
             "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
@@ -199,7 +206,7 @@ impl Store {
                 text,
             )?;
             tx.execute(
-                "UPDATE user_messages SET status='applied' WHERE id=?1 AND status='pending'",
+                "UPDATE user_messages SET status='applied' WHERE id=?1",
                 [id],
             )?;
         }
@@ -241,7 +248,7 @@ impl Store {
         through: Option<i64>,
     ) -> Result<serde_json::Value> {
         let consumed = consumed(&self.db, task_id)?;
-        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' ORDER BY id DESC")?;
+        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' AND context_bytes>0 ORDER BY id DESC")?;
         let mut messages: Vec<UserMessage> = Vec::new();
         let mut bytes = 0;
         let mut omitted_before = None;

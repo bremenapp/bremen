@@ -435,6 +435,22 @@ impl AppHost {
     }
 
     fn open_task(&mut self, task_id: i64) -> Result<Value> {
+        if let Some(question) = self.store.limit_question(task_id)? {
+            let models = self
+                .settings
+                .catalog
+                .iter()
+                .filter(|c| c.model != question.model);
+            if question.models.iter().ne(models) {
+                let revision = self
+                    .store
+                    .workflow(task_id)?
+                    .context("작업 실행 정보를 찾을 수 없습니다")?
+                    .revision;
+                self.store
+                    .refresh_limit_models(task_id, revision, &self.settings.catalog)?;
+            }
+        }
         let controller = self.runtime.open_task(task_id)?;
         self.view = Some((task_id, controller));
         self.current(None)

@@ -1679,7 +1679,10 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
             assert!(restored.question.is_some());
             assert!(!restored.can_run);
         }
-        assert_eq!(p.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+        let receipts = p.store.user_messages(p.task.id, 0, 100)?;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].status, "applied");
+        assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
     }
     Ok(())
 }
