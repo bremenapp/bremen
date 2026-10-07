@@ -166,6 +166,9 @@ impl Drop for AppHost {
         }
         let _ = self.runtime.shutdown();
         self.maintenance.take();
+        // A forked child may still hold this file description before exec.
+        // Release the claim explicitly after our workers have joined.
+        unsafe { libc::flock(self._claim.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 

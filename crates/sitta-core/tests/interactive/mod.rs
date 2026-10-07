@@ -731,7 +731,9 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
         assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
         assert_ne!(report.task.state, TaskState::Completed);
         if event == "quota" {
-            assert!(stopped.running && stopped.waiting_until.is_some());
+            assert!(
+                !stopped.running && stopped.waiting_until.is_none() && stopped.question.is_some()
+            );
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
             assert_eq!(
                 fs::read_to_string(root.join("cancel-observed"))?,
@@ -1631,4 +1633,53 @@ Path('writer-pid').write_text(str(child.pid))
         }
     }
     result
+}
+
+#[test]
+fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -> Result<()> {
+    for answer in ["기다리기", "멈추기"] {
+        let (mut p, models, _) = fixture()?;
+        p.mode(Provider::Codex, "quota-high")?;
+        let mut c = controller(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let question = wait(&c, &p, |s| !s.running && s.question.is_some())?;
+        assert!(!question.can_run);
+        assert!(question.can_cancel);
+        assert!(question.waiting_until.is_none());
+        assert!(question.question.as_deref().unwrap().contains("멈추기"));
+        assert!(c
+            .apply(Action::Message {
+                session: question.session.clone(),
+                message_id: "invalid-limit".into(),
+                text: "모델 999".into(),
+                reply_to: Some(question.workflow_revision)
+            })
+            .is_err());
+        c.apply(Action::Message {
+            session: question.session,
+            message_id: "limit-answer".into(),
+            text: answer.into(),
+            reply_to: Some(question.workflow_revision),
+        })?;
+        if answer == "기다리기" {
+            let waiting = wait(&c, &p, |s| s.waiting_until.is_some())?;
+            assert!(waiting.running);
+        } else {
+            assert!(!c.snapshot()?.running);
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        }
+        drop(c);
+        p.reopen()?;
+        let c = controller(&p, &models)?;
+        let restored = c.snapshot()?;
+        assert!(!restored.running);
+        assert!(restored.waiting_until.is_none());
+        assert!(p.store.report(p.task.id)?.attempts.is_empty());
+        if answer == "기다리기" {
+            assert!(restored.question.is_some());
+            assert!(!restored.can_run);
+        }
+        assert_eq!(p.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+    }
+    Ok(())
 }

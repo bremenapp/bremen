@@ -62,7 +62,7 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
             &capabilities(&d),
         )?;
         let team = p.store.create_team(config)?;
-        p.store.select_task_team(p.task.id, team.reference.id)?;
+        p.pin_fixture_team(team.reference)?;
         let admitted = d.admit(&mut p.store, p.task.id, &client)?;
         assert_eq!(
             admitted.assignment.team.as_ref().unwrap().team,

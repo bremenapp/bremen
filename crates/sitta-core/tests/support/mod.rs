@@ -312,6 +312,27 @@ impl Project {
             task,
         })
     }
+    /// Finish fixture construction before any workflow or model runs. Managed
+    /// workspaces already belong to this task, so do not create another task.
+    pub fn pin_fixture_team(&mut self, team: TeamRef) -> Result<()> {
+        ensure!(
+            self.store.workflow(self.task.id)?.is_none()
+                && self.store.report(self.task.id)?.attempts.is_empty(),
+            "fixture configuration must precede execution"
+        );
+        let db = rusqlite::Connection::open(&self.db)?;
+        db.execute(
+            "UPDATE task_teams SET team_id=?2,revision=?3 WHERE task_id=?1",
+            rusqlite::params![self.task.id, team.id, team.revision],
+        )?;
+        db.execute(
+            "UPDATE checkpoints SET data=json_set(data,'$.team',json(?2)) WHERE task_id=?1",
+            rusqlite::params![self.task.id, serde_json::to_string(&team)?],
+        )?;
+        self.task = self.store.task(self.task.id)?;
+        Ok(())
+    }
+
     pub fn reopen(&mut self) -> Result<()> {
         // Replace the connection; no provider conversation is restored or replayed.
         self.store = Store::open(&self.db)?;

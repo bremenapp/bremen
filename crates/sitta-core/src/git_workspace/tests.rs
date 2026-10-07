@@ -732,7 +732,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=5;")
+        .execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=5;")
         .unwrap();
     p.reopen();
     assert!(p.store.git_workspace(task.id).unwrap().is_none());
@@ -1232,7 +1232,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        18
+        19
     );
     assert!(p
         .store
@@ -1617,4 +1617,33 @@ fn trash_retains_original_directory_converted_to_shared_bare_repository() {
     ]);
     assert!(task.workspace.join("objects").exists());
     assert_eq!(p.store.trashed_tasks(None, 50).unwrap().len(), 1);
+}
+
+#[test]
+fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
+    let mut p = Project::new();
+    let role = p.store.roles().unwrap().pop().unwrap();
+    let task = p
+        .store
+        .create_git_task_with_roles("one role", &p.source, "HEAD", &[role.reference], None)
+        .unwrap();
+    let config = p.store.team_revision(task.team.unwrap()).unwrap();
+    assert_eq!(config.config.composition, CompositionKind::AdHoc);
+    assert_eq!(config.config.roles[0].definition, Some(role.reference));
+    assert_eq!(p.store.teams().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(p
+        .store
+        .git_workspace(task.id)
+        .unwrap()
+        .unwrap()
+        .worktree
+        .is_some());
+    let mut definition = role.definition;
+    definition.instructions = "New definition".into();
+    p.store.update_role(role.reference, definition).unwrap();
+    assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), config);
 }

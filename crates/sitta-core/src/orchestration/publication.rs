@@ -50,15 +50,12 @@ pub(crate) fn preserves_completion(
     let Action::Model { request } = &flow.action else {
         return Ok(false);
     };
-    let team = crate::teams::revision(db, flow.team)?;
-    let candidates = model_candidates(request, &team)?;
+    request.validate(&crate::limits::effective_team(db, task_id)?)?;
     ensure!(
         boundary.is_some_and(|b| b.revision == flow.revision && b.checkpoint == flow.checkpoint)
             && request.purpose == Purpose::FollowUp
             && !assignment.writes_workspace
-            && candidates
-                .iter()
-                .any(|candidate| candidate.assignment(flow.team).same_execution(assignment)),
+            && request.assignment(flow.team).same_execution(assignment),
         "completed follow-up must use its saved read-only orchestration request"
     );
     Ok(true)

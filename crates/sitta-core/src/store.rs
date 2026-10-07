@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 18, "database requires a newer Sitta version");
+            ensure!(version <= 19, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 18, "database requires a newer Sitta version");
+        ensure!(version <= 19, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -546,6 +546,10 @@ impl Store {
         if version < 18 {
             crate::trash::migrate(&tx)?;
         }
+        if version < 19 {
+            crate::roles::migrate(&tx)?;
+            crate::limits::migrate(&tx)?;
+        }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -577,27 +581,11 @@ impl Store {
         workspace: &Path,
         team: Option<i64>,
     ) -> Result<Task> {
-        ensure!(!request.trim().is_empty(), "request is required");
-        let workspace = workspace.canonicalize()?;
-        ensure!(workspace.is_dir(), "workspace is not a directory");
-        ensure!(
-            !self.path.starts_with(&workspace),
-            "task database must be outside the workspace"
-        );
-        let path = workspace.to_str().context("workspace path is not UTF-8")?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::trash::ensure_workspace_available(&tx, &workspace)?;
         let reference = crate::teams::choose(&tx, team)?;
-        tx.execute(
-            "INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)",
-            params![request, path, encode(&TaskState::Ready)?],
-        )?;
-        let id = tx.last_insert_rowid();
-        crate::teams::attach(&tx, id, reference)?;
-        let value = task(&tx, id)?;
-        audit(&tx, value.id, None, "created", &value)?;
+        let value = create_task_in(&tx, &self.path, request, workspace, reference)?;
         tx.commit()?;
         Ok(value)
     }
@@ -1480,4 +1468,28 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
     Ok(())
+}
+
+pub(crate) fn create_task_in(
+    db: &Connection,
+    database: &Path,
+    request: &str,
+    workspace: &Path,
+    reference: TeamRef,
+) -> Result<Task> {
+    ensure!(!request.trim().is_empty(), "request is required");
+    let workspace = workspace.canonicalize()?;
+    ensure!(workspace.is_dir(), "workspace is not a directory");
+    ensure!(
+        !database.starts_with(&workspace),
+        "task database must be outside the workspace"
+    );
+    let path = workspace.to_str().context("workspace path is not UTF-8")?;
+    crate::trash::ensure_workspace_available(db, &workspace)?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)", params![request,path,encode(&TaskState::Ready)?])?;
+    let id = db.last_insert_rowid();
+    crate::teams::attach(db, id, reference)?;
+    let value = task(db, id)?;
+    audit(db, id, None, "created", &value)?;
+    Ok(value)
 }

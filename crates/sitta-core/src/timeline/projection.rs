@@ -34,11 +34,40 @@ pub(crate) fn audit(
             | "agent_tool"
             | "workspace_reconciled"
             | "publication"
+            | "limit_question"
+            | "limit_answered"
+            | "task_model_changed"
     ) {
         return Ok(());
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
+        "limit_question" => {
+            let question: crate::LimitQuestion = serde_json::from_value(raw.clone())?;
+            let mut e = entry(TimelineKind::Waiting, "사용 한도 · 응답 필요");
+            e.detail = question.text();
+            e
+        }
+        "limit_answered" => {
+            let choice: crate::LimitChoice = serde_json::from_value(raw.clone())?;
+            entry(
+                TimelineKind::Task,
+                match choice {
+                    crate::LimitChoice::Wait => "리셋까지 기다리기를 선택했습니다",
+                    crate::LimitChoice::Switch { .. } => "다른 모델로 이어 가기를 선택했습니다",
+                    crate::LimitChoice::Stop => "한도 질문에서 멈추기를 선택했습니다",
+                },
+            )
+        }
+        "task_model_changed" => {
+            let change: crate::TaskModelChange = serde_json::from_value(raw.clone())?;
+            let mut e = entry(TimelineKind::Handoff, "작업 모델 변경");
+            e.detail = format!(
+                "{}: {} → {}. 시작 구성은 유지합니다.",
+                change.role, change.previous.model, change.model.model
+            );
+            e
+        }
         "user_message" => {
             let mut e = entry(TimelineKind::Task, "사용자 메시지");
             let id = raw["id"].as_i64().context("missing message ID")?;

@@ -105,11 +105,10 @@ fn killed_runtime_restores_tasks_without_replaying_approval_or_command() -> Resu
     let (mut p, models, first) = fixture()?;
     let workspace = p.root.path().join("other-workspace");
     fs::create_dir(&workspace)?;
-    let second = p
-        .store
-        .create_task("Survive application crash", &workspace)?;
     let team = p.store.workflow(p.task.id)?.unwrap().team;
-    p.store.select_task_team(second.id, team.id)?;
+    let second =
+        p.store
+            .create_task_with_team("Survive application crash", &workspace, Some(team.id))?;
     p.store.start_workflow(second.id, first.clone())?;
     response(&p, Provider::Codex, &decision(&p, flow::Action::Check {
         commands: vec![CommandRequest {

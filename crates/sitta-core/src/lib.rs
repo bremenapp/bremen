@@ -34,6 +34,7 @@ mod git_workspace;
 mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;
+mod limits;
 mod messages;
 mod model;
 #[cfg(target_os = "macos")]
@@ -44,6 +45,7 @@ mod proposal;
 mod provider_io;
 #[cfg(target_os = "macos")]
 pub mod publication;
+mod roles;
 mod selection;
 mod store;
 #[cfg(target_os = "macos")]
@@ -55,9 +57,11 @@ pub mod trash;
 mod workspace;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
+pub use limits::*;
 pub use messages::{StaleMessageQuestion, UserMessage};
 pub use model::*;
 pub use policy::*;
+pub use roles::*;
 pub use selection::*;
 pub use store::Store;
 pub use task_plan::{OmittedRole, RoleEvidence, RoleResponsibility, TaskPlan, TaskPlanState};

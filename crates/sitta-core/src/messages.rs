@@ -141,6 +141,11 @@ impl Store {
             |r| r.get(0),
         )?;
         ensure!(configured, "task orchestration has not been initialized");
+        let limit = crate::limits::read(&tx, task_id)?;
+        ensure!(
+            limit.is_none() || reply_to.is_some(),
+            "한도 질문에 기다리기, 모델 번호, 또는 멈추기로 답해주세요"
+        );
         let question = if let Some(revision) = reply_to {
             let (current, data): (i64, String) = tx.query_row(
                 "SELECT revision,data FROM orchestrations WHERE task_id=?1",
@@ -151,19 +156,21 @@ impl Store {
             ensure!(
                 current == revision
                     && flow["active"].is_null()
-                    && flow["action"]["kind"] == "ask"
+                    && (flow["action"]["kind"] == "ask" || limit.is_some())
                     && matches!(
                         task(&tx, task_id)?.state,
                         crate::TaskState::Ready | crate::TaskState::Waiting
                     ),
                 StaleMessageQuestion
             );
-            Some(
+            Some(if let Some(limit) = &limit {
+                limit.text()
+            } else {
                 flow["action"]["question"]
                     .as_str()
                     .context("missing question")?
-                    .to_owned(),
-            )
+                    .to_owned()
+            })
         } else {
             None
         };
@@ -183,6 +190,19 @@ impl Store {
             "user_message",
             &serde_json::json!({"id":id}),
         )?;
+        #[cfg(target_os = "macos")]
+        if limit.is_some() {
+            crate::limits::answer_text_in(
+                &tx,
+                task_id,
+                reply_to.context("limit reply needs a revision")?,
+                text,
+            )?;
+            tx.execute(
+                "UPDATE user_messages SET status='applied' WHERE id=?1 AND status='pending'",
+                [id],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }

@@ -38,14 +38,12 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         let role = config.orchestrator.clone().unwrap();
         assignment.role = role.clone();
         let saved = p.store.update_team(team.reference, config)?;
-        p.store.select_task_team(p.task.id, saved.reference.id)?;
+        p.pin_fixture_team(saved.reference)?;
         p.store.start_workflow(
             p.task.id,
             sitta_core::orchestration::ModelRequest {
                 role,
                 function: None,
-                fallback: None,
-                alternatives: vec![],
                 model: assignment.model.clone(),
                 effort: Effort::ModelDefined,
                 purpose: sitta_core::orchestration::Purpose::Work,

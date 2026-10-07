@@ -233,6 +233,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let composition = task.team;
         for table in ["usage", "processes", "provider_states"] {
             tx.execute(&format!("DELETE FROM {table} WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?1)"), [id])?;
         }
@@ -252,12 +253,24 @@ impl Store {
             "timeline_entries",
             "timeline_heads",
             "git_workspaces",
+            "task_limits",
+            "task_model_changes",
             "task_teams",
             "task_trash",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [id])?;
         }
         tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+        if let Some(reference) = composition {
+            let disposable: bool = tx.query_row("SELECT ad_hoc=1 AND NOT EXISTS(SELECT 1 FROM task_teams WHERE team_id=?1) FROM teams WHERE id=?1", [reference.id], |r| r.get(0))?;
+            if disposable {
+                tx.execute(
+                    "DELETE FROM team_revisions WHERE team_id=?1",
+                    [reference.id],
+                )?;
+                tx.execute("DELETE FROM teams WHERE id=?1", [reference.id])?;
+            }
+        }
         tx.execute(
             "UPDATE task_sequence SET reclaim_pending=reclaim_pending+1",
             [],
@@ -554,7 +567,7 @@ mod tests {
             .db
             .execute("DELETE FROM timeline_entries WHERE task_id=?1", [task.id])
             .unwrap();
-        store.db.execute_batch("DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=17;").unwrap();
+        store.db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=17;").unwrap();
         drop(store);
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let page = store.timeline(task.id, None, 100).unwrap();
@@ -771,5 +784,21 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+    #[test]
+    fn purging_an_ad_hoc_task_removes_its_private_snapshot_but_keeps_roles() {
+        let (_root, mut store, task) = fixture();
+        let role = store.roles().unwrap().pop().unwrap().reference;
+        let ad_hoc = store
+            .create_task_with_roles("ad hoc", &task.workspace, &[role], None)
+            .unwrap();
+        let snapshot = ad_hoc.team.unwrap();
+        store.trash_task(ad_hoc.id).unwrap();
+        expire(&store, ad_hoc.id);
+        store.purge_task(ad_hoc.id).unwrap();
+        assert!(store.team_revision(snapshot).is_err());
+        assert!(store.role_revision(role).is_ok());
+        assert_eq!(store.teams().unwrap().len(), 1);
+        assert!(task.workspace.join("user.txt").exists());
     }
 }

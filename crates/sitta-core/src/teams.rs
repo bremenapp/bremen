@@ -12,21 +12,11 @@ pub struct TeamRef {
     pub revision: i64,
 }
 
-/// A saved, explicit alternative. IDs are stable within a fallback list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamFallback {
-    pub id: String,
-    pub model: ModelId,
-    pub effort: Preference<Effort>,
-}
-
-/// None inherits; Some(Sitta) explicitly requests automatic selection instead.
-/// An empty fallback list disables inherited fallbacks.
+/// Internal execution values retained for compatibility with saved configurations.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionOverrides {
     pub model: Option<Preference<ModelId>>,
     pub effort: Option<Preference<Effort>>,
-    pub fallbacks: Option<Vec<TeamFallback>>,
 }
 
 /// Review roles run in a separate read-only attempt and their evidence expires
@@ -44,6 +34,8 @@ pub enum RoleKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<RoleRef>,
     #[serde(default)]
     pub kind: RoleKind,
     /// An explicit team requirement; optional roles may be omitted with a reason.
@@ -68,11 +60,19 @@ pub struct TeamFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamConfig {
+    /// Populated only from explicit, separately recorded task model changes.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub(crate) runtime_models: std::collections::BTreeMap<String, ExecutionPreferences>,
+    #[serde(default)]
+    pub composition: CompositionKind,
     pub name: String,
     pub instructions: String,
     pub orchestrator: Option<String>,
     pub preferences: ExecutionPreferences,
-    pub fallbacks: Vec<TeamFallback>,
     pub roles: Vec<TeamRole>,
     pub functions: Vec<TeamFunction>,
     /// The recommendation this configuration was filled from. A target whose
@@ -93,7 +93,6 @@ pub struct TeamRevision {
 pub struct TeamExecution {
     pub team: TeamRef,
     pub function: Option<String>,
-    pub fallback: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,29 +293,13 @@ fn preferences(value: &ExecutionPreferences) -> Result<()> {
     Ok(())
 }
 
-fn fallbacks(values: &[TeamFallback]) -> Result<()> {
-    let mut ids = HashSet::new();
-    for value in values {
-        nonempty(&value.id, "fallback ID")?;
-        ensure!(ids.insert(&value.id), "duplicate fallback ID");
-        preferences(&ExecutionPreferences {
-            model: Preference::Fixed(value.model.clone()),
-            effort: value.effort.clone(),
-        })?;
-    }
-    Ok(())
-}
-
 impl ExecutionOverrides {
-    fn apply(&self, choices: &mut ExecutionPreferences, alternatives: &mut Vec<TeamFallback>) {
+    fn apply(&self, choices: &mut ExecutionPreferences) {
         if let Some(model) = &self.model {
             choices.model = model.clone();
         }
         if let Some(effort) = &self.effort {
             choices.effort = effort.clone();
-        }
-        if let Some(values) = &self.fallbacks {
-            alternatives.clone_from(values);
         }
     }
 
@@ -325,9 +308,6 @@ impl ExecutionOverrides {
             model: self.model.clone().unwrap_or_default(),
             effort: self.effort.clone().unwrap_or_default(),
         })?;
-        if let Some(values) = &self.fallbacks {
-            fallbacks(values)?;
-        }
         Ok(())
     }
 }
@@ -342,17 +322,19 @@ impl TeamConfig {
         catalog: &[ModelCapabilities],
     ) -> Result<Self> {
         let mut value = Self {
+            runtime_models: Default::default(),
+            composition: CompositionKind::SavedTeam,
             name: name.into(),
             instructions: "Use the roles needed for the request. Preserve progress and verify the result.".into(),
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
-            fallbacks: vec![],
             roles: [
                 ("orchestrator", "Lead", RoleKind::Work, "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Handle a small task yourself and skip unnecessary role calls."),
                 ("explore", "Explore", RoleKind::ReadOnly, "Read the code, documents and history needed for the assigned question and report concise findings."),
                 ("implementation", "Implementation", RoleKind::Work, "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", RoleKind::Review, "Independently inspect the changes and propose checks grounded in the requested outcome."),
             ].into_iter().map(|(id, name, kind, instructions)| TeamRole {
+                definition: None,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
                 kind,
                 required: false,
@@ -562,7 +544,6 @@ impl TeamConfig {
     pub fn validate(&self) -> Result<()> {
         nonempty(&self.name, "team name")?;
         preferences(&self.preferences)?;
-        fallbacks(&self.fallbacks)?;
         let mut functions = HashSet::new();
         for function in &self.functions {
             nonempty(&function.id, "function ID")?;
@@ -596,9 +577,8 @@ impl TeamConfig {
         &self,
         role: &str,
         function: Option<&str>,
-        fallback: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
-        let choices = self.execution_preferences(role, function, fallback)?;
+        let choices = self.execution_preferences(role, function)?;
         let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
         else {
             anyhow::bail!("configure a concrete team model and effort before orchestration");
@@ -613,13 +593,11 @@ impl TeamConfig {
             .context("role is not in the selected team")
     }
 
-    /// Resolve each field through function -> role -> team, then select only an
-    /// explicitly configured fallback when requested. This is not a scheduler.
+    /// Resolve historical function -> role -> team execution values.
     pub fn execution_preferences(
         &self,
         role: &str,
         function: Option<&str>,
-        fallback: Option<&str>,
     ) -> Result<ExecutionPreferences> {
         let role = self
             .roles
@@ -627,8 +605,7 @@ impl TeamConfig {
             .find(|value| value.id == role)
             .context("role is not in the selected team")?;
         let mut choices = self.preferences.clone();
-        let mut alternatives = self.fallbacks.clone();
-        role.execution.apply(&mut choices, &mut alternatives);
+        role.execution.apply(&mut choices);
         if let Some(id) = function {
             ensure!(
                 role.functions.iter().any(|value| value == id),
@@ -643,19 +620,13 @@ impl TeamConfig {
                 .execution
                 .as_ref()
                 .context("function does not call a model")?
-                .apply(&mut choices, &mut alternatives);
+                .apply(&mut choices);
         }
-        if let Some(id) = fallback {
-            let alternative = alternatives
-                .iter()
-                .find(|value| value.id == id)
-                .context("fallback is not configured for this role and function")?;
-            choices = ExecutionPreferences {
-                model: Preference::Fixed(alternative.model.clone()),
-                effort: alternative.effort.clone(),
-            };
-        }
-        Ok(choices)
+        Ok(self
+            .runtime_models
+            .get(&role.id)
+            .cloned()
+            .unwrap_or(choices))
     }
 }
 
@@ -670,7 +641,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn insert(db: &Connection, config: TeamConfig) -> Result<TeamRevision> {
+pub(crate) fn insert(db: &Connection, config: TeamConfig) -> Result<TeamRevision> {
     config.validate()?;
     db.execute("INSERT INTO teams(revision) VALUES(1)", [])?;
     let reference = TeamRef {
@@ -684,10 +655,39 @@ fn insert(db: &Connection, config: TeamConfig) -> Result<TeamRevision> {
     Ok(TeamRevision { reference, config })
 }
 
+pub(crate) fn write_revision(
+    db: &Connection,
+    expected: TeamRef,
+    config: TeamConfig,
+) -> Result<TeamRevision> {
+    config.validate()?;
+    let reference = TeamRef {
+        id: expected.id,
+        revision: expected
+            .revision
+            .checked_add(1)
+            .context("team revision overflow")?,
+    };
+    db.execute(
+        "INSERT INTO team_revisions VALUES(?1,?2,?3)",
+        params![reference.id, reference.revision, encode(&config)?],
+    )?;
+    ensure!(
+        db.execute(
+            "UPDATE teams SET revision=?2 WHERE id=?1 AND revision=?3",
+            params![reference.id, reference.revision, expected.revision]
+        )? == 1,
+        "team changed; reload before editing"
+    );
+    let team = TeamRevision { reference, config };
+    crate::roles::index_team(db, &team)?;
+    Ok(team)
+}
+
 fn active(db: &Connection, id: i64) -> Result<TeamRef> {
     let revision = db
         .query_row(
-            "SELECT revision FROM teams WHERE id=?1 AND deleted=0",
+            "SELECT revision FROM teams WHERE id=?1 AND deleted=0 AND ad_hoc=0",
             [id],
             |row| row.get(0),
         )
@@ -728,6 +728,10 @@ pub(crate) fn bind_assignment(
     task: &Task,
     assignment: &mut Assignment,
 ) -> Result<()> {
+    ensure!(
+        crate::limits::read(db, task.id)?.is_none(),
+        "answer the usage-limit question before assigning work"
+    );
     let Some(reference) = task.team else {
         ensure!(
             assignment.team.is_none(),
@@ -745,24 +749,20 @@ pub(crate) fn bind_assignment(
     let binding = assignment.team.clone().unwrap_or(TeamExecution {
         team: reference,
         function: None,
-        fallback: None,
     });
     ensure!(
         binding.team == reference,
         "assignment uses a different team or configuration revision"
     );
-    let config = revision(db, reference)?.config;
+    let config = crate::limits::effective_team(db, task.id)?.config;
     let orchestrated: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
         [task.id],
         |r| r.get(0),
     )?;
     if orchestrated {
-        let (model, effort) = config.configured_execution(
-            &assignment.role,
-            binding.function.as_deref(),
-            binding.fallback.as_deref(),
-        )?;
+        let (model, effort) =
+            config.configured_execution(&assignment.role, binding.function.as_deref())?;
         ensure!(
             assignment.model == model && selection.effort == effort,
             "assignment changed the configured team execution"
@@ -773,11 +773,7 @@ pub(crate) fn bind_assignment(
         config.role(&assignment.role)?.kind == RoleKind::Work || !assignment.writes_workspace,
         "a review or read-only role cannot write the workspace"
     );
-    let expected = config.execution_preferences(
-        &assignment.role,
-        binding.function.as_deref(),
-        binding.fallback.as_deref(),
-    )?;
+    let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;
     let mut resolved = ExecutionSelection {
         preferences: expected,
         effort: selection.effort.clone(),
@@ -799,7 +795,7 @@ pub(crate) fn bind_assignment(
 
 impl Store {
     pub fn teams(&self) -> Result<Vec<TeamRevision>> {
-        let mut query = self.db.prepare("SELECT t.id,t.revision,r.data FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 ORDER BY t.id")?;
+        let mut query = self.db.prepare("SELECT t.id,t.revision,r.data FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 ORDER BY t.id")?;
         let rows = query.query_map([], |row| {
             Ok((
                 TeamRef {
@@ -829,11 +825,17 @@ impl Store {
         revision(&self.db, reference)
     }
 
-    pub fn create_team(&mut self, config: TeamConfig) -> Result<TeamRevision> {
+    pub fn create_team(&mut self, mut config: TeamConfig) -> Result<TeamRevision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            config.composition == CompositionKind::SavedTeam,
+            "use role selection for an ad-hoc task"
+        );
+        crate::roles::normalize(&tx, &mut config)?;
         let team = insert(&tx, config)?;
+        crate::roles::index_team(&tx, &team)?;
         tx.commit()?;
         Ok(team)
     }
@@ -844,7 +846,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut config = revision(&tx, source)?.config;
         config.name = name.into();
+        ensure!(
+            config.composition == CompositionKind::SavedTeam,
+            "use role selection for an ad-hoc task"
+        );
+        crate::roles::normalize(&tx, &mut config)?;
         let team = insert(&tx, config)?;
+        crate::roles::index_team(&tx, &team)?;
         tx.commit()?;
         Ok(team)
     }
@@ -858,23 +866,15 @@ impl Store {
             active(&tx, expected.id)? == expected,
             "team changed; reload before editing"
         );
-        let reference = TeamRef {
-            id: expected.id,
-            revision: expected
-                .revision
-                .checked_add(1)
-                .context("team revision overflow")?,
-        };
-        tx.execute(
-            "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-            params![reference.id, reference.revision, encode(&config)?],
-        )?;
-        tx.execute(
-            "UPDATE teams SET revision=?2 WHERE id=?1",
-            params![reference.id, reference.revision],
-        )?;
+        let mut config = config;
+        ensure!(
+            config.composition == CompositionKind::SavedTeam,
+            "cannot turn a saved team into an ad-hoc composition"
+        );
+        crate::roles::normalize(&tx, &mut config)?;
+        let team = write_revision(&tx, expected, config)?;
         tx.commit()?;
-        Ok(TeamRevision { reference, config })
+        Ok(team)
     }
 
     pub fn set_default_team(&mut self, id: i64) -> Result<()> {
@@ -901,9 +901,11 @@ impl Store {
             active(&tx, expected.id)? == expected,
             "team changed; reload before deleting"
         );
-        let count: i64 = tx.query_row("SELECT count(*) FROM teams WHERE deleted=0", [], |row| {
-            row.get(0)
-        })?;
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM teams WHERE deleted=0 AND ad_hoc=0",
+            [],
+            |row| row.get(0),
+        )?;
         ensure!(count > 1, "at least one team must remain");
         let default = choose(&tx, None)?;
         if default.id == expected.id {
@@ -928,44 +930,29 @@ impl Store {
         Ok(())
     }
 
-    /// A user-requested configuration change, never an implicit effect of editing
-    /// a team. Preserve progress and cancellation; do not stop or replay work.
+    /// Bind only legacy tasks that predate team snapshots. A task with a saved
+    /// configuration cannot change teams, including while idle or interrupted.
     pub fn select_task_team(&mut self, id: i64, team_id: i64) -> Result<Task> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = task(&tx, id)?;
+        let value = task(&tx, id)?;
+        ensure!(
+            value.team.is_none(),
+            "task configuration is fixed at creation"
+        );
         ensure!(
             matches!(
                 value.state,
                 TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
             ),
-            "stop and reconcile the task before changing its team"
+            "stop and reconcile before binding a legacy task"
         );
         workspace_free(&tx, &value.workspace)?;
         let reference = active(&tx, team_id)?;
-        if value.team != Some(reference) {
-            let previous = latest_checkpoint(&tx, id)?;
-            attach(&tx, id, reference)?;
-            value.team = Some(reference);
-            let saved = checkpoint(
-                &tx,
-                &value,
-                None,
-                previous
-                    .as_ref()
-                    .map(|checkpoint| checkpoint.progress.clone())
-                    .unwrap_or_default(),
-            )?;
-            if let Some(previous) = previous {
-                ensure!(
-                    previous.workspace_revision == saved.workspace_revision,
-                    "workspace changed; reconcile before changing the team"
-                );
-            }
-            tx.execute("UPDATE verifications SET valid=0 WHERE task_id=?1", [id])?;
-            audit(&tx, id, None, "team_selected", &reference)?;
-        }
+        attach(&tx, id, reference)?;
+        audit(&tx, id, None, "team_selected", &reference)?;
+        let value = task(&tx, id)?;
         tx.commit()?;
         Ok(value)
     }
@@ -977,7 +964,6 @@ impl Store {
         task_id: i64,
         mut proposal: Assignment,
         function: Option<String>,
-        fallback: Option<String>,
         catalog: &[ModelCapabilities],
     ) -> Result<Assignment> {
         let tx = self.db.unchecked_transaction()?;
@@ -985,7 +971,6 @@ impl Store {
         proposal.team = Some(TeamExecution {
             team: task.team.context("task has no selected team")?,
             function,
-            fallback,
         });
         bind_assignment(&tx, &task, &mut proposal)?;
         proposal.selected_effort(catalog)?;
@@ -995,7 +980,7 @@ impl Store {
 
 #[cfg(test)]
 pub(crate) fn remove_schema_for_legacy_fixture(db: &Connection) {
-    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
+    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
     // Fixtures start on the current schema; old persisted JSON had no team fields.
     for table in ["attempts", "checkpoints"] {
         db.execute(
