@@ -47,6 +47,15 @@ fn command_stop(host: &mut impl Host, command: &CommandRun) -> Result<CommandSto
     host.command_stop(command)
 }
 
+/// Collects one writer receipt for every unconfirmed turn before a close.
+fn settle_or_abort(store: &mut Store, session: &mut Session, host: &mut impl Host) -> Result<()> {
+    if let Err(error) = session.settle(store, host) {
+        let _ = session.abort(store);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn candidate_failed(
     store: &mut Store,
     task_id: i64,
@@ -275,7 +284,9 @@ pub trait Host {
         Ok(())
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal
-    /// cleanup. Return promptly with None while user input is pending: the core
+    /// cleanup, asked once at handoff. `tools` covers every unconfirmed turn of
+    /// the attempt; `turn_id` is the latest. Return promptly with None while
+    /// user input is pending: the core
     /// must remain able to cancel the live provider and its owned processes.
     /// There is no permissive default for arbitrary native commands.
     fn agent_stop(
@@ -697,6 +708,7 @@ fn model_step(
                         // Atomic admission rejected the unsent turn. Preserve the
                         // last terminal receipt instead of corrupting it via abort.
                         store.end_timeline_turn(flow.task_id)?;
+                        settle_or_abort(store, &mut session, host)?;
                         store.request_stop(attempt.id, Outcome::Cancelled)?;
                         let evidence = session.close_for_messages(store)?;
                         observe(
@@ -714,9 +726,10 @@ fn model_step(
                             Status::Interrupted
                         });
                     }
-                    if session.settled() {
-                        // Admission failed before sending another turn. The last
-                        // settled turn can close normally before configured fallback.
+                    if session.between_turns() {
+                        // Admission failed before sending another turn. Earlier
+                        // turns close normally before configured fallback.
+                        settle_or_abort(store, &mut session, host)?;
                         store.request_stop(attempt.id, Outcome::Fallback)?;
                         let evidence = session.close(store)?;
                         observe(
@@ -748,7 +761,7 @@ fn model_step(
                 ))
             };
             observe(store, host, Activity::Settling(&attempt))?;
-            if let Err(error) = session.settle(store, host) {
+            if let Err(error) = session.check_turn(store) {
                 let _ = session.abort(store);
                 return Err(error);
             }
@@ -785,6 +798,7 @@ fn model_step(
                 if let Err(error) =
                     store.continue_workflow_decision(flow, attempt.id, input_command, decision?)
                 {
+                    settle_or_abort(store, &mut session, host)?;
                     let evidence = session.close(store)?;
                     observe(
                         store,
@@ -802,6 +816,10 @@ fn model_step(
                         return Ok(Status::Interrupted);
                     }
                     return repair::reject(store, flow, attempt.id, input_command, &text, error);
+                }
+                if let Err(error) = session.defer(store) {
+                    let _ = session.abort(store);
+                    return Err(error);
                 }
                 observe(
                     store,
@@ -822,6 +840,7 @@ fn model_step(
                     next.instructions, next.reason, serde_json::to_string(&store.task_plan(flow.task_id)?)?);
                 continue;
             }
+            settle_or_abort(store, &mut session, host)?;
             let evidence = session.close(store)?;
             observe(
                 store,
@@ -893,7 +912,7 @@ fn run_model(
     host: &mut impl Host,
 ) -> Result<(Terminal, String)> {
     let id = attempt.id;
-    if session.settled() && host.cancelled(Active::Model(id))? {
+    if session.between_turns() && host.cancelled(Active::Model(id))? {
         session.interrupt(store)?;
         return Ok((Terminal::Interrupted, String::new()));
     }

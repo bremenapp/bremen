@@ -413,6 +413,7 @@ impl SessionFixture {
             turn_id: None,
             fully_idle: false,
             settled_turn: None,
+            deferred_turns: Vec::new(),
             session_digest: None,
             conversation_usage: None,
             transcript_step: None,

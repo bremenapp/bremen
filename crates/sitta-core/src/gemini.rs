@@ -257,6 +257,7 @@ impl GeminiAttempt {
                 turn_id: None,
                 fully_idle: false,
                 settled_turn: None,
+                deferred_turns: Vec::new(),
                 session_digest: None,
                 conversation_usage: None,
                 transcript_step: None,
@@ -383,9 +384,17 @@ impl GeminiAttempt {
         );
         let message = user_message(input);
         JsonLines::validate_request(&message)?;
+        let deferred = self
+            .state
+            .turn_id
+            .as_ref()
+            .is_some_and(|t| self.state.deferred_turns.contains(t))
+            && self.native_turn_quiet();
         if let Some(native) = &mut self.native {
             ensure!(
-                self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id,
+                self.state.turns_started == 0
+                    || self.state.settled_turn == self.state.turn_id
+                    || deferred,
                 "Gemini 이전 턴의 쓰기 종료를 확인해야 합니다"
             );
             native.clear_turn()?;
@@ -780,7 +789,8 @@ impl GeminiAttempt {
                 && !self.state.protocol_failed
                 && (!self.state.native_tools
                     || self.state.turns_started == 0
-                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)),
+                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id))
+                && self.state.deferred_turns.is_empty(),
             detail: "Gemini 제한된 에이전트·격리·턴 종료·입출력 종료를 확인했습니다".into(),
         };
         if provider.provider_finished

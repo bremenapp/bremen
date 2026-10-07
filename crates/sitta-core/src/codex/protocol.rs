@@ -334,6 +334,10 @@ pub struct CodexState {
     /// host evidence for writers outside the supervised process group.
     #[serde(default)]
     pub settled_turn: Option<String>,
+    /// Terminal turns of this connection whose external-writer receipt waits
+    /// for the handoff. Only `confirm_native_stop` clears them.
+    #[serde(default)]
+    pub deferred_turns: Vec<String>,
     #[serde(default)]
     pub resumed: bool,
     #[serde(default)]

@@ -836,7 +836,7 @@ impl flow::Host for InteractiveHost {
             turn_id: turn.into(),
             external_writers_stopped: confirmed,
             detail: if confirmed {
-                "사용자가 이 턴에서 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+                "사용자가 확인하지 않은 턴들이 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
             } else {
                 "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
             }

@@ -402,6 +402,7 @@ impl ClaudeAttempt {
                 queue_cleared: false,
                 native_tools: native,
                 settled_turn: None,
+                deferred_turns: Vec::new(),
                 session_persisted,
                 conversation_usage: Vec::new(),
             },
@@ -530,7 +531,13 @@ impl ClaudeAttempt {
         ensure!(
             !self.state.native_tools
                 || self.state.turns_started == 0
-                || self.state.settled_turn == self.state.turn_id,
+                || self.state.settled_turn == self.state.turn_id
+                || (self
+                    .state
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|t| self.state.deferred_turns.contains(t))
+                    && self.native_turn_quiet()),
             "Claude 이전 턴의 쓰기 종료를 먼저 확인해야 합니다"
         );
         self.refresh(store)?;
@@ -1164,7 +1171,8 @@ impl ClaudeAttempt {
                 && !self.state.external_writers_possible
                 && (!self.state.native_tools
                     || self.state.turns_started == 0
-                    || self.state.settled_turn == self.state.turn_id),
+                    || self.state.settled_turn == self.state.turn_id)
+                && self.state.deferred_turns.is_empty(),
             detail: "Claude 도구 권한·턴 종료·대기열 취소·쓰기 종료·출력 종료를 확인했습니다"
                 .into(),
         };
