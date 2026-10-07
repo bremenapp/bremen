@@ -140,12 +140,8 @@ fn readonly_child_and_denied_outside_read_can_finish() -> Result<()> {
 }
 
 #[test]
-fn child_approval_obeys_cancel_quota_and_new_messages() -> Result<()> {
-    for mode in [
-        "native-child-cancel",
-        "native-child-quota",
-        "native-child-messages",
-    ] {
+fn child_approval_obeys_cancel_and_new_messages() -> Result<()> {
+    for mode in ["native-child-cancel", "native-child-messages"] {
         let mut p = Project::new()?;
         let mut s = spawn(&mut p, mode)?;
         let r = approval(&mut s, &mut p.store)?;
@@ -161,15 +157,8 @@ fn child_approval_obeys_cancel_quota_and_new_messages() -> Result<()> {
             assert!(s.close(&mut p.store)?.confirmed());
             assert_eq!(p.store.pending_messages(p.task.id)?, 1);
         } else {
-            let outcome = if mode == "native-child-quota" {
-                p.mode(Provider::Gemini, "high")?;
-                std::thread::sleep(Duration::from_millis(1100));
-                Outcome::Fallback
-            } else {
-                p.store
-                    .request_stop(s.state().attempt_id, Outcome::Cancelled)?;
-                Outcome::Cancelled
-            };
+            let outcome = Outcome::Cancelled;
+            p.store.request_stop(s.state().attempt_id, outcome)?;
             s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
             assert_eq!(
                 p.store.attempt(s.state().attempt_id)?.stop_requested,

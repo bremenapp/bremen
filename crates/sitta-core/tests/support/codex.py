@@ -100,6 +100,9 @@ def native_work(plan):
                     exitCode=result.returncode, aggregatedOutput=result.stdout)
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
     if plan.get('next_quota') is not None: (root/'native-quota').write_text(str(plan['next_quota']))
+    if plan.get('wait_before_complete'):
+        (root/'turn-ready').touch()
+        while not (root/'turn-release').exists(): time.sleep(.002)
     usage(count*100)
     if plan.get('text') is not None:
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})

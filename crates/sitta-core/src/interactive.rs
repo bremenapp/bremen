@@ -28,6 +28,25 @@ pub struct RuntimeConfig {
     pub policy: Policy,
 }
 
+struct RuntimeSettings {
+    clients: Vec<flow::Client>,
+    policy: Arc<RwLock<Policy>>,
+}
+impl RuntimeSettings {
+    fn new(config: RuntimeConfig) -> Self {
+        Self {
+            clients: config.clients,
+            policy: Arc::new(RwLock::new(config.policy)),
+        }
+    }
+    fn snapshot(&self) -> RuntimeConfig {
+        RuntimeConfig {
+            clients: self.clients.clone(),
+            policy: self.policy.read().unwrap().clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Prompt {
     pub id: u64,
@@ -163,7 +182,7 @@ pub struct TaskController {
     store: Store,
     session: String,
     task_id: i64,
-    config: Arc<RwLock<RuntimeConfig>>,
+    config: Arc<RuntimeSettings>,
     execution: Arc<Execution>,
     // Compatibility constructor: this view also owns its application lifetime.
     _owned_runtime: Option<TaskRuntime>,
@@ -422,11 +441,17 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("sitta-task".into())
             .spawn(move || loop {
+                let waiting_policy = config.policy.read().unwrap().clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&path, task_id, &config, shared.clone(), revision)
                 }));
                 if let Ok(Ok(flow::Status::QuotaWait { resets_ms, reason })) = &result {
-                    if wait_for_reset(&shared, *resets_ms, reason) {
+                    if wait_for_reset(&shared, *resets_ms, reason, || {
+                        *config.policy.read().unwrap() != waiting_policy
+                            || Store::open(&path)
+                                .and_then(|store| store.pending_messages(task_id))
+                                .map_or(true, |count| count != 0)
+                    }) {
                         // Cancellation or new input may have changed the workflow.
                         let current = Store::open(&path)
                             .and_then(|store| store.workflow(task_id))
@@ -512,16 +537,28 @@ const MIN_RETRY_MS: i64 = 30_000;
 /// Wait in the live worker until the reported reset, a new message, cancellation
 /// or app shutdown. Returns true when the worker should run its loop again; that
 /// run re-checks fresh usage, applies messages and honours a saved cancellation.
-fn wait_for_reset(shared: &Shared, resets_ms: i64, reason: &str) -> bool {
+fn wait_for_reset(
+    shared: &Shared,
+    resets_ms: i64,
+    reason: &str,
+    changed: impl FnOnce() -> bool,
+) -> bool {
     let now = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64)
     };
-    let wake = (resets_ms + RESET_MARGIN_MS).max(now() + MIN_RETRY_MS);
+    let wake = resets_ms
+        .saturating_add(RESET_MARGIN_MS)
+        .max(now().saturating_add(MIN_RETRY_MS));
     let mut state = shared.state.lock().unwrap();
     if state.closed {
         return false;
+    }
+    // Receipt and policy notifications can precede this wait. Check durable
+    // input and policy under the same lock used by their notifications.
+    if state.cancelling || changed() {
+        return true;
     }
     let messages = state.revision;
     state.waiting_until = Some(wake);
@@ -551,12 +588,13 @@ fn wait_for_reset(shared: &Shared, resets_ms: i64, reason: &str) -> bool {
 fn run(
     path: &Path,
     task_id: i64,
-    shared_config: &RwLock<RuntimeConfig>,
+    shared_config: &RuntimeSettings,
     shared: Arc<Shared>,
     mut revision: i64,
 ) -> Result<flow::Status> {
     let mut store = Store::open(path)?;
-    let mut config = shared_config.read().unwrap().clone();
+    store.live_policy = Some(shared_config.policy.clone());
+    let mut config = shared_config.snapshot();
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
@@ -596,7 +634,7 @@ fn run(
         // Usage limits can change while a task runs; each step admits work
         // under the policy saved at that boundary. Clients never change here:
         // hosts replace the runtime only when no task is active.
-        config.policy = shared_config.read().unwrap().policy.clone();
+        config.policy = shared_config.policy.read().unwrap().clone();
         host.policy_revision = config.policy.revision.clone();
         if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
             catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);

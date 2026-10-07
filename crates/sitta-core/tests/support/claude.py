@@ -99,7 +99,8 @@ for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
   if m['response']['request_id'].startswith('native-request-'):
-   (root/'native-reply').write_text(json.dumps(m))
+   (root/'native-reply.pending').write_text(json.dumps(m))
+   (root/'native-reply.pending').replace(root/'native-reply')
    allowed=m['response'].get('response',{}).get('behavior')=='allow'
    if native_name=='Agent' and allowed:child_start()
    else:native_result(allowed)

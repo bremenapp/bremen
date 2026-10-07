@@ -5,8 +5,7 @@ use tempfile::TempDir;
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
 const SERVER: &str = include_str!("../../tests/support/codex.py");
-#[path = "../../tests/support/codex_runtime.rs"]
-mod runtime_fixture;
+use crate::test_support::codex_runtime as runtime_fixture;
 
 #[test]
 fn subagent_isolation_is_required_before_starting_a_thread() {
@@ -1483,4 +1482,46 @@ fn live_runtime_preflight_without_model_calls() {
         "{error:#}"
     );
     println!("Complete installed runtime passed; isolated CLI without host blocked before account/model discovery.");
+}
+
+#[test]
+fn provider_submission_uses_and_records_current_policy_even_with_the_same_revision() {
+    let mut p = Project::new("");
+    let shared = std::sync::Arc::new(std::sync::RwLock::new(p.policy.clone()));
+    p.store.live_policy = Some(shared.clone());
+    shared.write().unwrap().models[0].limits[0].max_percent = 1.;
+    let mut submitted = false;
+    let error = p
+        .store
+        .activate_provider_turn(
+            p.attempt.id,
+            &json!({}),
+            &p.policy,
+            &p.discovery.quota.observations,
+            || {
+                submitted = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(error.is::<crate::policy::QuotaLimitReached>());
+    assert!(!submitted);
+    shared.write().unwrap().models[0].limits[0].max_percent = 90.;
+    p.store
+        .activate_provider_turn(
+            p.attempt.id,
+            &json!({}),
+            &p.policy,
+            &p.discovery.quota.observations,
+            || {
+                submitted = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(submitted);
+    assert_eq!(
+        p.store.admission_policy(p.attempt.id).unwrap(),
+        *shared.read().unwrap()
+    );
 }

@@ -25,18 +25,6 @@ fn check() -> CommandRequest {
         directory: ".".into(),
     }
 }
-/// The fixture check behind nohup. Sitta cannot confirm its cleanup from the
-/// invocation alone, so tests of the cleanup flow still reach the host.
-fn detached_check() -> CommandRequest {
-    let plain = check();
-    let mut args = vec![plain.program.to_string_lossy().into_owned()];
-    args.extend(plain.args);
-    CommandRequest {
-        program: "/usr/bin/nohup".into(),
-        args,
-        directory: plain.directory,
-    }
-}
 struct Host {
     allow: bool,
     allow_children: bool,
@@ -1156,11 +1144,7 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
             &mut self,
             request: &CommandRequest,
         ) -> Result<Option<CommandPermission>> {
-            Host {
-                command: detached_check(),
-                ..Host::new()
-            }
-            .command_permission(request)
+            Host::new().command_permission(request)
         }
         fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
             Ok(CommandStop {
@@ -1190,7 +1174,7 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
             &p,
             flow::Action::Check {
                 on_success: None,
-                commands: vec![detached_check()],
+                commands: vec![check()],
                 on_failure: review.clone(),
             },
         ),
@@ -3885,5 +3869,70 @@ fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::QuotaWait { .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
+    for confirmed in [true, false] {
+        struct Cleanup {
+            confirmed: bool,
+        }
+        impl flow::Host for Cleanup {
+            fn command_permission(
+                &mut self,
+                _: &CommandRequest,
+            ) -> Result<Option<CommandPermission>> {
+                unreachable!()
+            }
+            fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+                unreachable!()
+            }
+            fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+                Ok(false)
+            }
+            fn agent_stop(
+                &mut self,
+                attempt: &Attempt,
+                turn_id: &str,
+                _: &[AgentToolRun],
+            ) -> Result<Option<AgentStop>> {
+                Ok(Some(AgentStop {
+                    attempt_id: attempt.id,
+                    turn_id: turn_id.into(),
+                    external_writers_stopped: self.confirmed,
+                    detail: "fixture command and writers observed".into(),
+                }))
+            }
+        }
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        p.mode(Provider::Codex, "workflow")?;
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, flow::Action::Model { request: first }), "next_quota": 95,
+                "native_commands": [["/usr/bin/true"]]
+            }))?,
+        )?;
+        let status = models.advance(&mut p, &mut Cleanup { confirmed })?;
+        if confirmed {
+            assert!(
+                matches!(status, flow::Status::QuotaWait { .. }),
+                "{status:?}"
+            );
+            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+        } else {
+            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        }
+    }
     Ok(())
 }

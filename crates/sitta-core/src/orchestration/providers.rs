@@ -202,6 +202,14 @@ impl Session {
                                             receipt,
                                             ApprovalDecision::Cancel,
                                         )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
                                     } else {
                                         return Err(error);
                                     }
@@ -283,6 +291,14 @@ impl Session {
                                             receipt,
                                             ApprovalDecision::Cancel,
                                         )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
                                     } else {
                                         return Err(error);
                                     }
@@ -354,6 +370,14 @@ impl Session {
                                         // exact request and keep observing the terminal turn.
                                         s.interrupt(store, Outcome::Fallback)?;
                                         *message_superseded = true;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
                                         s.answer_approval(
                                             store,
                                             receipt,
@@ -531,7 +555,8 @@ impl Session {
             loop {
                 let cancelled = host.cancelled(Active::Model(id))?;
                 let stop = store.attempt(id)?.stop_requested;
-                let superseded = message_superseded && stop == Some(Outcome::Fallback);
+                let superseded = (message_superseded || store.quota_stop(id)?.is_some())
+                    && stop == Some(Outcome::Fallback);
                 if cancelled || (stop.is_some() && !superseded) {
                     let outcome = stop.unwrap_or(Outcome::Cancelled);
                     match self {

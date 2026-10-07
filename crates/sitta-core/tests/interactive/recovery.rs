@@ -194,7 +194,7 @@ fn command_recovery_releases_cancelled_command_without_accepting_a_check() -> Re
         &decision(
             &p,
             flow::Action::Check {
-                commands: vec![detached_check()],
+                commands: vec![check()],
                 on_success: None,
                 on_failure: first,
             },

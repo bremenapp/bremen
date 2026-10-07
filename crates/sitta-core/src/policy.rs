@@ -10,7 +10,7 @@ pub struct Bucket {
     pub product: String,
     pub window: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaObservation {
     pub bucket: Bucket,
     pub used_percent: f64,
@@ -21,20 +21,20 @@ pub struct QuotaObservation {
     #[serde(default)]
     pub window_not_started: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaLimit {
     pub window: String,
     pub max_percent: f64,
     pub max_age_ms: i64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelPolicy {
     pub model: ModelId,
     pub allow_workspace_write: bool,
     pub limits: Vec<QuotaLimit>,
 }
 /// Trusted settings for one assignment; model output must not construct this policy.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
     pub revision: String,
     pub models: Vec<ModelPolicy>,
@@ -42,7 +42,7 @@ pub struct Policy {
 
 /// Admission stopped because a window reached its configured ceiling. The reset
 /// time is the provider's observation, not a promise that capacity returns then.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaLimitReached {
     pub window: String,
     pub resets_ms: i64,

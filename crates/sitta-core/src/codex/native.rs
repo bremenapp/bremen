@@ -239,6 +239,22 @@ impl CodexAttempt {
         request: &CodexApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
+        if decision == ApprovalDecision::Approve {
+            if let Err(error) = self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+            {
+                // Refresh paths below still handle stale metadata; a known quota
+                // ceiling can immediately deny this exact tool request.
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    decision = ApprovalDecision::Cancel;
+                }
+            }
+        }
         let index = self
             .approvals
             .iter()

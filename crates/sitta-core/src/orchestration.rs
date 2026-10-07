@@ -29,24 +29,6 @@ fn observe(store: &mut Store, host: &mut impl Host, activity: Activity<'_>) -> R
     Ok(())
 }
 
-/// Sitta confirms the stop of a check whose invocation shows no background job,
-/// service, container or remote change; its owned process group has already
-/// stopped. Other checks still need the host's evidence.
-fn command_stop(host: &mut impl Host, command: &CommandRun) -> Result<CommandStop> {
-    let text = std::iter::once(command.request.program.to_string_lossy().into_owned())
-        .chain(command.request.args.iter().cloned())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if crate::detach::outliving_trace(&text).is_none() {
-        return Ok(CommandStop {
-            command_id: Some(command.id),
-            external_writers_stopped: true,
-            detail: "Sitta confirmed this check without user input: its invocation shows no background job, service, container or remote change. The screen reads command text and cannot prove nothing detached.".into(),
-        });
-    }
-    host.command_stop(command)
-}
-
 /// Collects one writer receipt for every unconfirmed turn before a close.
 fn settle_or_abort(store: &mut Store, session: &mut Session, host: &mut impl Host) -> Result<()> {
     if let Err(error) = session.settle(store, host) {
@@ -637,6 +619,8 @@ fn model_step(
     let mut quota_reset: Option<i64> = None;
     let mut other_failure = false;
     'candidates: while let Some(candidate) = candidates.pop_front() {
+        let mut current_policy = policy.clone();
+        store.refresh_policy(&mut current_policy);
         observe(
             store,
             host,
@@ -666,30 +650,23 @@ fn model_step(
                 candidate.fallback.clone(),
                 &discovery.capabilities(),
             )?;
-            discovery.authorize(&assignment, policy)?;
+            store.refresh_policy(&mut current_policy);
+            discovery.authorize(&assignment, &current_policy)?;
             Ok((discovery, assignment))
         })();
         let (discovery, assignment) = match prepared {
             Ok(value) => value,
             Err(error) => {
-                match error
-                    .chain()
-                    .find_map(|cause| cause.downcast_ref::<crate::policy::QuotaLimitReached>())
-                {
-                    Some(limit) => {
-                        quota_reset =
-                            Some(quota_reset.map_or(limit.resets_ms, |r| r.min(limit.resets_ms)));
-                    }
-                    None => other_failure = true,
-                }
+                classify_failure(&error, &mut quota_reset, &mut other_failure);
                 candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                 failures.push(format!("{}: {error:#}", candidate.model.model));
                 continue;
             }
         };
+        let policy = &current_policy;
         let (mut prompt, input_command) =
             prompt(store, flow, &candidate, catalog, policy, &failures)?;
-        let attempt = store.start_attempt_in_workflow(
+        let admitted = store.start_attempt_in_workflow(
             flow.task_id,
             assignment,
             policy,
@@ -699,7 +676,17 @@ fn model_step(
                 checkpoint: flow.checkpoint,
                 revision: flow.revision,
             }),
-        )?;
+        );
+        let attempt = match admitted {
+            Ok(attempt) => attempt,
+            Err(error) if error.is::<crate::policy::QuotaLimitReached>() => {
+                classify_failure(&error, &mut quota_reset, &mut other_failure);
+                candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
+                failures.push(format!("{}: {error:#}", candidate.model.model));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         observe(store, host, Activity::Assigned(&attempt))?;
         flow.active = Some(ActiveStep::Model(attempt.id));
         flow.source = candidate.clone();
@@ -723,7 +710,7 @@ fn model_step(
                     store.save_workflow(flow)?;
                     candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", candidate.model.model));
-                    other_failure = true;
+                    classify_failure(&error, &mut quota_reset, &mut other_failure);
                     continue;
                 }
                 return Err(error.context(
@@ -777,7 +764,7 @@ fn model_step(
                         store.save_workflow(flow)?;
                         candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                         failures.push(format!("{}: {error:#}", flow.source.model.model));
-                        other_failure = true;
+                        classify_failure(&error, &mut quota_reset, &mut other_failure);
                         continue 'candidates;
                     }
                     let _ = session.abort(store);
@@ -789,9 +776,12 @@ fn model_step(
             {
                 Decision::parse(&text, &team)
             } else {
-                Err(anyhow::anyhow!(
-                    "model execution did not produce a completed decision"
-                ))
+                Err(store
+                    .quota_stop(attempt.id)?
+                    .map(anyhow::Error::new)
+                    .unwrap_or_else(|| {
+                        anyhow::anyhow!("model execution did not produce a completed decision")
+                    }))
             };
             observe(store, host, Activity::Settling(&attempt))?;
             if let Err(error) = session.check_turn(store) {
@@ -864,6 +854,9 @@ fn model_step(
                         continuing: true,
                     },
                 )?;
+                failures.clear();
+                quota_reset = None;
+                other_failure = false;
                 candidates = model_candidates(&next, &team)?;
                 candidates.pop_front(); // This primary connection is already admitted.
                                         // The active conversation already has the request, team and work.
@@ -907,7 +900,7 @@ fn model_step(
                     store.save_workflow(flow)?;
                     candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", flow.source.model.model));
-                    other_failure = true;
+                    classify_failure(&error, &mut quota_reset, &mut other_failure);
                     continue 'candidates;
                 }
             };
@@ -933,8 +926,8 @@ fn model_step(
         }
     }
     if let (false, Some(resets_ms)) = (other_failure, quota_reset) {
-        // Every candidate was refused at admission, before any launch, so the
-        // same dispatch can retry without replanning once usage allows it.
+        // No submitted turn or unconfirmed writer remains. Retry from the
+        // saved decision/checkpoint, never replay a command or an old approval.
         flow.active = None;
         store.save_workflow(flow)?;
         return Err(QuotaWait {
@@ -947,6 +940,14 @@ fn model_step(
         "no proposed model candidate could continue: {}",
         failures.join("; ")
     )
+}
+
+fn classify_failure(error: &anyhow::Error, reset: &mut Option<i64>, other: &mut bool) {
+    if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
+        *reset = Some(reset.map_or(limit.resets_ms, |r| r.min(limit.resets_ms)));
+    } else {
+        *other = true;
+    }
 }
 
 /// Internal marker that turns a usage-only refusal into `Status::QuotaWait`.
@@ -1046,7 +1047,7 @@ fn check_step(
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let stopped = running.settle(store)?;
-                let evidence = command_stop(host, &stopped)?;
+                let evidence = host.command_stop(&stopped)?;
                 let run = running.cancel(store, evidence)?;
                 observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
@@ -1060,7 +1061,7 @@ fn check_step(
             }
         }
         let stopped = running.settle(store)?;
-        let external = command_stop(host, &stopped)?;
+        let external = host.command_stop(&stopped)?;
         let run = running.finish(store, external)?;
         observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(

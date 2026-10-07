@@ -127,12 +127,12 @@ impl GeminiAttempt {
             store.save_provider_state(self.state.attempt_id, &self.state)?;
             self.emit(GeminiEvent::Quota(self.state.quota.clone()))?;
         }
-        if self
+        if let Err(error) = self
             .state
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
-            .is_err()
         {
+            store.record_quota_stop(self.state.attempt_id, &error)?;
             self.interrupt(store, Outcome::Fallback)?;
         }
         Ok(())
@@ -433,6 +433,7 @@ impl GeminiAttempt {
         request: &GeminiApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
         }

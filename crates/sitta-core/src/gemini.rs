@@ -332,6 +332,7 @@ impl GeminiAttempt {
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         // A separate admission query cannot invalidate a terminal execution receipt.
         self.state.quota = refresh(store, &self.profile, &self.state.account)?;
         store.save_provider_state(self.state.attempt_id, &self.state)?;

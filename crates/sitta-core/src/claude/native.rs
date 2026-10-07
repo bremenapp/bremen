@@ -159,14 +159,15 @@ impl ClaudeAttempt {
             return Err(error);
         }
         self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
-        if self.state.turn_status == Some(TurnStatus::Running)
-            && self
+        if self.state.turn_status == Some(TurnStatus::Running) {
+            if let Err(error) = self
                 .state
                 .quota
                 .authorize(&self.assignment, &self.policy, now()?)
-                .is_err()
-        {
-            self.interrupt(store, Outcome::Fallback)?;
+            {
+                store.record_quota_stop(self.state.attempt_id, &error)?;
+                self.interrupt(store, Outcome::Fallback)?;
+            }
         }
         Ok(true)
     }
@@ -350,6 +351,22 @@ impl ClaudeAttempt {
         request: &ClaudeApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
+        if decision == ApprovalDecision::Approve {
+            if let Err(error) = self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+            {
+                // Refresh paths below still handle stale metadata; a known quota
+                // ceiling can immediately deny this exact tool request.
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    decision = ApprovalDecision::Cancel;
+                }
+            }
+        }
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
         }

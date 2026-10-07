@@ -380,6 +380,7 @@ pub(crate) fn insert_verification(
 }
 
 pub struct Store {
+    pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
     pub(crate) path: PathBuf,
     #[cfg(target_os = "macos")]
@@ -554,6 +555,7 @@ impl Store {
         #[cfg(target_os = "macos")]
         let notifications = crate::changes::install(&db, &path)?;
         Ok(Self {
+            live_policy: None,
             db,
             path,
             #[cfg(target_os = "macos")]
@@ -663,9 +665,44 @@ impl Store {
     #[cfg(target_os = "macos")]
     pub(crate) fn admission_policy(&self, id: i64) -> Result<Policy> {
         let raw: String = self.db.query_row(
-            "SELECT data FROM events WHERE attempt_id=?1 AND kind='admitted' ORDER BY id DESC LIMIT 1", [id], |r| r.get(0))?;
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1", [id], |r| r.get(0))?;
         let (policy, _): (Policy, Vec<QuotaObservation>) = decode(raw)?;
         Ok(policy)
+    }
+
+    /// Refresh a cached policy at a turn or tool admission, never on a timer.
+    pub(crate) fn refresh_policy(&self, policy: &mut Policy) {
+        if let Some(source) = &self.live_policy {
+            *policy = source.read().unwrap().clone();
+        }
+    }
+
+    /// Preserve a quota-only stop separately from permission/protocol failure.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_quota_stop(&mut self, id: i64, error: &anyhow::Error) -> Result<()> {
+        let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() else {
+            return Ok(());
+        };
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        owns_lease(&tx, &value)?;
+        stop_attempt(&tx, id, Outcome::Fallback)?;
+        audit(&tx, value.task_id, Some(id), "quota_stop", limit)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quota_stop(&self, id: i64) -> Result<Option<crate::policy::QuotaLimitReached>> {
+        if self.attempt(id)?.stop_requested != Some(Outcome::Fallback) {
+            return Ok(None);
+        }
+        let raw: Option<String> = self.db.query_row(
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind='quota_stop' ORDER BY id DESC LIMIT 1",
+            [id], |r| r.get(0)).optional()?;
+        raw.map(decode).transpose()
     }
 
     /// Account observations survive attempts. Merge under the write transaction
@@ -765,6 +802,8 @@ impl Store {
         check_artifacts: bool,
         submit: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+        let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -789,6 +828,19 @@ impl Store {
             );
         }
         authorize(policy, &value.assignment, observations, now()?)?;
+        let previous: String = tx.query_row(
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1",
+            [id], |r| r.get(0))?;
+        let (previous, _): (Policy, Vec<QuotaObservation>) = decode(previous)?;
+        if previous != *policy {
+            audit(
+                &tx,
+                value.task_id,
+                Some(id),
+                "policy_applied",
+                &(policy, observations),
+            )?;
+        }
         put_provider_state(&tx, &value, data)?;
         let result = submit()?;
         tx.commit()?;
@@ -868,6 +920,7 @@ impl Store {
         id: i64,
         activate: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -887,10 +940,11 @@ impl Store {
             "process is not registered"
         );
         let admission: String = tx.query_row(
-            "SELECT data FROM events WHERE attempt_id=?1 AND kind='admitted' ORDER BY id DESC LIMIT 1",
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1",
             [id], |r| r.get(0),
         )?;
         let (policy, observations): (Policy, Vec<QuotaObservation>) = decode(admission)?;
+        let policy = live.as_deref().unwrap_or(&policy);
         let task = task(&tx, value.task_id)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         let input: Checkpoint = decode(tx.query_row(
@@ -903,7 +957,7 @@ impl Store {
                 && task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed before process activation"
         );
-        authorize(&policy, &value.assignment, &observations, now()?)?;
+        authorize(policy, &value.assignment, &observations, now()?)?;
         activate()?;
         record.phase = ProcessPhase::Running;
         tx.execute(
@@ -958,6 +1012,8 @@ impl Store {
         boundary: Option<WorkflowBoundary>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
+        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+        let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

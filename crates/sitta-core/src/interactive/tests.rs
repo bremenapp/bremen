@@ -52,7 +52,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
         store,
         session: "view".into(),
         task_id: task.id,
-        config: Arc::new(RwLock::new(RuntimeConfig {
+        config: Arc::new(RuntimeSettings::new(RuntimeConfig {
             clients: vec![],
             policy: Policy {
                 revision: "fixture".into(),
@@ -69,10 +69,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
 fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_root, original, _) = fixture()?;
-    let mut runtime = TaskRuntime::new(
-        &original.store.path,
-        original.config.read().unwrap().clone(),
-    )?;
+    let mut runtime = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
@@ -200,7 +197,8 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
     for (change, resumes) in [("message", true), ("cancel", true), ("close", false)] {
         let shared = Arc::new(Shared::default());
         let waiting = shared.clone();
-        let worker = std::thread::spawn(move || wait_for_reset(&waiting, far, "five_hour"));
+        let worker =
+            std::thread::spawn(move || wait_for_reset(&waiting, far, "five_hour", || false));
         let started = std::time::Instant::now();
         loop {
             let state = shared.state.lock().unwrap();
@@ -227,4 +225,11 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
         let state = shared.state.lock().unwrap();
         assert!(state.waiting_until.is_none() && state.status.is_none());
     }
+}
+
+#[test]
+fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
+    let shared = Shared::default();
+    assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));
+    assert!(shared.state.lock().unwrap().waiting_until.is_none());
 }

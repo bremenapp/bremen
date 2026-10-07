@@ -548,6 +548,7 @@ impl CodexAttempt {
     }
 
     fn refresh_quota(&mut self, store: &mut Store) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         let (account, _) =
             protocol::account(&self.rpc(store, "account/read", json!({"refreshToken":false}))?)?;
         ensure!(
@@ -824,14 +825,16 @@ impl CodexAttempt {
                     Ok(snapshot)
                 },
             )?;
-            let blocked = self
+            let admission = self
                 .state
                 .quota
-                .authorize(&self.assignment, &self.policy, now()?)
-                .is_err();
+                .authorize(&self.assignment, &self.policy, now()?);
             self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
-            if blocked && self.state.turn_status == Some(TurnStatus::Running) {
-                self.interrupt(store, Outcome::Fallback)?;
+            if let Err(error) = admission {
+                if self.state.turn_status == Some(TurnStatus::Running) {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                }
             }
             state_changed = true;
         } else if method == "hook/started" {
@@ -1197,6 +1200,7 @@ impl CodexAttempt {
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
         {
+            store.record_quota_stop(self.state.attempt_id, &error)?;
             self.interrupt(store, Outcome::Fallback)?;
             self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
             return self.wire.send(&json!({"id":id,"result":{"success":false,"contentItems":[{

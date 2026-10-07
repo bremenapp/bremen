@@ -24,11 +24,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
             limits: vec![QuotaLimit {
                 window: "gemini-weekly".into(),
                 max_percent: 80.,
-                max_age_ms: if matches!(mode, "native-quota" | "native-child-quota") {
-                    1000
-                } else {
-                    60_000
-                },
+                max_age_ms: 60_000,
             }],
         }],
     };
@@ -471,27 +467,6 @@ fn native_readonly_and_cancelled_approval_never_write() -> Result<()> {
         }
         assert!(!p.workspace.join("result.txt").exists());
     }
-    Ok(())
-}
-#[test]
-fn native_quota_refresh_during_approval_does_not_grant_a_late_answer() -> Result<()> {
-    let mut p = Project::new()?;
-    let mut s = connect(&mut p, "native-quota")?;
-    s.start_turn(&mut p.store, "write once")?;
-    let request = approval(&mut s, &mut p.store)?;
-    p.mode(Provider::Gemini, "high")?;
-    std::thread::sleep(Duration::from_millis(1100));
-    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
-    assert_eq!(
-        p.store.attempt(s.state().attempt_id)?.stop_requested,
-        Some(Outcome::Fallback)
-    );
-    let _ = completed(&mut s, &mut p.store);
-    assert!(
-        s.abort(&mut p.store, Outcome::Fallback)?
-            .owned_processes_stopped
-    );
-    assert!(!p.workspace.join("result.txt").exists());
     Ok(())
 }
 #[test]

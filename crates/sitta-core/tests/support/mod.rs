@@ -1,4 +1,4 @@
-mod codex_runtime;
+pub(crate) mod codex_runtime;
 use anyhow::{ensure, Context, Result};
 use sitta_core::{claude::*, codex::*, gemini::*, *};
 use std::{
