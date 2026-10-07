@@ -448,7 +448,7 @@ impl CodexAttempt {
                 "read-only"
             });
             params.as_object_mut().unwrap().remove("dynamicTools");
-            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review role must remain read-only.");
+            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review or read-only role must remain read-only.");
         }
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);

@@ -1790,7 +1790,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             }
             _ => {
                 let mut unused = initial;
-                unused.role = "requirements".into();
+                unused.role = "explore".into();
                 invalid["action"]["request"] = serde_json::to_value(unused)?;
             }
         }
@@ -2034,7 +2034,11 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
 
 #[test]
 fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> Result<()> {
-    for (function, required) in [(Some("align"), false), (Some("align"), true), (None, true)] {
+    for (function, required) in [
+        (Some("clarify"), false),
+        (Some("clarify"), true),
+        (None, true),
+    ] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let mut first = request(
@@ -2052,7 +2056,7 @@ fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> 
             .into_iter()
             .collect::<Vec<_>>();
         let mut config =
-            TeamConfig::recommended("Explicit execution", &recommendations, &models.catalog)?;
+            with_test_function("Explicit execution", &recommendations, &models.catalog)?;
         config.roles[0].required = required;
         if function.is_none() {
             config.fallbacks.push(TeamFallback {
@@ -3063,7 +3067,7 @@ fn followup_backlog_retains_unseen_messages_until_an_accepted_decision() -> Resu
 
 #[test]
 fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Result<()> {
-    for function in [Some("align"), None] {
+    for function in [Some("clarify"), None] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let mut first = request(
@@ -3080,7 +3084,7 @@ fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Res
             })
             .into_iter()
             .collect::<Vec<_>>();
-        let mut config = TeamConfig::recommended(
+        let mut config = with_test_function(
             "Explicit follow-up execution",
             &recommendations,
             &models.catalog,
@@ -3630,4 +3634,33 @@ fn completed_followup_uses_a_proposed_configured_fallback() -> Result<()> {
         Some("gemini")
     );
     Ok(())
+}
+
+/// Team functions are user-defined; the starter team has none. Tests that
+/// exercise function inheritance add one with the recommended execution.
+fn with_test_function(
+    name: &str,
+    recommendations: &[TeamRecommendation],
+    catalog: &[ModelCapabilities],
+) -> Result<TeamConfig> {
+    let mut config = TeamConfig::recommended(name, &[], catalog)?;
+    for recommendation in recommendations {
+        let RecommendationTarget::Function(id) = &recommendation.target else {
+            anyhow::bail!("only function recommendations are supported here");
+        };
+        config.functions.push(TeamFunction {
+            id: id.clone(),
+            name: id.clone(),
+            instructions: "Clarify the request when needed.".into(),
+            execution: Some(ExecutionOverrides {
+                model: Some(Preference::Fixed(recommendation.model.clone())),
+                effort: Some(Preference::Fixed(recommendation.effort.clone())),
+                fallbacks: None,
+            }),
+        });
+        for role in &mut config.roles {
+            role.functions.push(id.clone());
+        }
+    }
+    Ok(config)
 }

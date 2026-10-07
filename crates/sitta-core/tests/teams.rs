@@ -69,16 +69,32 @@ fn proposal(name: &str) -> Assignment {
     }
 }
 fn config(name: &str, chosen: &str) -> TeamConfig {
-    TeamConfig::recommended(
-        name,
-        &[TeamRecommendation {
-            target: RecommendationTarget::Team,
-            model: model(chosen),
-            effort: proposal(chosen).selection.unwrap().effort,
-        }],
-        &catalog(),
+    with_function(
+        TeamConfig::recommended(
+            name,
+            &[TeamRecommendation {
+                target: RecommendationTarget::Team,
+                model: model(chosen),
+                effort: proposal(chosen).selection.unwrap().effort,
+            }],
+            &catalog(),
+        )
+        .unwrap(),
+        ExecutionOverrides::default(),
     )
-    .unwrap()
+}
+/// The starter team has no functions; add a user-defined one to every role.
+fn with_function(mut config: TeamConfig, execution: ExecutionOverrides) -> TeamConfig {
+    config.functions.push(TeamFunction {
+        id: "clarify".into(),
+        name: "Clarify".into(),
+        instructions: "Clarify the request when needed.".into(),
+        execution: Some(execution),
+    });
+    for role in &mut config.roles {
+        role.functions.push("clarify".into());
+    }
+    config
 }
 fn policy() -> Policy {
     Policy {
@@ -154,15 +170,18 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
                 model: model("a"),
                 effort: Effort::Level("high".into()),
             },
-            TeamRecommendation {
-                target: RecommendationTarget::Function("align".into()),
-                model: model("b"),
-                effort: Effort::ModelDefined,
-            },
         ],
         &catalog(),
     )
     .unwrap();
+    let recommended = with_function(
+        recommended,
+        ExecutionOverrides {
+            model: Some(Preference::Fixed(model("b"))),
+            effort: Some(Preference::Fixed(Effort::ModelDefined)),
+            fallbacks: None,
+        },
+    );
     let team = p.store.create_team(recommended).unwrap();
     let task = p.task("app", Some(team.reference.id));
     let primary = p
@@ -178,7 +197,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
         .resolve_team_assignment(
             task.id,
             proposal("b"),
-            Some("align".into()),
+            Some("clarify".into()),
             None,
             &catalog(),
         )
@@ -187,12 +206,6 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     let copy = p.store.copy_team(team.reference, "My team").unwrap();
     let mut edited = copy.config;
     edited.roles.retain(|role| role.id != "verification");
-    edited
-        .functions
-        .retain(|function| function.id != "expression");
-    for role in &mut edited.roles {
-        role.functions.retain(|id| id != "expression");
-    }
     edited.roles.push(TeamRole {
         kind: RoleKind::Review,
         required: false,
@@ -200,7 +213,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
         name: "내 리뷰".into(),
         instructions: "Review API behavior".into(),
         execution: ExecutionOverrides::default(),
-        functions: vec!["align".into()],
+        functions: vec!["clarify".into()],
     });
     let saved = p.store.update_team(copy.reference, edited.clone()).unwrap();
     assert_eq!(saved.config, edited);
@@ -247,7 +260,7 @@ fn invalid_recommendations_and_dangling_configuration_are_rejected() {
     let mut duplicate = original.config.clone();
     duplicate.roles.push(duplicate.roles[0].clone());
     let mut dangling = original.config.clone();
-    dangling.functions.clear();
+    dangling.roles[0].functions.push("missing".into());
     let mut orchestrator = original.config.clone();
     orchestrator.orchestrator = Some("missing".into());
     let mut empty_model = original.config.clone();
@@ -408,7 +421,7 @@ fn inheritance_explicit_auto_and_configured_fallbacks_are_enforced_at_admission(
     role.execution.effort = Some(Preference::Fixed("low".into()));
     cfg.functions
         .iter_mut()
-        .find(|function| function.id == "align")
+        .find(|function| function.id == "clarify")
         .unwrap()
         .execution
         .as_mut()
@@ -422,7 +435,7 @@ fn inheritance_explicit_auto_and_configured_fallbacks_are_enforced_at_admission(
         .resolve_team_assignment(
             task.id,
             proposal("a"),
-            Some("align".into()),
+            Some("clarify".into()),
             None,
             &catalog(),
         )
@@ -552,7 +565,7 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
         .resolve_team_assignment(
             task.id,
             proposal("a"),
-            Some("align".into()),
+            Some("clarify".into()),
             None,
             &catalog()
         )
@@ -783,4 +796,211 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
         .config
         .configured_execution("orchestrator", None, None)
         .is_err());
+}
+
+fn candidate(name: &str, effort: Effort) -> RecommendedModel {
+    RecommendedModel {
+        provider: name.into(),
+        product: "subscription".into(),
+        model: name.into(),
+        effort,
+    }
+}
+
+fn recommendation_set(version: &str, implementation: &str) -> RecommendationSet {
+    let high = || Effort::Level("high".into());
+    RecommendationSet {
+        id: "fixture".into(),
+        version: version.into(),
+        goals: vec![GoalRecommendation {
+            goal: TeamGoal::Balanced,
+            targets: vec![
+                RecommendedTarget {
+                    target: RecommendationTarget::Role("orchestrator".into()),
+                    // An unconnected provider is skipped in favour of the next candidate.
+                    candidates: vec![candidate("unconnected", high()), candidate("a", high())],
+                },
+                RecommendedTarget {
+                    target: RecommendationTarget::Role("implementation".into()),
+                    candidates: vec![if implementation == "b" {
+                        candidate("b", Effort::ModelDefined)
+                    } else {
+                        candidate("a", Effort::Level(implementation.into()))
+                    }],
+                },
+                RecommendedTarget {
+                    target: RecommendationTarget::Role("verification".into()),
+                    candidates: vec![candidate("unconnected", high())],
+                },
+            ],
+        }],
+    }
+}
+
+#[test]
+fn starter_roles_separate_read_only_work_from_review() {
+    let p = Project::new();
+    let config = p.store.default_team().unwrap().config;
+    let kinds: Vec<_> = config
+        .roles
+        .iter()
+        .map(|r| (r.id.as_str(), r.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("orchestrator", RoleKind::Work),
+            ("explore", RoleKind::ReadOnly),
+            ("implementation", RoleKind::Work),
+            ("verification", RoleKind::Review),
+        ]
+    );
+    assert!(config.functions.is_empty());
+    assert_eq!(config.orchestrator.as_deref(), Some("orchestrator"));
+}
+
+#[test]
+fn read_only_roles_cannot_be_assigned_workspace_writes() {
+    let mut p = Project::new();
+    let team = p.store.create_team(config("Read only", "a")).unwrap();
+    let task = p.task("read-only", Some(team.reference.id));
+    let mut writing = proposal("a");
+    writing.role = "explore".into();
+    let error = start(&mut p.store, task.id, writing.clone()).unwrap_err();
+    assert!(error.to_string().contains("cannot write the workspace"));
+    writing.writes_workspace = false;
+    assert_eq!(
+        start(&mut p.store, task.id, writing)
+            .unwrap()
+            .assignment
+            .role,
+        "explore"
+    );
+}
+
+#[test]
+fn recommendation_sets_fill_only_connected_targets_and_track_user_edits() {
+    let set = recommendation_set("2026.10", "high");
+    let (config, unavailable) =
+        TeamConfig::from_recommendation("Balanced", &set, TeamGoal::Balanced, &catalog()).unwrap();
+    assert_eq!(
+        unavailable,
+        vec![RecommendationTarget::Role("verification".into())]
+    );
+    let lead = RecommendationTarget::Role("orchestrator".into());
+    let implementation = RecommendationTarget::Role("implementation".into());
+    assert!(config.follows_recommendation(&lead));
+    assert!(config.follows_recommendation(&implementation));
+    assert_eq!(
+        config
+            .configured_execution("orchestrator", None, None)
+            .unwrap()
+            .0,
+        model("a")
+    );
+    // Unavailable targets stay unset rather than receiving another model.
+    assert!(config
+        .roles
+        .iter()
+        .find(|r| r.id == "verification")
+        .unwrap()
+        .execution
+        .model
+        .is_none());
+
+    let mut edited = config.clone();
+    edited
+        .roles
+        .iter_mut()
+        .find(|r| r.id == "implementation")
+        .unwrap()
+        .execution
+        .effort = Some(Preference::Fixed("low".into()));
+    assert!(!edited.follows_recommendation(&implementation));
+    assert!(edited.follows_recommendation(&lead));
+    assert!(
+        TeamConfig::from_recommendation("Missing goal", &set, TeamGoal::Economy, &catalog())
+            .is_err()
+    );
+}
+
+#[test]
+fn newer_recommendations_are_compared_and_applied_per_target() {
+    let mut p = Project::new();
+    let old = recommendation_set("2026.10", "high");
+    let (config, _) =
+        TeamConfig::from_recommendation("Balanced", &old, TeamGoal::Balanced, &catalog()).unwrap();
+    let team = p.store.create_team(config).unwrap();
+    let task = p.task("pinned", Some(team.reference.id));
+    let newer = recommendation_set("2026.11", "b");
+    let implementation = RecommendationTarget::Role("implementation".into());
+    let changes = team
+        .config
+        .recommendation_changes(&newer, TeamGoal::Balanced, &catalog())
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].target, implementation);
+    assert!(changes[0].follows);
+    assert_eq!(changes[0].next.as_ref().unwrap().model, model("b"));
+
+    // Applying nothing changes no saved value; applying the target does.
+    let untouched = team
+        .config
+        .apply_recommendation(&newer, TeamGoal::Balanced, &catalog(), &[])
+        .unwrap();
+    assert_eq!(untouched.roles, team.config.roles);
+    let applied = team
+        .config
+        .apply_recommendation(
+            &newer,
+            TeamGoal::Balanced,
+            &catalog(),
+            std::slice::from_ref(&implementation),
+        )
+        .unwrap();
+    assert_eq!(
+        applied
+            .configured_execution("implementation", None, None)
+            .unwrap(),
+        (model("b"), Effort::ModelDefined)
+    );
+    assert!(applied.follows_recommendation(&implementation));
+    assert_eq!(applied.origin.as_ref().unwrap().version, "2026.11");
+    assert!(applied
+        .apply_recommendation(
+            &newer,
+            TeamGoal::Balanced,
+            &catalog(),
+            &[RecommendationTarget::Role("verification".into())],
+        )
+        .is_err());
+
+    let saved = p.store.update_team(team.reference, applied).unwrap();
+    // The task created earlier keeps the revision it was pinned to.
+    assert_eq!(p.store.task(task.id).unwrap().team, Some(team.reference));
+    p.reopen();
+    assert_eq!(
+        p.store
+            .team_revision(saved.reference)
+            .unwrap()
+            .config
+            .origin,
+        saved.config.origin
+    );
+}
+
+#[test]
+fn read_only_roles_request_read_only_work() {
+    let mut p = Project::new();
+    let team = p.store.create_team(config("Purposes", "a")).unwrap();
+    for (role, purpose) in [
+        ("explore", orchestration::Purpose::ReadOnly),
+        ("verification", orchestration::Purpose::Review),
+        ("implementation", orchestration::Purpose::Work),
+    ] {
+        let request =
+            orchestration::ModelRequest::configured(&team, role, None, "Do the work", "test")
+                .unwrap();
+        assert_eq!(request.purpose, purpose, "{role}");
+    }
 }
