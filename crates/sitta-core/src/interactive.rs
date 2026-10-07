@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, RwLock},
     thread::{self, JoinHandle},
 };
 
@@ -159,7 +159,7 @@ pub struct TaskController {
     store: Store,
     session: String,
     task_id: i64,
-    config: Arc<RuntimeConfig>,
+    config: Arc<RwLock<RuntimeConfig>>,
     execution: Arc<Execution>,
     // Compatibility constructor: this view also owns its application lifetime.
     _owned_runtime: Option<TaskRuntime>,
@@ -484,11 +484,12 @@ impl TaskController {
 fn run(
     path: &Path,
     task_id: i64,
-    config: &RuntimeConfig,
+    shared_config: &RwLock<RuntimeConfig>,
     shared: Arc<Shared>,
     mut revision: i64,
 ) -> Result<flow::Status> {
     let mut store = Store::open(path)?;
+    let mut config = shared_config.read().unwrap().clone();
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
@@ -525,6 +526,11 @@ fn run(
             }
             pending
         };
+        // Usage limits can change while a task runs; each step admits work
+        // under the policy saved at that boundary. Clients never change here:
+        // hosts replace the runtime only when no task is active.
+        config.policy = shared_config.read().unwrap().policy.clone();
+        host.policy_revision = config.policy.revision.clone();
         if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
             catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
         }
