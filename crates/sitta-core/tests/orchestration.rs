@@ -25,6 +25,18 @@ fn check() -> CommandRequest {
         directory: ".".into(),
     }
 }
+/// The fixture check behind nohup. Sitta cannot confirm its cleanup from the
+/// invocation alone, so tests of the cleanup flow still reach the host.
+fn detached_check() -> CommandRequest {
+    let plain = check();
+    let mut args = vec![plain.program.to_string_lossy().into_owned()];
+    args.extend(plain.args);
+    CommandRequest {
+        program: "/usr/bin/nohup".into(),
+        args,
+        directory: plain.directory,
+    }
+}
 struct Host {
     allow: bool,
     allow_children: bool,
@@ -1144,7 +1156,11 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
             &mut self,
             request: &CommandRequest,
         ) -> Result<Option<CommandPermission>> {
-            Host::new().command_permission(request)
+            Host {
+                command: detached_check(),
+                ..Host::new()
+            }
+            .command_permission(request)
         }
         fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
             Ok(CommandStop {
@@ -1174,7 +1190,7 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
             &p,
             flow::Action::Check {
                 on_success: None,
-                commands: vec![check()],
+                commands: vec![detached_check()],
                 on_failure: review.clone(),
             },
         ),
@@ -2279,7 +2295,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
         ) -> Result<Option<codex::ApprovalDecision>> {
             ensure!(
                 request.params["tool_name"] == "Bash"
-                    && request.params["input"]["command"] == "/usr/bin/true",
+                    && request.params["input"]["command"] == "/usr/bin/nohup /usr/bin/true",
                 "unexpected fixture command"
             );
             Ok(Some(codex::ApprovalDecision::Approve))
@@ -2310,7 +2326,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             fs::write(
                 root.join("workflow.json"),
                 serde_json::to_vec(&json!({
-                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]], "native_command":"/usr/bin/true"
+                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/nohup", "/usr/bin/true"]], "native_command":"/usr/bin/nohup /usr/bin/true"
                 }))?,
             )?;
             let mut host = BoundaryHost {

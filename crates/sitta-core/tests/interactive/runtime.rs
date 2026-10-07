@@ -20,7 +20,7 @@ fn command_response(p: &Project, first: flow::ModelRequest) -> Result<()> {
         &decision(
             p,
             flow::Action::Check {
-                commands: vec![check()],
+                commands: vec![detached_check()],
                 on_success: None,
                 on_failure: first,
             },
@@ -138,8 +138,8 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
     p.store.select_task_team(other_task.id, team.id)?;
     p.store.start_workflow(other_task.id, first.clone())?;
     let command = CommandRequest {
-        program: "/usr/bin/python3".into(),
-        args: vec!["-c".into(), "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)".into()],
+        program: "/usr/bin/nohup".into(),
+        args: vec!["/usr/bin/python3".into(), "-c".into(), "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)".into()],
         directory: ".".into(),
     };
     response(

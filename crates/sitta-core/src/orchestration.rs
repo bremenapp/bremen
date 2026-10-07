@@ -29,6 +29,24 @@ fn observe(store: &mut Store, host: &mut impl Host, activity: Activity<'_>) -> R
     Ok(())
 }
 
+/// Sitta confirms the stop of a check whose invocation shows no background job,
+/// service, container or remote change; its owned process group has already
+/// stopped. Other checks still need the host's evidence.
+fn command_stop(host: &mut impl Host, command: &CommandRun) -> Result<CommandStop> {
+    let text = std::iter::once(command.request.program.to_string_lossy().into_owned())
+        .chain(command.request.args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if crate::detach::outliving_trace(&text).is_none() {
+        return Ok(CommandStop {
+            command_id: Some(command.id),
+            external_writers_stopped: true,
+            detail: "Sitta confirmed this check without user input: its invocation shows no background job, service, container or remote change. The screen reads command text and cannot prove nothing detached.".into(),
+        });
+    }
+    host.command_stop(command)
+}
+
 fn candidate_failed(
     store: &mut Store,
     task_id: i64,
@@ -951,7 +969,7 @@ fn check_step(
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let stopped = running.settle(store)?;
-                let evidence = host.command_stop(&stopped)?;
+                let evidence = command_stop(host, &stopped)?;
                 let run = running.cancel(store, evidence)?;
                 observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
@@ -965,7 +983,7 @@ fn check_step(
             }
         }
         let stopped = running.settle(store)?;
-        let external = host.command_stop(&stopped)?;
+        let external = command_stop(host, &stopped)?;
         let run = running.finish(store, external)?;
         observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(

@@ -122,14 +122,15 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
     )?;
     Ok(())
 }
+/// Runs the check behind nohup so its cleanup still reaches the host.
 fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
     response(
         p,
         host,
         flow::Action::Check {
             commands: vec![CommandRequest {
-                program: "/usr/bin/python3".into(),
-                args: vec!["-c".into(), code.into()],
+                program: "/usr/bin/nohup".into(),
+                args: vec!["/usr/bin/python3".into(), "-c".into(), code.into()],
                 directory: ".".into(),
             }],
             on_success: None,

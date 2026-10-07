@@ -16,6 +16,7 @@ mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
 pub mod content;
+mod detach;
 #[cfg(target_os = "macos")]
 mod file_tools;
 #[cfg(target_os = "macos")]
