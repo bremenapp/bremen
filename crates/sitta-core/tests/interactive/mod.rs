@@ -322,25 +322,6 @@ fn checks_without_a_detach_trace_need_no_cleanup_answer() -> Result<()> {
 }
 
 #[test]
-fn native_commands_without_a_detach_trace_need_no_cleanup_answer() -> Result<()> {
-    let (mut p, models, _) = fixture()?;
-    complete_response(&p)?;
-    let path = p.root.path().join("codex/workflow.json");
-    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    payload["native_commands"] = json!([
-        ["/usr/bin/touch", "native-plain"],
-        ["/bin/cat", "native-plain"]
-    ]);
-    fs::write(path, serde_json::to_vec(&payload)?)?;
-    let mut c = controller(&p, &models)?;
-    run(&mut c, &mut p)?;
-    let done = wait(&c, &p, |s| !s.running || s.pending.is_some())?;
-    assert!(done.pending.is_none(), "{:?}", done.pending);
-    assert!(p.workspace.join("native-plain").exists());
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    Ok(())
-}
-#[test]
 fn control_native_approval_cancel_and_close_preserve_writer_ownership() -> Result<()> {
     for outcome in ["accept", "decline", "cancel", "cancel_store", "close"] {
         let (mut p, models, _) = fixture()?;
@@ -357,8 +338,7 @@ fn control_native_approval_cancel_and_close_preserve_writer_ownership() -> Resul
         )?;
         let plan = p.root.path().join("codex/workflow.json");
         let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
-        payload["native_commands"] =
-            json!([["/usr/bin/nohup", "/usr/bin/touch", "approved-marker"]]);
+        payload["native_commands"] = json!([["/usr/bin/touch", "approved-marker"]]);
         payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
         fs::write(plan, serde_json::to_vec(&payload)?)?;
         let mut c = controller(&p, &models)?;
@@ -701,7 +681,7 @@ fn cancel_during_native_cleanup_stops_owned_children_without_another_answer() ->
         )?;
         let path = p.root.path().join("codex/workflow.json");
         let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        payload["native_commands"] = json!([["/usr/bin/nohup", "/usr/bin/python3", "-c", "import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('native-after-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"]]);
+        payload["native_commands"] = json!([["/usr/bin/python3", "-c", "import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('native-after-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"]]);
         fs::write(path, serde_json::to_vec(&payload)?)?;
         let mut c = controller(&p, &models)?;
         run(&mut c, &mut p)?;
@@ -1208,9 +1188,9 @@ fn followup_after_native_command_requires_fresh_cleanup_not_the_old_approval() -
         let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
         let delayed_writer = matches!(outcome, "cancel" | "cancel_store" | "close");
         let first_command = if delayed_writer {
-            json!(["/usr/bin/nohup", "/usr/bin/python3", "-c", "import subprocess; open('first-done','w').close(); subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('after-superseded-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"])
+            json!(["/usr/bin/python3", "-c", "import subprocess; open('first-done','w').close(); subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('after-superseded-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"])
         } else {
-            json!(["/usr/bin/nohup", "/usr/bin/touch", "first-done"])
+            json!(["/usr/bin/touch", "first-done"])
         };
         payload["native_commands"] = json!([first_command, ["/usr/bin/touch", "second-unwanted"]]);
         payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
@@ -1368,12 +1348,12 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
             if provider == Provider::Gemini {
                 fs::write(
                     p.root.path().join("gemini/workflow-native-command"),
-                    "nohup touch approved-marker",
+                    "touch approved-marker",
                 )?;
             } else {
                 let path = p.root.path().join("claude/workflow.json");
                 let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-                payload["native_command"] = json!("nohup touch approved-marker");
+                payload["native_command"] = json!("touch approved-marker");
                 fs::write(&path, serde_json::to_vec(&payload)?)?;
             }
             let mut c = controller(&p, &models)?;
@@ -1466,7 +1446,7 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
         None,
     )?;
     let command = p.root.path().join("gemini/workflow-native-command");
-    fs::write(&command, "nohup touch first-marker")?;
+    fs::write(&command, "touch first-marker")?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
     let old = wait(&c, &p, |s| {
@@ -1489,7 +1469,7 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
     assert!(saved.session_digest.is_some());
     drop(c);
     p.reopen()?;
-    fs::write(&command, "nohup touch second-marker")?;
+    fs::write(&command, "touch second-marker")?;
     let mut c = controller(&p, &models)?;
     assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
     send_message(&mut c, "after-restart", "Continue with the next command")?;
@@ -1543,15 +1523,8 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
     )?;
     let plan = p.root.path().join("codex/workflow.json");
     let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
-    payload["native_commands"] = json!(vec![
-        vec![
-            "/usr/bin/nohup",
-            "/usr/bin/python3",
-            "-c",
-            "print('x'*16384)"
-        ];
-        17
-    ]);
+    payload["native_commands"] =
+        json!(vec![vec!["/usr/bin/python3", "-c", "print('x'*16384)"]; 17]);
     fs::write(plan, serde_json::to_vec(&payload)?)?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;

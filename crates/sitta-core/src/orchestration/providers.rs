@@ -445,26 +445,11 @@ impl Session {
             _ => return Ok(()),
         };
         let turn = turn.context("missing native turn")?;
-        let executed: Vec<&str> = tools
-            .iter()
-            .filter(|r| r.status != AgentToolStatus::Declined)
-            .filter_map(|r| match &r.tool {
-                AgentTool::Command { command, .. } => Some(command.as_str()),
-                _ => None,
-            })
-            .collect();
-        let receipt = if executed.is_empty() {
+        let receipt = if tools.iter().all(|r| {
+            r.status == AgentToolStatus::Declined || !matches!(r.tool, AgentTool::Command { .. })
+        }) {
             AgentStop { attempt_id:id, turn_id:turn, external_writers_stopped:true,
                 detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
-        } else if executed
-            .iter()
-            .all(|command| crate::detach::outliving_trace(command).is_none())
-        {
-            // The CLI process group stays alive between turns, so this rests on
-            // command text alone: none shows a background job, service,
-            // container or remote change. Indirect starters are not detected.
-            AgentStop { attempt_id:id, turn_id:turn, external_writers_stopped:true,
-                detail:format!("Sitta confirmed {} native commands without user input: their text shows no background job, service, container or remote change. The screen reads command text and cannot prove nothing detached.", executed.len()) }
         } else {
             let attempt = store.attempt(id)?;
             loop {

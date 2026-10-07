@@ -2295,7 +2295,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
         ) -> Result<Option<codex::ApprovalDecision>> {
             ensure!(
                 request.params["tool_name"] == "Bash"
-                    && request.params["input"]["command"] == "/usr/bin/nohup /usr/bin/true",
+                    && request.params["input"]["command"] == "/usr/bin/true",
                 "unexpected fixture command"
             );
             Ok(Some(codex::ApprovalDecision::Approve))
@@ -2326,7 +2326,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             fs::write(
                 root.join("workflow.json"),
                 serde_json::to_vec(&json!({
-                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/nohup", "/usr/bin/true"]], "native_command":"/usr/bin/nohup /usr/bin/true"
+                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]], "native_command":"/usr/bin/true"
                 }))?,
             )?;
             let mut host = BoundaryHost {

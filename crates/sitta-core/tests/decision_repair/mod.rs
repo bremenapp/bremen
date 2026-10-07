@@ -72,7 +72,7 @@ fn model_decision_repair_cannot_mask_changed_state_or_unknown_writers() -> Resul
         if mode == "uncertain" {
             let path = p.root.path().join("codex/workflow.json");
             let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-            data["native_commands"] = json!([["/usr/bin/nohup", "/usr/bin/true"]]);
+            data["native_commands"] = json!([["/usr/bin/true"]]);
             fs::write(path, serde_json::to_vec(&data)?)?;
         }
         let mut host = BoundaryHost {

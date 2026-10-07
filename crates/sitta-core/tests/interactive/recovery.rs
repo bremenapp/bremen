@@ -25,7 +25,7 @@ fn native_cleanup() -> Result<(Project, Models, TaskController, Snapshot)> {
     complete_response(&p)?;
     let path = p.root.path().join("codex/workflow.json");
     let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    payload["native_commands"] = json!([["/usr/bin/nohup", "/usr/bin/touch", "native-once"]]);
+    payload["native_commands"] = json!([["/usr/bin/touch", "native-once"]]);
     fs::write(path, serde_json::to_vec(&payload)?)?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
