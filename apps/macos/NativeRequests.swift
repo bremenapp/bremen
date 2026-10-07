@@ -110,8 +110,19 @@ enum NativeRequests {
     static let operation = "connect"
     typealias Reply = ConnectionReply
     let client: ClientConfiguration
-    let workspace: String
+    let workspace: String?
     let max_percent: Double
+  }
+  struct SetLimits: NativeRequest {
+    static let operation = "set_limits"
+    typealias Reply = HomeReply
+    let provider: String
+    let limits: [String: Double]
+  }
+  struct ProjectInfo: NativeRequest {
+    static let operation = "project_info"
+    typealias Reply = ProjectInfoReply
+    let project: String
   }
   struct ConfigureTeam: NativeRequest {
     static let operation = "configure_team"

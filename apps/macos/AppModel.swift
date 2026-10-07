@@ -31,6 +31,7 @@ final class AppModel: ObservableObject {
   @Published var selectedTeam: Int64 = 0
   @Published var workspaceMode = ""
   @Published var base = "HEAD"
+  @Published var projectInfo: ProjectInfoReply?
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
   private var cursor: TimelineCursor?
@@ -121,7 +122,29 @@ final class AppModel: ObservableObject {
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
-    if project.isEmpty { project = value.projects.first ?? "" }
+    if project.isEmpty, let first = value.projects.first { selectProject(first) }
+  }
+  /// Preselect the location last used for this project and read its branches.
+  func selectProject(_ path: String) {
+    project = path
+    workspaceMode = home?.project_modes[path] ?? ""
+    projectInfo = nil
+    guard opened && !closing && !path.isEmpty else { return }
+    native.call(NativeRequests.ProjectInfo(project: path)) { [weak self] result in
+      guard let self, self.project == path else { return }
+      switch result {
+      case .success(let info):
+        self.projectInfo = info
+        if let git = info.git {
+          if !git.branches.contains(where: { $0.name == self.base }) {
+            self.base = git.branches.first?.name ?? "HEAD"
+          }
+        } else {
+          self.workspaceMode = "current"
+        }
+      case .failure(let failure): self.failed(failure)
+      }
+    }
   }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
@@ -317,12 +340,23 @@ final class AppModel: ObservableObject {
   func connect(provider: String, executable: String, percent: Double) {
     submit(
       NativeRequests.Connect(
-        client: .init(provider: provider, executable: executable), workspace: project,
-        max_percent: percent)
+        client: .init(provider: provider, executable: executable),
+        workspace: project.isEmpty ? nil : project, max_percent: percent)
     ) { value in
       self.updateHome(value.home)
       self.connected = false
       if let selected = self.selected { self.openTask(selected) }
+    }
+  }
+  /// Save per-window ceilings keyed by policy provider (openai, anthropic,
+  /// google). One request runs at a time, so providers are saved in sequence.
+  func setLimits(_ changes: [(provider: String, limits: [String: Double])]) {
+    guard let first = changes.first else { return }
+    let client =
+      ["openai": "codex", "anthropic": "claude", "google": "gemini"][first.provider] ?? first.provider
+    submit(NativeRequests.SetLimits(provider: client, limits: first.limits)) {
+      self.updateHome($0)
+      self.setLimits(Array(changes.dropFirst()))
     }
   }
   func configureTeam(_ team: TeamRow, model: JSON, effort: JSON) {
@@ -362,6 +396,9 @@ final class AppModel: ObservableObject {
       self.historyNotice = ""
       self.applyView(value.view)
       self.updateHome(value.home)
+      if let failure = value.run_error {
+        self.error = "작업을 저장했지만 실행하지 못했습니다: " + failure
+      }
       if self.newRequest == request {
         self.newRequest = ""
         done()
@@ -470,7 +507,7 @@ final class AppModel: ObservableObject {
     panel.canChooseFiles = false
     panel.canCreateDirectories = false
     panel.prompt = "프로젝트 선택"
-    if panel.runModal() == .OK { project = panel.url?.path ?? "" }
+    if panel.runModal() == .OK, let path = panel.url?.path { selectProject(path) }
   }
   func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
     closing = true

@@ -413,6 +413,7 @@ impl SessionFixture {
             turn_id: None,
             fully_idle: false,
             settled_turn: None,
+            deferred_turns: Vec::new(),
             session_digest: None,
             conversation_usage: None,
             transcript_step: None,
@@ -839,4 +840,82 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
         }
         assert_eq!(workspace.join("result").exists(), writes);
     }
+}
+
+use crate::test_support as provider_fixture;
+
+#[test]
+fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race() -> Result<()> {
+    use crate::codex::ApprovalDecision;
+    use provider_fixture::{Discovery, Project, Provider};
+    fn approval(s: &mut GeminiAttempt, store: &mut Store) -> Result<GeminiApproval> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            ensure!(Instant::now() < end, "approval did not arrive");
+            if let Some(GeminiEvent::Approval(r)) =
+                s.next_event(store, Duration::from_millis(20))?
+            {
+                return Ok(r);
+            }
+        }
+    }
+    for child in [false, true] {
+        let mut p = Project::new()?;
+        fs::write(p.workspace.join("fixture.txt"), "child observation")?;
+        let client = p.fixture(Provider::Gemini)?;
+        p.mode(
+            Provider::Gemini,
+            if child {
+                "native-child"
+            } else {
+                "native-write"
+            },
+        )?;
+        let discovery = client.discover(&mut p.store, &p.workspace)?;
+        let assignment = discovery.assignment(&client);
+        let attempt = p.store.start_attempt(
+            p.task.id,
+            assignment.clone(),
+            &policy(&assignment),
+            discovery.observations(),
+            "native quota boundary",
+        )?;
+        let Discovery::Gemini(d) = discovery else {
+            unreachable!()
+        };
+        let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
+        s.start_turn(&mut p.store, "read the fixture")?;
+        let mut request = approval(&mut s, &mut p.store)?;
+        if child {
+            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+            request = approval(&mut s, &mut p.store)?;
+            assert!(request.params["child_id"].is_string());
+        }
+        // Expire only after the exact approval is pending. Setup speed and
+        // CPU load do not determine which boundary this test exercises.
+        let expired = now()? - 60_001;
+        for observation in &mut s.state.quota.observations {
+            observation.observed_ms = expired;
+        }
+        s.state.quota.credits_disabled_ms = expired;
+        p.store
+            .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
+                Ok(s.state.quota.clone())
+            })?;
+        p.mode(Provider::Gemini, "high")?;
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+        assert_eq!(
+            p.store.attempt(attempt.id)?.stop_requested,
+            Some(Outcome::Fallback)
+        );
+        assert!(s
+            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .is_err());
+        assert!(
+            s.abort(&mut p.store, Outcome::Fallback)?
+                .owned_processes_stopped
+        );
+        assert!(!p.workspace.join("result.txt").exists());
+    }
+    Ok(())
 }

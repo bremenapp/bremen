@@ -41,7 +41,7 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     replace(&mut spec.args, "--tools", &TOOLS.join(","))?;
     replace(&mut spec.args, "--permission-mode", "default")?;
     replace(&mut spec.args, "--allowedTools", "")?;
-    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review role must remain read-only.")?;
+    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review or read-only role must remain read-only.")?;
     let i = spec.args.iter().position(|v| v == "--settings").unwrap() + 1;
     let mut settings: Value =
         serde_json::from_str(spec.args[i].to_str().context("invalid settings")?)?;
@@ -159,14 +159,15 @@ impl ClaudeAttempt {
             return Err(error);
         }
         self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
-        if self.state.turn_status == Some(TurnStatus::Running)
-            && self
+        if self.state.turn_status == Some(TurnStatus::Running) {
+            if let Err(error) = self
                 .state
                 .quota
                 .authorize(&self.assignment, &self.policy, now()?)
-                .is_err()
-        {
-            self.interrupt(store, Outcome::Fallback)?;
+            {
+                store.record_quota_stop(self.state.attempt_id, &error)?;
+                self.interrupt(store, Outcome::Fallback)?;
+            }
         }
         Ok(true)
     }
@@ -203,7 +204,7 @@ impl ClaudeAttempt {
                 continue;
             }
             ensure!(
-                self.state.settled_turn.is_none(),
+                !self.turn_closed(),
                 "종료 확인 뒤 Claude 도구가 도착했습니다"
             );
             let name = text(block, "name")?;
@@ -350,6 +351,22 @@ impl ClaudeAttempt {
         request: &ClaudeApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
+        if decision == ApprovalDecision::Approve {
+            if let Err(error) = self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+            {
+                // Refresh paths below still handle stale metadata; a known quota
+                // ceiling can immediately deny this exact tool request.
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    decision = ApprovalDecision::Cancel;
+                }
+            }
+        }
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
         }
@@ -478,7 +495,7 @@ impl ClaudeAttempt {
     pub(super) fn native_progress(&self, value: &Value) -> Result<()> {
         self.check_session(value)?;
         ensure!(
-            self.state.settled_turn.is_none()
+            !self.turn_closed()
                 && self
                     .native
                     .tools
@@ -500,7 +517,7 @@ impl ClaudeAttempt {
                 continue;
             }
             ensure!(
-                self.state.settled_turn.is_none(),
+                !self.turn_closed(),
                 "종료 확인 뒤 Claude 도구 결과가 도착했습니다"
             );
             let key = text(block, "tool_use_id")?;
@@ -591,6 +608,48 @@ impl ClaudeAttempt {
                 .context("Claude 턴 번호가 없습니다")?,
         )
     }
+    /// A settled or deferred turn accepts no further tool activity.
+    fn turn_closed(&self) -> bool {
+        self.state.settled_turn.is_some()
+            || self
+                .state
+                .turn_id
+                .as_ref()
+                .is_some_and(|t| self.state.deferred_turns.contains(t))
+    }
+
+    /// The terminal-turn checks of `confirm_native_stop`, without the receipt.
+    pub(super) fn native_turn_quiet(&self) -> bool {
+        self.state.native_tools
+            && self.state.queue_cleared
+            && self.state.turn_status.is_some()
+            && self.state.turn_status != Some(TurnStatus::Running)
+            && !self.state.protocol_failed
+            && !self.state.external_writers_possible
+            && self.native.approvals.is_empty()
+            && self.native.tools.is_empty()
+            && self.native.children.is_empty()
+            && self.native.stop_requests.is_empty()
+    }
+
+    /// After `settle_native`, lets the same attempt start another turn. The
+    /// writer receipt for this turn is collected with the handoff's receipt.
+    pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
+        ensure!(
+            self.native_turn_quiet(),
+            "Claude 턴 종료를 확인할 수 없습니다"
+        );
+        let turn = self
+            .state
+            .turn_id
+            .clone()
+            .context("Claude 턴 번호가 없습니다")?;
+        if !self.state.deferred_turns.contains(&turn) {
+            self.state.deferred_turns.push(turn);
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
             self.state.native_tools
@@ -610,6 +669,7 @@ impl ClaudeAttempt {
             "Claude 외부 쓰기 종료를 확인할 수 없습니다"
         );
         self.state.settled_turn = self.state.turn_id.clone();
+        self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
 }

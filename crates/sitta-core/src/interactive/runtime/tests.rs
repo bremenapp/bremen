@@ -15,7 +15,7 @@ impl Drop for Probe {
 #[test]
 fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let second = app.store.create_task("Other running task", &workspace)?;
     flow["task_id"] = json!(second.id);
@@ -89,7 +89,7 @@ fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()>
 #[test]
 fn failed_close_retains_cancellation_while_browsing_other_tasks() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let other = app.store.create_task("Other task", &workspace)?;
     flow["task_id"] = json!(other.id);
@@ -121,7 +121,7 @@ fn failed_close_retains_cancellation_while_browsing_other_tasks() -> Result<()> 
 #[test]
 fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -> Result<()> {
     let (_root, original, _) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
     let mut old = app.open_task(original.task_id)?;
     old.execution.shared.state.lock().unwrap().running = true;
     app.store.db.busy_timeout(std::time::Duration::ZERO)?;
@@ -146,6 +146,37 @@ fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -
             message_id: "stale-view".into(),
             text: "Continue".into(),
             reply_to: None,
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn policy_changes_reach_views_opened_before_the_change() -> Result<()> {
+    let (_root, original, _flow) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let view = app.open_task(original.task_id)?;
+    let mut policy = view.config.policy.read().unwrap().clone();
+    policy.revision = "changed-limits".into();
+    app.set_policy(policy)?;
+    assert_eq!(
+        view.config.policy.read().unwrap().revision,
+        "changed-limits"
+    );
+    assert_eq!(
+        app.open_task(original.task_id)?
+            .config
+            .policy
+            .read()
+            .unwrap()
+            .revision,
+        "changed-limits"
+    );
+    app.shutdown()?;
+    assert!(app
+        .set_policy(Policy {
+            revision: "late".into(),
+            models: vec![]
         })
         .is_err());
     Ok(())

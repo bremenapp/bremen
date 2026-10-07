@@ -371,6 +371,7 @@ impl CodexAttempt {
                 isolation_verified: false,
                 native_tools: native,
                 settled_turn: None,
+                deferred_turns: Vec::new(),
                 resumed: previous_thread.is_some(),
                 usage_baseline: previous_thread
                     .as_ref()
@@ -448,7 +449,7 @@ impl CodexAttempt {
                 "read-only"
             });
             params.as_object_mut().unwrap().remove("dynamicTools");
-            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review role must remain read-only.");
+            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review or read-only role must remain read-only.");
         }
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);
@@ -547,6 +548,7 @@ impl CodexAttempt {
     }
 
     fn refresh_quota(&mut self, store: &mut Store) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         let (account, _) =
             protocol::account(&self.rpc(store, "account/read", json!({"refreshToken":false}))?)?;
         ensure!(
@@ -573,7 +575,13 @@ impl CodexAttempt {
         ensure!(
             !self.state.native_tools
                 || self.state.turn_id.is_none()
-                || self.state.settled_turn == self.state.turn_id,
+                || self.state.settled_turn == self.state.turn_id
+                || (self
+                    .state
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|t| self.state.deferred_turns.contains(t))
+                    && self.native_turn_quiet()),
             "previous native Codex turn requires confirmed writer termination"
         );
         let attempt = store.attempt(self.state.attempt_id)?;
@@ -817,14 +825,16 @@ impl CodexAttempt {
                     Ok(snapshot)
                 },
             )?;
-            let blocked = self
+            let admission = self
                 .state
                 .quota
-                .authorize(&self.assignment, &self.policy, now()?)
-                .is_err();
+                .authorize(&self.assignment, &self.policy, now()?);
             self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
-            if blocked && self.state.turn_status == Some(TurnStatus::Running) {
-                self.interrupt(store, Outcome::Fallback)?;
+            if let Err(error) = admission {
+                if self.state.turn_status == Some(TurnStatus::Running) {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                }
             }
             state_changed = true;
         } else if method == "hook/started" {
@@ -1190,6 +1200,7 @@ impl CodexAttempt {
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
         {
+            store.record_quota_stop(self.state.attempt_id, &error)?;
             self.interrupt(store, Outcome::Fallback)?;
             self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
             return self.wire.send(&json!({"id":id,"result":{"success":false,"contentItems":[{
@@ -1289,7 +1300,8 @@ impl CodexAttempt {
             external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
                 && !self.state.external_writers_possible
                 && (!self.state.native_tools || self.state.turns_started == 0
-                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id)),
+                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id))
+                && self.state.deferred_turns.is_empty(),
             detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
                 else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
         if (self.state.turns_started == 0
@@ -1320,7 +1332,8 @@ impl CodexAttempt {
                 provider.provider_finished &= !self.state.protocol_failed
                     && self.state.turn_status != Some(TurnStatus::Running);
                 provider.external_writers_stopped &= !self.state.external_writers_possible
-                    && (!self.state.native_tools || self.state.settled_turn == self.state.turn_id);
+                    && (!self.state.native_tools || self.state.settled_turn == self.state.turn_id)
+                    && self.state.deferred_turns.is_empty();
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id
                     && provider.provider_finished

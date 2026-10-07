@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, RwLock},
     thread::{self, JoinHandle},
 };
 
@@ -26,6 +26,25 @@ use std::{
 pub struct RuntimeConfig {
     pub clients: Vec<flow::Client>,
     pub policy: Policy,
+}
+
+struct RuntimeSettings {
+    clients: Vec<flow::Client>,
+    policy: Arc<RwLock<Policy>>,
+}
+impl RuntimeSettings {
+    fn new(config: RuntimeConfig) -> Self {
+        Self {
+            clients: config.clients,
+            policy: Arc::new(RwLock::new(config.policy)),
+        }
+    }
+    fn snapshot(&self) -> RuntimeConfig {
+        RuntimeConfig {
+            clients: self.clients.clone(),
+            policy: self.policy.read().unwrap().clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -58,6 +77,9 @@ pub struct Snapshot {
     pub question: Option<String>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
+    /// While set, the worker waits for this reported quota reset (ms) and then
+    /// retries in this app session. Closing the app abandons the wait.
+    pub waiting_until: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +155,7 @@ struct State {
     pending: Option<Prompt>,
     answer: Option<bool>,
     status: Option<String>,
+    waiting_until: Option<i64>,
 }
 impl State {
     fn changed(&mut self) {
@@ -159,7 +182,7 @@ pub struct TaskController {
     store: Store,
     session: String,
     task_id: i64,
-    config: Arc<RuntimeConfig>,
+    config: Arc<RuntimeSettings>,
     execution: Arc<Execution>,
     // Compatibility constructor: this view also owns its application lifetime.
     _owned_runtime: Option<TaskRuntime>,
@@ -212,6 +235,7 @@ impl TaskController {
             running: state.running,
             cancelling: state.cancelling,
             recovering: state.recovering,
+            waiting_until: state.waiting_until,
             recovery: if state.running { None } else { owner },
             pending: state.pending.clone(),
             status: if state.closed {
@@ -305,6 +329,8 @@ impl TaskController {
                 return Ok(());
             }
             state.changed();
+            // A worker waiting for a quota reset applies new input right away.
+            self.execution.shared.ready.notify_all();
             if state.running || recovery::owner(store, self.task_id)?.is_some() {
                 return Ok(());
             }
@@ -415,15 +441,37 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("sitta-task".into())
             .spawn(move || loop {
+                let waiting_policy = config.policy.read().unwrap().clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&path, task_id, &config, shared.clone(), revision)
                 }));
+                if let Ok(Ok(flow::Status::QuotaWait { resets_ms, reason })) = &result {
+                    if wait_for_reset(&shared, *resets_ms, reason, || {
+                        *config.policy.read().unwrap() != waiting_policy
+                            || Store::open(&path)
+                                .and_then(|store| store.pending_messages(task_id))
+                                .map_or(true, |count| count != 0)
+                    }) {
+                        // Cancellation or new input may have changed the workflow.
+                        let current = Store::open(&path)
+                            .and_then(|store| store.workflow(task_id))
+                            .ok()
+                            .flatten();
+                        if let Some(saved) = current {
+                            revision = saved.revision;
+                            continue;
+                        }
+                    }
+                }
                 let mut status = match result {
                     Ok(Ok(status)) => match status {
                         flow::Status::Completed => "작업을 완료했습니다".into(),
                         flow::Status::Interrupted => "작업이 중단되었습니다".into(),
                         flow::Status::AwaitingInput(_) => "답변을 기다리고 있습니다".into(),
                         flow::Status::Paused(error) => format!("실행을 멈췄습니다: {error}"),
+                        flow::Status::QuotaWait { reason, .. } => {
+                            format!("한도 대기를 멈췄습니다: {reason}")
+                        }
                         flow::Status::Advanced => unreachable!(),
                     },
                     Ok(Err(error)) => format!("실행을 멈췄습니다: {error:#}"),
@@ -481,14 +529,72 @@ impl TaskController {
     }
 }
 
+/// Margin after the reported reset: provider usage counters can lag behind it.
+const RESET_MARGIN_MS: i64 = 5_000;
+/// A reset already in the past still waits this long, avoiding a tight retry.
+const MIN_RETRY_MS: i64 = 30_000;
+
+/// Wait in the live worker until the reported reset, a new message, cancellation
+/// or app shutdown. Returns true when the worker should run its loop again; that
+/// run re-checks fresh usage, applies messages and honours a saved cancellation.
+fn wait_for_reset(
+    shared: &Shared,
+    resets_ms: i64,
+    reason: &str,
+    changed: impl FnOnce() -> bool,
+) -> bool {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64)
+    };
+    let wake = resets_ms
+        .saturating_add(RESET_MARGIN_MS)
+        .max(now().saturating_add(MIN_RETRY_MS));
+    let mut state = shared.state.lock().unwrap();
+    if state.closed {
+        return false;
+    }
+    // Receipt and policy notifications can precede this wait. Check durable
+    // input and policy under the same lock used by their notifications.
+    if state.cancelling || changed() {
+        return true;
+    }
+    let messages = state.revision;
+    state.waiting_until = Some(wake);
+    state.status = Some(format!(
+        "사용 한도에 닿아 리셋을 기다립니다. 앱이 켜져 있으면 자동으로 이어갑니다: {reason}"
+    ));
+    state.changed();
+    loop {
+        let remaining = wake - now();
+        // Any state change (message, cancel, close) ends the wait early.
+        if state.closed || state.cancelling || remaining <= 0 || state.revision != messages + 1 {
+            break;
+        }
+        state = shared
+            .ready
+            .wait_timeout(state, std::time::Duration::from_millis(remaining as u64))
+            .unwrap()
+            .0;
+    }
+    state.waiting_until = None;
+    state.status = None;
+    let resume = !state.closed;
+    state.changed();
+    resume
+}
+
 fn run(
     path: &Path,
     task_id: i64,
-    config: &RuntimeConfig,
+    shared_config: &RuntimeSettings,
     shared: Arc<Shared>,
     mut revision: i64,
 ) -> Result<flow::Status> {
     let mut store = Store::open(path)?;
+    store.live_policy = Some(shared_config.policy.clone());
+    let mut config = shared_config.snapshot();
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
@@ -525,6 +631,11 @@ fn run(
             }
             pending
         };
+        // Usage limits can change while a task runs; each step admits work
+        // under the policy saved at that boundary. Clients never change here:
+        // hosts replace the runtime only when no task is active.
+        config.policy = shared_config.policy.read().unwrap().clone();
+        host.policy_revision = config.policy.revision.clone();
         if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
             catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
         }
@@ -836,7 +947,7 @@ impl flow::Host for InteractiveHost {
             turn_id: turn.into(),
             external_writers_stopped: confirmed,
             detail: if confirmed {
-                "사용자가 이 턴에서 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+                "사용자가 확인하지 않은 턴들이 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
             } else {
                 "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
             }

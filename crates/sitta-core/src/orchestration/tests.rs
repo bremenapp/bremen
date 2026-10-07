@@ -714,6 +714,15 @@ fn followup_binding_survives_other_roles_and_legacy_workflows_but_not_team_chang
         let id = f.flow.task_id;
         let old = f.store.team_revision(f.flow.team)?;
         let mut config = old.config;
+        config.functions.push(crate::TeamFunction {
+            id: "clarify".into(),
+            name: "Clarify".into(),
+            instructions: "Clarify the request when needed.".into(),
+            execution: Some(crate::ExecutionOverrides::default()),
+        });
+        for role in &mut config.roles {
+            role.functions.push("clarify".into());
+        }
         config.fallbacks = ["saved", "alternative"]
             .into_iter()
             .map(|name| TeamFallback {
@@ -725,7 +734,7 @@ fn followup_binding_survives_other_roles_and_legacy_workflows_but_not_team_chang
         let team = f.store.update_team(old.reference, config)?;
         f.store.select_task_team(id, team.reference.id)?;
         let mut original = f.flow.source.clone();
-        original.function = Some("align".into());
+        original.function = Some("clarify".into());
         original.fallback = Some("saved".into());
         original.alternatives = vec![FallbackChoice {
             id: "alternative".into(),

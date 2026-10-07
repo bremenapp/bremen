@@ -722,7 +722,7 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
                 .is_some_and(|r| r.kind == "codex_approval")
         })?;
         fs::write(root.join("release-approval-event"), "release")?;
-        let stopped = wait(&c, &p, |s| !s.running)?;
+        let stopped = wait(&c, &p, |s| !s.running || s.waiting_until.is_some())?;
         assert!(stopped.pending.is_none());
         assert!(respond(&mut c, &mut p, &approval, true).is_err());
         assert!(!p.workspace.join("unapproved-native-effect").exists());
@@ -731,6 +731,7 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
         assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
         assert_ne!(report.task.state, TaskState::Completed);
         if event == "quota" {
+            assert!(stopped.running && stopped.waiting_until.is_some());
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
             assert_eq!(
                 fs::read_to_string(root.join("cancel-observed"))?,
@@ -1564,4 +1565,70 @@ fn new_message_supersedes_pending_publication_permission() -> Result<()> {
         flow::Action::Reply
     ));
     Ok(())
+}
+
+#[test]
+fn ordinary_script_with_detached_writer_requires_external_cleanup_evidence() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    let script = p.root.path().join("check.py");
+    fs::write(
+        &script,
+        r#"import subprocess, sys
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', "import time; from pathlib import Path; end=time.monotonic()+30; p=Path('release-writer');\nwhile not p.exists() and time.monotonic()<end: time.sleep(.01)\nif p.exists(): Path('detached-write').write_text('writer survived')"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+Path('writer-pid').write_text(str(child.pid))
+"#,
+    )?;
+    let command = CommandRequest {
+        program: "/usr/bin/python3".into(),
+        args: vec![script.display().to_string()],
+        directory: ".".into(),
+    };
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![command],
+                on_success: None,
+                on_failure: first,
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller(&p, &models)?;
+    let result = (|| -> Result<()> {
+        run(&mut c, &mut p)?;
+        let approval = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_permission")
+        })?;
+        respond(&mut c, &mut p, &approval, true)?;
+        let cleanup = wait(&c, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == "command_cleanup")
+        })?;
+        fs::write(p.workspace.join("release-writer"), "release")?;
+        wait(&c, &p, |_| p.workspace.join("detached-write").exists())?;
+        respond(&mut c, &mut p, &cleanup, false)?;
+        wait(&c, &p, |s| !s.running)?;
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        let runs = p.store.commands(p.task.id)?;
+        let evidence = runs[0].stop.as_ref().unwrap();
+        assert!(evidence.owned_processes_stopped);
+        assert!(!evidence.external_writers_stopped);
+        Ok(())
+    })();
+    // Stop the test-owned escaped child if a receipt or wait returned an error.
+    if let Ok(pid) = fs::read_to_string(p.workspace.join("writer-pid")) {
+        if let Ok(pid) = pid.parse::<i32>() {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+    result
 }

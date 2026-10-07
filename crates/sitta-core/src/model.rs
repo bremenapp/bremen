@@ -108,6 +108,26 @@ pub struct GitWorkspace {
 
 /// A bounded binary-capable Git patch, relative to the task's starting files.
 /// A truncated patch is a preview and must not be used to apply changes.
+/// A local branch a new task can start from. `default` is set only when the
+/// repository's remote HEAD names it; otherwise no branch is marked default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitBranch {
+    pub name: String,
+    pub commit: String,
+    pub current: bool,
+    pub default: bool,
+}
+
+/// What a new worktree task would start from, read without hooks, filters,
+/// fsmonitor or network access. Uncommitted paths are not copied into a new
+/// worktree; the count lets the host say so before the task is created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSourceSummary {
+    pub branches: Vec<GitBranch>,
+    pub truncated: bool,
+    pub uncommitted: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitDiff {
     pub baseline_commit: String,

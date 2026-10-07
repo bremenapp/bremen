@@ -239,6 +239,22 @@ impl CodexAttempt {
         request: &CodexApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
+        if decision == ApprovalDecision::Approve {
+            if let Err(error) = self
+                .state
+                .quota
+                .authorize(&self.assignment, &self.policy, now()?)
+            {
+                // Refresh paths below still handle stale metadata; a known quota
+                // ceiling can immediately deny this exact tool request.
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    decision = ApprovalDecision::Cancel;
+                }
+            }
+        }
         let index = self
             .approvals
             .iter()
@@ -357,6 +373,28 @@ impl CodexAttempt {
         Ok(tools)
     }
 
+    /// The terminal-turn checks of `settle_native`, without the writer receipt.
+    pub(super) fn native_turn_quiet(&self) -> bool {
+        self.state.native_tools
+            && self.state.background_cleaned
+            && self.state.turn_status.is_some()
+            && self.state.turn_status != Some(TurnStatus::Running)
+            && !self.state.protocol_failed
+            && !self.state.external_writers_possible
+            && self.approvals.is_empty()
+    }
+
+    /// After `settle_native`, lets the same attempt start another turn. The
+    /// writer receipt for this turn is collected with the handoff's receipt.
+    pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
+        ensure!(self.native_turn_quiet(), "native Codex turn is not settled");
+        let turn = self.state.turn_id.clone().context("missing Codex turn")?;
+        if !self.state.deferred_turns.contains(&turn) {
+            self.state.deferred_turns.push(turn);
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
             self.state.native_tools
@@ -369,6 +407,7 @@ impl CodexAttempt {
             "native Codex writer termination remains unconfirmed"
         );
         self.state.settled_turn = self.state.turn_id.clone();
+        self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
 }

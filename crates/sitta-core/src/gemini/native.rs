@@ -36,7 +36,7 @@ pub(super) struct NativeState {
     waiting: Vec<(u64, Value)>,
     approvals: Vec<GeminiApproval>,
     pub(super) last_started: Option<u64>,
-    stop_seen: bool,
+    pub(super) stop_seen: bool,
     children: BTreeMap<String, subagents::Child>,
 }
 struct Tool {
@@ -127,12 +127,12 @@ impl GeminiAttempt {
             store.save_provider_state(self.state.attempt_id, &self.state)?;
             self.emit(GeminiEvent::Quota(self.state.quota.clone()))?;
         }
-        if self
+        if let Err(error) = self
             .state
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
-            .is_err()
         {
+            store.record_quota_stop(self.state.attempt_id, &error)?;
             self.interrupt(store, Outcome::Fallback)?;
         }
         Ok(())
@@ -151,7 +151,7 @@ impl GeminiAttempt {
             "허용하지 않은 Gemini 도구입니다: {name}"
         );
         ensure!(
-            self.state.settled_turn.is_none(),
+            !self.turn_closed(),
             "종료 확인 뒤 Gemini 도구가 도착했습니다"
         );
         if let Some(info) = step.get("tool_info") {
@@ -274,7 +274,7 @@ impl GeminiAttempt {
             ensure!(
                 self.state.turn_status == Some(TurnStatus::Running)
                     && !self.state.protocol_failed
-                    && self.state.settled_turn.is_none(),
+                    && !self.turn_closed(),
                 "Gemini 훅이 실행 중인 턴에 속하지 않습니다"
             );
             let post = value.get("postToolUse");
@@ -433,6 +433,7 @@ impl GeminiAttempt {
         request: &GeminiApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
         }
@@ -567,12 +568,19 @@ impl GeminiAttempt {
         }
         Ok(())
     }
-    pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
-        let native = self
-            .native
-            .as_ref()
-            .context("Gemini native 실행이 아닙니다")?;
-        ensure!(
+    /// A settled or deferred turn accepts no further tool activity.
+    fn turn_closed(&self) -> bool {
+        self.state.settled_turn.is_some()
+            || self
+                .state
+                .turn_id
+                .as_ref()
+                .is_some_and(|t| self.state.deferred_turns.contains(t))
+    }
+
+    /// The terminal-turn checks of `settle_native`, without the writer receipt.
+    pub(super) fn native_turn_quiet(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| {
             self.state.turn_status.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && !self.state.protocol_failed
@@ -582,7 +590,14 @@ impl GeminiAttempt {
                 && native.children.is_empty()
                 && native.approvals.is_empty()
                 && native.waiting.is_empty()
-                && native.bridge.empty(),
+                && native.bridge.empty()
+        })
+    }
+
+    pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
+        ensure!(self.native.is_some(), "Gemini native 실행이 아닙니다");
+        ensure!(
+            self.native_turn_quiet(),
             "Gemini native 도구 종료를 확인할 수 없습니다"
         );
         store.agent_turn_tools(
@@ -593,6 +608,21 @@ impl GeminiAttempt {
                 .context("Gemini 턴 번호가 없습니다")?,
         )
     }
+    /// After `settle_native`, lets the same attempt start another turn. The
+    /// writer receipt for this turn is collected with the handoff's receipt.
+    pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
+        self.settle_native(store)?;
+        let turn = self
+            .state
+            .turn_id
+            .clone()
+            .context("Gemini 턴 번호가 없습니다")?;
+        if !self.state.deferred_turns.contains(&turn) {
+            self.state.deferred_turns.push(turn);
+        }
+        store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         self.settle_native(store)?;
         ensure!(
@@ -603,6 +633,7 @@ impl GeminiAttempt {
             "Gemini 외부 쓰기 종료를 확인할 수 없습니다"
         );
         self.state.settled_turn = self.state.turn_id.clone();
+        self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
 }

@@ -5,6 +5,14 @@
 //! and verification from actual local command results. The macOS supervisor
 //! manages owned processes; provider authentication and remote cleanup remain
 //! adapter responsibilities.
+#[cfg(test)]
+extern crate self as sitta_core;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/support/mod.rs"]
+#[allow(dead_code, unused_imports)]
+mod test_support;
+
 mod agent_tools;
 #[cfg(target_os = "macos")]
 pub mod changes;

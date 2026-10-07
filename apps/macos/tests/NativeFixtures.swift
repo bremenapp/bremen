@@ -17,6 +17,8 @@ func fixtureHome(tasks: [JSON] = []) -> JSON {
     ]),
     "default_team": fixtureJSON(#"{"id":1,"revision":1}"#),
     "clients": .array([]), "catalog": .array([]), "projects": .array([]),
+    "project_modes": .object([:]),
+    "policy": fixtureJSON(#"{"revision":"fixture","models":[]}"#),
     "storage": fixtureStorage(),
   ])
 }

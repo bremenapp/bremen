@@ -666,7 +666,93 @@ fn tree(
     .bytes)
 }
 
+const BRANCH_LIMIT: usize = 200;
+
 impl Store {
+    /// Read the branches and uncommitted paths of a Git project root. Returns
+    /// None for a folder that is not a repository root, which can only be used
+    /// as the current folder. Nothing in the project is changed.
+    pub fn git_source_summary(&self, source: &Path) -> Result<Option<GitSourceSummary>> {
+        let source = source.canonicalize()?;
+        ensure!(source.is_dir(), "project folder is missing");
+        if !source.join(".git").try_exists()? {
+            return Ok(None);
+        }
+        let lock = Lock::acquire(self)?;
+        let top = metadata(&lock, &source, false, &["rev-parse", "--show-toplevel"])?;
+        let top = std::str::from_utf8(&top)?
+            .strip_suffix('\n')
+            .context("invalid Git root response")?;
+        if PathBuf::from(top).canonicalize()? != source {
+            return Ok(None);
+        }
+        let default = metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
+        )
+        .ok()
+        .and_then(|value| String::from_utf8(value).ok())
+        .and_then(|value| value.trim().strip_prefix("origin/").map(str::to_owned));
+        let refs = metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)%00%(objectname)%00%(HEAD)",
+                "refs/heads",
+            ],
+        )?;
+        let mut branches = Vec::new();
+        for line in std::str::from_utf8(&refs)?.lines() {
+            let mut fields = line.split('\0');
+            let (Some(name), Some(commit), Some(head)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                bail!("invalid Git branch response");
+            };
+            branches.push(GitBranch {
+                default: default.as_deref() == Some(name),
+                current: head == "*",
+                name: name.into(),
+                commit: commit.into(),
+            });
+        }
+        // Default first, then the checked-out branch, then by name.
+        branches.sort_by(|a, b| {
+            (!a.default, !a.current, &a.name).cmp(&(!b.default, !b.current, &b.name))
+        });
+        let truncated = branches.len() > BRANCH_LIMIT;
+        branches.truncate(BRANCH_LIMIT);
+        let status = metadata(
+            &lock,
+            &source,
+            false,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
+        let mut uncommitted = 0;
+        let mut records = status.split(|b| *b == 0).filter(|r| !r.is_empty());
+        while let Some(record) = records.next() {
+            uncommitted += 1;
+            // Renames and copies carry their original path as a second record.
+            if record.iter().take(2).any(|b| matches!(b, b'R' | b'C')) {
+                records.next();
+            }
+        }
+        Ok(Some(GitSourceSummary {
+            branches,
+            truncated,
+            uncommitted,
+        }))
+    }
+
     pub fn git_workspace(&self, task_id: i64) -> Result<Option<GitWorkspace>> {
         self.task(task_id)?;
         load(&self.db, task_id)

@@ -402,6 +402,7 @@ impl ClaudeAttempt {
                 queue_cleared: false,
                 native_tools: native,
                 settled_turn: None,
+                deferred_turns: Vec::new(),
                 session_persisted,
                 conversation_usage: Vec::new(),
             },
@@ -466,6 +467,7 @@ impl ClaudeAttempt {
         }
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
+        store.refresh_policy(&mut self.policy);
         let result = self.refresh_observation(store);
         if result.is_err() {
             self.state.protocol_failed = true;
@@ -530,7 +532,13 @@ impl ClaudeAttempt {
         ensure!(
             !self.state.native_tools
                 || self.state.turns_started == 0
-                || self.state.settled_turn == self.state.turn_id,
+                || self.state.settled_turn == self.state.turn_id
+                || (self
+                    .state
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|t| self.state.deferred_turns.contains(t))
+                    && self.native_turn_quiet()),
             "Claude 이전 턴의 쓰기 종료를 먼저 확인해야 합니다"
         );
         self.refresh(store)?;
@@ -685,12 +693,7 @@ impl ClaudeAttempt {
                 self.state.quota = merge_quota(store, &self.state.account, q)?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
-                if self
-                    .state
-                    .quota
-                    .authorize(&self.assignment, &self.policy, now()?)
-                    .is_err()
-                    && self.state.turn_status == Some(TurnStatus::Running)
+                if self.state.turn_status == Some(TurnStatus::Running)
                     && !(self.state.native_tools
                         && self.state.quota.refresh_required(
                             &self.assignment,
@@ -698,7 +701,14 @@ impl ClaudeAttempt {
                             now()?,
                         ))
                 {
-                    self.interrupt(store, Outcome::Fallback)?;
+                    if let Err(error) =
+                        self.state
+                            .quota
+                            .authorize(&self.assignment, &self.policy, now()?)
+                    {
+                        store.record_quota_stop(self.state.attempt_id, &error)?;
+                        self.interrupt(store, Outcome::Fallback)?;
+                    }
                 }
             }
             "system" => self.system(store, &value)?,
@@ -947,6 +957,7 @@ impl ClaudeAttempt {
                 .quota
                 .authorize(&self.assignment, &self.policy, now()?)
             {
+                store.record_quota_stop(self.state.attempt_id, &error)?;
                 // The model cannot repair missing authorization with file tools.
                 // Persist stop before replying: another model round or late tool
                 // must not treat this as an ordinary recoverable file error.
@@ -1164,7 +1175,8 @@ impl ClaudeAttempt {
                 && !self.state.external_writers_possible
                 && (!self.state.native_tools
                     || self.state.turns_started == 0
-                    || self.state.settled_turn == self.state.turn_id),
+                    || self.state.settled_turn == self.state.turn_id)
+                && self.state.deferred_turns.is_empty(),
             detail: "Claude 도구 권한·턴 종료·대기열 취소·쓰기 종료·출력 종료를 확인했습니다"
                 .into(),
         };

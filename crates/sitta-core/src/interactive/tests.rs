@@ -52,13 +52,13 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
         store,
         session: "view".into(),
         task_id: task.id,
-        config: Arc::new(RuntimeConfig {
+        config: Arc::new(RuntimeSettings::new(RuntimeConfig {
             clients: vec![],
             policy: Policy {
                 revision: "fixture".into(),
                 models: vec![],
             },
-        }),
+        })),
         execution: Arc::default(),
         _owned_runtime: None,
     };
@@ -69,7 +69,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
 fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_root, original, _) = fixture()?;
-    let mut runtime = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut runtime = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
@@ -185,4 +185,51 @@ fn trashed_task_rejects_new_input_until_restored() -> Result<()> {
     assert_eq!(controller.store.user_messages(id, 0, 10)?.len(), 2);
     assert!(!controller.snapshot()?.running);
     Ok(())
+}
+
+#[test]
+fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
+    let far = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 3_600_000;
+    for (change, resumes) in [("message", true), ("cancel", true), ("close", false)] {
+        let shared = Arc::new(Shared::default());
+        let waiting = shared.clone();
+        let worker =
+            std::thread::spawn(move || wait_for_reset(&waiting, far, "five_hour", || false));
+        let started = std::time::Instant::now();
+        loop {
+            let state = shared.state.lock().unwrap();
+            if let Some(until) = state.waiting_until {
+                assert!(until >= far);
+                assert!(state.status.as_deref().unwrap().contains("five_hour"));
+                break;
+            }
+            drop(state);
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        {
+            let mut state = shared.state.lock().unwrap();
+            match change {
+                "cancel" => state.cancelling = true,
+                "close" => state.closed = true,
+                _ => {}
+            }
+            state.changed();
+            shared.ready.notify_all();
+        }
+        assert_eq!(worker.join().unwrap(), resumes, "{change}");
+        let state = shared.state.lock().unwrap();
+        assert!(state.waiting_until.is_none() && state.status.is_none());
+    }
+}
+
+#[test]
+fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
+    let shared = Shared::default();
+    assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));
+    assert!(shared.state.lock().unwrap().waiting_until.is_none());
 }

@@ -100,11 +100,14 @@ fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
             for q in &mut s.state.quota.observations {
                 q.used_percent = 100.;
             }
-            assert!(s
-                .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
-                .is_err());
-            assert!(!p.root.path().join("native-reply").exists());
-            s.abort(&mut p.store, Outcome::Failed).unwrap();
+            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap();
+            assert_eq!(
+                p.store.attempt(p.attempt.id).unwrap().stop_requested,
+                Some(Outcome::Fallback)
+            );
+            assert!(p.store.quota_stop(p.attempt.id).unwrap().is_some());
+            s.abort(&mut p.store, Outcome::Fallback).unwrap();
         } else {
             s.answer_approval(
                 &mut p.store,
@@ -326,6 +329,11 @@ fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
         } else {
             result.unwrap();
             completed(&mut s, &mut p.store);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !p.root.path().join("native-reply").exists() {
+                assert!(Instant::now() < deadline, "denial receipt did not arrive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let response: Value =
                 serde_json::from_slice(&fs::read(p.root.path().join("native-reply")).unwrap())
                     .unwrap();

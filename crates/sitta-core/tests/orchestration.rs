@@ -1790,7 +1790,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             }
             _ => {
                 let mut unused = initial;
-                unused.role = "requirements".into();
+                unused.role = "explore".into();
                 invalid["action"]["request"] = serde_json::to_value(unused)?;
             }
         }
@@ -2034,7 +2034,11 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
 
 #[test]
 fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> Result<()> {
-    for (function, required) in [(Some("align"), false), (Some("align"), true), (None, true)] {
+    for (function, required) in [
+        (Some("clarify"), false),
+        (Some("clarify"), true),
+        (None, true),
+    ] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let mut first = request(
@@ -2052,7 +2056,7 @@ fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> 
             .into_iter()
             .collect::<Vec<_>>();
         let mut config =
-            TeamConfig::recommended("Explicit execution", &recommendations, &models.catalog)?;
+            with_test_function("Explicit execution", &recommendations, &models.catalog)?;
         config.roles[0].required = required;
         if function.is_none() {
             config.fallbacks.push(TeamFallback {
@@ -2256,14 +2260,82 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     Ok(())
 }
 
+/// Provider turns started in the first attempt, read from each fixture's log.
+fn provider_turns(p: &Project, which: Provider) -> Result<usize> {
+    Ok(match which {
+        Provider::Gemini => {
+            let attempt = p.store.report(p.task.id)?.attempts[0].attempt.id;
+            usize::try_from(
+                gemini::GeminiAttempt::saved(&p.store, attempt)?
+                    .unwrap()
+                    .turns_started,
+            )?
+        }
+        _ => fs::read_to_string(p.root.path().join(which.name()).join(
+            if which == Provider::Codex {
+                "native-turns"
+            } else {
+                "session-turns"
+            },
+        ))?
+        .lines()
+        .count(),
+    })
+}
+
+/// Two-turn fixture plans: a continuation decision, then `last`. Only the
+/// first turn runs `/usr/bin/true` unless `second_command` is set.
+fn continuation_plan(
+    p: &Project,
+    which: Provider,
+    first: flow::ModelRequest,
+    last: Option<&flow::Decision>,
+    second_command: bool,
+) -> Result<()> {
+    let root = p.root.path().join(which.name());
+    let continuing = decision(p, flow::Action::Model { request: first });
+    let mut rows = vec![
+        json!({"text":continuing,"summary":continuing,"native_commands":[["/usr/bin/true"]],"native_command":"/usr/bin/true","command":"/usr/bin/true"}),
+    ];
+    if let Some(last) = last {
+        let text = serde_json::to_string(last)?;
+        let mut row = json!({"text":text,"summary":text,"command":""});
+        if second_command {
+            row["native_commands"] = json!([["/usr/bin/true"]]);
+            row["native_command"] = json!("/usr/bin/true");
+            row["command"] = json!("/usr/bin/true");
+        }
+        rows.push(row);
+    }
+    let file = if which == Provider::Gemini {
+        "workflow-native.json"
+    } else {
+        "workflow.json"
+    };
+    fs::write(root.join(file), serde_json::to_vec(&rows)?)?;
+    Ok(())
+}
+
 #[test]
-fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<()> {
+fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
     struct BoundaryHost {
-        cancel_after_tools: bool,
+        cancel_between_turns: bool,
         confirmed: bool,
-        stopped: bool,
+        continuing: bool,
+        receipts: Vec<usize>,
     }
     impl flow::Host for BoundaryHost {
+        fn activity(&mut self, activity: flow::Activity<'_>) {
+            if matches!(
+                activity,
+                flow::Activity::Decision {
+                    continuing: true,
+                    ..
+                }
+            ) {
+                self.continuing = true;
+            }
+        }
         fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
             unreachable!()
         }
@@ -2271,7 +2343,7 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             unreachable!()
         }
         fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-            Ok(self.cancel_after_tools && self.stopped)
+            Ok(self.cancel_between_turns && self.continuing)
         }
         fn claude_approval(
             &mut self,
@@ -2284,13 +2356,24 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             );
             Ok(Some(codex::ApprovalDecision::Approve))
         }
+        fn gemini_approval(
+            &mut self,
+            _: &gemini::GeminiApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
         fn agent_stop(
             &mut self,
             attempt: &Attempt,
             turn: &str,
-            _: &[AgentToolRun],
+            tools: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
-            self.stopped = true;
+            self.receipts.push(
+                tools
+                    .iter()
+                    .filter(|r| matches!(r.tool, AgentTool::Command { .. }))
+                    .count(),
+            );
             Ok(Some(AgentStop {
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
@@ -2299,47 +2382,142 @@ fn native_continuation_stops_on_cancellation_or_unconfirmed_writers() -> Result<
             }))
         }
     }
-    for which in [Provider::Codex, Provider::Claude] {
-        for confirmed in [true, false] {
+    for which in PROVIDERS {
+        // The last case runs a command only in the first turn: a quiet final
+        // turn must not confirm the earlier command by itself.
+        for (cancel, confirmed, second_command) in [
+            (true, true, true),
+            (false, true, true),
+            (false, false, true),
+            (false, true, false),
+        ] {
             let mut p = Project::new()?;
             let models = setup(&mut p, &[which])?;
             let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
             start(&mut p, first.clone(), &[])?;
             p.mode(which, "workflow")?;
-            let root = p.root.path().join(which.name());
-            fs::write(
-                root.join("workflow.json"),
-                serde_json::to_vec(&json!({
-                    "text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]], "native_command":"/usr/bin/true"
-                }))?,
-            )?;
+            let mut ask: flow::Decision = serde_json::from_str(&decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ))?;
+            ask.plan = None;
+            continuation_plan(&p, which, first, Some(&ask), second_command)?;
             let mut host = BoundaryHost {
-                cancel_after_tools: confirmed,
+                cancel_between_turns: cancel,
                 confirmed,
-                stopped: false,
+                continuing: false,
+                receipts: Vec::new(),
             };
             let status = models.advance(&mut p, &mut host)?;
-            if confirmed {
-                assert_eq!(status, flow::Status::Interrupted);
-                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
-                assert!(p.store.task_plan(p.task.id)?.unwrap().evidence.is_empty());
+            let turns = provider_turns(&p, which)?;
+            if cancel {
+                // No second provider turn starts; the deferred command turn
+                // stays unconfirmed because cancellation withdraws the prompt.
+                assert_eq!(turns, 1);
+                assert!(host.receipts.is_empty());
+            } else {
+                // One receipt at the handoff covers both turns' commands.
+                assert_eq!(turns, 2);
+                assert_eq!(host.receipts, vec![1 + usize::from(second_command)]);
+            }
+            if confirmed && !cancel {
+                assert_eq!(status, flow::Status::AwaitingInput("Next?".into()));
             } else {
                 assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
                 assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-                assert!(p.store.task_plan(p.task.id)?.is_none());
             }
-            assert_eq!(
-                fs::read_to_string(root.join(if which == Provider::Codex {
-                    "native-turns"
-                } else {
-                    "session-turns"
-                }))?
-                .lines()
-                .count(),
-                1
-            );
             assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -> Result<()> {
+    struct MessageHost {
+        db: std::path::PathBuf,
+        task: i64,
+        receipts: Vec<usize>,
+    }
+    impl flow::Host for MessageHost {
+        fn activity(&mut self, activity: flow::Activity<'_>) {
+            if matches!(
+                activity,
+                flow::Activity::Decision {
+                    continuing: true,
+                    ..
+                }
+            ) {
+                Store::open(&self.db)
+                    .and_then(|mut s| s.send_message(self.task, "between-turns", "Stop and ask me"))
+                    .unwrap();
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+        fn claude_approval(
+            &mut self,
+            _: &claude::ClaudeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+        fn gemini_approval(
+            &mut self,
+            _: &gemini::GeminiApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn: &str,
+            tools: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            self.receipts.push(
+                tools
+                    .iter()
+                    .filter(|r| matches!(r.tool, AgentTool::Command { .. }))
+                    .count(),
+            );
+            Ok(Some(AgentStop {
+                attempt_id: attempt.id,
+                turn_id: turn.into(),
+                external_writers_stopped: true,
+                detail: "fixture process receipt".into(),
+            }))
+        }
+    }
+    for which in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first.clone(), &[])?;
+        p.mode(which, "workflow")?;
+        continuation_plan(&p, which, first, None, false)?;
+        let mut host = MessageHost {
+            db: p.db.clone(),
+            task: p.task.id,
+            receipts: Vec::new(),
+        };
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "{which:?}"
+        );
+        assert_eq!(host.receipts, vec![1], "{which:?}");
+        assert_eq!(provider_turns(&p, which)?, 1, "{which:?}");
+        let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+        assert!(attempt.stop.as_ref().unwrap().confirmed(), "{which:?}");
+        assert!(p.store.workflow(p.task.id)?.unwrap().user_message.is_some());
     }
     Ok(())
 }
@@ -3063,7 +3241,7 @@ fn followup_backlog_retains_unseen_messages_until_an_accepted_decision() -> Resu
 
 #[test]
 fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Result<()> {
-    for function in [Some("align"), None] {
+    for function in [Some("clarify"), None] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let mut first = request(
@@ -3080,7 +3258,7 @@ fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Res
             })
             .into_iter()
             .collect::<Vec<_>>();
-        let mut config = TeamConfig::recommended(
+        let mut config = with_test_function(
             "Explicit follow-up execution",
             &recommendations,
             &models.catalog,
@@ -3629,5 +3807,132 @@ fn completed_followup_uses_a_proposed_configured_fallback() -> Result<()> {
         last.team.as_ref().unwrap().fallback.as_deref(),
         Some("gemini")
     );
+    Ok(())
+}
+
+/// Team functions are user-defined; the starter team has none. Tests that
+/// exercise function inheritance add one with the recommended execution.
+fn with_test_function(
+    name: &str,
+    recommendations: &[TeamRecommendation],
+    catalog: &[ModelCapabilities],
+) -> Result<TeamConfig> {
+    let mut config = TeamConfig::recommended(name, &[], catalog)?;
+    for recommendation in recommendations {
+        let RecommendationTarget::Function(id) = &recommendation.target else {
+            anyhow::bail!("only function recommendations are supported here");
+        };
+        config.functions.push(TeamFunction {
+            id: id.clone(),
+            name: id.clone(),
+            instructions: "Clarify the request when needed.".into(),
+            execution: Some(ExecutionOverrides {
+                model: Some(Preference::Fixed(recommendation.model.clone())),
+                effort: Some(Preference::Fixed(recommendation.effort.clone())),
+                fallbacks: None,
+            }),
+        });
+        for role in &mut config.roles {
+            role.functions.push(id.clone());
+        }
+    }
+    Ok(config)
+}
+
+#[test]
+fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Codex, "quota-high")?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as i64;
+    let flow::Status::QuotaWait { resets_ms, reason } = models.advance(&mut p, &mut Host::new())?
+    else {
+        anyhow::bail!("expected a quota wait");
+    };
+    assert!(resets_ms > now);
+    assert!(reason.contains("quota limit reached"));
+    // Nothing ran, so the same dispatch can retry without replanning. Usage
+    // observed in this reset window does not drop, so the retry waits again.
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    p.mode(Provider::Codex, "workflow")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::QuotaWait { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
+    for confirmed in [true, false] {
+        struct Cleanup {
+            confirmed: bool,
+        }
+        impl flow::Host for Cleanup {
+            fn command_permission(
+                &mut self,
+                _: &CommandRequest,
+            ) -> Result<Option<CommandPermission>> {
+                unreachable!()
+            }
+            fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+                unreachable!()
+            }
+            fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+                Ok(false)
+            }
+            fn agent_stop(
+                &mut self,
+                attempt: &Attempt,
+                turn_id: &str,
+                _: &[AgentToolRun],
+            ) -> Result<Option<AgentStop>> {
+                Ok(Some(AgentStop {
+                    attempt_id: attempt.id,
+                    turn_id: turn_id.into(),
+                    external_writers_stopped: self.confirmed,
+                    detail: "fixture command and writers observed".into(),
+                }))
+            }
+        }
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        p.mode(Provider::Codex, "workflow")?;
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, flow::Action::Model { request: first }), "next_quota": 95,
+                "native_commands": [["/usr/bin/true"]]
+            }))?,
+        )?;
+        let status = models.advance(&mut p, &mut Cleanup { confirmed })?;
+        if confirmed {
+            assert!(
+                matches!(status, flow::Status::QuotaWait { .. }),
+                "{status:?}"
+            );
+            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+        } else {
+            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        }
+    }
     Ok(())
 }

@@ -182,3 +182,139 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
     assert!(!other_workspace.join("late-write").exists());
     Ok(())
 }
+
+#[test]
+fn changed_policy_stops_same_conversation_continuation_and_wakes_quota_wait() -> Result<()> {
+    let (mut p, models, first) = fixture()?;
+    let path = p.root.path().join("codex/workflow.json");
+    p.mode(Provider::Codex, "workflow")?;
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "text": decision(&p, flow::Action::Model { request: first }),
+            "wait_before_complete": true
+        }))?,
+    )?;
+    let mut app = runtime(&p, &models)?;
+    let mut view = app.open_task(p.task.id)?;
+    run(&mut view, &mut p)?;
+    wait(&view, &p, |_| {
+        p.root.path().join("codex/turn-ready").exists()
+    })?;
+    let mut lowered = models.policy.clone();
+    // Settings callers need not invent a new revision to update a limit.
+    for model in &mut lowered.models {
+        for limit in &mut model.limits {
+            limit.max_percent = 1.;
+        }
+    }
+    app.set_policy(lowered)?;
+    fs::write(p.root.path().join("codex/turn-release"), "continue")?;
+    wait(&view, &p, |s| s.waiting_until.is_some())?;
+    let turns = p.root.path().join("codex/native-turns");
+    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Continue?".into(),
+            },
+        ),
+        None,
+    )?;
+    app.set_policy(models.policy.clone())?;
+    wait(&view, &p, |s| !s.running)?;
+    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 2);
+    assert!(matches!(
+        p.store.workflow(p.task.id)?.unwrap().action,
+        flow::Action::Ask { .. }
+    ));
+    app.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Result<()> {
+    for provider in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[provider])?;
+        let first = request(
+            &models.catalog,
+            provider,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first, &[])?;
+        response(
+            &p,
+            provider,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Next?".into(),
+                },
+            ),
+            None,
+        )?;
+        let name = match provider {
+            Provider::Codex => "codex",
+            Provider::Claude => "claude",
+            Provider::Gemini => "gemini",
+        };
+        if provider == Provider::Gemini {
+            fs::write(
+                p.root.path().join("gemini/workflow-native-command"),
+                "touch forbidden-by-new-policy",
+            )?;
+        } else {
+            let path = p.root.path().join(name).join("workflow.json");
+            let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            if provider == Provider::Codex {
+                payload["native_commands"] = json!([["/usr/bin/touch", "forbidden-by-new-policy"]]);
+                payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+            } else {
+                payload["native_command"] = json!("touch forbidden-by-new-policy");
+            }
+            fs::write(path, serde_json::to_vec(&payload)?)?;
+        }
+        let mut app = runtime(&p, &models)?;
+        let mut view = app.open_task(p.task.id)?;
+        run(&mut view, &mut p)?;
+        wait(&view, &p, |s| {
+            s.pending
+                .as_ref()
+                .is_some_and(|p| p.kind == format!("{name}_approval"))
+        })?;
+        let mut lowered = models.policy.clone();
+        lowered.revision = "lowered-at-approval".into();
+        for model in &mut lowered.models {
+            for limit in &mut model.limits {
+                limit.max_percent = 1.;
+            }
+        }
+        app.set_policy(lowered)?;
+        let current = view.snapshot()?;
+        respond(&mut view, &mut p, &current, true)?;
+        let stopped = wait(&view, &p, |s| !s.running || s.waiting_until.is_some())?;
+        assert!(
+            !p.workspace.join("forbidden-by-new-policy").exists(),
+            "{provider:?}: {stopped:?}"
+        );
+        if provider == Provider::Gemini {
+            // Interrupting this CLI does not produce an idle Stop receipt.
+            // Missing provider evidence must not become an automatic retry.
+            assert!(!stopped.running);
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        } else {
+            assert!(
+                stopped.running,
+                "quota-only refusal should wait after safe cleanup: {provider:?}: {stopped:?}"
+            );
+        }
+        app.shutdown()?;
+    }
+    Ok(())
+}

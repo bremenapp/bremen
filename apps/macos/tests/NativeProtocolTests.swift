@@ -111,6 +111,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     _ = try decode(ConnectionReply.self, "connection")
     _ = try decode(ShutdownReply.self, "shutdown")
     _ = try decode(DetachReply.self, "detach")
+    let info = try decode(ProjectInfoReply.self, "project_info")
+    precondition(info.git == nil)
+    try rejects(ProjectInfoReply.self, .object([:]))
+    try rejects(CreatedTaskReply.self, changing(fixtures["created"]!, "run_error", to: nil))
     let stream = try decode(TimelineStream.self, "stream")
     precondition(stream.status == .complete)
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
@@ -161,6 +165,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
         NativeRequests.Connect(
           client: .init(provider: "codex", executable: "/tmp/peer"), workspace: "/tmp",
           max_percent: 90)),
+      requestJSON(
+        NativeRequests.Connect(
+          client: .init(provider: "codex", executable: "/tmp/peer"), workspace: nil,
+          max_percent: 90)),
+      requestJSON(NativeRequests.SetLimits(provider: "codex", limits: ["five_hour": 80])),
+      requestJSON(NativeRequests.ProjectInfo(project: "/tmp")),
       requestJSON(
         NativeRequests.ConfigureTeam(
           expected: home.default_team, model: home.catalog[0]["model"],

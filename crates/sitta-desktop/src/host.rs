@@ -8,6 +8,7 @@ use sitta_core::{
     *,
 };
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::Write,
     os::{
@@ -44,8 +45,19 @@ pub(super) enum Request {
     },
     Connect {
         client: Client,
-        workspace: PathBuf,
+        /// Optional: discovery runs in an empty app directory without a project.
+        workspace: Option<PathBuf>,
         max_percent: f64,
+        /// Per-window ceilings that override `max_percent`, keyed by window.
+        #[serde(default)]
+        limits: BTreeMap<String, f64>,
+    },
+    SetLimits {
+        provider: Provider,
+        limits: BTreeMap<String, f64>,
+    },
+    ProjectInfo {
+        project: PathBuf,
     },
     ConfigureTeam {
         expected: TeamRef,
@@ -95,7 +107,7 @@ pub(super) enum Request {
     Shutdown {},
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WorkspaceMode {
     Current,
@@ -109,6 +121,9 @@ struct Settings {
     runtime: RuntimeConfig,
     catalog: Vec<ModelCapabilities>,
     projects: Vec<PathBuf>,
+    /// The workspace mode last chosen for each project, preselected next time.
+    #[serde(default)]
+    project_modes: BTreeMap<PathBuf, WorkspaceMode>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -123,6 +138,7 @@ impl Default for Settings {
             },
             catalog: vec![],
             projects: vec![],
+            project_modes: BTreeMap::new(),
         }
     }
 }
@@ -247,11 +263,18 @@ impl AppHost {
         Ok(json!({ "tasks": tasks, "teams": self.store.teams()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
-            "projects": self.settings.projects,
+            "projects": self.settings.projects, "project_modes": self.settings.project_modes,
+            "policy": self.settings.runtime.policy,
             "directory": self.directory, "closing": self.closing, "storage": self.maintenance.as_ref().map(|m|m.status()) }))
     }
 
-    fn connect(&mut self, client: Client, workspace: &Path, max_percent: f64) -> Result<Value> {
+    fn connect(
+        &mut self,
+        client: Client,
+        workspace: Option<&Path>,
+        max_percent: f64,
+        overrides: &BTreeMap<String, f64>,
+    ) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
             "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
@@ -260,11 +283,22 @@ impl AppHost {
             client.executable.is_absolute() && client.executable.is_file(),
             "CLI 실행 파일을 선택하세요"
         );
-        ensure!(
-            max_percent.is_finite() && max_percent > 0.0 && max_percent <= 100.0,
-            "사용률 상한은 0보다 크고 100 이하여야 합니다"
-        );
-        let workspace = workspace.canonicalize()?;
+        for value in std::iter::once(&max_percent).chain(overrides.values()) {
+            ensure_percent(*value)?;
+        }
+        // Discovery reads account metadata only. Without a project it runs in an
+        // empty app-owned directory, never in the user's home or a project.
+        let workspace = match workspace {
+            Some(path) => path.canonicalize()?,
+            None => {
+                let path = self.directory.join("discovery");
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&path)?;
+                path.canonicalize()?
+            }
+        };
         ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
         let (catalog, observations) = match client.provider {
             Provider::Codex => {
@@ -286,11 +320,7 @@ impl AppHost {
             !catalog.is_empty(),
             "연결된 계정에서 지원 모델을 확인하지 못했습니다"
         );
-        let provider = match client.provider {
-            Provider::Codex => "openai",
-            Provider::Claude => "anthropic",
-            Provider::Gemini => "google",
-        };
+        let provider = provider_name(client.provider);
         let mut next = self.settings.clone();
         next.runtime
             .clients
@@ -315,7 +345,10 @@ impl AppHost {
                 {
                     limits.push(QuotaLimit {
                         window: bucket.window.clone(),
-                        max_percent,
+                        max_percent: overrides
+                            .get(&bucket.window)
+                            .copied()
+                            .unwrap_or(max_percent),
                         max_age_ms: 60_000,
                     });
                 }
@@ -339,6 +372,38 @@ impl AppHost {
         self.runtime = replacement;
         self.settings = next;
         Ok(json!({ "home": self.home(None)?, "observations": observations }))
+    }
+
+    /// Change saved ceilings without rediscovery. Running tasks keep working
+    /// and admit their next model call or command under the new limits.
+    fn set_limits(&mut self, provider: Provider, limits: &BTreeMap<String, f64>) -> Result<Value> {
+        let provider = provider_name(provider);
+        let mut next = self.settings.clone();
+        let mut found = Vec::new();
+        for model in &mut next.runtime.policy.models {
+            if model.model.provider != provider {
+                continue;
+            }
+            for limit in &mut model.limits {
+                if let Some(value) = limits.get(&limit.window) {
+                    ensure_percent(*value)?;
+                    limit.max_percent = *value;
+                    found.push(limit.window.clone());
+                }
+            }
+        }
+        ensure!(
+            limits.keys().all(|window| found.contains(window)),
+            "이 계정이 보고하지 않은 한도 구간입니다"
+        );
+        next.runtime.policy.revision = format!(
+            "desktop-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
+        self.save_settings(&next)?;
+        self.runtime.set_policy(next.runtime.policy.clone())?;
+        self.settings = next;
+        self.home(None)
     }
 
     fn prepare(&mut self, task_id: i64) -> Result<()> {
@@ -370,6 +435,16 @@ impl AppHost {
         let controller = self.runtime.open_task(task_id)?;
         self.view = Some((task_id, controller));
         self.current(None)
+    }
+
+    fn run_current(&mut self) -> Result<()> {
+        let (_, controller) = self.view.as_mut().context("작업을 선택하세요")?;
+        let snapshot = controller.snapshot()?;
+        controller.apply(interactive::Action::Run {
+            session: snapshot.session,
+            revision: snapshot.revision,
+            workflow_revision: snapshot.workflow_revision,
+        })
     }
 
     fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
@@ -439,7 +514,12 @@ impl AppHost {
                 client,
                 workspace,
                 max_percent,
-            } => self.connect(client, &workspace, max_percent),
+                limits,
+            } => self.connect(client, workspace.as_deref(), max_percent, &limits),
+            Request::SetLimits { provider, limits } => self.set_limits(provider, &limits),
+            Request::ProjectInfo { project } => Ok(json!({
+                "git": self.store.git_source_summary(&project)?,
+            })),
             Request::ConfigureTeam {
                 expected,
                 model,
@@ -507,6 +587,9 @@ impl AppHost {
                 next.projects.retain(|p| p != &project);
                 next.projects.insert(0, project.clone());
                 next.projects.truncate(20);
+                next.project_modes.insert(project.clone(), mode);
+                next.project_modes
+                    .retain(|path, _| next.projects.contains(path));
                 self.save_settings(&next)?;
                 self.settings = next;
                 let task = match mode {
@@ -534,9 +617,12 @@ impl AppHost {
                 self.prepare(task.id).with_context(|| {
                     format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id)
                 })?;
-                Ok(
-                    json!({ "task_id": task.id, "view": self.open_task(task.id)?, "home": self.home(None)? }),
-                )
+                self.open_task(task.id)?;
+                // Sending a new request runs it. A failed start keeps the saved
+                // task and reports why; reopening a task never runs it.
+                let run_error = self.run_current().err().map(|e| format!("{e:#}"));
+                Ok(json!({ "task_id": task.id, "view": self.current(None)?,
+                    "home": self.home(None)?, "run_error": run_error }))
             }
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
@@ -584,6 +670,22 @@ impl AppHost {
             }
         }
     }
+}
+
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "openai",
+        Provider::Claude => "anthropic",
+        Provider::Gemini => "google",
+    }
+}
+
+fn ensure_percent(value: f64) -> Result<()> {
+    ensure!(
+        value.is_finite() && value > 0.0 && value <= 100.0,
+        "사용률 상한은 0보다 크고 100 이하여야 합니다"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

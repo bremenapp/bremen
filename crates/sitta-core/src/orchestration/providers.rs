@@ -202,6 +202,14 @@ impl Session {
                                             receipt,
                                             ApprovalDecision::Cancel,
                                         )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
                                     } else {
                                         return Err(error);
                                     }
@@ -283,6 +291,14 @@ impl Session {
                                             receipt,
                                             ApprovalDecision::Cancel,
                                         )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
                                     } else {
                                         return Err(error);
                                     }
@@ -359,6 +375,14 @@ impl Session {
                                             receipt,
                                             ApprovalDecision::Cancel,
                                         )?;
+                                    } else if error.is::<crate::policy::QuotaLimitReached>() {
+                                        store.record_quota_stop(attempt.id, &error)?;
+                                        s.interrupt(store, Outcome::Fallback)?;
+                                        s.answer_approval(
+                                            store,
+                                            receipt,
+                                            ApprovalDecision::Cancel,
+                                        )?;
                                     } else {
                                         return Err(error);
                                     }
@@ -407,11 +431,82 @@ impl Session {
             }
         }
     }
-    pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
+    /// True between turns: the last turn is settled or its receipt is deferred
+    /// to the handoff, so no provider work is running.
+    pub fn between_turns(&self) -> bool {
+        let deferred = |turn: &Option<String>, deferred: &[String], failed: bool| {
+            !failed && turn.as_ref().is_some_and(|t| deferred.contains(t))
+        };
+        self.settled()
+            || match self {
+                Self::Codex { run: s, .. } => deferred(
+                    &s.state().turn_id,
+                    &s.state().deferred_turns,
+                    s.state().protocol_failed,
+                ),
+                Self::Claude { run: s, .. } => deferred(
+                    &s.state().turn_id,
+                    &s.state().deferred_turns,
+                    s.state().protocol_failed,
+                ),
+                Self::Gemini { run: s, .. } => deferred(
+                    &s.state().turn_id,
+                    &s.state().deferred_turns,
+                    s.state().protocol_failed,
+                ),
+            }
+    }
+    fn deferred_turns(&self) -> Vec<String> {
+        match self {
+            Self::Codex { run: s, .. } => s.state().deferred_turns.clone(),
+            Self::Claude { run: s, .. } => s.state().deferred_turns.clone(),
+            Self::Gemini { run: s, .. } => s.state().deferred_turns.clone(),
+        }
+    }
+    /// Checks that a terminal native turn left no provider work running. The
+    /// external-writer receipt is collected later by `settle`.
+    pub fn check_turn(&mut self, store: &mut Store) -> Result<()> {
         if self.settled() {
             return Ok(());
         }
-        let (tools, turn, id, message_superseded) = match self {
+        match self {
+            Self::Codex { run: s, .. } if s.state().native_tools => {
+                s.settle_native(store).map(drop)
+            }
+            Self::Claude { run: s, .. } if s.state().native_tools => {
+                s.settle_native(store).map(drop)
+            }
+            Self::Gemini { run: s, .. } if s.state().native_tools => {
+                s.settle_native(store).map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+    /// Continues the same execution without asking for writers yet; the
+    /// handoff's `settle` covers this turn.
+    pub fn defer(&mut self, store: &mut Store) -> Result<()> {
+        if self.settled() {
+            return Ok(());
+        }
+        match self {
+            Self::Codex { run: s, .. } if s.state().native_tools => s.defer_native_stop(store),
+            Self::Claude { run: s, .. } if s.state().native_tools => s.defer_native_stop(store),
+            Self::Gemini { run: s, .. } if s.state().native_tools => s.defer_native_stop(store),
+            _ => Ok(()),
+        }
+    }
+    /// One writer receipt for every unconfirmed turn of this connection.
+    pub fn settle(&mut self, store: &mut Store, host: &mut impl Host) -> Result<()> {
+        let started = match self {
+            Self::Codex { run: s, .. } => s.state().turn_id.is_some(),
+            Self::Claude { run: s, .. } => s.state().turn_id.is_some(),
+            Self::Gemini { run: s, .. } => s.state().turn_id.is_some(),
+        };
+        if self.settled() || !started {
+            return Ok(());
+        }
+        let deferred = self.deferred_turns();
+        let (current, turn, id, message_superseded) = match self {
             Self::Codex {
                 run: s,
                 message_superseded,
@@ -445,17 +540,23 @@ impl Session {
             _ => return Ok(()),
         };
         let turn = turn.context("missing native turn")?;
+        let mut tools = Vec::new();
+        for earlier in deferred.iter().filter(|t| **t != turn) {
+            tools.extend(store.agent_turn_tools(id, earlier)?);
+        }
+        tools.extend(current);
         let receipt = if tools.iter().all(|r| {
             r.status == AgentToolStatus::Declined || !matches!(r.tool, AgentTool::Command { .. })
         }) {
             AgentStop { attempt_id:id, turn_id:turn, external_writers_stopped:true,
-                detail:"only synchronous native file tools or no native tools executed; no commands or external integrations ran".into() }
+                detail:"only synchronous native file tools or no native tools executed in any unconfirmed turn; no commands or external integrations ran".into() }
         } else {
             let attempt = store.attempt(id)?;
             loop {
                 let cancelled = host.cancelled(Active::Model(id))?;
                 let stop = store.attempt(id)?.stop_requested;
-                let superseded = message_superseded && stop == Some(Outcome::Fallback);
+                let superseded = (message_superseded || store.quota_stop(id)?.is_some())
+                    && stop == Some(Outcome::Fallback);
                 if cancelled || (stop.is_some() && !superseded) {
                     let outcome = stop.unwrap_or(Outcome::Cancelled);
                     match self {
