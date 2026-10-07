@@ -150,7 +150,49 @@ struct HomeReply: Decodable, Sendable {
   let clients: [ClientConfiguration]
   let catalog: [JSON]
   let projects: [String]
+  let project_modes: [String: String]
+  let policy: PolicyReply
   let storage: StorageStatus
+}
+struct PolicyReply: Decodable, Sendable {
+  struct Limit: Decodable, Sendable {
+    let window: String
+    let max_percent: Double
+  }
+  struct Model: Decodable, Sendable {
+    let model: JSON
+    let limits: [Limit]
+  }
+  let revision: String
+  let models: [Model]
+  /// Each provider's reported windows with their saved ceilings. Models of one
+  /// account share windows; the first saved value per window is shown.
+  var windows: [(provider: String, window: String, percent: Double)] {
+    var seen = Set<String>()
+    var result: [(provider: String, window: String, percent: Double)] = []
+    for entry in models {
+      let provider = entry.model["provider"].text
+      for limit in entry.limits where seen.insert(provider + "\u{0}" + limit.window).inserted {
+        result.append((provider, limit.window, limit.max_percent))
+      }
+    }
+    return result
+  }
+}
+struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
+  let name: String
+  let commit: String
+  let current: Bool
+  let `default`: Bool
+  var id: String { name }
+}
+struct GitSourceSummary: Codable, Equatable, Sendable {
+  let branches: [GitBranchRow]
+  let truncated: Bool
+  let uncommitted: Int
+}
+struct ProjectInfoReply: Decodable, Sendable {
+  @RequiredNullable var git: GitSourceSummary?
 }
 struct TrashReply: Decodable, Sendable {
   struct Row: Decodable, Sendable, Identifiable {
@@ -180,6 +222,7 @@ struct CreatedTaskReply: Decodable, Sendable {
   let task_id: Int64
   let view: TaskViewReply
   let home: HomeReply
+  @RequiredNullable var run_error: String?
 }
 struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
 struct ShutdownReply: Decodable, Sendable {

@@ -284,28 +284,43 @@ private struct NewTaskView: View {
           Text(team.config["name"].text).tag(team.id)
         }
       }
+      let git = model.projectInfo?.git
       Picker("작업 위치", selection: $model.workspaceMode) {
         Text("직접 선택하세요").tag("")
         Text("현재 폴더").tag("current")
-        Text("새 Git worktree").tag("git_worktree")
+        if git != nil { Text("새 Git worktree").tag("git_worktree") }
       }
-      if model.workspaceMode == "git_worktree" {
-        TextField("Git 기준 브랜치 또는 커밋", text: $model.base)
-        Text("선택한 커밋에서 새 작업 공간을 만듭니다. 원본의 미커밋 변경은 포함하지 않습니다.").font(.caption)
+      if model.workspaceMode == "git_worktree", let git {
+        Picker("시작 지점", selection: $model.base) {
+          ForEach(git.branches) { branch in
+            Text(
+              branch.name + (branch.default ? " (기본 브랜치)" : branch.current ? " (현재 브랜치)" : "")
+            ).tag(branch.name)
+          }
+        }
+        Text(
+          git.uncommitted > 0
+            ? "원본 폴더의 커밋하지 않은 변경 \(git.uncommitted)개 파일은 이 작업에 들어가지 않습니다."
+            : "선택한 브랜치의 커밋에서 새 작업 공간을 만듭니다."
+        ).font(.caption)
       } else if model.workspaceMode == "current" {
-        Text("현재 폴더와 기존 미커밋 변경을 함께 사용합니다.").font(.caption)
+        Text(
+          git == nil
+            ? "Git 저장소가 아니어서 현재 폴더에서만 작업합니다."
+            : "현재 폴더에서 커밋하지 않은 변경 \(git?.uncommitted ?? 0)개 파일과 함께 작업합니다."
+        ).font(.caption)
       }
       Text("작업 요청").font(.headline)
       TextEditor(text: $model.newRequest).frame(height: 150).border(Color.secondary.opacity(0.3))
         .accessibilityLabel("새 작업 요청")
-      Text("팀의 모델과 effort는 연결 및 팀 설정에서 먼저 선택하세요. 작업 생성은 모델을 실행하지 않습니다.").font(.caption)
+      Text("보내면 작업을 만들고 바로 실행합니다. 저장된 작업을 다시 열 때는 실행하지 않습니다.").font(.caption)
         .foregroundStyle(.secondary)
       if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
       HStack {
         Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
         Spacer()
         if model.busy { ProgressView().controlSize(.small) }
-        Button("작업 만들기") { model.createTask { showing = false } }
+        Button("보내고 실행") { model.createTask { showing = false } }
           .disabled(
             model.busy || model.project.isEmpty || model.workspaceMode.isEmpty
               || model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -324,6 +339,7 @@ private struct SettingsView: View {
   @State private var modelIndex = -1
   @State private var effort = ""
   @State private var copyName = ""
+  @State private var limits: [String: Double] = [:]
   var team: TeamRow? { model.teams.first { $0.id == teamID } }
   var chosen: JSON {
     model.catalog.indices.contains(modelIndex) ? model.catalog[modelIndex] : .null
@@ -355,12 +371,7 @@ private struct SettingsView: View {
               }
             }
             HStack {
-              Text(model.project.isEmpty ? "프로젝트 폴더 필요" : model.project).lineLimit(1)
-              Spacer()
-              Button("프로젝트 선택") { model.pickFolder() }
-            }
-            HStack {
-              Text("각 한도 구간의 사용률 상한 (%)")
+              Text("처음 연결할 때 모든 한도 구간의 사용률 상한 (%)")
               TextField("상한", value: $percent, format: .number).frame(width: 70)
             }
             Text("동일 계정의 외부 사용과 전파 지연 때문에 정확한 절대 상한을 보장하지는 않습니다.").font(.caption).foregroundStyle(
@@ -368,15 +379,47 @@ private struct SettingsView: View {
             Button("연결 확인 및 저장") {
               model.connect(provider: provider, executable: executable, percent: percent)
             }
-            .disabled(
-              model.busy || executable.isEmpty
-                || model.project.isEmpty)
+            .disabled(model.busy || executable.isEmpty)
             Text(
               "저장된 연결: "
                 + (model.home?.clients ?? []).map(\.provider).joined(separator: ", ")
             )
             .font(.caption).foregroundStyle(.secondary)
             Text("실행할 때 계정과 한도를 다시 확인합니다. 연결 변경은 실행 중인 작업이 없을 때만 가능합니다.").font(.caption)
+          }.padding(8)
+        }
+        GroupBox("사용률 상한") {
+          VStack(alignment: .leading, spacing: 8) {
+            let windows = model.home?.policy.windows ?? []
+            if windows.isEmpty { Text("연결한 계정이 보고한 한도 구간이 없습니다.").font(.caption) }
+            ForEach(Array(windows.enumerated()), id: \.offset) { _, entry in
+              let key = entry.provider + "\u{0}" + entry.window
+              let value = Binding(
+                get: { limits[key] ?? entry.percent }, set: { limits[key] = $0.rounded() })
+              HStack {
+                Text("\(entry.provider) \(entry.window)").frame(width: 170, alignment: .leading)
+                Slider(value: value, in: 1...100, step: 1)
+                  .accessibilityLabel("\(entry.provider) \(entry.window) 사용률 상한")
+                TextField("상한", value: value, format: .number).frame(width: 52)
+                Text("%")
+              }
+            }
+            HStack {
+              Text("실행 중인 작업은 다음 모델 호출이나 명령부터 새 상한을 적용합니다.").font(.caption)
+                .foregroundStyle(.secondary)
+              Spacer()
+              Button("상한 저장") {
+                var byProvider: [String: [String: Double]] = [:]
+                for entry in windows {
+                  let key = entry.provider + "\u{0}" + entry.window
+                  if let value = limits[key], value != entry.percent {
+                    byProvider[entry.provider, default: [:]][entry.window] = min(max(value, 1), 100)
+                  }
+                }
+                model.setLimits(byProvider.map { (provider: $0.key, limits: $0.value) })
+                limits = [:]
+              }.disabled(model.busy || limits.isEmpty)
+            }
           }.padding(8)
         }
         GroupBox("팀") {
