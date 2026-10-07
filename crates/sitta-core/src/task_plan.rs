@@ -420,6 +420,7 @@ mod tests {
             }],
         )?;
         team.roles.push(TeamRole {
+            definition: None,
             id: "compatibility".into(),
             name: "Compatibility".into(),
             kind: RoleKind::Review,

@@ -6,7 +6,7 @@ pub(super) enum Evidence<'a> {
     Assessment(&'a Assessment),
 }
 
-pub(super) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
+pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
             "SELECT revision,data FROM orchestrations WHERE task_id=?1",
@@ -15,11 +15,58 @@ pub(super) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
         )
         .optional()?;
     raw.map(|(revision, data)| {
-        let mut value: Workflow = decode(data)?;
+        let mut raw: serde_json::Value = serde_json::from_str(&data)?;
+        // Retired fields remain in historical SQLite JSON. Project them into the
+        // current contract on read; new model proposals reject these fields.
+        if data.contains("\"fallback\"") || data.contains("\"alternatives\"") {
+            let team = crate::limits::effective_team(db, id)?;
+            legacy_requests(&mut raw, &team)?;
+        }
+        let mut value: Workflow = serde_json::from_value(raw)?;
         value.revision = revision;
         Ok(value)
     })
     .transpose()
+}
+
+fn legacy_requests(value: &mut serde_json::Value, team: &TeamRevision) -> Result<()> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if fields.contains_key("role")
+                && fields.contains_key("model")
+                && fields.contains_key("effort")
+            {
+                let fallback = fields.remove("fallback");
+                fields.remove("alternatives");
+                let role = fields["role"].as_str().context("legacy role is missing")?;
+                if fallback.as_ref().is_some_and(|v| v.is_string())
+                    || team.config.runtime_models.contains_key(role)
+                {
+                    let function = fields.get("function").and_then(|v| v.as_str());
+                    let choices = team.config.execution_preferences(role, function)?;
+                    // A legacy fallback-only configuration may have no primary.
+                    // Keep its history readable; normal validation still refuses
+                    // execution until the pinned configuration is concrete.
+                    if let (Preference::Fixed(model), Preference::Fixed(effort)) =
+                        (choices.model, choices.effort)
+                    {
+                        fields.insert("model".into(), serde_json::to_value(model)?);
+                        fields.insert("effort".into(), serde_json::to_value(effort)?);
+                    }
+                }
+            }
+            for child in fields.values_mut() {
+                legacy_requests(child, team)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                legacy_requests(child, team)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
@@ -92,16 +139,12 @@ fn previous_orchestration_request(
         if binding.team != team.reference || assignment.role != role {
             continue;
         }
-        let (_, effort) = team.config.configured_execution(
-            role,
-            binding.function.as_deref(),
-            binding.fallback.as_deref(),
-        )?;
+        let (_, effort) = team
+            .config
+            .configured_execution(role, binding.function.as_deref())?;
         return Ok(Some(ModelRequest {
             role: role.into(),
             function: binding.function,
-            fallback: binding.fallback,
-            alternatives: vec![],
             model: assignment.model,
             effort,
             purpose: Purpose::of(team.config.role(role)?.kind),
@@ -112,7 +155,7 @@ fn previous_orchestration_request(
     Ok(None)
 }
 
-pub(super) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
     let next = flow
         .revision
         .checked_add(1)
@@ -149,6 +192,21 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = task(&tx, task_id)?;
+        if allow_completed {
+            if let Some(mut question) = crate::limits::read(&tx, task_id)? {
+                workspace_free(&tx, &current.workspace)?;
+                let mut flow = read(&tx, task_id)?.context("missing limited workflow")?;
+                ensure!(flow.active.is_none(), "limit wait still owns an execution");
+                question.waiting = false;
+                tx.execute(
+                    "UPDATE task_limits SET data=?2 WHERE task_id=?1",
+                    params![task_id, encode(&question)?],
+                )?;
+                update(&tx, &mut flow)?;
+                tx.commit()?;
+                return Ok(());
+            }
+        }
         let publication = if current.state == TaskState::Completed {
             read(&tx, task_id)?.filter(|f| matches!(f.action, Action::Publish { .. }))
         } else {
@@ -201,6 +259,7 @@ impl Store {
             workspace_free(&tx, &current.workspace)?;
             let mut flow =
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+            tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.active = Some(ActiveStep::Cancelled);
             flow.decision_repair = None;
             update(&tx, &mut flow)?;
@@ -456,11 +515,10 @@ impl Store {
                 .same_execution(&flow.source.assignment(flow.team)),
             "response repair changed the admitted execution"
         );
-        let mut request = flow.source.clone();
+        let request = flow.source.clone();
         // Repair belongs to this author. Availability and quota are checked anew;
-        // failure must not silently spend a configured fallback on this feedback.
-        request.alternatives.clear();
-        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        // failure cannot authorize another model for this feedback.
+        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
         let repair =
             DecisionRepair::new(flow.decision_repair.as_ref(), attempt_id, error, response);
         let mut next = flow.clone();
@@ -535,7 +593,7 @@ impl Store {
         let Action::Model { request } = &decision.action else {
             anyhow::bail!("continuation must request another model turn");
         };
-        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
         ensure!(
             owner
                 .assignment
@@ -589,7 +647,7 @@ impl Store {
                 revision: flow.revision,
             }),
         )?;
-        request.validate(&crate::teams::revision(&tx, flow.team)?)?;
+        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         let verified = crate::command_store::record_command_verification(
             &tx,
@@ -682,8 +740,12 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::limits::read(&tx, task_id)?.is_none(),
+            "answer the limit question before replanning"
+        );
         let task = writable(&tx, task_id)?;
-        let team = crate::teams::revision(&tx, task.team.context("task has no team")?)?;
+        let team = crate::limits::effective_team(&tx, task.id)?;
         request.validate(&team)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
@@ -727,7 +789,9 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if crate::messages::pending(&tx, flow.task_id)? == 0 {
+        if crate::limits::read(&tx, flow.task_id)?.is_some()
+            || crate::messages::pending(&tx, flow.task_id)? == 0
+        {
             return Ok(false);
         }
         let previous = read(&tx, flow.task_id)?.context("workflow disappeared")?;
@@ -752,7 +816,7 @@ impl Store {
             task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
             "files changed outside the saved work; reconcile before applying messages"
         );
-        let team = crate::teams::revision(&tx, task.team.context("task has no team")?)?;
+        let team = crate::limits::effective_team(&tx, task.id)?;
         let orchestrator = team
             .config
             .orchestrator
@@ -871,6 +935,11 @@ impl Store {
             revision.is_none_or(|r| r == flow.revision),
             "question changed; reload before answering"
         );
+        if crate::limits::read(&tx, task_id)?.is_some() {
+            crate::limits::answer_text_in(&tx, task_id, flow.revision, answer)?;
+            tx.commit()?;
+            return Ok(());
+        }
         ensure!(
             flow.active.is_none() && matches!(flow.action, Action::Ask { .. }),
             "task is not awaiting an answer"

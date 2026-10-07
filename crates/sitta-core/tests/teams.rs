@@ -179,14 +179,13 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
         ExecutionOverrides {
             model: Some(Preference::Fixed(model("b"))),
             effort: Some(Preference::Fixed(Effort::ModelDefined)),
-            fallbacks: None,
         },
     );
     let team = p.store.create_team(recommended).unwrap();
     let task = p.task("app", Some(team.reference.id));
     let primary = p
         .store
-        .resolve_team_assignment(task.id, proposal("a"), None, None, &catalog())
+        .resolve_team_assignment(task.id, proposal("a"), None, &catalog())
         .unwrap();
     assert_eq!(
         primary.selection.unwrap().preferences.effort,
@@ -194,19 +193,14 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     );
     let align = p
         .store
-        .resolve_team_assignment(
-            task.id,
-            proposal("b"),
-            Some("clarify".into()),
-            None,
-            &catalog(),
-        )
+        .resolve_team_assignment(task.id, proposal("b"), Some("clarify".into()), &catalog())
         .unwrap();
     assert_eq!(align.selection.unwrap().effort, Effort::ModelDefined);
     let copy = p.store.copy_team(team.reference, "My team").unwrap();
     let mut edited = copy.config;
     edited.roles.retain(|role| role.id != "verification");
     edited.roles.push(TeamRole {
+        definition: None,
         kind: RoleKind::Review,
         required: false,
         id: "custom-review".into(),
@@ -216,6 +210,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
         functions: vec!["clarify".into()],
     });
     let saved = p.store.update_team(copy.reference, edited.clone()).unwrap();
+    edited.roles.last_mut().unwrap().definition = saved.config.roles.last().unwrap().definition;
     assert_eq!(saved.config, edited);
     assert_eq!(p.store.team_revision(team.reference).unwrap(), team);
     assert_eq!(p.store.default_team().unwrap(), initial);
@@ -405,113 +400,6 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
 }
 
 #[test]
-fn inheritance_explicit_auto_and_configured_fallbacks_are_enforced_at_admission() {
-    let mut p = Project::new();
-    let mut cfg = config("Inheritance", "a");
-    cfg.fallbacks.push(TeamFallback {
-        id: "other".into(),
-        model: model("b"),
-        effort: Preference::Sitta,
-    });
-    let role = cfg
-        .roles
-        .iter_mut()
-        .find(|role| role.id == "implementation")
-        .unwrap();
-    role.execution.effort = Some(Preference::Fixed("low".into()));
-    cfg.functions
-        .iter_mut()
-        .find(|function| function.id == "clarify")
-        .unwrap()
-        .execution
-        .as_mut()
-        .unwrap()
-        .effort = Some(Preference::Fixed("high".into()));
-    let team = p.store.create_team(cfg).unwrap();
-    let task = p.task("inheritance", Some(team.reference.id));
-    assert!(start(&mut p.store, task.id, proposal("a")).is_err());
-    let align = p
-        .store
-        .resolve_team_assignment(
-            task.id,
-            proposal("a"),
-            Some("clarify".into()),
-            None,
-            &catalog(),
-        )
-        .unwrap();
-    let run = start(&mut p.store, task.id, align).unwrap();
-    assert_eq!(
-        run.assignment.selection.unwrap().preferences.effort,
-        Preference::Fixed("high".into())
-    );
-    p.store
-        .finish_attempt(run.id, Outcome::Fallback, stopped())
-        .unwrap();
-    assert!(p
-        .store
-        .resolve_team_assignment(
-            task.id,
-            proposal("b"),
-            None,
-            Some("invented".into()),
-            &catalog()
-        )
-        .is_err());
-    assert!(start(&mut p.store, task.id, proposal("b")).is_err());
-    let alternative = p
-        .store
-        .resolve_team_assignment(
-            task.id,
-            proposal("b"),
-            None,
-            Some("other".into()),
-            &catalog(),
-        )
-        .unwrap();
-    let run = start(&mut p.store, task.id, alternative).unwrap();
-    assert_eq!(
-        run.assignment.team.unwrap().fallback.as_deref(),
-        Some("other")
-    );
-    p.store
-        .finish_attempt(run.id, Outcome::Succeeded, stopped())
-        .unwrap();
-    let mut cfg = team.config;
-    let role = cfg
-        .roles
-        .iter_mut()
-        .find(|role| role.id == "implementation")
-        .unwrap();
-    role.execution.model = Some(Preference::Sitta);
-    role.execution.effort = Some(Preference::Sitta);
-    role.execution.fallbacks = Some(vec![]);
-    let changed = p.store.update_team(team.reference, cfg).unwrap();
-    p.store
-        .select_task_team(task.id, changed.reference.id)
-        .unwrap();
-    assert!(p
-        .store
-        .resolve_team_assignment(
-            task.id,
-            proposal("b"),
-            None,
-            Some("other".into()),
-            &catalog()
-        )
-        .is_err());
-    let automatic = p
-        .store
-        .resolve_team_assignment(task.id, proposal("b"), None, None, &catalog())
-        .unwrap();
-    assert_eq!(
-        automatic.selection.as_ref().unwrap().preferences,
-        ExecutionPreferences::default()
-    );
-    assert!(start(&mut p.store, task.id, automatic).is_ok());
-}
-
-#[test]
 fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed() {
     let mut p = Project::new();
     let mut cfg = config("A", "a");
@@ -531,42 +419,43 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
     let task = p.task("context", Some(team.reference.id));
     let prepared = p
         .store
-        .resolve_team_assignment(task.id, proposal("a"), None, None, &catalog())
+        .resolve_team_assignment(task.id, proposal("a"), None, &catalog())
         .unwrap();
     for function in ["local", "missing"] {
         assert!(p
             .store
-            .resolve_team_assignment(
-                task.id,
-                proposal("a"),
-                Some(function.into()),
-                None,
-                &catalog()
-            )
+            .resolve_team_assignment(task.id, proposal("a"), Some(function.into()), &catalog())
             .is_err());
     }
     let mut invalid = proposal("a");
     invalid.role = "not-in-this-team".into();
     assert!(start(&mut p.store, task.id, invalid).is_err());
-    let mut cfg = team.config;
-    cfg.roles
-        .iter_mut()
-        .find(|role| role.id == "implementation")
+    let reference = team
+        .config
+        .roles
+        .iter()
+        .find(|r| r.id == "implementation")
         .unwrap()
-        .functions
-        .clear();
-    let edited = p.store.update_team(team.reference, cfg).unwrap();
-    p.store
-        .select_task_team(task.id, edited.reference.id)
+        .definition
         .unwrap();
-    assert!(start(&mut p.store, task.id, prepared).is_err());
+    let mut definition = p.store.role_revision(reference).unwrap().definition;
+    definition.functions.clear();
+    p.store.update_role(reference, definition).unwrap();
+    let edited = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    let new_task = p.task("changed-functions", Some(edited.reference.id));
+    assert!(start(&mut p.store, new_task.id, prepared).is_err());
     assert!(p
         .store
         .resolve_team_assignment(
-            task.id,
+            new_task.id,
             proposal("a"),
             Some("clarify".into()),
-            None,
             &catalog()
         )
         .is_err());
@@ -575,7 +464,6 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
     invalid.team = Some(TeamExecution {
         team: other.reference,
         function: None,
-        fallback: None,
     });
     assert!(start(&mut p.store, task.id, invalid).is_err());
     let mut invalid = proposal("b");
@@ -585,69 +473,41 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
 }
 
 #[test]
-fn team_selection_keeps_progress_and_cancellation_and_invalidates_old_verification() {
+fn task_configuration_remains_fixed_after_completion_and_cancellation() {
     let mut p = Project::new();
-    let task = p.task("switch", None);
+    let task = p.task("fixed", None);
     let other = p.store.create_team(config("B", "b")).unwrap();
     let run = start(&mut p.store, task.id, proposal("a")).unwrap();
-    assert!(p
-        .store
-        .select_task_team(task.id, other.reference.id)
-        .is_err());
-    let progress = Progress {
-        completed: vec!["source inspected".into()],
-        remaining: vec!["finish request".into()],
-        constraints: vec![],
-    };
-    p.store.save_checkpoint(run.id, 1, progress).unwrap();
     p.store
-        .finish_attempt(run.id, Outcome::Succeeded, stopped())
-        .unwrap();
-    let before = p.store.handoff(task.id).unwrap();
-    let checkpoint = before.checkpoint.unwrap();
-    let verified = p
-        .store
-        .record_verification(
-            task.id,
-            Verification {
-                assessment: None,
-                checkpoint_id: checkpoint.id,
-                workspace_revision: checkpoint.workspace_revision.clone(),
-                verifier: "fixture".into(),
-                checks: vec![CheckResult {
-                    command: vec!["independent-check".into()],
-                    exit_code: 0,
-                }],
+        .save_checkpoint(
+            run.id,
+            1,
+            Progress {
+                completed: vec!["inspected".into()],
+                remaining: vec!["finish".into()],
+                constraints: vec![],
             },
         )
         .unwrap();
-    fs::write(task.workspace.join("source.txt"), "external edit\n").unwrap();
-    assert!(p
-        .store
-        .select_task_team(task.id, other.reference.id)
-        .is_err());
-    assert_eq!(p.store.task(task.id).unwrap().team, task.team);
-    fs::write(task.workspace.join("source.txt"), "source\n").unwrap();
-    p.store
-        .select_task_team(task.id, other.reference.id)
-        .unwrap();
-    let after = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
-    assert_eq!(after.progress.completed, checkpoint.progress.completed);
-    assert_eq!(after.workspace_revision, checkpoint.workspace_revision);
-    assert_eq!(after.team, Some(other.reference));
-    assert!(p.store.complete_task(task.id, verified).is_err());
-    let run = start(&mut p.store, task.id, proposal("b")).unwrap();
     p.store.request_stop(run.id, Outcome::Cancelled).unwrap();
     p.store
         .finish_attempt(run.id, Outcome::Cancelled, stopped())
         .unwrap();
-    let initial = p.store.default_team().unwrap();
-    p.store
-        .select_task_team(task.id, initial.reference.id)
-        .unwrap();
+    let before = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
+    assert!(p
+        .store
+        .select_task_team(task.id, other.reference.id)
+        .is_err());
+    p.reopen();
+    let after = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
+    assert_eq!(before.team, after.team);
+    assert_eq!(before.progress.completed, after.progress.completed);
     assert_eq!(p.store.task(task.id).unwrap().state, TaskState::Interrupted);
-    assert!(start(&mut p.store, task.id, proposal("a")).is_err());
     p.store.resume_task(task.id).unwrap();
+    assert!(p
+        .store
+        .select_task_team(task.id, other.reference.id)
+        .is_err());
     assert!(start(&mut p.store, task.id, proposal("a")).is_ok());
 }
 
@@ -694,9 +554,7 @@ fn explicit_choices_can_narrow_automatic_team_settings_but_never_relax_fixed_cho
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let team = p.store.create_team(config("Fixed B", "b")).unwrap();
-    p.store
-        .select_task_team(task.id, team.reference.id)
-        .unwrap();
+    let task = p.task("fixed-choice", Some(team.reference.id));
     let mut wrong = proposal("a");
     wrong.selection.as_mut().unwrap().preferences = expected;
     assert!(start(&mut p.store, task.id, wrong).is_err());
@@ -711,7 +569,7 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
-    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
+    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
         UPDATE attempts SET data=json_remove(data,'$.assignment.team');
         UPDATE checkpoints SET data=json_remove(data,'$.team'); DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=8;").unwrap();
     let original: String = db
@@ -746,7 +604,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
     assert_eq!(
         concrete
             .config
-            .configured_execution("implementation", None, None)
+            .configured_execution("implementation", None)
             .unwrap(),
         (model("b"), Effort::ModelDefined)
     );
@@ -765,7 +623,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
     assert_eq!(
         historical
             .config
-            .configured_execution("implementation", None, None)
+            .configured_execution("implementation", None)
             .unwrap(),
         (model("a"), Effort::Level("high".into()))
     );
@@ -784,7 +642,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
     assert_eq!(
         updated
             .config
-            .configured_execution("implementation", None, None)
+            .configured_execution("implementation", None)
             .unwrap(),
         (model("a"), Effort::Level("high".into()))
     );
@@ -794,7 +652,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
         .default_team()
         .unwrap()
         .config
-        .configured_execution("orchestrator", None, None)
+        .configured_execution("orchestrator", None)
         .is_err());
 }
 
@@ -892,10 +750,7 @@ fn recommendation_sets_fill_only_connected_targets_and_track_user_edits() {
     assert!(config.follows_recommendation(&lead));
     assert!(config.follows_recommendation(&implementation));
     assert_eq!(
-        config
-            .configured_execution("orchestrator", None, None)
-            .unwrap()
-            .0,
+        config.configured_execution("orchestrator", None).unwrap().0,
         model("a")
     );
     // Unavailable targets stay unset rather than receiving another model.
@@ -960,7 +815,7 @@ fn newer_recommendations_are_compared_and_applied_per_target() {
         .unwrap();
     assert_eq!(
         applied
-            .configured_execution("implementation", None, None)
+            .configured_execution("implementation", None)
             .unwrap(),
         (model("b"), Effort::ModelDefined)
     );
@@ -1003,4 +858,292 @@ fn read_only_roles_request_read_only_work() {
                 .unwrap();
         assert_eq!(request.purpose, purpose, "{role}");
     }
+}
+
+#[test]
+fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
+    let mut p = Project::new();
+    let role = p
+        .store
+        .create_role(RoleDefinition {
+            name: "API work".into(),
+            instructions: "Preserve response compatibility".into(),
+            kind: RoleKind::Work,
+            functions: vec![],
+        })
+        .unwrap();
+    let bindings = [RoleBinding {
+        role: role.reference,
+        model: model("a"),
+        required: true,
+    }];
+    let a = p
+        .store
+        .create_role_team("A", &bindings, None, &catalog())
+        .unwrap();
+    let b = p.store.copy_team(a.reference, "B").unwrap();
+    let b = p
+        .store
+        .set_role_model(b.reference, role.reference.id, model("b"), &catalog())
+        .unwrap();
+    let a_task = p.task("role-a", Some(a.reference.id));
+    let b_task = p.task("role-b", Some(b.reference.id));
+    let mut definition = role.definition.clone();
+    definition.instructions = "Preserve response compatibility and document errors".into();
+    definition.name = "API development".into();
+    let next = p
+        .store
+        .update_role(role.reference, definition.clone())
+        .unwrap();
+    assert!(p.store.update_role(role.reference, definition).is_err());
+    p.reopen();
+    for old in [&a, &b] {
+        let current = p
+            .store
+            .teams()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.reference.id == old.reference.id)
+            .unwrap();
+        assert_eq!(current.reference.revision, old.reference.revision + 1);
+        assert_eq!(current.config.roles[0].definition, Some(next.reference));
+        assert_eq!(
+            current.config.roles[0].instructions,
+            next.definition.instructions
+        );
+        assert_eq!(
+            current.config.roles[0].execution,
+            old.config.roles[0].execution
+        );
+        assert_eq!(p.store.team_revision(old.reference).unwrap(), *old);
+    }
+    assert_eq!(p.store.task(a_task.id).unwrap().team, Some(a.reference));
+    assert_eq!(p.store.task(b_task.id).unwrap().team, Some(b.reference));
+    assert_eq!(
+        p.store.role_revision(role.reference).unwrap().definition,
+        role.definition
+    );
+    assert_eq!(p.store.roles().unwrap().len(), 6);
+    let new_task = p.task("role-new", Some(a.reference.id));
+    assert_eq!(
+        p.store
+            .team_revision(new_task.team.unwrap())
+            .unwrap()
+            .config
+            .roles[0]
+            .definition,
+        Some(next.reference)
+    );
+}
+
+#[test]
+fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams() {
+    let mut p = Project::new();
+    let initial = p.store.default_team().unwrap();
+    let mut config = initial.config;
+    config.preferences = ExecutionPreferences {
+        model: Preference::Fixed(model("a")),
+        effort: Preference::Fixed("high".into()),
+    };
+    p.store.update_team(initial.reference, config).unwrap();
+    let general = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.definition.name == "General")
+        .unwrap();
+    let workspace = p.root.path().join("ad-hoc");
+    fs::create_dir(&workspace).unwrap();
+    let task = p
+        .store
+        .create_task_with_roles("One role", &workspace, &[general.reference], None)
+        .unwrap();
+    let snapshot = p.store.team_revision(task.team.unwrap()).unwrap();
+    assert_eq!(snapshot.config.composition, CompositionKind::AdHoc);
+    assert_eq!(snapshot.config.roles.len(), 1);
+    let role = &snapshot.config.roles[0];
+    assert_eq!(
+        snapshot.config.orchestrator.as_deref(),
+        Some(role.id.as_str())
+    );
+    assert_eq!(
+        snapshot
+            .config
+            .configured_execution(&role.id, None)
+            .unwrap()
+            .0,
+        model("a")
+    );
+    assert_eq!(p.store.teams().unwrap().len(), 1);
+    assert!(p.store.set_default_team(snapshot.reference.id).is_err());
+    assert!(p
+        .store
+        .set_role_model(
+            snapshot.reference,
+            general.reference.id,
+            model("b"),
+            &catalog()
+        )
+        .is_err());
+    let mut definition = general.definition;
+    definition.instructions = "New instructions".into();
+    p.store.update_role(general.reference, definition).unwrap();
+    p.reopen();
+    assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), snapshot);
+    assert_eq!(p.store.roles().unwrap().len(), 5);
+    assert_eq!(p.store.teams().unwrap().len(), 1);
+    assert!(p
+        .store
+        .create_task_with_roles("empty", &workspace, &[], None)
+        .is_err());
+    let current = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.reference.id == general.reference.id)
+        .unwrap();
+    assert!(p
+        .store
+        .create_task_with_roles(
+            "duplicate",
+            &workspace,
+            &[current.reference, current.reference],
+            None
+        )
+        .is_err());
+    assert!(p
+        .store
+        .create_task_with_roles(
+            "missing planner",
+            &workspace,
+            &[current.reference],
+            Some(-1)
+        )
+        .is_err());
+}
+
+#[test]
+fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definitions() {
+    let mut p = Project::new();
+    assert_eq!(p.store.roles().unwrap().len(), 5);
+    let role = p
+        .store
+        .create_role(RoleDefinition {
+            name: "UX review".into(),
+            instructions: "Inspect the user journey".into(),
+            kind: RoleKind::ReadOnly,
+            functions: vec![],
+        })
+        .unwrap();
+    let team = p
+        .store
+        .create_role_team(
+            "UX",
+            &[RoleBinding {
+                role: role.reference,
+                model: model("a"),
+                required: false,
+            }],
+            Some(role.reference.id),
+            &catalog(),
+        )
+        .unwrap();
+    let mut tampered = team.config.clone();
+    tampered.roles[0].kind = RoleKind::Work;
+    assert!(p.store.update_team(team.reference, tampered).is_err());
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM processes", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    p.reopen();
+    assert_eq!(
+        p.store.roles().unwrap().last().unwrap().reference,
+        role.reference
+    );
+    assert_eq!(p.store.team_revision(team.reference).unwrap(), team);
+}
+
+#[test]
+fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() {
+    let mut p = Project::new();
+    let first = p.store.create_team(config("First", "a")).unwrap();
+    let mut second = config("Second", "b");
+    second.roles[0].instructions = "Different lead instructions".into();
+    let second = p.store.create_team(second).unwrap();
+    let task = p.task("old", Some(first.reference.id));
+    let run = start(&mut p.store, task.id, proposal("a")).unwrap();
+    p.store
+        .finish_attempt(run.id, Outcome::Succeeded, stopped())
+        .unwrap();
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    // Real v18 fields: nested role definitions and ad_hoc did not exist.
+    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; PRAGMA user_version=18;").unwrap();
+    let original: String = db
+        .query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![first.reference.id, first.reference.revision],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_str(&original).unwrap();
+    legacy["fallbacks"] = serde_json::json!([{"id":"old", "model":model("b"), "effort":{"mode":"fixed","value":{"kind":"model_defined"}}}]);
+    for role in legacy["roles"].as_array_mut().unwrap() {
+        role.as_object_mut().unwrap().remove("definition");
+    }
+    let legacy = legacy.to_string();
+    db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![first.reference.id, first.reference.revision, legacy],
+    )
+    .unwrap();
+    let attempt: String = db
+        .query_row("SELECT data FROM attempts WHERE id=?1", [run.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    p.reopen();
+    assert_eq!(p.store.task(task.id).unwrap().team, Some(first.reference));
+    assert_eq!(
+        db.query_row("SELECT data FROM attempts WHERE id=?1", [run.id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        attempt
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![first.reference.id, first.reference.revision],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        legacy
+    );
+    let teams = p.store.teams().unwrap();
+    let a = teams
+        .iter()
+        .find(|t| t.reference.id == first.reference.id)
+        .unwrap();
+    let b = teams
+        .iter()
+        .find(|t| t.reference.id == second.reference.id)
+        .unwrap();
+    assert_ne!(a.config.roles[0].definition, b.config.roles[0].definition);
+    assert_ne!(
+        a.config.roles[0].instructions,
+        b.config.roles[0].instructions
+    );
+    assert!(!serde_json::to_string(&a.config)
+        .unwrap()
+        .contains("fallback"));
+    assert!(p.store.report(task.id).unwrap().attempts[0]
+        .attempt
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
 }

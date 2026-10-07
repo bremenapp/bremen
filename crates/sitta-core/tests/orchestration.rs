@@ -217,7 +217,7 @@ fn request(
         .find(|c| c.model.provider == provider)
         .unwrap();
     flow::ModelRequest {
-        role: role.into(), function: None, fallback: None, alternatives: vec![], model: cap.model.clone(),
+        role: role.into(), function: None, model: cap.model.clone(),
         effort: if which == Provider::Gemini { Effort::ModelDefined } else { Effort::Level("high".into()) },
         purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
     }
@@ -239,6 +239,7 @@ fn start(
             .iter_mut()
             .find(|r| r.id == request.role)
             .unwrap();
+        role.definition = None;
         role.kind = if request.purpose == flow::Purpose::Review {
             RoleKind::Review
         } else {
@@ -249,7 +250,7 @@ fn start(
         role.required = true;
     }
     let saved = p.store.update_team(team.reference, config)?;
-    p.store.select_task_team(p.task.id, saved.reference.id)?;
+    p.pin_fixture_team(saved.reference)?;
     p.store.start_workflow(p.task.id, initial)
 }
 
@@ -672,9 +673,10 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     let team = p.store.default_team()?;
     let mut config = team.config;
     config.instructions = "TEAM-CONTEXT-MARKER".into();
+    config.roles[0].definition = None;
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
-    p.store.select_task_team(p.task.id, updated.reference.id)?;
+    p.pin_fixture_team(updated.reference)?;
     let models = setup(&mut p, &[Provider::Claude])?;
     let first = request(
         &models.catalog,
@@ -867,89 +869,6 @@ fn model_cannot_omit_evidence_bypass_command_permission_or_select_an_unknown_rol
         flow::Status::Paused(_)
     ));
     assert!(p.store.commands(p.task.id)?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn only_proposed_configured_fallbacks_run_and_cancellation_never_falls_back() -> Result<()> {
-    for mode in ["quota-high", "quota-event", "hold", "command"] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
-        let target = request(
-            &models.catalog,
-            Provider::Gemini,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        let team = p.store.default_team()?;
-        let mut config = team.config;
-        config.fallbacks = vec![TeamFallback {
-            id: "gemini".into(),
-            model: target.model,
-            effort: Preference::Fixed(target.effort.clone()),
-        }];
-        let saved = p.store.update_team(team.reference, config)?;
-        p.store.select_task_team(p.task.id, saved.reference.id)?;
-        let mut first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        first.alternatives = vec![flow::FallbackChoice {
-            id: "gemini".into(),
-            effort: Effort::ModelDefined,
-            reason: "continue on the configured available Gemini fallback".into(),
-        }];
-        start(&mut p, first.clone(), &[])?;
-        p.mode(Provider::Codex, mode)?;
-        response(
-            &p,
-            Provider::Gemini,
-            &decision(
-                &p,
-                flow::Action::Ask {
-                    question: "continued".into(),
-                },
-            ),
-            None,
-        )?;
-        let mut host = Host::new();
-        host.cancel = mode == "hold";
-        let status = models.advance(&mut p, &mut host)?;
-        if mode == "command" {
-            assert!(matches!(status, flow::Status::Paused(_)));
-            assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-        } else if mode == "hold" {
-            assert_eq!(status, flow::Status::Interrupted);
-            assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
-            assert!(p
-                .store
-                .replan_workflow(p.task.id, first.clone(), "retry")
-                .is_err());
-            p.reopen()?;
-            assert_eq!(
-                models.advance(&mut p, &mut host)?,
-                flow::Status::Interrupted
-            );
-            p.store.resume_task(p.task.id)?;
-            p.store
-                .replan_workflow(p.task.id, first, "user explicitly resumed")?;
-        } else {
-            assert_eq!(status, flow::Status::AwaitingInput("continued".into()));
-            let report = p.store.report(p.task.id)?;
-            let last = &report.attempts.last().unwrap().attempt.assignment;
-            assert_eq!(last.model.provider, "google");
-            assert_eq!(
-                last.team.as_ref().unwrap().fallback.as_deref(),
-                Some("gemini")
-            );
-            if mode == "quota-event" {
-                assert_eq!(report.attempts.len(), 2);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1214,7 +1133,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=9;")?;
+    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1222,14 +1141,15 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     assert_eq!(before, after);
-    assert_eq!(p.store.default_team()?.reference, team.reference);
+    assert_eq!(p.store.default_team()?.reference.id, team.reference.id);
+    assert_eq!(p.store.team_revision(team.reference)?, team);
     assert_eq!(p.store.task(p.task.id)?.team, Some(team.reference));
     assert!(p.store.workflow(p.task.id)?.is_none());
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        18
+        19
     );
     Ok(())
 }
@@ -1378,96 +1298,6 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         p.store.commands(p.task.id)?.len(),
         report.tokens
     );
-    Ok(())
-}
-
-#[test]
-fn fallback_receives_user_answer_and_failure_context() -> Result<()> {
-    for failure in ["quota-high", "quota-event"] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
-        let fallback = request(
-            &models.catalog,
-            Provider::Claude,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        let team = p.store.default_team()?;
-        let mut config = team.config;
-        config.fallbacks = vec![TeamFallback {
-            id: "claude".into(),
-            model: fallback.model.clone(),
-            effort: Preference::Fixed(fallback.effort.clone()),
-        }];
-        let saved = p.store.update_team(team.reference, config)?;
-        p.store.select_task_team(p.task.id, saved.reference.id)?;
-        let mut first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        first.alternatives = vec![flow::FallbackChoice {
-            id: "claude".into(),
-            effort: fallback.effort,
-            reason: "configured fallback".into(),
-        }];
-        start(&mut p, first, &[])?;
-        response(
-            &p,
-            Provider::Codex,
-            &decision(
-                &p,
-                flow::Action::Ask {
-                    question: "Which endpoint should be changed?".into(),
-                },
-            ),
-            None,
-        )?;
-        let mut host = Host::new();
-        assert!(matches!(
-            models.advance(&mut p, &mut host)?,
-            flow::Status::AwaitingInput(_)
-        ));
-        p.store.answer_workflow(
-            p.task.id,
-            "ANSWER-MARKER: change /v2/greeting only; leave /v1 unchanged",
-        )?;
-        p.mode(Provider::Codex, failure)?;
-        response(
-            &p,
-            Provider::Claude,
-            &decision(
-                &p,
-                flow::Action::Ask {
-                    question: "continued".into(),
-                },
-            ),
-            None,
-        )?;
-        assert!(matches!(
-            models.advance(&mut p, &mut host)?,
-            flow::Status::AwaitingInput(_)
-        ));
-        let submitted: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(p.root.path().join("claude/submitted"))?)?;
-        let prompt = submitted
-            .pointer("/message/content/0/text")
-            .unwrap()
-            .as_str()
-            .unwrap();
-        let context: serde_json::Value =
-            serde_json::from_str(prompt.split_once("Task data:\n").unwrap().1)?;
-        let failures = context["candidate_failures"].as_array().unwrap();
-        assert_eq!(failures.len(), 1);
-        assert!(failures[0].as_str().unwrap().contains("fixture-model"));
-        let feedback = context["feedback"].as_str().unwrap();
-        assert!(feedback.contains("Which endpoint should be changed?"));
-        assert!(
-            feedback.contains("ANSWER-MARKER"),
-            "fallback never received the user's answer"
-        );
-    }
     Ok(())
 }
 
@@ -1981,7 +1811,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=11;")?;
+    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
         [p.task.id],
@@ -2029,83 +1859,6 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
-    Ok(())
-}
-
-#[test]
-fn concrete_functions_and_fallbacks_do_not_require_unused_primary_settings() -> Result<()> {
-    for (function, required) in [
-        (Some("clarify"), false),
-        (Some("clarify"), true),
-        (None, true),
-    ] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex])?;
-        let mut first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        let recommendations = function
-            .map(|id| TeamRecommendation {
-                target: RecommendationTarget::Function(id.into()),
-                model: first.model.clone(),
-                effort: first.effort.clone(),
-            })
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut config =
-            with_test_function("Explicit execution", &recommendations, &models.catalog)?;
-        config.roles[0].required = required;
-        if function.is_none() {
-            config.fallbacks.push(TeamFallback {
-                id: "configured".into(),
-                model: first.model.clone(),
-                effort: Preference::Fixed(first.effort.clone()),
-            });
-            first.fallback = Some("configured".into());
-        }
-        let selected = p.store.create_team(config)?;
-        p.store.select_task_team(p.task.id, selected.reference.id)?;
-        if let Some(function) = function {
-            first = flow::ModelRequest::configured(
-                &selected,
-                "orchestrator",
-                Some(function),
-                "Inspect requested scope",
-                "explicit function configuration",
-            )?;
-        }
-        p.store.start_workflow(p.task.id, first.clone())?;
-        response(
-            &p,
-            Provider::Codex,
-            &decision(
-                &p,
-                flow::Action::Complete {
-                    assessment: Assessment {
-                        summary: "Inspected fixture".into(),
-                        evidence: "Empty fixture has no requested artifact changes".into(),
-                        limitations: vec![],
-                    },
-                },
-            ),
-            None,
-        )?;
-        let mut host = Host::new();
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-        let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
-        assert_eq!(attempt.assignment.model, first.model);
-        assert_eq!(
-            attempt.assignment.selection.as_ref().unwrap().effort,
-            first.effort
-        );
-        let binding = attempt.assignment.team.as_ref().unwrap();
-        assert_eq!(binding.function.as_deref(), function);
-        assert_eq!(binding.fallback, first.fallback);
-    }
     Ok(())
 }
 
@@ -2523,88 +2276,6 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
 }
 
 #[test]
-fn native_continuation_refreshes_quota_before_configured_fallback() -> Result<()> {
-    let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
-    let target = request(
-        &models.catalog,
-        Provider::Claude,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    let team = p.store.default_team()?;
-    let mut config = team.config;
-    config.fallbacks = vec![TeamFallback {
-        id: "claude".into(),
-        model: target.model,
-        effort: Preference::Fixed(target.effort.clone()),
-    }];
-    let saved = p.store.update_team(team.reference, config)?;
-    p.store.select_task_team(p.task.id, saved.reference.id)?;
-    let first = request(
-        &models.catalog,
-        Provider::Codex,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    start(&mut p, first.clone(), &[])?;
-    let mut next = first;
-    next.alternatives = vec![flow::FallbackChoice {
-        id: "claude".into(),
-        effort: target.effort,
-        reason: "continue after the subscription reaches its cap".into(),
-    }];
-    p.mode(Provider::Codex, "workflow")?;
-    fs::write(
-        p.root.path().join("codex/workflow.json"),
-        serde_json::to_vec(&json!({
-            "text":decision(&p, flow::Action::Model { request:next }), "next_quota":95,
-            "native_commands":[["/usr/bin/true"]]
-        }))?,
-    )?;
-    let mut fallback: flow::Decision = serde_json::from_str(&decision(
-        &p,
-        flow::Action::Ask {
-            question: "continued after native quota boundary".into(),
-        },
-    ))?;
-    fallback.plan = None;
-    response(
-        &p,
-        Provider::Claude,
-        &serde_json::to_string(&fallback)?,
-        None,
-    )?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput("continued after native quota boundary".into())
-    );
-    let report = p.store.report(p.task.id)?;
-    assert_eq!(report.attempts.len(), 2);
-    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
-    assert!(report.attempts[0]
-        .attempt
-        .stop
-        .as_ref()
-        .unwrap()
-        .confirmed());
-    assert_eq!(
-        report.attempts[1].attempt.assignment.model.provider,
-        "anthropic"
-    );
-    assert_eq!(
-        fs::read_to_string(p.root.path().join("codex/native-turns"))?
-            .lines()
-            .count(),
-        1
-    );
-    let prompt = fs::read_to_string(p.root.path().join("claude/submitted"))?;
-    assert!(prompt.contains("recent_native_tools"));
-    assert!(prompt.contains("/usr/bin/true"));
-    Ok(())
-}
-
-#[test]
 fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
@@ -2797,6 +2468,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(TeamRole {
+            definition: None,
             id: "security".into(),
             name: "Security".into(),
             kind: RoleKind::Review,
@@ -3240,104 +2912,6 @@ fn followup_backlog_retains_unseen_messages_until_an_accepted_decision() -> Resu
 }
 
 #[test]
-fn followups_preserve_function_and_fallback_only_orchestration_bindings() -> Result<()> {
-    for function in [Some("clarify"), None] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex])?;
-        let mut first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        let recommendations = function
-            .map(|id| TeamRecommendation {
-                target: RecommendationTarget::Function(id.into()),
-                model: first.model.clone(),
-                effort: first.effort.clone(),
-            })
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut config = with_test_function(
-            "Explicit follow-up execution",
-            &recommendations,
-            &models.catalog,
-        )?;
-        if function.is_none() {
-            config.fallbacks.push(TeamFallback {
-                id: "configured".into(),
-                model: first.model.clone(),
-                effort: Preference::Fixed(first.effort.clone()),
-            });
-            first.fallback = Some("configured".into());
-        }
-        let selected = p.store.create_team(config)?;
-        p.store.select_task_team(p.task.id, selected.reference.id)?;
-        if let Some(function) = function {
-            first = flow::ModelRequest::configured(
-                &selected,
-                "orchestrator",
-                Some(function),
-                "Inspect requested scope",
-                "explicit function configuration",
-            )?;
-        }
-        p.store.start_workflow(p.task.id, first.clone())?;
-        response(
-            &p,
-            Provider::Codex,
-            &decision(
-                &p,
-                flow::Action::Complete {
-                    assessment: Assessment {
-                        summary: "Inspected fixture".into(),
-                        evidence: "Empty fixture has no requested artifact changes".into(),
-                        limitations: vec![],
-                    },
-                },
-            ),
-            None,
-        )?;
-        for round in 0..2 {
-            if round == 1 {
-                p.store
-                    .send_message(p.task.id, "followup", "Explain the completed result")?;
-                p.reopen()?;
-                response(
-                    &p,
-                    Provider::Codex,
-                    &serde_json::to_string(&flow::Decision {
-                        response: Some("Completed result explained".into()),
-                        plan: None,
-                        contribution: None,
-                        progress: Progress::default(),
-                        action: flow::Action::Reply,
-                    })?,
-                    None,
-                )?;
-            }
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Advanced
-            );
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Completed
-            );
-        }
-        let attempts = p.store.report(p.task.id)?.attempts;
-        assert_eq!(attempts.len(), 2);
-        for attempt in attempts {
-            let binding = attempt.attempt.assignment.team.unwrap();
-            assert_eq!(binding.function.as_deref(), function);
-            assert_eq!(binding.fallback, first.fallback);
-            assert_eq!(attempt.attempt.assignment.model, first.model);
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Result<()> {
     struct QueueMessage {
         db: std::path::PathBuf,
@@ -3722,125 +3296,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
 }
 
 #[test]
-fn completed_followup_uses_a_proposed_configured_fallback() -> Result<()> {
-    let mut p = Project::new()?;
-    fs::write(p.workspace.join("api.py"), GOOD)?;
-    let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
-    let target = request(
-        &models.catalog,
-        Provider::Gemini,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    let team = p.store.default_team()?;
-    let mut config = team.config;
-    config.fallbacks = vec![TeamFallback {
-        id: "gemini".into(),
-        model: target.model,
-        effort: Preference::Fixed(target.effort),
-    }];
-    p.store.update_team(team.reference, config)?;
-    let mut first = request(
-        &models.catalog,
-        Provider::Codex,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    first.alternatives = vec![flow::FallbackChoice {
-        id: "gemini".into(),
-        effort: Effort::ModelDefined,
-        reason: "Configured available fallback".into(),
-    }];
-    start(&mut p, first, &[])?;
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Complete {
-                assessment: Assessment {
-                    summary: "Completed".into(),
-                    evidence: "Inspected API".into(),
-                    limitations: vec![],
-                },
-            },
-        ),
-        None,
-    )?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Advanced
-    );
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Completed
-    );
-    p.mode(Provider::Codex, "quota-high")?;
-    response(
-        &p,
-        Provider::Gemini,
-        &serde_json::to_string(&flow::Decision {
-            response: Some("Explained result".into()),
-            plan: None,
-            contribution: None,
-            progress: Progress::default(),
-            action: flow::Action::Reply,
-        })?,
-        None,
-    )?;
-    p.store
-        .send_message(p.task.id, "followup", "Explain the completed result")?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Advanced
-    );
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Completed
-    );
-    let attempts = p.store.report(p.task.id)?.attempts;
-    assert_eq!(attempts.len(), 2);
-    let last = &attempts[1].attempt.assignment;
-    assert_eq!(last.model.provider, "google");
-    assert!(!last.writes_workspace);
-    assert_eq!(
-        last.team.as_ref().unwrap().fallback.as_deref(),
-        Some("gemini")
-    );
-    Ok(())
-}
-
-/// Team functions are user-defined; the starter team has none. Tests that
-/// exercise function inheritance add one with the recommended execution.
-fn with_test_function(
-    name: &str,
-    recommendations: &[TeamRecommendation],
-    catalog: &[ModelCapabilities],
-) -> Result<TeamConfig> {
-    let mut config = TeamConfig::recommended(name, &[], catalog)?;
-    for recommendation in recommendations {
-        let RecommendationTarget::Function(id) = &recommendation.target else {
-            anyhow::bail!("only function recommendations are supported here");
-        };
-        config.functions.push(TeamFunction {
-            id: id.clone(),
-            name: id.clone(),
-            instructions: "Clarify the request when needed.".into(),
-            execution: Some(ExecutionOverrides {
-                model: Some(Preference::Fixed(recommendation.model.clone())),
-                effort: Some(Preference::Fixed(recommendation.effort.clone())),
-                fallbacks: None,
-            }),
-        });
-        for role in &mut config.roles {
-            role.functions.push(id.clone());
-        }
-    }
-    Ok(config)
-}
-
-#[test]
-fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
+fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let first = request(
@@ -3849,22 +3305,52 @@ fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
         "orchestrator",
         flow::Purpose::Work,
     );
-    start(&mut p, first, &[])?;
+    start(&mut p, first.clone(), &[])?;
     p.mode(Provider::Codex, "quota-high")?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as i64;
-    let flow::Status::QuotaWait { resets_ms, reason } = models.advance(&mut p, &mut Host::new())?
-    else {
-        anyhow::bail!("expected a quota wait");
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let question = p.store.limit_question(p.task.id)?.unwrap();
+    assert!(question.resets_ms > now);
+    assert!(question.reason.contains("quota limit reached"));
+    assert!(!question.waiting);
+    let bypass = Assignment {
+        model: first.model.clone(),
+        role: first.role.clone(),
+        team: None,
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences::default(),
+            effort: first.effort.clone(),
+            reason: "attempted direct admission".into(),
+        }),
+        billing: Billing::Subscription,
+        writes_workspace: true,
     };
-    assert!(resets_ms > now);
-    assert!(reason.contains("quota limit reached"));
-    // Nothing ran, so the same dispatch can retry without replanning. Usage
-    // observed in this reset window does not drop, so the retry waits again.
+    let error = p
+        .store
+        .resolve_team_assignment(p.task.id, bypass, None, &models.catalog)
+        .unwrap_err();
+    assert!(error.to_string().contains("usage-limit question"));
+
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
     p.mode(Provider::Codex, "workflow")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
+    p.store
+        .answer_limit(p.task.id, revision, LimitChoice::Wait)?;
+    assert!(p
+        .store
+        .answer_limit(p.task.id, revision, LimitChoice::Stop)
+        .is_err());
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::QuotaWait { .. }
@@ -3873,7 +3359,7 @@ fn usage_only_refusal_waits_for_the_reset_instead_of_pausing() -> Result<()> {
 }
 
 #[test]
-fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
+fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
     for confirmed in [true, false] {
         struct Cleanup {
             confirmed: bool,
@@ -3925,7 +3411,7 @@ fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
         let status = models.advance(&mut p, &mut Cleanup { confirmed })?;
         if confirmed {
             assert!(
-                matches!(status, flow::Status::QuotaWait { .. }),
+                matches!(status, flow::Status::AwaitingInput(_)),
                 "{status:?}"
             );
             assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
@@ -3933,6 +3419,393 @@ fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
             assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
             assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admission() -> Result<()>
+{
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    let snapshot = p.store.team_revision(p.task.team.unwrap())?;
+    p.mode(Provider::Codex, "quota-high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+    let other = request(
+        &models.catalog,
+        Provider::Gemini,
+        "orchestrator",
+        flow::Purpose::Work,
+    )
+    .model;
+    let mut unknown = other.clone();
+    unknown.model = "unavailable".into();
+    assert!(p
+        .store
+        .answer_limit(p.task.id, revision, LimitChoice::Switch { model: unknown })
+        .is_err());
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
+    p.store.answer_limit(
+        p.task.id,
+        revision,
+        LimitChoice::Switch {
+            model: other.clone(),
+        },
+    )?;
+    assert!(p
+        .store
+        .answer_limit(p.task.id, revision, LimitChoice::Wait)
+        .is_err());
+    assert!(p.store.limit_question(p.task.id)?.is_none());
+    p.reopen()?;
+    assert_eq!(p.store.team_revision(p.task.team.unwrap())?, snapshot);
+    let changes = p.store.task_model_changes(p.task.id)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].previous, first.model);
+    assert_eq!(changes[0].model, other);
+    response(
+        &p,
+        Provider::Gemini,
+        &decision(
+            &p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Done".into(),
+                    evidence: "Read unchanged fixture".into(),
+                    limitations: vec![],
+                },
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Advanced
+    );
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let attempts = p.store.report(p.task.id)?.attempts;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].attempt.assignment.model, other);
+    Ok(())
+}
+
+#[test]
+fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Codex, "quota-high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    let other = request(
+        &models.catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    )
+    .model;
+    p.store.answer_limit(
+        p.task.id,
+        saved.revision,
+        LimitChoice::Switch { model: other },
+    )?;
+    p.mode(Provider::Claude, "high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    p.store
+        .answer_limit(p.task.id, saved.revision, LimitChoice::Stop)?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Interrupted
+    );
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert!(p.store.limit_question(p.task.id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals() -> Result<()> {
+    for dispatched in [false, true] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        let replacement = request(
+            &models.catalog,
+            Provider::Gemini,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        if dispatched {
+            p.mode(Provider::Codex, "quota-high")?;
+            models.advance(&mut p, &mut Host::new())?;
+            let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+            p.store.answer_limit(
+                p.task.id,
+                revision,
+                LimitChoice::Switch {
+                    model: replacement.model.clone(),
+                },
+            )?;
+            response(
+                &p,
+                Provider::Gemini,
+                &decision(
+                    &p,
+                    flow::Action::Complete {
+                        assessment: Assessment {
+                            summary: "Done".into(),
+                            evidence: "Read fixture".into(),
+                            limitations: vec![],
+                        },
+                    },
+                ),
+                None,
+            )?;
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Advanced
+            );
+        }
+        let db = rusqlite::Connection::open(&p.db)?;
+        let mut value = serde_json::to_value(p.store.workflow(p.task.id)?.unwrap())?;
+        if dispatched {
+            value["source"]["fallback"] = json!("legacy");
+            // v18 kept the original planning request when its fallback ran.
+            value["orchestration_request"] = serde_json::to_value(&first)?;
+            value["orchestration_request"]["fallback"] = serde_json::Value::Null;
+        } else {
+            value["action"]["request"] = serde_json::to_value(&replacement)?;
+            value["action"]["request"]["fallback"] = json!("legacy");
+            value["action"]["request"]["alternatives"] = json!([]);
+            value["source"]["fallback"] = serde_json::Value::Null;
+        }
+        let raw = value.to_string();
+        db.execute(
+            "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+            rusqlite::params![p.task.id, raw],
+        )?;
+        db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; PRAGMA user_version=18;")?;
+        p.reopen()?;
+        assert_eq!(
+            db.query_row(
+                "SELECT data FROM orchestrations WHERE task_id=?1",
+                [p.task.id],
+                |r| r.get::<_, String>(0)
+            )?,
+            raw
+        );
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        if dispatched {
+            assert_eq!(flow.source.model, replacement.model);
+            assert_eq!(p.store.task_model_changes(p.task.id)?.len(), 1);
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Completed
+            );
+            p.store
+                .send_message(p.task.id, "after-upgrade", "Explain the result")?;
+            response(
+                &p,
+                Provider::Gemini,
+                &serde_json::to_string(&flow::Decision {
+                    response: Some("Completed result explained".into()),
+                    plan: None,
+                    contribution: None,
+                    progress: Progress::default(),
+                    action: flow::Action::Reply,
+                })?,
+                None,
+            )?;
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Advanced
+            );
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Completed
+            );
+            assert_eq!(
+                p.store
+                    .workflow(p.task.id)?
+                    .unwrap()
+                    .orchestration_request
+                    .unwrap()
+                    .model,
+                replacement.model
+            );
+        } else {
+            let flow::Action::Model { request } = flow.action else {
+                panic!("missing action")
+            };
+            assert_eq!(request.model, first.model);
+            assert!(p.store.task_model_changes(p.task.id)?.is_empty());
+            assert!(p.store.report(p.task.id)?.attempts.is_empty());
+        }
+        let mut obsolete = serde_json::to_value(&replacement)?;
+        obsolete["fallback"] = json!("legacy");
+        assert!(serde_json::from_value::<flow::ModelRequest>(obsolete).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_authorizing_it(
+) -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    let team = p.store.task(p.task.id)?.team.unwrap();
+    let mut config = p.store.team_revision(team)?.config;
+    config.preferences = ExecutionPreferences::default();
+    for role in &mut config.roles {
+        role.execution = ExecutionOverrides::default();
+    }
+    let db = rusqlite::Connection::open(&p.db)?;
+    let mut legacy_team = serde_json::to_value(config)?;
+    legacy_team["fallbacks"] = json!([{"id":"explicit", "model":first.model, "effort":Preference::Fixed(first.effort.clone())}]);
+    db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![team.id, team.revision, legacy_team.to_string()],
+    )?;
+    let mut workflow = serde_json::to_value(p.store.workflow(p.task.id)?.unwrap())?;
+    workflow["source"]["fallback"] = json!("explicit");
+    workflow["orchestration_request"]["fallback"] = json!("explicit");
+    workflow["action"]["request"]["fallback"] = json!("explicit");
+    let raw = workflow.to_string();
+    db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        rusqlite::params![p.task.id, raw],
+    )?;
+    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; PRAGMA user_version=18;")?;
+    p.reopen()?;
+    let restored = p
+        .store
+        .workflow(p.task.id)?
+        .expect("historical workflow missing");
+    assert_eq!(restored.source.model, first.model);
+    assert!(p.store.task_model_changes(p.task.id)?.is_empty());
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM orchestrations WHERE task_id=?1",
+            [p.task.id],
+            |r| r.get::<_, String>(0)
+        )?,
+        raw
+    );
+    assert!(models
+        .advance(&mut p, &mut Host::new())
+        .is_ok_and(|status| matches!(status, flow::Status::Paused(_))));
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn handled_limit_receipts_do_not_consume_or_cancel_older_unseen_instructions() -> Result<()> {
+    for cancel in [false, true] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first, &[])?;
+        for id in ["unseen-a", "unseen-b", "unseen-c", "unseen-d"] {
+            p.store
+                .send_message(p.task.id, id, &format!("{id}:{}", "x".repeat(16_000)))?;
+        }
+        p.mode(Provider::Codex, "quota-high")?;
+        assert!(matches!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(_)
+        ));
+        let before = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(p.store.outstanding_messages(p.task.id)?, 4);
+        p.store
+            .send_message_at(p.task.id, "handled-wait", "기다리기", Some(before.revision))?;
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store
+            .send_message_at(p.task.id, "handled-switch", "모델 1", Some(revision))?;
+        let after = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(after.consumed_user_message, before.consumed_user_message);
+        assert_eq!(after.user_message, before.user_message);
+        assert_eq!(p.store.outstanding_messages(p.task.id)?, 4);
+        if cancel {
+            p.store.cancel_task(p.task.id)?;
+            let receipts = p.store.user_messages(p.task.id, 0, 100)?;
+            assert!(receipts[..4].iter().all(|m| m.status == "cancelled"));
+            assert!(receipts[4..].iter().all(|m| m.status == "applied"));
+        } else {
+            response(
+                &p,
+                Provider::Claude,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Next?".into(),
+                    },
+                ),
+                None,
+            )?;
+            assert!(matches!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::AwaitingInput(_)
+            ));
+            let submitted: serde_json::Value =
+                serde_json::from_slice(&fs::read(p.root.path().join("claude/submitted"))?)?;
+            let prompt = submitted
+                .pointer("/message/content/0/text")
+                .unwrap()
+                .as_str()
+                .unwrap();
+            let context: serde_json::Value =
+                serde_json::from_str(prompt.split_once("Task data:\n").unwrap().1)?;
+            let messages = context["user_messages"]["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 4);
+            assert!(messages
+                .iter()
+                .all(|m| m["client_id"].as_str().unwrap().starts_with("unseen-")));
+        }
+        assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
     }
     Ok(())
 }

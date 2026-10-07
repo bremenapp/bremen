@@ -782,6 +782,32 @@ impl Store {
         base: &str,
         team: Option<i64>,
     ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, |db| {
+            crate::teams::choose(db, team)
+        })
+    }
+
+    /// Pin ad-hoc roles while creating the same managed Git worktree as a team task.
+    pub fn create_git_task_with_roles(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        roles: &[RoleRef],
+        planner: Option<i64>,
+    ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, |db| {
+            crate::roles::snapshot(db, roles, planner)
+        })
+    }
+
+    fn create_git_task_with_configuration(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        select: impl FnOnce(&Connection) -> Result<TeamRef>,
+    ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         let source = source.canonicalize()?;
         ensure!(
@@ -845,7 +871,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::trash::ensure_workspace_available(&tx, &source)?;
-        let reference = crate::teams::choose(&tx, team)?;
+        let reference = select(&tx)?;
         let directory = tempfile::Builder::new()
             .prefix("task-")
             .tempdir_in(&manager)?

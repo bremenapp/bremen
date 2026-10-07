@@ -131,11 +131,10 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
     let (mut p, models, first) = fixture()?;
     let other_workspace = p.root.path().join("other-workspace");
     fs::create_dir(&other_workspace)?;
-    let other_task = p
-        .store
-        .create_task("Independent command", &other_workspace)?;
     let team = p.store.workflow(p.task.id)?.unwrap().team;
-    p.store.select_task_team(other_task.id, team.id)?;
+    let other_task =
+        p.store
+            .create_task_with_team("Independent command", &other_workspace, Some(team.id))?;
     p.store.start_workflow(other_task.id, first.clone())?;
     let command = CommandRequest {
         program: "/usr/bin/python3".into(),
@@ -184,7 +183,7 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
 }
 
 #[test]
-fn changed_policy_stops_same_conversation_continuation_and_wakes_quota_wait() -> Result<()> {
+fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<()> {
     let (mut p, models, first) = fixture()?;
     let path = p.root.path().join("codex/workflow.json");
     p.mode(Provider::Codex, "workflow")?;
@@ -210,7 +209,8 @@ fn changed_policy_stops_same_conversation_continuation_and_wakes_quota_wait() ->
     }
     app.set_policy(lowered)?;
     fs::write(p.root.path().join("codex/turn-release"), "continue")?;
-    wait(&view, &p, |s| s.waiting_until.is_some())?;
+    let limited = wait(&view, &p, |s| !s.running && s.question.is_some())?;
+    assert!(limited.waiting_until.is_none());
     let turns = p.root.path().join("codex/native-turns");
     assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
     assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
@@ -226,12 +226,16 @@ fn changed_policy_stops_same_conversation_continuation_and_wakes_quota_wait() ->
         None,
     )?;
     app.set_policy(models.policy.clone())?;
-    wait(&view, &p, |s| !s.running)?;
-    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 2);
-    assert!(matches!(
-        p.store.workflow(p.task.id)?.unwrap().action,
-        flow::Action::Ask { .. }
-    ));
+    assert!(!view.snapshot()?.running);
+    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
+    let current = view.snapshot()?;
+    view.apply(Action::Message {
+        session: current.session,
+        message_id: "stop-after-limit".into(),
+        text: "멈추기".into(),
+        reply_to: Some(current.workflow_revision),
+    })?;
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
     app.shutdown()?;
     Ok(())
 }
@@ -310,8 +314,8 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
         } else {
             assert!(
-                stopped.running,
-                "quota-only refusal should wait after safe cleanup: {provider:?}: {stopped:?}"
+                !stopped.running && stopped.question.is_some(),
+                "quota-only refusal should ask after safe cleanup: {provider:?}: {stopped:?}"
             );
         }
         app.shutdown()?;

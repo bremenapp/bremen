@@ -220,11 +220,15 @@ impl TaskController {
             && flow.active.is_none()
             && !flow.decision_repair.as_ref().is_some_and(|r| r.repeated)
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
+        let limit = store.limit_question(self.task_id)?;
         let question = if idle {
-            match &flow.action {
-                flow::Action::Ask { question } => Some(question.clone()),
-                _ => None,
-            }
+            limit
+                .as_ref()
+                .map(|q| q.text())
+                .or_else(|| match &flow.action {
+                    flow::Action::Ask { question } => Some(question.clone()),
+                    _ => None,
+                })
         } else {
             None
         };
@@ -280,10 +284,12 @@ impl TaskController {
             can_run: !state.closed
                 && !state.running
                 && owner.is_none()
+                && limit.is_none()
                 && (pending_messages != 0 || publishing || (idle && question.is_none())),
             can_cancel: !state.closed
                 && (state.running
                     || outstanding_messages != 0
+                    || limit.is_some()
                     || (flow.decision_repair.is_some()
                         && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
             question,
@@ -348,7 +354,8 @@ impl TaskController {
                 ensure!(
                     (state.running && !state.cancelling)
                         || (!state.running && store.outstanding_messages(self.task_id)? != 0)
-                        || pending_repair,
+                        || pending_repair
+                        || store.limit_question(self.task_id)?.is_some(),
                     "취소할 실행이나 메시지가 없습니다"
                 );
                 // Commit before acknowledging the click or waking the worker.
@@ -397,7 +404,8 @@ impl TaskController {
             Action::Run {
                 workflow_revision, ..
             } => ensure!(
-                saved.revision == workflow_revision,
+                saved.revision == workflow_revision
+                    && store.limit_question(self.task_id)?.is_none(),
                 "실행할 내용이 바뀌었습니다. 다시 불러오세요"
             ),
             Action::Answer {
@@ -409,6 +417,13 @@ impl TaskController {
                 saved = store.workflow(self.task_id)?.unwrap();
             }
             _ => unreachable!(),
+        }
+        if store.task(self.task_id)?.state == TaskState::Interrupted
+            && store.pending_messages(self.task_id)? == 0
+        {
+            state.status = Some("작업을 멈췄습니다".into());
+            state.changed();
+            return Ok(());
         }
         ensure!(
             is_message
@@ -449,8 +464,10 @@ impl TaskController {
                     if wait_for_reset(&shared, *resets_ms, reason, || {
                         *config.policy.read().unwrap() != waiting_policy
                             || Store::open(&path)
-                                .and_then(|store| store.pending_messages(task_id))
-                                .map_or(true, |count| count != 0)
+                                .and_then(|store| store.limit_question(task_id))
+                                .map_or(true, |question| {
+                                    question.is_none_or(|q| !q.waiting || q.resets_ms != *resets_ms)
+                                })
                     }) {
                         // Cancellation or new input may have changed the workflow.
                         let current = Store::open(&path)
@@ -563,7 +580,7 @@ fn wait_for_reset(
     let messages = state.revision;
     state.waiting_until = Some(wake);
     state.status = Some(format!(
-        "사용 한도에 닿아 리셋을 기다립니다. 앱이 켜져 있으면 자동으로 이어갑니다: {reason}"
+        "선택한 대로 리셋을 기다립니다. 앱을 닫으면 대기를 끝냅니다: {reason}"
     ));
     state.changed();
     loop {
@@ -636,7 +653,13 @@ fn run(
         // hosts replace the runtime only when no task is active.
         config.policy = shared_config.policy.read().unwrap().clone();
         host.policy_revision = config.policy.revision.clone();
-        if catalog.is_none() && matches!(pending.action, flow::Action::Model { .. }) {
+        let waiting_for_limit = store.limit_question(task_id)?.is_some_and(|q| {
+            !q.waiting || crate::store::now().map_or(true, |now| now < q.resets_ms)
+        });
+        if !waiting_for_limit
+            && catalog.is_none()
+            && matches!(pending.action, flow::Action::Model { .. })
+        {
             catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
         }
         let status = flow::advance_at(

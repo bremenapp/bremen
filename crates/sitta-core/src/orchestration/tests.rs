@@ -74,8 +74,6 @@ impl CompletedCheck {
         let request = ModelRequest {
             role: "orchestrator".into(),
             function: None,
-            fallback: None,
-            alternatives: vec![],
             model: ModelId {
                 provider: "fixture".into(),
                 account: "local".into(),
@@ -93,9 +91,14 @@ impl CompletedCheck {
             model: Preference::Fixed(request.model.clone()),
             effort: Preference::Fixed(request.effort.clone()),
         };
+        config.roles[0].definition = None;
         config.roles[0].kind = RoleKind::Review;
         let configured = store.update_team(team.reference, config)?;
-        store.select_task_team(task.id, configured.reference.id)?;
+        let task = store.create_task_with_team(
+            &task.request,
+            &task.workspace,
+            Some(configured.reference.id),
+        )?;
         let mut flow = store.start_workflow(task.id, request.clone())?;
         let command = CommandRequest {
             program: "/usr/bin/true".into(),
@@ -555,7 +558,7 @@ fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
         |r| r.get(0),
     )?;
     f.store.db.execute_batch(
-        "DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=14;",
+        "DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=14;",
     )?;
     f.store = Store::open(&f.store.path)?;
     assert_eq!(serde_json::to_value(f.store.workflow(id)?)?, original);
@@ -704,144 +707,6 @@ fn legacy_unacknowledged_history_cannot_be_silently_truncated() -> Result<()> {
     assert_eq!(f.store.user_messages(id, 0, 10)?.len(), 6);
     f.store
         .send_message(id, "replacement", &"y".repeat(16_000))?;
-    Ok(())
-}
-
-#[test]
-fn followup_binding_survives_other_roles_and_legacy_workflows_but_not_team_changes() -> Result<()> {
-    for legacy in [false, true] {
-        let mut f = CompletedCheck::new()?;
-        let id = f.flow.task_id;
-        let old = f.store.team_revision(f.flow.team)?;
-        let mut config = old.config;
-        config.functions.push(crate::TeamFunction {
-            id: "clarify".into(),
-            name: "Clarify".into(),
-            instructions: "Clarify the request when needed.".into(),
-            execution: Some(crate::ExecutionOverrides::default()),
-        });
-        for role in &mut config.roles {
-            role.functions.push("clarify".into());
-        }
-        config.fallbacks = ["saved", "alternative"]
-            .into_iter()
-            .map(|name| TeamFallback {
-                id: name.into(),
-                model: f.flow.source.model.clone(),
-                effort: Preference::Fixed(f.flow.source.effort.clone()),
-            })
-            .collect();
-        let team = f.store.update_team(old.reference, config)?;
-        f.store.select_task_team(id, team.reference.id)?;
-        let mut original = f.flow.source.clone();
-        original.function = Some("clarify".into());
-        original.fallback = Some("saved".into());
-        original.alternatives = vec![FallbackChoice {
-            id: "alternative".into(),
-            effort: original.effort.clone(),
-            reason: "configured alternative".into(),
-        }];
-        f.store
-            .replan_workflow(id, original.clone(), "explicit orchestration binding")?;
-        f.flow = f.store.workflow(id)?.unwrap();
-        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &original)?;
-        let reviewer = ModelRequest::configured(
-            &team,
-            "verification",
-            None,
-            "Inspect assigned scope",
-            "independent review",
-        )?;
-        let plan = TaskPlan {
-            responsibilities: ["orchestrator", "verification"]
-                .into_iter()
-                .map(|role| RoleResponsibility {
-                    role: role.into(),
-                    scope: "inspect fixture".into(),
-                    acceptance: "unchanged files".into(),
-                })
-                .collect(),
-            omitted: team
-                .config
-                .roles
-                .iter()
-                .filter(|r| r.id != "orchestrator" && r.id != "verification")
-                .map(|r| OmittedRole {
-                    role: r.id.clone(),
-                    reason: "outside fixture scope".into(),
-                })
-                .collect(),
-            reason: "assign review".into(),
-        };
-        f.store.accept_workflow_decision(
-            &mut f.flow,
-            attempt,
-            Some(f.command),
-            Decision {
-                response: None,
-                plan: Some(plan),
-                contribution: None,
-                progress: Progress::default(),
-                action: Action::Model {
-                    request: reviewer.clone(),
-                },
-            },
-        )?;
-        // Match the real model dispatch: source becomes the executing role.
-        f.flow.source = reviewer.clone();
-        let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &reviewer)?;
-        f.store.accept_workflow_decision(
-            &mut f.flow,
-            attempt,
-            Some(f.command),
-            Decision {
-                response: None,
-                plan: None,
-                contribution: None,
-                progress: Progress::default(),
-                action: Action::Ask {
-                    question: "Continue?".into(),
-                },
-            },
-        )?;
-        if legacy {
-            f.store.db.execute_batch(
-                "UPDATE orchestrations SET data=json_remove(data,'$.orchestration_request')",
-            )?;
-        }
-        f.store = Store::open(&f.store.path)?;
-        f.flow = f.store.workflow(id)?.unwrap();
-        f.store
-            .send_message(id, "followup", "Inspect the new case")?;
-        assert!(f.store.apply_pending_messages(&mut f.flow)?);
-        let Action::Model { request } = &f.flow.action else {
-            panic!("missing follow-up request")
-        };
-        assert_eq!(request.role, "orchestrator");
-        assert_eq!(request.function, original.function);
-        assert_eq!(request.fallback, original.fallback);
-        assert_eq!(request.alternatives.len(), if legacy { 0 } else { 1 });
-        if !legacy {
-            assert_eq!(request.alternatives[0].id, "alternative");
-        }
-        // A newly selected team must never inherit the old execution binding.
-        let mut config = team.config;
-        let mut model = original.model;
-        model.model = "new-team-model".into();
-        config.preferences.model = Preference::Fixed(model.clone());
-        let changed = f.store.update_team(team.reference, config)?;
-        f.store.select_task_team(id, changed.reference.id)?;
-        f.store
-            .send_message(id, "new-team", "Use the selected team's configuration")?;
-        assert!(f.store.apply_pending_messages(&mut f.flow)?);
-        let Action::Model { request } = &f.flow.action else {
-            panic!("missing new-team request")
-        };
-        assert_eq!(request.model, model);
-        assert!(request.function.is_none());
-        assert!(request.fallback.is_none());
-        assert!(request.alternatives.is_empty());
-    }
     Ok(())
 }
 

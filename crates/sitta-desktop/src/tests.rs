@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
 fn fixture() -> Result<(Project, AppHost)> {
-    let p = Project::new()?;
+    let mut p = Project::new()?;
     let client = p.fixture(FixtureProvider::Codex)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
@@ -22,8 +22,7 @@ fn fixture() -> Result<(Project, AppHost)> {
         model: host.settings.catalog[0].model.clone(),
         effort: "high".into(),
     })?;
-    host.store
-        .select_task_team(p.task.id, host.store.default_team()?.reference.id)?;
+    p.pin_fixture_team(host.store.default_team()?.reference)?;
     host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     Ok((p, host))
 }
@@ -638,5 +637,217 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
         limits: BTreeMap::new(),
     })?;
     assert!(p.root.path().join("discovery").is_dir());
+    Ok(())
+}
+
+#[test]
+fn closed_host_releases_claim_inherited_by_an_unrelated_child() -> Result<()> {
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "host::tests::host_claim_inheritance_fixture",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated fork fixture for desktop claim lifetime"]
+fn host_claim_inheritance_fixture() -> Result<()> {
+    use std::os::unix::net::UnixStream;
+    struct ChildGuard {
+        pid: i32,
+        gate: UnixStream,
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.gate.write_all(&[1]);
+            unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let host = AppHost::open(root.path())?;
+    assert!(AppHost::open(root.path()).is_err());
+    let (parent, child) = UnixStream::pair()?;
+    let pid = unsafe { libc::fork() };
+    ensure!(pid >= 0, "fork failed");
+    if pid == 0 {
+        unsafe {
+            libc::close(parent.as_raw_fd());
+            let mut byte = 0u8;
+            libc::read(child.as_raw_fd(), (&mut byte as *mut u8).cast(), 1);
+            libc::_exit(0);
+        }
+    }
+    let _child = ChildGuard { pid, gate: parent };
+    drop(child);
+    drop(host);
+    let reopened = AppHost::open(root.path())?;
+    drop(reopened);
+    Ok(())
+}
+
+#[test]
+fn native_host_answers_limit_questions_through_the_existing_message_protocol() -> Result<()> {
+    for answer in ["기다리기", "멈추기"] {
+        let (p, mut host) = fixture()?;
+        p.mode(FixtureProvider::Codex, "quota-high")?;
+        run(&mut host)?;
+        let question = wait(&host, |s| !s.running && s.question.is_some())?;
+        assert!(!question.can_run);
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "op":"action", "task_id":p.task.id,
+            "action":{"action":"message","session":question.session,"message_id":"limit-answer","text":answer,"reply_to":question.workflow_revision}
+        }))?;
+        host.dispatch(request)?;
+        if answer == "기다리기" {
+            let waiting = wait(&host, |s| s.waiting_until.is_some())?;
+            host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+            let reopened = snapshot(&host)?;
+            assert_eq!(reopened.workflow_revision, waiting.workflow_revision);
+            assert_eq!(reopened.waiting_until, waiting.waiting_until);
+            assert!(reopened.running);
+        } else {
+            assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+        }
+        host.dispatch(Request::Shutdown {})?;
+        drop(host);
+        let mut reopened = AppHost::open(p.root.path())?;
+        reopened.dispatch(Request::OpenTask { task_id: p.task.id })?;
+        let restored = snapshot(&reopened)?;
+        assert!(!restored.running);
+        assert!(restored.waiting_until.is_none());
+        assert!(reopened.store.report(p.task.id)?.attempts.is_empty());
+        if answer == "기다리기" {
+            assert!(restored.question.is_some());
+        }
+        reopened.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}
+
+#[test]
+fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    let original = wait(&host, |s| !s.running && s.question.is_some())?;
+    assert!(host
+        .store
+        .limit_question(p.task.id)?
+        .unwrap()
+        .models
+        .is_empty());
+    let other = p.fixture(FixtureProvider::Claude)?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Claude,
+            executable: other.executable,
+        },
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let refreshed = snapshot(&host)?;
+    let choices = host.store.limit_question(p.task.id)?.unwrap();
+    assert!(!choices.models.is_empty());
+    assert_ne!(original.workflow_revision, refreshed.workflow_revision);
+    assert!(!refreshed.running);
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    assert!(host
+        .store
+        .send_message_at(
+            p.task.id,
+            "stale-choice",
+            "모델 1",
+            Some(original.workflow_revision)
+        )
+        .is_err());
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(
+        snapshot(&host)?.workflow_revision,
+        refreshed.workflow_revision
+    );
+    assert!(host.store.send_message_at(
+        p.task.id,
+        "new-choice",
+        "모델 1",
+        Some(refreshed.workflow_revision)
+    )?);
+    assert_eq!(
+        host.store.task_model_changes(p.task.id)?[0].model,
+        choices.models[0].model
+    );
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    let question = wait(&host, |s| !s.running && s.question.is_some())?;
+    response(
+        &p,
+        &host,
+        flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Done".into(),
+                evidence: "Observed fixture".into(),
+                limitations: vec![],
+            },
+        },
+    )?;
+    // End the explicit wait now; dispatch must still use fresh admission.
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE task_limits SET data=json_set(data,'$.resets_ms',0) WHERE task_id=?1",
+        [p.task.id],
+    )?;
+    let ceilings = host
+        .settings
+        .runtime
+        .policy
+        .models
+        .iter()
+        .flat_map(|m| &m.limits)
+        .map(|l| (l.window.clone(), 100.0))
+        .collect();
+    host.set_limits(Provider::Codex, &ceilings)?;
+    apply(
+        &mut host,
+        Action::Message {
+            session: question.session,
+            message_id: "wait".into(),
+            text: "기다리기".into(),
+            reply_to: Some(question.workflow_revision),
+        },
+    )?;
+    let completed = wait(&host, |s| !s.running)?;
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Completed);
+    assert_eq!(host.store.outstanding_messages(p.task.id)?, 0);
+    assert!(!completed.can_cancel);
+    assert!(apply(
+        &mut host,
+        Action::Cancel {
+            session: completed.session,
+            revision: completed.revision
+        }
+    )
+    .is_err());
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Completed);
+    assert_eq!(
+        host.store.user_messages(p.task.id, 0, 100)?[0].status,
+        "applied"
+    );
     Ok(())
 }
