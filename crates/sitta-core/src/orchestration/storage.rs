@@ -104,11 +104,7 @@ fn previous_orchestration_request(
             alternatives: vec![],
             model: assignment.model,
             effort,
-            purpose: if team.config.role(role)?.kind == RoleKind::Review {
-                Purpose::Review
-            } else {
-                Purpose::Work
-            },
+            purpose: Purpose::of(team.config.role(role)?.kind),
             instructions: String::new(),
             reason: String::new(),
         }));
@@ -798,10 +794,8 @@ impl Store {
         };
         request.purpose = if completion.is_some() {
             Purpose::FollowUp
-        } else if team.config.role(orchestrator)?.kind == RoleKind::Review {
-            Purpose::Review
         } else {
-            Purpose::Work
+            Purpose::of(team.config.role(orchestrator)?.kind)
         };
         request.instructions = instructions.into();
         request.reason = reason.into();
