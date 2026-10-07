@@ -1,5 +1,5 @@
 use crate::{Assignment, Billing, ModelId};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -39,6 +39,20 @@ pub struct Policy {
     pub revision: String,
     pub models: Vec<ModelPolicy>,
 }
+
+/// Admission stopped because a window reached its configured ceiling. The reset
+/// time is the provider's observation, not a promise that capacity returns then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaLimitReached {
+    pub window: String,
+    pub resets_ms: i64,
+}
+impl std::fmt::Display for QuotaLimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: quota limit reached", self.window)
+    }
+}
+impl std::error::Error for QuotaLimitReached {}
 
 pub fn authorize(
     policy: &Policy,
@@ -131,8 +145,76 @@ pub fn authorize(
             limit.window
         );
         if value.used_percent >= limit.max_percent {
-            bail!("{}: quota limit reached", limit.window);
+            return Err(QuotaLimitReached {
+                window: limit.window.clone(),
+                resets_ms: value.resets_ms,
+            }
+            .into());
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ExecutionPreferences, ExecutionSelection, Preference};
+
+    #[test]
+    fn a_reached_ceiling_reports_its_window_and_reset() {
+        let model = ModelId {
+            provider: "p".into(),
+            account: "a".into(),
+            product: "s".into(),
+            model: "m".into(),
+        };
+        let policy = Policy {
+            revision: "r".into(),
+            models: vec![ModelPolicy {
+                model: model.clone(),
+                allow_workspace_write: true,
+                limits: vec![QuotaLimit {
+                    window: "five_hour".into(),
+                    max_percent: 90.0,
+                    max_age_ms: 60_000,
+                }],
+            }],
+        };
+        let assignment = Assignment {
+            role: "work".into(),
+            team: None,
+            model: model.clone(),
+            selection: Some(ExecutionSelection {
+                preferences: ExecutionPreferences {
+                    model: Preference::Fixed(model.clone()),
+                    effort: Preference::Fixed(crate::Effort::ModelDefined),
+                },
+                effort: crate::Effort::ModelDefined,
+                reason: "test".into(),
+            }),
+            billing: Billing::Subscription,
+            writes_workspace: false,
+        };
+        let observation = QuotaObservation {
+            bucket: Bucket {
+                provider: "p".into(),
+                account: "a".into(),
+                product: "s".into(),
+                window: "five_hour".into(),
+            },
+            used_percent: 95.0,
+            observed_ms: 1_000,
+            resets_ms: 9_000,
+            window_not_started: false,
+        };
+        let error = authorize(&policy, &assignment, &[observation], 2_000).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<QuotaLimitReached>(),
+            Some(&QuotaLimitReached {
+                window: "five_hour".into(),
+                resets_ms: 9_000
+            })
+        );
+        assert_eq!(error.to_string(), "five_hour: quota limit reached");
+    }
 }

@@ -221,6 +221,13 @@ pub enum Status {
     Interrupted,
     /// The caller may refresh/reconnect and explicitly retry. No automatic spin.
     Paused(String),
+    /// Every candidate was refused only because a usage window reached its
+    /// ceiling. A live host may retry after the earliest reported reset; the
+    /// retry re-checks fresh usage and cleanup like any other dispatch.
+    QuotaWait {
+        resets_ms: i64,
+        reason: String,
+    },
     Completed,
 }
 
@@ -561,11 +568,15 @@ pub fn advance_at(
     };
     let status = match result {
         Ok(status) => status,
-        Err(error) => {
+        Err(error) => match error.downcast_ref::<QuotaWait>() {
+            Some(wait) => Status::QuotaWait {
+                resets_ms: wait.resets_ms,
+                reason: wait.reason.clone(),
+            },
             // Retain dispatch identity on any error. A failed save or uncertain
             // cleanup must never turn a possibly executed action into a retry.
-            Status::Paused(format!("{error:#}"))
-        }
+            None => Status::Paused(format!("{error:#}")),
+        },
     };
     observe(
         store,
@@ -622,6 +633,9 @@ fn model_step(
     let team = store.team_revision(flow.team)?;
     let mut candidates = model_candidates(&request, &team)?;
     let mut failures = Vec::new();
+    // The earliest reset among candidates refused only for usage ceilings.
+    let mut quota_reset: Option<i64> = None;
+    let mut other_failure = false;
     'candidates: while let Some(candidate) = candidates.pop_front() {
         observe(
             store,
@@ -658,6 +672,16 @@ fn model_step(
         let (discovery, assignment) = match prepared {
             Ok(value) => value,
             Err(error) => {
+                match error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<crate::policy::QuotaLimitReached>())
+                {
+                    Some(limit) => {
+                        quota_reset =
+                            Some(quota_reset.map_or(limit.resets_ms, |r| r.min(limit.resets_ms)));
+                    }
+                    None => other_failure = true,
+                }
                 candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                 failures.push(format!("{}: {error:#}", candidate.model.model));
                 continue;
@@ -699,6 +723,7 @@ fn model_step(
                     store.save_workflow(flow)?;
                     candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", candidate.model.model));
+                    other_failure = true;
                     continue;
                 }
                 return Err(error.context(
@@ -752,6 +777,7 @@ fn model_step(
                         store.save_workflow(flow)?;
                         candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                         failures.push(format!("{}: {error:#}", flow.source.model.model));
+                        other_failure = true;
                         continue 'candidates;
                     }
                     let _ = session.abort(store);
@@ -881,6 +907,7 @@ fn model_step(
                     store.save_workflow(flow)?;
                     candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
                     failures.push(format!("{}: {error:#}", flow.source.model.model));
+                    other_failure = true;
                     continue 'candidates;
                 }
             };
@@ -905,11 +932,35 @@ fn model_step(
             });
         }
     }
+    if let (false, Some(resets_ms)) = (other_failure, quota_reset) {
+        // Every candidate was refused at admission, before any launch, so the
+        // same dispatch can retry without replanning once usage allows it.
+        flow.active = None;
+        store.save_workflow(flow)?;
+        return Err(QuotaWait {
+            resets_ms,
+            reason: failures.join("; "),
+        }
+        .into());
+    }
     bail!(
         "no proposed model candidate could continue: {}",
         failures.join("; ")
     )
 }
+
+/// Internal marker that turns a usage-only refusal into `Status::QuotaWait`.
+#[derive(Debug)]
+struct QuotaWait {
+    resets_ms: i64,
+    reason: String,
+}
+impl std::fmt::Display for QuotaWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "usage limits reached: {}", self.reason)
+    }
+}
+impl std::error::Error for QuotaWait {}
 
 fn run_model(
     store: &mut Store,
