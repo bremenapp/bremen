@@ -116,6 +116,42 @@ fn run(store: &mut Store, task: i64, script: &str) -> CommandRun {
 }
 
 #[test]
+fn source_summary_lists_branches_and_uncommitted_paths_without_changes() {
+    let p = Project::new();
+    p.git(&["branch", "feature/a"]);
+    p.git(&["checkout", "--quiet", "feature/a"]);
+    fs::write(p.source.join("tracked.txt"), "changed\n").unwrap();
+    fs::write(p.source.join("new.txt"), "new\n").unwrap();
+    fs::write(p.source.join("moved.txt"), "base\n").unwrap();
+    p.git(&["add", "moved.txt"]);
+    p.git(&["mv", "moved.txt", "renamed.txt"]);
+    let before = p.git(&["status", "--porcelain=v1", "-z"]);
+    let summary = p.store.git_source_summary(&p.source).unwrap().unwrap();
+    // No remote HEAD, so no branch is presented as the default.
+    assert!(summary.branches.iter().all(|b| !b.default));
+    assert_eq!(summary.branches[0].name, "feature/a");
+    assert!(summary.branches[0].current);
+    assert_eq!(
+        summary
+            .branches
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["feature/a", "main"]
+    );
+    assert_eq!(summary.uncommitted, 3);
+    assert!(!summary.truncated);
+    assert_eq!(p.git(&["status", "--porcelain=v1", "-z"]), before);
+
+    let plain = p.root.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    assert_eq!(p.store.git_source_summary(&plain).unwrap(), None);
+    let nested = p.source.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert_eq!(p.store.git_source_summary(&nested).unwrap(), None);
+}
+
+#[test]
 fn dirty_source_index_files_and_ignored_data_are_preserved() {
     let mut p = Project::new();
     fs::write(p.source.join(".gitignore"), "ignored/\n").unwrap();

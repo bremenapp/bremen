@@ -14,7 +14,7 @@ struct Task {
 /// call `shutdown` before application exit to observe persistence/join failures.
 pub struct TaskRuntime {
     store: Store,
-    config: Arc<RuntimeConfig>,
+    config: Arc<RwLock<RuntimeConfig>>,
     tasks: HashMap<i64, Task>,
     closed: bool,
 }
@@ -35,10 +35,19 @@ impl TaskRuntime {
         );
         Ok(Self {
             store: Store::open(path)?,
-            config: Arc::new(config),
+            config: Arc::new(RwLock::new(config)),
             tasks: HashMap::new(),
             closed: false,
         })
+    }
+
+    /// Replace the usage policy without restarting workers. Running tasks admit
+    /// their next model call or command under the new limits; a call already in
+    /// progress keeps the policy it was admitted with.
+    pub fn set_policy(&mut self, policy: Policy) -> Result<()> {
+        ensure!(!self.closed, "앱 실행기를 종료했습니다");
+        self.config.write().unwrap().policy = policy;
+        Ok(())
     }
 
     /// Attach a fresh view to the same worker and live request, without starting

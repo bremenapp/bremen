@@ -13,8 +13,9 @@ fn fixture() -> Result<(Project, AppHost)> {
             provider: Provider::Codex,
             executable: client.executable,
         },
-        workspace: p.workspace.clone(),
+        workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
+        limits: BTreeMap::new(),
     })?;
     host.dispatch(Request::ConfigureTeam {
         expected: host.store.default_team()?.reference,
@@ -152,7 +153,11 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         request: "A saved task".into(),
     })?;
     let id = view["task_id"].as_i64().unwrap();
-    assert!(host.store.report(id)?.attempts.is_empty());
+    // Sending a new request runs it; the offline peer has no reply prepared.
+    assert!(view["run_error"].is_null());
+    wait(&host, |s| !s.running)?;
+    let attempts = host.store.report(id)?.attempts.len();
+    assert!(attempts > 0);
     host.dispatch(Request::CopyTeam {
         source: team,
         name: "Another team".into(),
@@ -183,9 +188,9 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         vec![p.workspace.canonicalize()?]
     );
     reopened.dispatch(Request::OpenTask { task_id: id })?;
-    assert!(snapshot(&reopened)?.can_run);
+    // Reopening the app never runs a task again.
     assert!(!snapshot(&reopened)?.running);
-    assert!(reopened.store.report(id)?.attempts.is_empty());
+    assert_eq!(reopened.store.report(id)?.attempts.len(), attempts);
     // Exclusive cursor pagination neither repeats nor omits task IDs.
     for n in 0..53 {
         reopened
@@ -218,8 +223,9 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
     assert!(host
         .dispatch(Request::Connect {
             client: host.settings.runtime.clients[0].clone(),
-            workspace: p.workspace.clone(),
-            max_percent: 90.0
+            workspace: Some(p.workspace.clone()),
+            max_percent: 90.0,
+            limits: BTreeMap::new(),
         })
         .is_err());
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
@@ -361,7 +367,8 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
     assert_ne!(task.workspace, p.workspace);
     assert_eq!(fs::read_to_string(task.workspace.join("file"))?, "original");
     assert_eq!(fs::read_to_string(p.workspace.join("file"))?, "dirty");
-    assert!(host.store.report(task.id)?.attempts.is_empty());
+    wait(&host, |s| !s.running)?;
+    assert_eq!(fs::read_to_string(p.workspace.join("file"))?, "dirty");
     Ok(())
 }
 
@@ -440,8 +447,9 @@ fn native_contract_matches_swift() -> Result<()> {
         "connection".into(),
         host.dispatch(Request::Connect {
             client,
-            workspace: p.workspace.clone(),
+            workspace: Some(p.workspace.clone()),
             max_percent: 90.0,
+            limits: BTreeMap::new(),
         })?,
     );
     let team = host.store.default_team()?.reference;
@@ -455,6 +463,12 @@ fn native_contract_matches_swift() -> Result<()> {
             request: "Native contract fixture".into(),
         })?,
     );
+    replies.insert(
+        "project_info".into(),
+        host.dispatch(Request::ProjectInfo {
+            project: p.workspace.clone(),
+        })?,
+    );
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
     let path = p.root.path().join("native-contract.json");
@@ -466,7 +480,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 25);
+    assert_eq!(requests.len(), 28);
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -530,7 +544,9 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     assert!(host.runtime.has_active_work());
     assert!(host.store.trashed_tasks(None, 50)?.is_empty());
     let client = host.settings.runtime.clients[0].clone();
-    assert!(host.connect(client, &p.workspace, 90.0).is_err());
+    assert!(host
+        .connect(client, Some(&p.workspace), 90.0, &BTreeMap::new())
+        .is_err());
     assert!(host
         .dispatch(Request::OpenTask { task_id: p.task.id })
         .is_err());
@@ -547,5 +563,81 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     assert!(!snapshot(&host)?.running);
+    Ok(())
+}
+
+#[test]
+fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let project = p.workspace.canonicalize()?;
+    // A plain folder can only be used as the current folder.
+    let info = host.dispatch(Request::ProjectInfo {
+        project: p.workspace.clone(),
+    })?;
+    assert!(info["git"].is_null());
+    let team = host.store.default_team()?.reference;
+    let created = host.dispatch(Request::CreateTask {
+        project: p.workspace.clone(),
+        mode: WorkspaceMode::Current,
+        base: "HEAD".into(),
+        team,
+        request: "Remember the location".into(),
+    })?;
+    assert_eq!(
+        created["home"]["project_modes"][project.to_str().unwrap()],
+        "current"
+    );
+    wait(&host, |s| !s.running)?;
+
+    let windows: Vec<String> = host.settings.runtime.policy.models[0]
+        .limits
+        .iter()
+        .map(|l| l.window.clone())
+        .collect();
+    assert!(!windows.is_empty());
+    let revision = host.settings.runtime.policy.revision.clone();
+    let limits: BTreeMap<String, f64> = windows.iter().map(|w| (w.clone(), 55.0)).collect();
+    let home = host.dispatch(Request::SetLimits {
+        provider: Provider::Codex,
+        limits: limits.clone(),
+    })?;
+    assert_ne!(home["policy"]["revision"], revision.as_str());
+    assert!(host.settings.runtime.policy.models[0]
+        .limits
+        .iter()
+        .all(|l| l.max_percent == 55.0));
+    assert!(host
+        .dispatch(Request::SetLimits {
+            provider: Provider::Codex,
+            limits: BTreeMap::from([("unreported".into(), 50.0)]),
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::SetLimits {
+            provider: Provider::Codex,
+            limits: windows.iter().map(|w| (w.clone(), 0.0)).collect(),
+        })
+        .is_err());
+
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut reopened = AppHost::open(p.root.path())?;
+    assert_eq!(
+        reopened.settings.project_modes.get(&project),
+        Some(&WorkspaceMode::Current)
+    );
+    assert!(reopened.settings.runtime.policy.models[0]
+        .limits
+        .iter()
+        .all(|l| l.max_percent == 55.0));
+    // Connection checks need no project; discovery uses an empty app folder.
+    let client = reopened.settings.runtime.clients[0].clone();
+    reopened.dispatch(Request::Connect {
+        client,
+        workspace: None,
+        max_percent: 80.0,
+        limits: BTreeMap::new(),
+    })?;
+    assert!(p.root.path().join("discovery").is_dir());
     Ok(())
 }

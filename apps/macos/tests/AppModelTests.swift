@@ -222,7 +222,7 @@ private func checkCreateTaskDrafts() {
   precondition(native.request("create_task")["request"].text == "submitted request")
   model.newRequest = "edited while creation was pending"
   let created: JSON = .object([
-    "task_id": .integer(1), "view": view("created"), "home": home,
+    "task_id": .integer(1), "view": view("created"), "home": home, "run_error": .null,
   ])
   native.reply("create_task", created)
   precondition(model.selected == 1 && model.connected)

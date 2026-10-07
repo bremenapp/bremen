@@ -52,13 +52,13 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
         store,
         session: "view".into(),
         task_id: task.id,
-        config: Arc::new(RuntimeConfig {
+        config: Arc::new(RwLock::new(RuntimeConfig {
             clients: vec![],
             policy: Policy {
                 revision: "fixture".into(),
                 models: vec![],
             },
-        }),
+        })),
         execution: Arc::default(),
         _owned_runtime: None,
     };
@@ -69,7 +69,10 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
 fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_root, original, _) = fixture()?;
-    let mut runtime = TaskRuntime::new(&original.store.path, (*original.config).clone())?;
+    let mut runtime = TaskRuntime::new(
+        &original.store.path,
+        original.config.read().unwrap().clone(),
+    )?;
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
