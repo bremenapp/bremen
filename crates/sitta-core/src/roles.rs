@@ -13,6 +13,9 @@ pub struct RoleRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleDefinition {
+    /// None is retained for initial or historical roles not yet configured.
+    #[serde(default)]
+    pub model: Option<ModelId>,
     pub name: String,
     pub instructions: String,
     pub kind: RoleKind,
@@ -28,19 +31,58 @@ pub struct RoleFunction {
     pub calls_model: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RoleRevision {
     pub reference: RoleRef,
     pub definition: RoleDefinition,
-    /// Product defaults, not an editable role model setting. Existing explicit
-    /// execution values are retained when importing a legacy role.
-    pub(crate) defaults: ExecutionPreferences,
+    /// Internal supported effort, never a separate role setting.
+    effort: Preference<Effort>,
+}
+
+impl RoleRevision {
+    fn execution(&self) -> ExecutionPreferences {
+        ExecutionPreferences {
+            model: self
+                .definition
+                .model
+                .clone()
+                .map_or(Preference::Sitta, Preference::Fixed),
+            effort: self.effort.clone(),
+        }
+    }
+}
+
+// Preserve v19 role JSON, including unconfigured roles, without rewriting history.
+impl<'de> Deserialize<'de> for RoleRevision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            reference: RoleRef,
+            definition: RoleDefinition,
+            effort: Option<Preference<Effort>>,
+            defaults: Option<ExecutionPreferences>,
+        }
+        let saved = Saved::deserialize(deserializer)?;
+        let legacy = saved.defaults.unwrap_or_default();
+        let mut definition = saved.definition;
+        definition.model = definition.model.or(match legacy.model {
+            Preference::Fixed(model) => Some(model),
+            Preference::Sitta => None,
+        });
+        Ok(Self {
+            reference: saved.reference,
+            definition,
+            effort: saved.effort.unwrap_or(legacy.effort),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleBinding {
     pub role: RoleRef,
-    pub model: ModelId,
+    /// None inherits the role model; Some is an explicit team override.
+    #[serde(default)]
+    pub model: Option<ModelId>,
     #[serde(default)]
     pub required: bool,
 }
@@ -55,6 +97,10 @@ pub enum CompositionKind {
 
 fn definition(config: &TeamConfig, role: &TeamRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
+        model: match config.execution_preferences(&role.id, None)?.model {
+            Preference::Fixed(model) => Some(model),
+            Preference::Sitta => None,
+        },
         name: role.name.clone(),
         instructions: role.instructions.clone(),
         kind: role.kind,
@@ -108,7 +154,7 @@ fn insert(
             revision: 1,
         },
         definition,
-        defaults,
+        effort: defaults.effort,
     };
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,1,?2)",
@@ -130,19 +176,43 @@ pub(crate) fn normalize(db: &Connection, config: &mut TeamConfig) -> Result<()> 
     let mut seen = std::collections::HashSet::new();
     for index in 0..config.roles.len() {
         let role = &config.roles[index];
-        let value = definition(config, role)?;
+        let mut value = definition(config, role)?;
         let reference = if let Some(reference) = role.definition {
             let saved = current(db, reference.id)?;
             ensure!(
                 saved.reference == reference,
                 "role changed; reload before saving the team"
             );
+            // The role's model is independent of this team's resolved values.
+            value.model = saved.definition.model.clone();
             ensure!(
                 saved.definition == value,
                 "edit the independent role instead of its team snapshot"
             );
+            if role.inherits_role_model {
+                let expected = overrides(saved.execution());
+                ensure!(
+                    role.execution == expected,
+                    "inherited role execution changed; use set_role_model for a team override"
+                );
+                ensure!(
+                    role.functions.iter().all(|id| config
+                        .functions
+                        .iter()
+                        .find(|f| &f.id == id)
+                        .is_none_or(|f| f
+                            .execution
+                            .as_ref()
+                            .is_none_or(|e| e == &ExecutionOverrides::default()))),
+                    "inherited role functions cannot override execution"
+                );
+            }
             reference
         } else {
+            ensure!(
+                !role.inherits_role_model,
+                "import a role before selecting model inheritance"
+            );
             insert(db, value, config.execution_preferences(&role.id, None)?)?.reference
         };
         ensure!(
@@ -172,7 +242,7 @@ pub(crate) fn index_team(db: &Connection, team: &TeamRevision) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
+pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
     db.execute_batch("CREATE TABLE roles(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL);
         CREATE TABLE role_revisions(role_id INTEGER NOT NULL REFERENCES roles(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(role_id,revision));
         CREATE TABLE team_roles(team_id INTEGER NOT NULL REFERENCES teams(id),role_id INTEGER NOT NULL REFERENCES roles(id),PRIMARY KEY(team_id,role_id));
@@ -202,28 +272,35 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         let mut config = crate::teams::revision(db, reference)?.config;
         for role in &mut config.roles {
             role.definition = None;
+            role.inherits_role_model = false;
         }
         normalize(db, &mut config)?;
+        if fresh {
+            for member in &mut config.roles {
+                member.inherits_role_model = true;
+                member.execution =
+                    overrides(current(db, member.definition.unwrap().id)?.execution());
+            }
+        }
         // Old task references keep their exact JSON, including retired settings.
         crate::teams::write_revision(db, reference, config)?;
     }
     // A general role is available even when upgrading a customized installation.
     insert(db, RoleDefinition {
+        model: None,
         name: "General".into(),
         instructions: "Handle the request from planning through completion. Verify the result with evidence appropriate to the work.".into(),
         kind: RoleKind::Work,
         functions: vec![],
-    }, default_execution(db)?)?;
+    }, ExecutionPreferences::default())?;
     Ok(())
 }
 
-fn default_execution(db: &Connection) -> Result<ExecutionPreferences> {
-    let config = crate::teams::revision(db, crate::teams::choose(db, None)?)?.config;
-    config
-        .orchestrator
-        .as_deref()
-        .map(|role| config.execution_preferences(role, None))
-        .unwrap_or(Ok(config.preferences))
+fn overrides(execution: ExecutionPreferences) -> ExecutionOverrides {
+    ExecutionOverrides {
+        model: Some(execution.model),
+        effort: Some(execution.effort),
+    }
 }
 
 /// Effort is an internal supported value. Retain a compatible saved value,
@@ -287,10 +364,18 @@ fn compose(
         );
         let execution = match models.and_then(|values| values.iter().find(|v| v.role == *reference))
         {
-            Some(binding) => model_execution(&binding.model, &role.defaults, catalog)?,
-            None if matches!(role.defaults.model, Preference::Sitta) => default_execution(db)?,
-            None => role.defaults.clone(),
+            Some(RoleBinding {
+                model: Some(model), ..
+            }) => model_execution(model, &role.execution(), catalog)?,
+            _ => role.execution(),
         };
+        if models.is_none() {
+            ensure!(
+                matches!(execution.model, Preference::Fixed(_))
+                    && matches!(execution.effort, Preference::Fixed(_)),
+                "choose a model for each selected role before creating an ad-hoc task"
+            );
+        }
         let id = format!("role-{}", reference.id);
         if planner == Some(reference.id) || (planner.is_none() && config.orchestrator.is_none()) {
             config.orchestrator = Some(id.clone());
@@ -308,6 +393,9 @@ fn compose(
         }
         config.roles.push(TeamRole {
             definition: Some(*reference),
+            inherits_role_model: models
+                .and_then(|values| values.iter().find(|v| v.role == *reference))
+                .is_none_or(|binding| binding.model.is_none()),
             id,
             name: role.definition.name,
             instructions: role.definition.instructions,
@@ -315,10 +403,7 @@ fn compose(
             required: models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
                 .is_some_and(|v| v.required),
-            execution: ExecutionOverrides {
-                model: Some(execution.model),
-                effort: Some(execution.effort),
-            },
+            execution: overrides(execution),
             functions,
         });
     }
@@ -355,13 +440,24 @@ impl Store {
         )?)
     }
 
-    /// Create a reusable role immediately. Its default execution comes from the
-    /// default team's planning role; model editing belongs to team bindings.
-    pub fn create_role(&mut self, definition: RoleDefinition) -> Result<RoleRevision> {
+    /// Create a reusable role with the user's selected model and supported effort.
+    pub fn create_role(
+        &mut self,
+        definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
+    ) -> Result<RoleRevision> {
+        let execution = model_execution(
+            definition
+                .model
+                .as_ref()
+                .context("choose a model for the role")?,
+            &ExecutionPreferences::default(),
+            catalog,
+        )?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let role = insert(&tx, definition, default_execution(&tx)?)?;
+        let role = insert(&tx, definition, execution)?;
         tx.commit()?;
         Ok(role)
     }
@@ -370,6 +466,7 @@ impl Store {
         &mut self,
         expected: RoleRef,
         definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
     ) -> Result<RoleRevision> {
         validate_definition(&definition)?;
         let tx = self
@@ -380,6 +477,15 @@ impl Store {
             role.reference == expected,
             "role changed; reload before editing"
         );
+        if definition.model != role.definition.model
+            || (definition.model.is_some() && !matches!(role.effort, Preference::Fixed(_)))
+        {
+            let model = definition
+                .model
+                .as_ref()
+                .context("a configured role must keep a model")?;
+            role.effort = model_execution(model, &role.execution(), catalog)?.effort;
+        }
         role.reference.revision = role
             .reference
             .revision
@@ -437,6 +543,9 @@ impl Store {
                     }
                     member.functions.push(id);
                 }
+                if member.inherits_role_model {
+                    member.execution = overrides(role.execution());
+                }
                 member.definition = Some(role.reference);
                 member.name = role.definition.name.clone();
                 member.instructions = role.definition.instructions.clone();
@@ -482,7 +591,7 @@ impl Store {
         &mut self,
         expected: TeamRef,
         role: i64,
-        model: ModelId,
+        model: Option<ModelId>,
         catalog: &[ModelCapabilities],
     ) -> Result<TeamRevision> {
         let tx = self
@@ -510,11 +619,12 @@ impl Store {
                 .clone()
                 .unwrap_or(config.preferences.effort.clone()),
         };
-        let choices = model_execution(&model, &previous, catalog)?;
-        member.execution = ExecutionOverrides {
-            model: Some(choices.model),
-            effort: Some(choices.effort),
+        let choices = match &model {
+            Some(model) => model_execution(model, &previous, catalog)?,
+            None => current(&tx, role)?.execution(),
         };
+        member.inherits_role_model = model.is_none();
+        member.execution = overrides(choices);
         // Retire function-specific model overrides for this binding only. Old
         // task revisions retain them; other roles may still use the old function.
         let old_functions = member.functions.clone();

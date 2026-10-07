@@ -35,6 +35,12 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
             model: Preference::Fixed(assignment.model.clone()),
             effort: Preference::Fixed(Effort::ModelDefined),
         };
+        for member in &mut config.roles {
+            member.execution = ExecutionOverrides {
+                model: Some(config.preferences.model.clone()),
+                effort: Some(config.preferences.effort.clone()),
+            };
+        }
         let role = config.orchestrator.clone().unwrap();
         assignment.role = role.clone();
         let saved = p.store.update_team(team.reference, config)?;

@@ -201,6 +201,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     edited.roles.retain(|role| role.id != "verification");
     edited.roles.push(TeamRole {
         definition: None,
+        inherits_role_model: false,
         kind: RoleKind::Review,
         required: false,
         id: "custom-review".into(),
@@ -440,7 +441,9 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
         .unwrap();
     let mut definition = p.store.role_revision(reference).unwrap().definition;
     definition.functions.clear();
-    p.store.update_role(reference, definition).unwrap();
+    p.store
+        .update_role(reference, definition, &catalog())
+        .unwrap();
     let edited = p
         .store
         .teams()
@@ -865,16 +868,20 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     let mut p = Project::new();
     let role = p
         .store
-        .create_role(RoleDefinition {
-            name: "API work".into(),
-            instructions: "Preserve response compatibility".into(),
-            kind: RoleKind::Work,
-            functions: vec![],
-        })
+        .create_role(
+            RoleDefinition {
+                model: Some(model("a")),
+                name: "API work".into(),
+                instructions: "Preserve response compatibility".into(),
+                kind: RoleKind::Work,
+                functions: vec![],
+            },
+            &catalog(),
+        )
         .unwrap();
     let bindings = [RoleBinding {
         role: role.reference,
-        model: model("a"),
+        model: Some(model("a")),
         required: true,
     }];
     let a = p
@@ -884,7 +891,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     let b = p.store.copy_team(a.reference, "B").unwrap();
     let b = p
         .store
-        .set_role_model(b.reference, role.reference.id, model("b"), &catalog())
+        .set_role_model(b.reference, role.reference.id, Some(model("b")), &catalog())
         .unwrap();
     let a_task = p.task("role-a", Some(a.reference.id));
     let b_task = p.task("role-b", Some(b.reference.id));
@@ -893,9 +900,12 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     definition.name = "API development".into();
     let next = p
         .store
-        .update_role(role.reference, definition.clone())
+        .update_role(role.reference, definition.clone(), &catalog())
         .unwrap();
-    assert!(p.store.update_role(role.reference, definition).is_err());
+    assert!(p
+        .store
+        .update_role(role.reference, definition, &catalog())
+        .is_err());
     p.reopen();
     for old in [&a, &b] {
         let current = p
@@ -953,6 +963,12 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         .into_iter()
         .find(|r| r.definition.name == "General")
         .unwrap();
+    let mut definition = general.definition.clone();
+    definition.model = Some(model("b"));
+    let general = p
+        .store
+        .update_role(general.reference, definition, &catalog())
+        .unwrap();
     let workspace = p.root.path().join("ad-hoc");
     fs::create_dir(&workspace).unwrap();
     let task = p
@@ -973,7 +989,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
             .configured_execution(&role.id, None)
             .unwrap()
             .0,
-        model("a")
+        model("b")
     );
     assert_eq!(p.store.teams().unwrap().len(), 1);
     assert!(p.store.set_default_team(snapshot.reference.id).is_err());
@@ -982,13 +998,15 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         .set_role_model(
             snapshot.reference,
             general.reference.id,
-            model("b"),
+            Some(model("b")),
             &catalog()
         )
         .is_err());
     let mut definition = general.definition;
     definition.instructions = "New instructions".into();
-    p.store.update_role(general.reference, definition).unwrap();
+    p.store
+        .update_role(general.reference, definition, &catalog())
+        .unwrap();
     p.reopen();
     assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), snapshot);
     assert_eq!(p.store.roles().unwrap().len(), 5);
@@ -1030,12 +1048,16 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
     assert_eq!(p.store.roles().unwrap().len(), 5);
     let role = p
         .store
-        .create_role(RoleDefinition {
-            name: "UX review".into(),
-            instructions: "Inspect the user journey".into(),
-            kind: RoleKind::ReadOnly,
-            functions: vec![],
-        })
+        .create_role(
+            RoleDefinition {
+                model: Some(model("a")),
+                name: "UX review".into(),
+                instructions: "Inspect the user journey".into(),
+                kind: RoleKind::ReadOnly,
+                functions: vec![],
+            },
+            &catalog(),
+        )
         .unwrap();
     let team = p
         .store
@@ -1043,7 +1065,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
             "UX",
             &[RoleBinding {
                 role: role.reference,
-                model: model("a"),
+                model: Some(model("a")),
                 required: false,
             }],
             Some(role.reference.id),
@@ -1146,4 +1168,360 @@ fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() 
         .as_ref()
         .unwrap()
         .confirmed());
+}
+
+fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
+    store
+        .create_role(
+            RoleDefinition {
+                model: Some(model(selected)),
+                name: name.into(),
+                instructions: "Handle the request".into(),
+                kind: RoleKind::Work,
+                functions: vec![],
+            },
+            &catalog(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_tasks() {
+    let mut p = Project::new();
+    let role = user_role(&mut p.store, "Writer", "a");
+    let inherited = p
+        .store
+        .create_role_team(
+            "Inherited",
+            &[RoleBinding {
+                role: role.reference,
+                model: None,
+                required: false,
+            }],
+            None,
+            &[],
+        )
+        .unwrap();
+    let copied = p.store.copy_team(inherited.reference, "Copy").unwrap();
+    // An explicit override is still an override when it equals the role model.
+    let explicit = p
+        .store
+        .create_role_team(
+            "Explicit A",
+            &[RoleBinding {
+                role: role.reference,
+                model: Some(model("a")),
+                required: false,
+            }],
+            None,
+            &catalog(),
+        )
+        .unwrap();
+    let task = p.task("running-inherited", Some(inherited.reference.id));
+    let old = p.store.team_revision(task.team.unwrap()).unwrap();
+    let mut assignment = proposal("a");
+    assignment.role = inherited.config.roles[0].id.clone();
+    assignment.selection.as_mut().unwrap().effort = Effort::Level("low".into());
+    let attempt = start(&mut p.store, task.id, assignment).unwrap();
+    let mut definition = role.definition.clone();
+    definition.model = Some(model("b"));
+    let updated = p
+        .store
+        .update_role(role.reference, definition, &catalog())
+        .unwrap();
+    assert_eq!(p.store.task(task.id).unwrap().state, TaskState::Running);
+    assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), old);
+    assert_eq!(p.store.task_execution_team(task.id).unwrap(), old);
+    for original in [&inherited, &copied, &explicit] {
+        let current = p
+            .store
+            .teams()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.reference.id == original.reference.id)
+            .unwrap();
+        let member = &current.config.roles[0];
+        assert_eq!(member.definition, Some(updated.reference));
+        assert_eq!(
+            current
+                .config
+                .configured_execution(&member.id, None)
+                .unwrap()
+                .0,
+            model(if original.reference == explicit.reference {
+                "a"
+            } else {
+                "b"
+            })
+        );
+    }
+    let current_explicit = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == explicit.reference.id)
+        .unwrap();
+    let restored = p
+        .store
+        .set_role_model(current_explicit.reference, role.reference.id, None, &[])
+        .unwrap();
+    assert!(restored.config.roles[0].inherits_role_model);
+    assert_eq!(
+        restored
+            .config
+            .configured_execution(&restored.config.roles[0].id, None)
+            .unwrap(),
+        (model("b"), Effort::ModelDefined)
+    );
+    let future = p.task("future", Some(inherited.reference.id));
+    assert_eq!(
+        p.store
+            .task_execution_team(future.id)
+            .unwrap()
+            .config
+            .configured_execution(&inherited.config.roles[0].id, None)
+            .unwrap()
+            .0,
+        model("b")
+    );
+    p.store
+        .finish_attempt(attempt.id, Outcome::Succeeded, stopped())
+        .unwrap();
+    p.reopen();
+    assert_eq!(p.store.task_execution_team(task.id).unwrap(), old);
+    assert_eq!(p.store.role_revision(role.reference).unwrap(), role);
+    assert_eq!(
+        p.store
+            .roles()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.reference.id == role.reference.id)
+            .unwrap()
+            .definition
+            .model,
+        Some(model("b"))
+    );
+}
+
+#[test]
+fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_team_model() {
+    let mut p = Project::new();
+    let team = p.store.default_team().unwrap();
+    let mut configuration = team.config;
+    configuration.preferences = ExecutionPreferences {
+        model: Preference::Fixed(model("b")),
+        effort: Preference::Fixed(Effort::ModelDefined),
+    };
+    configuration.roles[0].execution = ExecutionOverrides {
+        model: Some(Preference::Fixed(model("b"))),
+        effort: Some(Preference::Fixed(Effort::ModelDefined)),
+    };
+    let configured = p.store.update_team(team.reference, configuration).unwrap();
+    assert_eq!(
+        configured
+            .config
+            .configured_execution(&configured.config.roles[0].id, None)
+            .unwrap()
+            .0,
+        model("b")
+    );
+    let unset = p.store.roles().unwrap().pop().unwrap();
+    let workspace = p.root.path().join("adhoc-models");
+    fs::create_dir(&workspace).unwrap();
+    assert!(p
+        .store
+        .create_task_with_roles("unconfigured", &workspace, &[unset.reference], None)
+        .is_err());
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM teams WHERE ad_hoc=1", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let mut definition = unset.definition;
+    assert!(p.store.create_role(definition.clone(), &catalog()).is_err());
+    definition.model = Some(model("missing"));
+    assert!(p.store.create_role(definition, &catalog()).is_err());
+    let a = user_role(&mut p.store, "First", "a");
+    let b = user_role(&mut p.store, "Second", "b");
+    let task = p
+        .store
+        .create_task_with_roles("both", &workspace, &[a.reference, b.reference], None)
+        .unwrap();
+    let pinned = p.store.task_execution_team(task.id).unwrap();
+    for (member, expected) in pinned.config.roles.iter().zip(["a", "b"]) {
+        assert_eq!(
+            pinned
+                .config
+                .configured_execution(&member.id, None)
+                .unwrap()
+                .0,
+            model(expected)
+        );
+    }
+    let mut definition = a.definition.clone();
+    definition.model = Some(model("missing"));
+    assert!(p
+        .store
+        .update_role(a.reference, definition, &catalog())
+        .is_err());
+    assert_eq!(p.store.role_revision(a.reference).unwrap(), a);
+    assert_eq!(p.store.task_execution_team(task.id).unwrap(), pinned);
+}
+
+#[test]
+fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history() {
+    let mut p = Project::new();
+    let role = user_role(&mut p.store, "Legacy", "a");
+    let team = p
+        .store
+        .create_role_team(
+            "Old explicit team",
+            &[RoleBinding {
+                role: role.reference,
+                model: Some(model("a")),
+                required: false,
+            }],
+            None,
+            &catalog(),
+        )
+        .unwrap();
+    let task = p.task("old-model-task", Some(team.reference.id));
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    let mut legacy_role = serde_json::to_value(&role).unwrap();
+    legacy_role["definition"]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    legacy_role.as_object_mut().unwrap().remove("effort");
+    legacy_role["defaults"] = serde_json::to_value(ExecutionPreferences {
+        model: Preference::Fixed(model("a")),
+        effort: Preference::Fixed("low".into()),
+    })
+    .unwrap();
+    let raw_role = legacy_role.to_string();
+    db.execute(
+        "UPDATE role_revisions SET data=?3 WHERE role_id=?1 AND revision=?2",
+        rusqlite::params![role.reference.id, role.reference.revision, raw_role],
+    )
+    .unwrap();
+    let mut legacy_team = serde_json::to_value(&team.config).unwrap();
+    for member in legacy_team["roles"].as_array_mut().unwrap() {
+        member
+            .as_object_mut()
+            .unwrap()
+            .remove("inherits_role_model");
+    }
+    let raw_team = legacy_team.to_string();
+    db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![team.reference.id, team.reference.revision, raw_team],
+    )
+    .unwrap();
+    db.pragma_update(None, "user_version", 19).unwrap();
+    p.reopen();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        p.store
+            .role_revision(role.reference)
+            .unwrap()
+            .definition
+            .model,
+        Some(model("a"))
+    );
+    let migrated = p.store.team_revision(team.reference).unwrap();
+    assert!(!migrated.config.roles[0].inherits_role_model);
+    assert_eq!(p.store.task(task.id).unwrap().team, Some(team.reference));
+    let mut definition = role.definition;
+    definition.model = Some(model("b"));
+    let updated = p
+        .store
+        .update_role(role.reference, definition, &catalog())
+        .unwrap();
+    let current_team = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    assert_eq!(
+        current_team.config.roles[0].definition,
+        Some(updated.reference)
+    );
+    assert_eq!(
+        current_team
+            .config
+            .configured_execution(&current_team.config.roles[0].id, None)
+            .unwrap()
+            .0,
+        model("a")
+    );
+    assert_eq!(p.store.task_execution_team(task.id).unwrap(), migrated);
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+            rusqlite::params![role.reference.id, role.reference.revision],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        raw_role
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![team.reference.id, team.reference.revision],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        raw_team
+    );
+    let inherited = p
+        .store
+        .set_role_model(current_team.reference, role.reference.id, None, &[])
+        .unwrap();
+    assert_eq!(
+        inherited
+            .config
+            .configured_execution(&inherited.config.roles[0].id, None)
+            .unwrap()
+            .0,
+        model("b")
+    );
+}
+
+#[test]
+fn fresh_starter_team_inherits_models_selected_for_its_roles() {
+    let mut p = Project::new();
+    let initial = p.store.default_team().unwrap();
+    assert!(initial.config.roles.iter().all(|r| r.inherits_role_model));
+    let member = &initial.config.roles[0];
+    let role = p.store.role_revision(member.definition.unwrap()).unwrap();
+    let mut definition = role.definition;
+    definition.model = Some(model("b"));
+    p.store
+        .update_role(role.reference, definition, &catalog())
+        .unwrap();
+    let updated = p.store.default_team().unwrap();
+    assert_eq!(
+        updated
+            .config
+            .configured_execution(&member.id, None)
+            .unwrap()
+            .0,
+        model("b")
+    );
+    assert!(p
+        .store
+        .team_revision(initial.reference)
+        .unwrap()
+        .config
+        .configured_execution(&member.id, None)
+        .is_err());
 }

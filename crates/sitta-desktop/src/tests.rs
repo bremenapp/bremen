@@ -142,6 +142,17 @@ fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
 fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
     let (p, mut host) = fixture()?;
     assert!(AppHost::open(p.root.path()).is_err());
+    let configured = host.store.default_team()?;
+    assert!(configured
+        .config
+        .roles
+        .iter()
+        .all(|r| !r.inherits_role_model));
+    assert!(host
+        .store
+        .roles()?
+        .iter()
+        .all(|r| r.definition.model.is_none()));
     let team = host.store.default_team()?.reference;
     let view = host.dispatch(Request::CreateTask {
         project: p.workspace.clone(),
