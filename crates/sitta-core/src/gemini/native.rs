@@ -36,7 +36,7 @@ pub(super) struct NativeState {
     waiting: Vec<(u64, Value)>,
     approvals: Vec<GeminiApproval>,
     pub(super) last_started: Option<u64>,
-    stop_seen: bool,
+    pub(super) stop_seen: bool,
     children: BTreeMap<String, subagents::Child>,
 }
 struct Tool {

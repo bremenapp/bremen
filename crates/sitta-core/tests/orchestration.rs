@@ -2272,6 +2272,62 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     Ok(())
 }
 
+/// Provider turns started in the first attempt, read from each fixture's log.
+fn provider_turns(p: &Project, which: Provider) -> Result<usize> {
+    Ok(match which {
+        Provider::Gemini => {
+            let attempt = p.store.report(p.task.id)?.attempts[0].attempt.id;
+            usize::try_from(
+                gemini::GeminiAttempt::saved(&p.store, attempt)?
+                    .unwrap()
+                    .turns_started,
+            )?
+        }
+        _ => fs::read_to_string(p.root.path().join(which.name()).join(
+            if which == Provider::Codex {
+                "native-turns"
+            } else {
+                "session-turns"
+            },
+        ))?
+        .lines()
+        .count(),
+    })
+}
+
+/// Two-turn fixture plans: a continuation decision, then `last`. Only the
+/// first turn runs `/usr/bin/true` unless `second_command` is set.
+fn continuation_plan(
+    p: &Project,
+    which: Provider,
+    first: flow::ModelRequest,
+    last: Option<&flow::Decision>,
+    second_command: bool,
+) -> Result<()> {
+    let root = p.root.path().join(which.name());
+    let continuing = decision(p, flow::Action::Model { request: first });
+    let mut rows = vec![
+        json!({"text":continuing,"summary":continuing,"native_commands":[["/usr/bin/true"]],"native_command":"/usr/bin/true","command":"/usr/bin/true"}),
+    ];
+    if let Some(last) = last {
+        let text = serde_json::to_string(last)?;
+        let mut row = json!({"text":text,"summary":text,"command":""});
+        if second_command {
+            row["native_commands"] = json!([["/usr/bin/true"]]);
+            row["native_command"] = json!("/usr/bin/true");
+            row["command"] = json!("/usr/bin/true");
+        }
+        rows.push(row);
+    }
+    let file = if which == Provider::Gemini {
+        "workflow-native.json"
+    } else {
+        "workflow.json"
+    };
+    fs::write(root.join(file), serde_json::to_vec(&rows)?)?;
+    Ok(())
+}
+
 #[test]
 fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
     struct BoundaryHost {
@@ -2312,6 +2368,12 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
             );
             Ok(Some(codex::ApprovalDecision::Approve))
         }
+        fn gemini_approval(
+            &mut self,
+            _: &gemini::GeminiApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
         fn agent_stop(
             &mut self,
             attempt: &Attempt,
@@ -2332,7 +2394,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
             }))
         }
     }
-    for which in [Provider::Codex, Provider::Claude] {
+    for which in PROVIDERS {
         // The last case runs a command only in the first turn: a quiet final
         // turn must not confirm the earlier command by itself.
         for (cancel, confirmed, second_command) in [
@@ -2353,19 +2415,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
                 },
             ))?;
             ask.plan = None;
-            let root = p.root.path().join(which.name());
-            let mut last = json!({"text":serde_json::to_string(&ask)?});
-            if second_command {
-                last["native_commands"] = json!([["/usr/bin/true"]]);
-                last["native_command"] = json!("/usr/bin/true");
-            }
-            fs::write(
-                root.join("workflow.json"),
-                serde_json::to_vec(&json!([
-                    {"text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]], "native_command":"/usr/bin/true"},
-                    last
-                ]))?,
-            )?;
+            continuation_plan(&p, which, first, Some(&ask), second_command)?;
             let mut host = BoundaryHost {
                 cancel_between_turns: cancel,
                 confirmed,
@@ -2373,13 +2423,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
                 receipts: Vec::new(),
             };
             let status = models.advance(&mut p, &mut host)?;
-            let turns = fs::read_to_string(root.join(if which == Provider::Codex {
-                "native-turns"
-            } else {
-                "session-turns"
-            }))?
-            .lines()
-            .count();
+            let turns = provider_turns(&p, which)?;
             if cancel {
                 // No second provider turn starts; the deferred command turn
                 // stays unconfirmed because cancellation withdraws the prompt.
@@ -2432,13 +2476,30 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
         fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
             Ok(false)
         }
+        fn claude_approval(
+            &mut self,
+            _: &claude::ClaudeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+        fn gemini_approval(
+            &mut self,
+            _: &gemini::GeminiApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
         fn agent_stop(
             &mut self,
             attempt: &Attempt,
             turn: &str,
             tools: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
-            self.receipts.push(tools.len());
+            self.receipts.push(
+                tools
+                    .iter()
+                    .filter(|r| matches!(r.tool, AgentTool::Command { .. }))
+                    .count(),
+            );
             Ok(Some(AgentStop {
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
@@ -2447,39 +2508,29 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             }))
         }
     }
-    let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Codex])?;
-    let first = request(
-        &models.catalog,
-        Provider::Codex,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    start(&mut p, first.clone(), &[])?;
-    p.mode(Provider::Codex, "workflow")?;
-    let root = p.root.path().join("codex");
-    fs::write(
-        root.join("workflow.json"),
-        serde_json::to_vec(&json!([
-            {"text":decision(&p, flow::Action::Model { request:first }), "native_commands":[["/usr/bin/true"]]}
-        ]))?,
-    )?;
-    let mut host = MessageHost {
-        db: p.db.clone(),
-        task: p.task.id,
-        receipts: Vec::new(),
-    };
-    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-    assert_eq!(host.receipts, vec![1]);
-    assert_eq!(
-        fs::read_to_string(root.join("native-turns"))?
-            .lines()
-            .count(),
-        1
-    );
-    let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
-    assert!(attempt.stop.as_ref().unwrap().confirmed());
-    assert!(p.store.workflow(p.task.id)?.unwrap().user_message.is_some());
+    for which in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first.clone(), &[])?;
+        p.mode(which, "workflow")?;
+        continuation_plan(&p, which, first, None, false)?;
+        let mut host = MessageHost {
+            db: p.db.clone(),
+            task: p.task.id,
+            receipts: Vec::new(),
+        };
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "{which:?}"
+        );
+        assert_eq!(host.receipts, vec![1], "{which:?}");
+        assert_eq!(provider_turns(&p, which)?, 1, "{which:?}");
+        let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+        assert!(attempt.stop.as_ref().unwrap().confirmed(), "{which:?}");
+        assert!(p.store.workflow(p.task.id)?.unwrap().user_message.is_some());
+    }
     Ok(())
 }
 

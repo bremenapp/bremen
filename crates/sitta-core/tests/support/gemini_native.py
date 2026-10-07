@@ -165,10 +165,11 @@ for line in sys.stdin:
         while not interrupted: time.sleep(.01)
     elif m == 'workflow':
         command_file = base / 'workflow-native-command'
-        if command_file.exists():
-            tool('run_command', {'CommandLine': command_file.read_text(), 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
         sequence = base / 'workflow-native.json'
         row = json.loads(sequence.read_text())[turn - 1] if sequence.exists() else None
+        command = row.get('command') if row is not None and 'command' in row else command_file.read_text() if command_file.exists() else None
+        if command:
+            tool('run_command', {'CommandLine': command, 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
         actions_path = base / 'workflow-actions.json'
         actions = row.get('actions', []) if row is not None else json.loads(actions_path.read_text()) if actions_path.exists() else []
         for action in actions:

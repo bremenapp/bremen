@@ -390,6 +390,8 @@ impl GeminiAttempt {
             .as_ref()
             .is_some_and(|t| self.state.deferred_turns.contains(t))
             && self.native_turn_quiet();
+        // An unsent turn restores the previous turn's settled evidence.
+        let stop_seen = self.native.as_ref().is_some_and(|n| n.stop_seen);
         if let Some(native) = &mut self.native {
             ensure!(
                 self.state.turns_started == 0
@@ -399,7 +401,12 @@ impl GeminiAttempt {
             );
             native.clear_turn()?;
         }
-        self.refresh(store)?;
+        if let Err(error) = self.refresh(store) {
+            if let Some(native) = &mut self.native {
+                native.stop_seen = stop_seen;
+            }
+            return Err(error);
+        }
         let previous = self.state.clone();
         self.state.turns_started = self
             .state
@@ -427,6 +434,9 @@ impl GeminiAttempt {
         );
         if !sent {
             self.state = previous;
+            if let Some(native) = &mut self.native {
+                native.stop_seen = stop_seen;
+            }
             store.save_provider_state(self.state.attempt_id, &self.state)?;
         }
         if result.is_err() && sent {
