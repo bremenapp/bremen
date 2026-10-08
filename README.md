@@ -109,7 +109,11 @@ SITTA_CODEX_BIN=/absolute/path/to/codex SITTA_CODEX_MODEL=gpt-6-astra \
   cargo test --workspace --locked --test orchestration live_codex_orchestration_edits_reviews_and_verifies -- --ignored --nocapture
 ```
 
-The live fixture's deadline, step bound and quota cap limit the test's subscription usage; they are not product limits. `ClaudeEvent` adds `FinalAnswer` for completed result text, so downstream exhaustive matches must handle the new variant.
+The live fixture's deadline, step bound and quota cap limit the test's subscription usage; they are not product limits.
+
+`cargo test -p sitta-core --test live_lifecycle normal_cancel_and_forced_exit -- --ignored --nocapture --test-threads=1` is an opt-in real-client lifecycle check and consumes the configured subscriptions. Set `SITTA_{CODEX,CLAUDE,GEMINI}_{BIN,MODEL}` to explicit supported executables and models only after authorizing that usage. Each provider runs one foreground command in its own temporary folder for normal completion, cancellation and forced CLI-leader termination; it checks durable process cleanup, PID/start-time identities and files beyond the command’s delayed-write deadline. Missing provider completion must retain `Blocked` and prevent another workspace admission. A passing interrupted-case assertion proves this ownership boundary; it can still report a surviving native writer and a late write. Normal completion requires all termination evidence and no later writes. A process-inspection error remains a failing live check even when the product correctly saves `Blocked`. Run one provider by its test-name filter; `SITTA_LIFECYCLE_CASE=normal|cancel|kill` selects one case for a bounded retry. The separate `metadata_preflight_without_model_calls` test checks discovery, model availability and quota authorization without generation, including repeated Gemini observations. These fixtures do not infer one provider’s cleanup behavior from another’s, and do not certify arbitrary detached or remote writers. Observed results and remaining failures are in [integration notes](docs/integration-notes.md#실제-cli의-종료취소강제-종료).
+
+`ClaudeEvent` adds `FinalAnswer` for completed result text, so downstream exhaustive matches must handle the new variant.
 
 ### Task timeline
 

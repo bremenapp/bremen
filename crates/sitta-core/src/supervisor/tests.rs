@@ -6,8 +6,27 @@ use std::{
 use tempfile::TempDir;
 
 thread_local! {
+    static DENIED_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     static SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+}
+pub(super) fn check_observation(pid: i32) -> Result<()> {
+    if DENIED_PID.get() == Some(pid) {
+        return Err(io::Error::from_raw_os_error(libc::EPERM)).context("process inspection denied");
+    }
+    Ok(())
+}
+struct ObservationFailure;
+impl ObservationFailure {
+    fn install(pid: i32) -> Self {
+        DENIED_PID.set(Some(pid));
+        Self
+    }
+}
+impl Drop for ObservationFailure {
+    fn drop(&mut self) {
+        DENIED_PID.set(None);
+    }
 }
 pub(super) fn after_group_snapshot() {
     SNAPSHOT_HOOK.with_borrow_mut(|hook| {
@@ -692,7 +711,8 @@ fn stale_pid_identity_never_signals_an_unrelated_process() {
     p.store.save_process(&record).unwrap();
     assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
     assert!(unrelated.0.try_wait().unwrap().is_none());
-    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Stopping);
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
 }
 
 #[test]
@@ -943,6 +963,52 @@ fn cleanup_failure_to_save_checkpoint_keeps_lease_until_repaired() {
         .confirmed());
     assert_eq!(
         p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+}
+
+#[test]
+fn inspection_failure_blocks_cancellation_and_recovery_without_releasing_ownership() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    let leader = p
+        .store
+        .process(p.attempt.id)
+        .unwrap()
+        .unwrap()
+        .leader
+        .unwrap();
+    let denied = ObservationFailure::install(leader.pid);
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .is_err());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    let attempt = p.store.attempt(p.attempt.id).unwrap();
+    assert!(attempt.ended_ms.is_none() && attempt.stop.is_none());
+    assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_err());
+    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
+    drop(running);
+    drop(denied);
+    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    let denied = ObservationFailure::install(leader.pid);
+    let mut reopened = p.reopen();
+    assert!(recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert_eq!(reopened.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(crate::store::workspace_free(&reopened.db, &p.task.workspace).is_err());
+    drop(denied);
+    assert!(
+        recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
+            .unwrap()
+            .confirmed()
+    );
+    assert_eq!(
+        reopened.task(p.task.id).unwrap().state,
         TaskState::Interrupted
     );
 }
