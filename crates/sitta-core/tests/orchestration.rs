@@ -4085,6 +4085,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
     let next = p.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(next.window, question.window);
     assert!(!next.can_continue);
+    assert!(next.reason.contains("quota limit reached"));
     let flow = p.store.workflow(p.task.id)?.unwrap();
     assert!(p
         .store

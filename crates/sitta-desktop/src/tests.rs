@@ -1464,6 +1464,13 @@ fn task_view_exposes_current_native_steps_and_durable_responsibilities() -> Resu
     assert_eq!(plan.role, "orchestrator");
     assert_eq!(plan.steps[1].status, NativePlanStatus::InProgress);
     assert_eq!(plan.steps[2].status, NativePlanStatus::Pending);
+    host.dispatch(Request::Detach {})?;
+    let reattached = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(reattached["control"]["running"], true);
+    assert_eq!(
+        reattached["control"]["native_plan"],
+        serde_json::to_value(&plan)?
+    );
     fs::write(p.root.path().join("codex/turn-release"), "")?;
     let done = wait(&host, |s| !s.running && s.question.is_some())?;
     assert!(done.native_plan.is_none());

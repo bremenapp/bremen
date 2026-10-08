@@ -307,7 +307,11 @@ impl TaskController {
             question,
             limit_question: limit,
             task_plan: store.task_plan(self.task_id)?,
-            native_plan: crate::task_plan::native_plan(&store.db, &flow)?,
+            native_plan: if state.running && !state.recovering {
+                crate::task_plan::native_plan(&store.db, &flow)?
+            } else {
+                None
+            },
             pending_messages,
             publication: flow
                 .publication

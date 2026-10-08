@@ -26,6 +26,9 @@ pub struct CodexQuota {
     #[serde(default)]
     pub ordinary_usage_allowed: Option<bool>,
     pub blocked_products: Vec<String>,
+    /// Only ordinary quota exhaustion; absent in historical rejection records.
+    #[serde(default)]
+    pub exhausted_products: Vec<String>,
     /// Fixed expiry for rejection evidence; absent expiry stays blocked.
     #[serde(default)]
     pub rejection_expires_ms: Option<i64>,
@@ -43,11 +46,6 @@ impl CodexQuota {
                 && self.blocked_products.iter().all(|p| p == "codex"),
             "unsupported Codex product buckets; model quota mapping is required"
         );
-        ensure!(
-            !self.blocked_products.contains(&assignment.model.product),
-            "Codex provider quota is blocked"
-        );
-        authorize(policy, assignment, &self.observations, now)?;
         let rule = policy
             .models
             .iter()
@@ -63,6 +61,29 @@ impl CodexQuota {
                     .any(|limit| limit.window == o.bucket.window)),
             "a reported Codex quota window has no configured cap"
         );
+        let blocked = self.blocked_products.contains(&assignment.model.product);
+        ensure!(
+            !blocked || self.exhausted_products.contains(&assignment.model.product),
+            "Codex provider quota is blocked"
+        );
+        let admission = authorize(policy, assignment, &self.observations, now);
+        if blocked {
+            // The provider rejection remains a denial. Only a fully validated
+            // exhausted window can expose wait/switch/stop to the user.
+            let exhausted = admission.as_ref().err().is_some_and(|error| {
+                error
+                    .downcast_ref::<QuotaLimitReached>()
+                    .is_some_and(|limit| {
+                        !limit.can_continue
+                            && self
+                                .observations
+                                .iter()
+                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
+                    })
+            });
+            ensure!(exhausted, "Codex provider quota is blocked");
+        }
+        admission?;
         Ok(())
     }
 
@@ -75,6 +96,18 @@ impl CodexQuota {
     }
 
     fn block(&mut self, product: &str, expiry: Option<i64>) {
+        self.exhausted_products.retain(|p| p != product);
+        self.block_with_expiry(product, expiry);
+    }
+
+    fn exhaust(&mut self, product: &str, expiry: Option<i64>) {
+        if !self.blocked_products.iter().any(|p| p == product) {
+            self.exhausted_products.push(product.into());
+        }
+        self.block_with_expiry(product, expiry);
+    }
+
+    fn block_with_expiry(&mut self, product: &str, expiry: Option<i64>) {
         self.rejection_expires_ms = if self.blocked_products.is_empty() {
             expiry
         } else {
@@ -94,7 +127,11 @@ impl CodexQuota {
         if let Some(old) = previous {
             if old.rejection_expires_ms.is_none_or(|end| end > now) {
                 for product in &old.blocked_products {
-                    self.block(product, old.rejection_expires_ms);
+                    if old.exhausted_products.contains(product) {
+                        self.exhaust(product, old.rejection_expires_ms);
+                    } else {
+                        self.block(product, old.rejection_expires_ms);
+                    }
                 }
             }
             for previous in old.observations.into_iter().filter(|o| o.resets_ms > now) {
@@ -119,19 +156,40 @@ impl CodexQuota {
 
     pub(super) fn update_bucket(&mut self, account: &str, value: &Value, now: i64) -> Result<()> {
         let product = text(value, "limitId")?;
-        let (observations, blocked) = bucket(account, product, value, now)?;
+        let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
         let mut next = Self {
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
             blocked_products: Vec::new(),
+            exhausted_products: Vec::new(),
             rejection_expires_ms: None,
         };
         if blocked {
-            next.block(product, next.observations.iter().map(|o| o.resets_ms).max());
+            let expiry = rejection_expiry(&next.observations, exhausted);
+            if exhausted {
+                next.exhaust(product, expiry);
+            } else {
+                next.block(product, expiry);
+            }
         }
         *self = next.merge(Some(self.clone()), now);
         Ok(())
     }
+}
+
+fn rejection_expiry(observations: &[QuotaObservation], exhausted: bool) -> Option<i64> {
+    // A known exhausted window expires independently of other active windows.
+    // Without a full, usable window, retain the conservative rejection anchor.
+    exhausted
+        .then(|| {
+            observations
+                .iter()
+                .filter(|o| o.used_percent == 100.0 && o.resets_ms > o.observed_ms)
+                .map(|o| o.resets_ms)
+                .max()
+        })
+        .flatten()
+        .or_else(|| observations.iter().map(|o| o.resets_ms).max())
 }
 
 fn bucket(
@@ -139,7 +197,7 @@ fn bucket(
     product: &str,
     value: &Value,
     now: i64,
-) -> Result<(Vec<QuotaObservation>, bool)> {
+) -> Result<(Vec<QuotaObservation>, bool, bool)> {
     ensure!(
         text(value, "limitId")? == product,
         "Codex quota bucket identity mismatch"
@@ -149,6 +207,11 @@ fn bucket(
     let blocked = product != "codex"
         || !value.get("rateLimitReachedType").is_none_or(Value::is_null)
         || value.get("spendControlReached").and_then(Value::as_bool) == Some(true);
+    let exhausted = product == "codex"
+        && value.get("rateLimitReachedType").and_then(Value::as_str) == Some("rate_limit_reached")
+        && value
+            .get("spendControlReached")
+            .is_none_or(|v| v.is_null() || v.as_bool() == Some(false));
     let mut result = Vec::new();
     let mut windows = HashSet::new();
     for slot in ["primary", "secondary"] {
@@ -184,7 +247,7 @@ fn bucket(
             window_not_started: false,
         });
     }
-    Ok((result, blocked))
+    Ok((result, blocked, exhausted))
 }
 
 pub(super) fn account(value: &Value) -> Result<(String, String)> {
@@ -213,15 +276,21 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
         blocked_products: Vec::new(),
+        exhausted_products: Vec::new(),
         rejection_expires_ms: None,
     };
     if let Some(buckets) = value.get("rateLimitsByLimitId").filter(|v| !v.is_null()) {
         let buckets = buckets.as_object().context("invalid Codex quota map")?;
         ensure!(!buckets.is_empty(), "Codex quota buckets are unavailable");
         for (product, value) in buckets {
-            let (observations, blocked) = bucket(account, product, value, now)?;
+            let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
             if blocked {
-                result.block(product, observations.iter().map(|o| o.resets_ms).max());
+                let expiry = rejection_expiry(&observations, exhausted);
+                if exhausted {
+                    result.exhaust(product, expiry);
+                } else {
+                    result.block(product, expiry);
+                }
             }
             result.observations.extend(observations);
         }
@@ -230,13 +299,15 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
             .get("rateLimits")
             .context("Codex quota is unavailable")?;
         let product = text(value, "limitId")?;
-        let (observations, blocked) = bucket(account, product, value, now)?;
+        let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
         result.observations = observations;
         if blocked {
-            result.block(
-                product,
-                result.observations.iter().map(|o| o.resets_ms).max(),
-            );
+            let expiry = rejection_expiry(&result.observations, exhausted);
+            if exhausted {
+                result.exhaust(product, expiry);
+            } else {
+                result.block(product, expiry);
+            }
         }
     }
     Ok(result)
