@@ -107,7 +107,7 @@ pub enum CompositionKind {
     AdHoc,
 }
 
-fn definition(config: &TeamConfig, role: &TeamRole) -> Result<RoleDefinition> {
+fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
         model: match config.execution_preferences(&role.id, None)?.model {
             Preference::Fixed(model) => Some(model),
@@ -178,7 +178,7 @@ fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
     decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1", [id], |r| r.get(0)).context("role does not exist")?)
 }
 
-pub(crate) fn normalize(db: &Connection, config: &mut TeamConfig) -> Result<()> {
+pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     config.validate()?;
     ensure!(
         config.runtime_models.is_empty(),
@@ -237,7 +237,7 @@ pub(crate) fn normalize(db: &Connection, config: &mut TeamConfig) -> Result<()> 
     Ok(())
 }
 
-pub(crate) fn index_team(db: &Connection, team: &TeamRevision) -> Result<()> {
+pub(crate) fn index_team(db: &Connection, team: &ExecutionSnapshot) -> Result<()> {
     db.execute(
         "DELETE FROM team_roles WHERE team_id=?1",
         [team.reference.id],
@@ -275,7 +275,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
     let refs = db
         .prepare("SELECT id,revision FROM teams WHERE deleted=0")?
         .query_map([], |r| {
-            Ok(TeamRef {
+            Ok(ExecutionRef {
                 id: r.get(0)?,
                 revision: r.get(1)?,
             })
@@ -370,9 +370,9 @@ fn compose(
     planner: Option<i64>,
     models: Option<&[RoleBinding]>,
     catalog: &[ModelCapabilities],
-) -> Result<TeamConfig> {
+) -> Result<ExecutionConfig> {
     ensure!(!selected.is_empty(), "select at least one role");
-    let mut config = TeamConfig::recommended(name, &[], &[])?;
+    let mut config = ExecutionConfig::recommended(name, &[], &[])?;
     config.roles.clear();
     config.functions.clear();
     config.orchestrator = None;
@@ -406,7 +406,7 @@ fn compose(
         }
         let mut functions = Vec::new();
         for function in &role.definition.functions {
-            let function = TeamFunction {
+            let function = ExecutionFunction {
                 id: format!("{id}/{}", function.id),
                 name: function.name.clone(),
                 instructions: function.instructions.clone(),
@@ -415,7 +415,7 @@ fn compose(
             functions.push(function.id.clone());
             config.functions.push(function);
         }
-        config.roles.push(TeamRole {
+        config.roles.push(ExecutionRole {
             definition: Some(*reference),
             inherits_role_model: models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
@@ -445,7 +445,7 @@ pub(crate) fn snapshot(
     db: &Connection,
     selected: &[RoleRef],
     planner: Option<i64>,
-) -> Result<TeamRef> {
+) -> Result<ExecutionRef> {
     let mut config = compose(db, "Ad hoc roles".into(), selected, planner, None, &[])?;
     config.composition = CompositionKind::AdHoc;
     let team = crate::teams::insert(db, config)?;
@@ -541,7 +541,7 @@ impl Store {
             "UPDATE roles SET revision=?2 WHERE id=?1",
             params![expected.id, role.reference.revision],
         )?;
-        let teams = tx.prepare("SELECT t.id,t.revision FROM teams t JOIN team_roles r ON r.team_id=t.id WHERE r.role_id=?1 AND t.deleted=0 AND t.ad_hoc=0")?.query_map([expected.id], |r| Ok(TeamRef { id:r.get(0)?,revision:r.get(1)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let teams = tx.prepare("SELECT t.id,t.revision FROM teams t JOIN team_roles r ON r.team_id=t.id WHERE r.role_id=?1 AND t.deleted=0 AND t.ad_hoc=0")?.query_map([expected.id], |r| Ok(ExecutionRef { id:r.get(0)?,revision:r.get(1)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for reference in teams {
             let mut config = crate::teams::revision(&tx, reference)?.config;
             let retired: Vec<_> = config
@@ -571,7 +571,7 @@ impl Store {
                             .and_then(|f| f.execution.clone())
                             .unwrap_or_default()
                     });
-                    let next = TeamFunction {
+                    let next = ExecutionFunction {
                         id: id.clone(),
                         name: function.name.clone(),
                         instructions: function.instructions.clone(),
@@ -634,7 +634,7 @@ impl Store {
         bindings: &[RoleBinding],
         planner: Option<i64>,
         catalog: &[ModelCapabilities],
-    ) -> Result<TeamRevision> {
+    ) -> Result<ExecutionSnapshot> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -655,12 +655,12 @@ impl Store {
 
     pub fn set_role_model(
         &mut self,
-        expected: TeamRef,
+        expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
         catalog: &[ModelCapabilities],
-    ) -> Result<TeamRevision> {
-        let config = self.team_revision(expected)?.config;
+    ) -> Result<ExecutionSnapshot> {
+        let config = self.execution_snapshot(expected)?.config;
         let member = config
             .roles
             .iter()
@@ -680,12 +680,12 @@ impl Store {
     /// None independently restores that value from the role's current revision.
     pub fn set_role_execution(
         &mut self,
-        expected: TeamRef,
+        expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
         effort: Option<Effort>,
         catalog: &[ModelCapabilities],
-    ) -> Result<TeamRevision> {
+    ) -> Result<ExecutionSnapshot> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

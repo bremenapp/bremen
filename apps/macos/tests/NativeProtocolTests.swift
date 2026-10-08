@@ -122,13 +122,28 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(stream.status == .complete)
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
+    let crews = try decode(CrewsReply.self, "crews")
+    precondition(Set(crews.crews.map(\.id)).count == crews.crews.count)
+    precondition(crews.crews.contains { $0.id == .role(1) })
+    precondition(crews.crews.contains { $0.id == .team(1) })
+    precondition(crews.crews.allSatisfy { !$0.name.isEmpty })
+    try rejects(Crew.self, fixtureJSON(#"{"kind":"unknown","value":{}}"#))
+    for crew in crews.crews {
+      let request = try requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: crew.selection, request: "Inspect"))
+      switch crew {
+      case .role(let role):
+        precondition(request["crew"]["kind"].text == "role" && request["crew"]["role"]["id"].int == role.id)
+      case .team(let team):
+        precondition(request["crew"]["kind"].text == "team" && request["crew"]["team"]["id"].int == team.id)
+      }
+    }
     let roles = try decode(RolesReply.self, "roles")
-    let teams = try decode([RoleTeamRevision].self, "teams")
+    let teams = try decode([ExecutionSnapshot].self, "teams")
     let createdRole = try decode(RoleRevision.self, "created_role")
     let updatedRole = try decode(RoleRevision.self, "updated_role")
-    let createdTeam = try decode(RoleTeamRevision.self, "created_role_team")
-    let overriddenTeam = try decode(RoleTeamRevision.self, "overridden_role_team")
-    let inheritedTeam = try decode(RoleTeamRevision.self, "inherited_role_team")
+    let createdTeam = try decode(ExecutionSnapshot.self, "created_role_team")
+    let overriddenTeam = try decode(ExecutionSnapshot.self, "overridden_role_team")
+    let inheritedTeam = try decode(ExecutionSnapshot.self, "inherited_role_team")
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question != nil)
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
@@ -140,22 +155,22 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(inheritedTeam.config.roles[0].inherits_role_model)
     precondition(inheritedTeam.config.model(for: inheritedTeam.config.roles[0]) == updatedRole.definition.model)
     precondition(updatedRole.definition.effort == .level("low"))
-    let effortOverride = try decode(RoleTeamRevision.self, "effort_override")
+    let effortOverride = try decode(ExecutionSnapshot.self, "effort_override")
     precondition(effortOverride.config.roles[0].inherits_role_model)
     precondition(!effortOverride.config.roles[0].inherits_role_effort)
     precondition(effortOverride.config.effort(for: effortOverride.config.roles[0]) == .level("high"))
     precondition(inheritedTeam.config.effort(for: inheritedTeam.config.roles[0]) == .level("low"))
-    let taskExecution = try decode(RoleTeamRevision.self, "task_execution")
+    let taskExecution = try decode(ExecutionSnapshot.self, "task_execution")
     precondition(taskExecution.config.effort(for: taskExecution.config.roles[0]) == .level("high"))
     var blockedConfig = fixtures["effort_override"]!["config"]
     let blockedMember = changing(blockedConfig["roles"].items[0], "effort_requires_selection", to: .bool(true))
     blockedConfig = changing(blockedConfig, "roles", to: .array([blockedMember]))
-    let blockedTeam = try NativeResponse<RoleTeamRevision>.decode(responseData(changing(fixtures["effort_override"]!, "config", to: blockedConfig)))
+    let blockedTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["effort_override"]!, "config", to: blockedConfig)))
     precondition(blockedTeam.config.effort(for: blockedTeam.config.roles[0]) == nil)
     let runtimeConfig = changing(fixtures["task_execution"]!["config"], "runtime_models", to: .object([
       taskExecution.config.roles[0].id: fixtures["inherited_role_team"]!["config"]["roles"].items[0]["execution"]
     ]))
-    let runtimeTeam = try NativeResponse<RoleTeamRevision>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
+    let runtimeTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
     precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))
     precondition(limit.limit_question!.effort == .level("high"))
     precondition(roles.models[0].effort.supports(.level("low")))
@@ -230,6 +245,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
         NativeRequests.Reference(
           task_id: id, session: snapshot.session, reference: .init(kind: .message, id: 1))),
       requestJSON(NativeRequests.Diff(task_id: id, session: snapshot.session)),
+      requestJSON(NativeRequests.Crews()),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: .role(updatedRole.reference), request: "Inspect")),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "git_worktree", base: "HEAD", crew: .team(inheritedTeam.reference), request: "Inspect")),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: .adHoc(roles: [updatedRole.reference], planner: updatedRole.id), request: "Inspect")),
       requestJSON(NativeRequests.Roles()), requestJSON(NativeRequests.Teams()),
       requestJSON(NativeRequests.CreateRole(definition: updatedRole.definition)),
       requestJSON(NativeRequests.UpdateRole(expected: updatedRole.reference, definition: updatedRole.definition)),

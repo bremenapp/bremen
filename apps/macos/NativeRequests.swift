@@ -103,7 +103,7 @@ enum NativeRequests {
     let project: String
     let mode: String
     let base: String
-    let team: TeamReference
+    let team: ExecutionReference
     let request: String
   }
   struct Connect: NativeRequest {
@@ -124,13 +124,26 @@ enum NativeRequests {
     typealias Reply = ProjectInfoReply
     let project: String
   }
+  struct Crews: NativeRequest {
+    static let operation = "crews"
+    typealias Reply = CrewsReply
+  }
+  struct CreateCrewTask: NativeRequest {
+    static let operation = "create_crew_task"
+    typealias Reply = CreatedTaskReply
+    let project: String
+    let mode: String
+    let base: String
+    let crew: CrewSelection
+    let request: String
+  }
   struct Roles: NativeRequest {
     static let operation = "roles"
     typealias Reply = RolesReply
   }
   struct Teams: NativeRequest {
     static let operation = "teams"
-    typealias Reply = [RoleTeamRevision]
+    typealias Reply = [ExecutionSnapshot]
   }
   struct CreateRole: NativeRequest {
     static let operation = "create_role"
@@ -145,23 +158,23 @@ enum NativeRequests {
   }
   struct CreateRoleTeam: NativeRequest {
     static let operation = "create_role_team"
-    typealias Reply = RoleTeamRevision
+    typealias Reply = ExecutionSnapshot
     let name: String
     let bindings: [RoleBinding]
     var planner: Int64? = nil
   }
   struct SetRoleModel: NativeRequest {
     static let operation = "set_role_model"
-    typealias Reply = RoleTeamRevision
-    let expected: TeamReference
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
     let role: Int64
     // nil removes this team's override and restores the role model.
     let model: ModelIdentity?
   }
   struct SetRoleExecution: NativeRequest {
     static let operation = "set_role_execution"
-    typealias Reply = RoleTeamRevision
-    let expected: TeamReference
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
     let role: Int64
     // Each nil independently restores the corresponding role setting.
     let model: ModelIdentity?
@@ -169,7 +182,7 @@ enum NativeRequests {
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"
-    typealias Reply = RoleTeamRevision
+    typealias Reply = ExecutionSnapshot
     let task_id: Int64
     let session: String
   }
@@ -186,14 +199,14 @@ enum NativeRequests {
   struct ConfigureTeam: NativeRequest {
     static let operation = "configure_team"
     typealias Reply = HomeReply
-    let expected: TeamReference
+    let expected: ExecutionReference
     let model: JSON
     let effort: JSON
   }
   struct CopyTeam: NativeRequest {
     static let operation = "copy_team"
     typealias Reply = HomeReply
-    let source: TeamReference
+    let source: ExecutionReference
     let name: String
   }
   struct DefaultTeam: NativeRequest {

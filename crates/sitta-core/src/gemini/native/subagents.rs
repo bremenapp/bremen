@@ -27,7 +27,7 @@ pub(in crate::gemini) fn child_instructions(
         serde_json::to_string(workspace)?
     ));
     if let Some(execution) = &assignment.team {
-        let team = store.team_revision(execution.team)?.config;
+        let team = store.execution_snapshot(execution.team)?.config;
         let role = team
             .roles
             .iter()

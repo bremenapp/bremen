@@ -59,6 +59,7 @@ pub(super) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    Crews {},
     Roles {},
     Teams {},
     CreateRole {
@@ -74,12 +75,12 @@ pub(super) enum Request {
         planner: Option<i64>,
     },
     SetRoleModel {
-        expected: TeamRef,
+        expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
     },
     SetRoleExecution {
-        expected: TeamRef,
+        expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
         effort: Option<Effort>,
@@ -89,12 +90,12 @@ pub(super) enum Request {
         session: String,
     },
     ConfigureTeam {
-        expected: TeamRef,
+        expected: ExecutionRef,
         model: ModelId,
         effort: Effort,
     },
     CopyTeam {
-        source: TeamRef,
+        source: ExecutionRef,
         name: String,
     },
     DefaultTeam {
@@ -104,7 +105,14 @@ pub(super) enum Request {
         project: PathBuf,
         mode: WorkspaceMode,
         base: String,
-        team: TeamRef,
+        team: ExecutionRef,
+        request: String,
+    },
+    CreateCrewTask {
+        project: PathBuf,
+        mode: WorkspaceMode,
+        base: String,
+        crew: CrewSelection,
         request: String,
     },
     CreateTaskWithRoles {
@@ -146,14 +154,6 @@ pub(super) enum Request {
         session: String,
     },
     Shutdown {},
-}
-
-enum TaskSelection {
-    Team(TeamRef),
-    Roles {
-        roles: Vec<RoleRef>,
-        planner: Option<i64>,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +464,7 @@ impl AppHost {
         mode: WorkspaceMode,
         base: String,
         request: String,
-        selection: TaskSelection,
+        selection: CrewSelection,
     ) -> Result<Value> {
         ensure!(
             !request.trim().is_empty() && request.len() <= 16 * 1024,
@@ -476,7 +476,7 @@ impl AppHost {
                 "작업을 시작할 Git 기준을 입력하세요"
             );
         }
-        if let TaskSelection::Team(team) = &selection {
+        if let CrewSelection::Team { team } = &selection {
             let selected = self
                 .store
                 .teams()?
@@ -501,26 +501,14 @@ impl AppHost {
             .retain(|path, _| next.projects.contains(path));
         self.save_settings(&next)?;
         self.settings = next;
-        let task = match (mode, &selection) {
-            (WorkspaceMode::Current, TaskSelection::Team(team)) => self
+        let task = match mode {
+            WorkspaceMode::Current => self
                 .store
-                .create_task_with_team(&request, &project, Some(team.id))?,
-            (WorkspaceMode::GitWorktree, TaskSelection::Team(team)) => self
+                .create_task_with_crew(&request, &project, &selection)?,
+            WorkspaceMode::GitWorktree => self
                 .store
-                .create_git_task_with_team(&request, &project, &base, Some(team.id))?,
-            (WorkspaceMode::Current, TaskSelection::Roles { roles, planner }) => self
-                .store
-                .create_task_with_roles(&request, &project, roles, *planner)?,
-            (WorkspaceMode::GitWorktree, TaskSelection::Roles { roles, planner }) => self
-                .store
-                .create_git_task_with_roles(&request, &project, &base, roles, *planner)?,
+                .create_git_task_with_crew(&request, &project, &base, &selection)?,
         };
-        if let TaskSelection::Team(team) = selection {
-            ensure!(
-                task.team == Some(team),
-                "생성 중 팀이 바뀌었습니다. 저장된 작업의 팀을 확인하세요"
-            );
-        }
         self.prepare(task.id)
             .with_context(|| format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id))?;
         self.open_task(task.id)?;
@@ -539,7 +527,7 @@ impl AppHost {
         );
         let team = self
             .store
-            .team_revision(task.team.context("작업의 팀이 없습니다")?)?;
+            .execution_snapshot(task.team.context("작업의 팀이 없습니다")?)?;
         let role = team
             .config
             .orchestrator
@@ -661,6 +649,9 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
+            Request::Crews {} => {
+                Ok(json!({ "crews": self.store.crews()?, "models": self.settings.catalog }))
+            }
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
             }
@@ -714,7 +705,7 @@ impl AppHost {
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
-                    self.store.task_execution_team(task_id)?,
+                    self.store.task_execution_snapshot(task_id)?,
                 )?)
             }
             Request::ConfigureTeam {
@@ -732,7 +723,7 @@ impl AppHost {
                     "사용자의 팀 모델 선택",
                     &self.settings.catalog,
                 )?;
-                let mut team = self.store.team_revision(expected)?;
+                let mut team = self.store.execution_snapshot(expected)?;
                 team.config.preferences = ExecutionPreferences {
                     model: Preference::Fixed(model),
                     effort: Preference::Fixed(effort),
@@ -778,7 +769,14 @@ impl AppHost {
                 base,
                 team,
                 request,
-            } => self.create_task(project, mode, base, request, TaskSelection::Team(team)),
+            } => self.create_task(project, mode, base, request, CrewSelection::Team { team }),
+            Request::CreateCrewTask {
+                project,
+                mode,
+                base,
+                crew,
+                request,
+            } => self.create_task(project, mode, base, request, crew),
             Request::CreateTaskWithRoles {
                 project,
                 mode,
@@ -791,7 +789,7 @@ impl AppHost {
                 mode,
                 base,
                 request,
-                TaskSelection::Roles { roles, planner },
+                CrewSelection::AdHoc { roles, planner },
             ),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;

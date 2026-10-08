@@ -16,7 +16,7 @@ struct RequiredNullable<Value: Codable & Equatable & Sendable>: Codable, Equatab
   }
 }
 
-struct TeamReference: Codable, Equatable, Sendable {
+struct ExecutionReference: Codable, Equatable, Sendable {
   let id: Int64
   let revision: Int64
 }
@@ -63,6 +63,68 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
   let effort: EffortSupport
+}
+
+enum CrewSelection: Encodable, Sendable {
+  case role(RoleReference)
+  case team(ExecutionReference)
+  case adHoc(roles: [RoleReference], planner: Int64? = nil)
+  private enum Key: String, CodingKey { case kind, role, team, roles, planner }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .role(let role):
+      try fields.encode("role", forKey: .kind)
+      try fields.encode(role, forKey: .role)
+    case .team(let team):
+      try fields.encode("team", forKey: .kind)
+      try fields.encode(team, forKey: .team)
+    case .adHoc(let roles, let planner):
+      try fields.encode("ad_hoc", forKey: .kind)
+      try fields.encode(roles, forKey: .roles)
+      try fields.encodeIfPresent(planner, forKey: .planner)
+    }
+  }
+}
+
+enum Crew: Decodable, Sendable, Identifiable {
+  case role(RoleRevision)
+  case team(ExecutionSnapshot)
+  enum ID: Hashable { case role(Int64), team(Int64) }
+  private enum Key: String, CodingKey { case kind, value }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(String.self, forKey: .kind) {
+    case "role": self = .role(try fields.decode(RoleRevision.self, forKey: .value))
+    case "team": self = .team(try fields.decode(ExecutionSnapshot.self, forKey: .value))
+    default:
+      throw DecodingError.dataCorruptedError(
+        forKey: .kind, in: fields, debugDescription: "Unknown crew kind")
+    }
+  }
+  var id: ID {
+    switch self {
+    case .role(let role): return .role(role.id)
+    case .team(let team): return .team(team.id)
+    }
+  }
+  var name: String {
+    switch self {
+    case .role(let role): return role.definition.name
+    case .team(let team): return team.config.name
+    }
+  }
+  var selection: CrewSelection {
+    switch self {
+    case .role(let role): return .role(role.reference)
+    case .team(let team): return .team(team.reference)
+    }
+  }
+}
+
+struct CrewsReply: Decodable, Sendable {
+  let crews: [Crew]
+  let models: [ModelCapability]
 }
 
 struct RolesReply: Decodable, Sendable {
@@ -190,7 +252,12 @@ enum ModelPreference: Codable, Equatable, Sendable {
   }
 }
 
-struct RoleTeamRevision: Decodable, Sendable, Identifiable {
+// Shared by a single role, a saved team and an ad-hoc role composition.
+struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
+  enum Composition: String, Decodable, Sendable {
+    case savedTeam = "saved_team"
+    case adHoc = "ad_hoc"
+  }
   struct Configuration: Decodable, Sendable {
     struct Preferences: Decodable, Sendable {
       let model: ModelPreference
@@ -217,6 +284,7 @@ struct RoleTeamRevision: Decodable, Sendable, Identifiable {
     let orchestrator: String?
     let preferences: Preferences
     let roles: [Member]
+    let composition: Composition
     let runtime_models: [String: Preferences]?
     func model(for member: Member) -> ModelIdentity? {
       (runtime_models?[member.id]?.model ?? member.execution.model ?? preferences.model).model
@@ -226,7 +294,7 @@ struct RoleTeamRevision: Decodable, Sendable, Identifiable {
       return (runtime_models?[member.id]?.effort ?? member.execution.effort ?? preferences.effort).effort
     }
   }
-  let reference: TeamReference
+  let reference: ExecutionReference
   let config: Configuration
   var id: Int64 { reference.id }
 }
@@ -374,7 +442,7 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let state: String
 }
 struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
-  let reference: TeamReference
+  let reference: ExecutionReference
   let config: JSON
   var id: Int64 { reference.id }
 }
@@ -385,7 +453,7 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
 struct HomeReply: Decodable, Sendable {
   let tasks: [TaskRow]
   let teams: [TeamRow]
-  let default_team: TeamReference
+  let default_team: ExecutionReference
   let clients: [ClientConfiguration]
   let catalog: [JSON]
   let projects: [String]

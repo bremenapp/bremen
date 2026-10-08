@@ -19,7 +19,7 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
         // Retired fields remain in historical SQLite JSON. Project them into the
         // current contract on read; new model proposals reject these fields.
         if data.contains("\"fallback\"") || data.contains("\"alternatives\"") {
-            let team = crate::limits::effective_team(db, id)?;
+            let team = crate::limits::effective_execution(db, id)?;
             legacy_requests(&mut raw, &team)?;
         }
         let mut value: Workflow = serde_json::from_value(raw)?;
@@ -29,7 +29,7 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
     .transpose()
 }
 
-fn legacy_requests(value: &mut serde_json::Value, team: &TeamRevision) -> Result<()> {
+fn legacy_requests(value: &mut serde_json::Value, team: &ExecutionSnapshot) -> Result<()> {
     match value {
         serde_json::Value::Object(fields) => {
             if fields.contains_key("role")
@@ -126,7 +126,7 @@ fn decision_boundary(
 fn previous_orchestration_request(
     db: &rusqlite::Connection,
     task_id: i64,
-    team: &TeamRevision,
+    team: &ExecutionSnapshot,
     role: &str,
 ) -> Result<Option<ModelRequest>> {
     let mut query = db.prepare("SELECT data FROM attempts WHERE task_id=?1 ORDER BY id DESC")?;
@@ -518,7 +518,7 @@ impl Store {
         let request = flow.source.clone();
         // Repair belongs to this author. Availability and quota are checked anew;
         // failure cannot authorize another model for this feedback.
-        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
+        request.validate(&crate::limits::effective_execution(&tx, flow.task_id)?)?;
         let repair =
             DecisionRepair::new(flow.decision_repair.as_ref(), attempt_id, error, response);
         let mut next = flow.clone();
@@ -593,7 +593,7 @@ impl Store {
         let Action::Model { request } = &decision.action else {
             anyhow::bail!("continuation must request another model turn");
         };
-        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
+        request.validate(&crate::limits::effective_execution(&tx, flow.task_id)?)?;
         ensure!(
             owner
                 .assignment
@@ -647,7 +647,7 @@ impl Store {
                 revision: flow.revision,
             }),
         )?;
-        request.validate(&crate::limits::effective_team(&tx, flow.task_id)?)?;
+        request.validate(&crate::limits::effective_execution(&tx, flow.task_id)?)?;
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         let verified = crate::command_store::record_command_verification(
             &tx,
@@ -745,7 +745,7 @@ impl Store {
             "answer the limit question before replanning"
         );
         let task = writable(&tx, task_id)?;
-        let team = crate::limits::effective_team(&tx, task.id)?;
+        let team = crate::limits::effective_execution(&tx, task.id)?;
         request.validate(&team)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
@@ -816,7 +816,7 @@ impl Store {
             task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
             "files changed outside the saved work; reconcile before applying messages"
         );
-        let team = crate::limits::effective_team(&tx, task.id)?;
+        let team = crate::limits::effective_execution(&tx, task.id)?;
         let orchestrator = team
             .config
             .orchestrator

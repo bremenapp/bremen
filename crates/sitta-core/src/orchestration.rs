@@ -153,7 +153,7 @@ pub struct Workflow {
     pub contract: u32,
     pub task_id: i64,
     pub revision: i64,
-    pub team: TeamRef,
+    pub team: ExecutionRef,
     pub checkpoint: Option<i64>,
     pub action: Action,
     /// Always retain the source request so interrupted decisions can be replanned.
@@ -309,7 +309,7 @@ impl ModelRequest {
     /// Build the initial or next request from the pinned team's actual settings.
     /// Model and effort are copied, never selected by another model call.
     pub fn configured(
-        team: &TeamRevision,
+        team: &ExecutionSnapshot,
         role: &str,
         function: Option<&str>,
         instructions: impl Into<String>,
@@ -329,10 +329,10 @@ impl ModelRequest {
         Ok(value)
     }
 
-    fn assignment(&self, team: TeamRef) -> Assignment {
+    fn assignment(&self, team: ExecutionRef) -> Assignment {
         Assignment {
             role: self.role.clone(),
-            team: Some(TeamExecution {
+            team: Some(ExecutionBinding {
                 team,
                 function: self.function.clone(),
             }),
@@ -346,7 +346,7 @@ impl ModelRequest {
             writes_workspace: self.purpose == Purpose::Work,
         }
     }
-    fn validate(&self, team: &TeamRevision) -> Result<()> {
+    fn validate(&self, team: &ExecutionSnapshot) -> Result<()> {
         ensure!(
             !self.instructions.trim().is_empty(),
             "model instructions are required"
@@ -382,7 +382,7 @@ impl ModelRequest {
 }
 
 impl Decision {
-    fn parse(text: &str, team: &TeamRevision) -> Result<Self> {
+    fn parse(text: &str, team: &ExecutionSnapshot) -> Result<Self> {
         ensure!(
             text.len() <= DECISION_LIMIT,
             "model decision exceeds the transport limit"
@@ -551,7 +551,7 @@ fn model_step(
     policy: &Policy,
     host: &mut impl Host,
 ) -> Result<Status> {
-    let team = store.task_execution_team(flow.task_id)?;
+    let team = store.task_execution_snapshot(flow.task_id)?;
     request.validate(&team)?;
     let candidate = request;
     let error = 'execution: {
@@ -1010,7 +1010,7 @@ fn prompt(
     policy: &Policy,
 ) -> Result<(String, Option<i64>)> {
     let mut handoff = store.handoff(flow.task_id)?;
-    handoff.team = Some(store.task_execution_team(flow.task_id)?);
+    handoff.team = Some(store.task_execution_snapshot(flow.task_id)?);
     let (input_command, last_command) = store.last_workflow_command(flow.task_id)?;
     let responsibilities = store.task_plan(flow.task_id)?;
     let recent_native_tools = store.recent_agent_tools(flow.task_id)?;

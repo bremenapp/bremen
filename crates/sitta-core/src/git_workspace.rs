@@ -840,12 +840,25 @@ impl Store {
         })
     }
 
+    /// Use the same crew selection and pinned execution contract as a current-folder task.
+    pub fn create_git_task_with_crew(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        crew: &CrewSelection,
+    ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, |db| {
+            crate::crews::select(db, crew)
+        })
+    }
+
     fn create_git_task_with_configuration(
         &mut self,
         request: &str,
         source: &Path,
         base: &str,
-        select: impl FnOnce(&Connection) -> Result<TeamRef>,
+        select: impl FnOnce(&Connection) -> Result<ExecutionRef>,
     ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         let source = source.canonicalize()?;

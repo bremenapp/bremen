@@ -50,7 +50,7 @@ pub(crate) fn preserves_completion(
     let Action::Model { request } = &flow.action else {
         return Ok(false);
     };
-    request.validate(&crate::limits::effective_team(db, task_id)?)?;
+    request.validate(&crate::limits::effective_execution(db, task_id)?)?;
     ensure!(
         boundary.is_some_and(|b| b.revision == flow.revision && b.checkpoint == flow.checkpoint)
             && request.purpose == Purpose::FollowUp

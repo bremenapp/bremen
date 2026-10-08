@@ -314,7 +314,7 @@ impl Project {
     }
     /// Finish fixture construction before any workflow or model runs. Managed
     /// workspaces already belong to this task, so do not create another task.
-    pub fn pin_fixture_team(&mut self, team: TeamRef) -> Result<()> {
+    pub fn pin_fixture_team(&mut self, team: ExecutionRef) -> Result<()> {
         ensure!(
             self.store.workflow(self.task.id)?.is_none()
                 && self.store.report(self.task.id)?.attempts.is_empty(),

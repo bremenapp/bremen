@@ -52,7 +52,7 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
         let client = p.fixture(provider)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let proposal = d.assignment(&client);
-        let config = TeamConfig::recommended(
+        let config = ExecutionConfig::recommended(
             format!("{} team", provider.name()),
             &[TeamRecommendation {
                 target: RecommendationTarget::Role("implementation".into()),

@@ -1646,7 +1646,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         .store
         .create_git_task_with_roles("one role", &p.source, "HEAD", &[role.reference], None)
         .unwrap();
-    let config = p.store.team_revision(task.team.unwrap()).unwrap();
+    let config = p.store.execution_snapshot(task.team.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
     assert_eq!(config.config.roles[0].definition, Some(role.reference));
     assert_eq!(p.store.teams().unwrap().len(), 1);
@@ -1666,7 +1666,10 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     p.store
         .update_role(role.reference, definition, &[])
         .unwrap();
-    assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), config);
+    assert_eq!(
+        p.store.execution_snapshot(task.team.unwrap()).unwrap(),
+        config
+    );
 }
 
 #[test]

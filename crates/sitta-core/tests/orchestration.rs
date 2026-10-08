@@ -262,7 +262,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         flow::Action::Model { request } => request,
         _ => &flow.source,
     };
-    let team = p.store.team_revision(flow.team).unwrap();
+    let team = p.store.execution_snapshot(flow.team).unwrap();
     let existing = p.store.task_plan(p.task.id).unwrap();
     let plan = existing.is_none().then(|| TaskPlan {
         responsibilities: team
@@ -1146,7 +1146,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     )?;
     assert_eq!(before, after);
     assert_eq!(p.store.default_team()?.reference.id, team.reference.id);
-    assert_eq!(p.store.team_revision(team.reference)?, team);
+    assert_eq!(p.store.execution_snapshot(team.reference)?, team);
     assert_eq!(p.store.task(p.task.id)?.team, Some(team.reference));
     assert!(p.store.workflow(p.task.id)?.is_none());
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
@@ -1836,7 +1836,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     p.store
         .replan_workflow(p.task.id, first, "explicitly adopt role responsibilities")?;
-    let pinned = p.store.team_revision(original_team)?;
+    let pinned = p.store.execution_snapshot(original_team)?;
     let from_team =
         flow::ModelRequest::configured(&pinned, "orchestrator", None, "inspect", "saved settings")?;
     assert_eq!(
@@ -2471,7 +2471,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let models = setup(&mut p, &[provider])?;
         let team = p.store.default_team()?;
         let mut config = team.config;
-        config.roles.push(TeamRole {
+        config.roles.push(ExecutionRole {
             inherits_role_effort: false,
             effort_requires_selection: false,
             definition: None,
@@ -3442,7 +3442,7 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
         flow::Purpose::Work,
     );
     start(&mut p, first.clone(), &[])?;
-    let snapshot = p.store.team_revision(p.task.team.unwrap())?;
+    let snapshot = p.store.execution_snapshot(p.task.team.unwrap())?;
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
@@ -3519,7 +3519,7 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
         .is_err());
     assert!(p.store.limit_question(p.task.id)?.is_none());
     p.reopen()?;
-    assert_eq!(p.store.team_revision(p.task.team.unwrap())?, snapshot);
+    assert_eq!(p.store.execution_snapshot(p.task.team.unwrap())?, snapshot);
     let changes = p.store.task_model_changes(p.task.id)?;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].previous, first.model);
@@ -3752,7 +3752,7 @@ fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_auth
     );
     start(&mut p, first.clone(), &[])?;
     let team = p.store.task(p.task.id)?.team.unwrap();
-    let mut config = p.store.team_revision(team)?.config;
+    let mut config = p.store.execution_snapshot(team)?.config;
     config.preferences = ExecutionPreferences::default();
     for role in &mut config.roles {
         role.execution = ExecutionOverrides::default();
@@ -3945,7 +3945,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         question.model
     );
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
-    assert_eq!(p.store.task_execution_team(p.task.id)?, team);
+    assert_eq!(p.store.task_execution_snapshot(p.task.id)?, team);
     p.store.answer_limit(
         p.task.id,
         revision,
@@ -3987,7 +3987,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     )?;
     assert_eq!(
         p.store
-            .task_execution_team(future.id)?
+            .task_execution_snapshot(future.id)?
             .config
             .configured_execution(&team.config.roles[0].id, None)?
             .0,
@@ -3999,10 +3999,10 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         .update_role(updated.reference, definition, &models.catalog)?;
     p.reopen()?;
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert_eq!(p.store.team_revision(team.reference)?, team);
+    assert_eq!(p.store.execution_snapshot(team.reference)?, team);
     assert_eq!(
         p.store
-            .task_execution_team(p.task.id)?
+            .task_execution_snapshot(p.task.id)?
             .config
             .configured_execution(&team.config.roles[0].id, None)?
             .0,
@@ -4014,7 +4014,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     );
     assert_eq!(
         p.store
-            .task_execution_team(future.id)?
+            .task_execution_snapshot(future.id)?
             .config
             .configured_execution(&team.config.roles[0].id, None)?
             .0,

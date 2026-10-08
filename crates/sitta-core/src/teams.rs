@@ -1,4 +1,5 @@
-//! Reusable user configuration. Revisions are immutable and shared by tasks;
+//! Saved teams and the execution configurations shared by all crew selections.
+//! Revisions are immutable and shared by tasks;
 //! creating or editing a team never starts a provider or makes a model call.
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
@@ -7,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamRef {
+/// A saved execution revision, including task-local role compositions.
+/// The historical table/JSON names remain unchanged.
+pub struct ExecutionRef {
     pub id: i64,
     pub revision: i64,
 }
@@ -33,8 +36,8 @@ pub enum RoleKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SavedTeamRole")]
-pub struct TeamRole {
+#[serde(from = "SavedExecutionRole")]
+pub struct ExecutionRole {
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
     pub inherits_role_model: bool,
@@ -58,7 +61,7 @@ pub struct TeamRole {
 // v20/v21 coupled effort inheritance to model inheritance. Project that contract
 // when reading old JSON while preserving the original task revision on disk.
 #[derive(Deserialize)]
-struct SavedTeamRole {
+struct SavedExecutionRole {
     #[serde(default)]
     inherits_role_model: bool,
     inherits_role_effort: Option<bool>,
@@ -75,8 +78,8 @@ struct SavedTeamRole {
     execution: ExecutionOverrides,
     functions: Vec<String>,
 }
-impl From<SavedTeamRole> for TeamRole {
-    fn from(saved: SavedTeamRole) -> Self {
+impl From<SavedExecutionRole> for ExecutionRole {
+    fn from(saved: SavedExecutionRole) -> Self {
         Self {
             inherits_role_effort: saved
                 .inherits_role_effort
@@ -97,7 +100,7 @@ impl From<SavedTeamRole> for TeamRole {
 
 /// A configurable task function, not an installed tool or an execution permission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamFunction {
+pub struct ExecutionFunction {
     pub id: String,
     pub name: String,
     pub instructions: String,
@@ -106,7 +109,7 @@ pub struct TeamFunction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamConfig {
+pub struct ExecutionConfig {
     /// Populated only from explicit, separately recorded task model changes.
     #[serde(
         default,
@@ -120,8 +123,8 @@ pub struct TeamConfig {
     pub instructions: String,
     pub orchestrator: Option<String>,
     pub preferences: ExecutionPreferences,
-    pub roles: Vec<TeamRole>,
-    pub functions: Vec<TeamFunction>,
+    pub roles: Vec<ExecutionRole>,
+    pub functions: Vec<ExecutionFunction>,
     /// The recommendation this configuration was filled from. A target whose
     /// saved value still equals the applied value follows the recommendation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,16 +132,17 @@ pub struct TeamConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamRevision {
-    pub reference: TeamRef,
-    pub config: TeamConfig,
+/// The same snapshot shape is used for a role, a saved team or an ad-hoc crew.
+pub struct ExecutionSnapshot {
+    pub reference: ExecutionRef,
+    pub config: ExecutionConfig,
 }
 
-/// Selection from a pinned team. Omission on a new proposal means the primary
+/// Function selection within a pinned crew execution. Omission on a new proposal means the primary
 /// configuration for Assignment.role in the task's already selected revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamExecution {
-    pub team: TeamRef,
+pub struct ExecutionBinding {
+    pub team: ExecutionRef,
     pub function: Option<String>,
 }
 
@@ -359,7 +363,7 @@ impl ExecutionOverrides {
     }
 }
 
-impl TeamConfig {
+impl ExecutionConfig {
     /// Editable starter roles/functions, with automatic model and effort defaults
     /// when no concrete recommendation is supplied. Discovery is supplied data:
     /// this function does not contact providers or open their processes.
@@ -380,7 +384,7 @@ impl TeamConfig {
                 ("explore", "Explore", RoleKind::ReadOnly, "Read the code, documents and history needed for the assigned question and report concise findings."),
                 ("implementation", "Implementation", RoleKind::Work, "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", RoleKind::Review, "Independently inspect the changes and propose checks grounded in the requested outcome."),
-            ].into_iter().map(|(id, name, kind, instructions)| TeamRole {
+            ].into_iter().map(|(id, name, kind, instructions)| ExecutionRole {
                 definition: None,
             inherits_role_model: false,
             inherits_role_effort: false,
@@ -640,7 +644,7 @@ impl TeamConfig {
         Ok((model, effort))
     }
 
-    pub(crate) fn role(&self, id: &str) -> Result<&TeamRole> {
+    pub(crate) fn role(&self, id: &str) -> Result<&ExecutionRole> {
         self.roles
             .iter()
             .find(|r| r.id == id)
@@ -689,16 +693,16 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE TABLE team_revisions(team_id INTEGER NOT NULL REFERENCES teams(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(team_id,revision));
         CREATE TABLE team_default(singleton INTEGER PRIMARY KEY CHECK(singleton=1),team_id INTEGER NOT NULL REFERENCES teams(id));
         CREATE TABLE task_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),team_id INTEGER NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(team_id,revision) REFERENCES team_revisions(team_id,revision));")?;
-    let team = insert(db, TeamConfig::recommended("Default", &[], &[])?)?;
+    let team = insert(db, ExecutionConfig::recommended("Default", &[], &[])?)?;
     db.execute("INSERT INTO team_default VALUES(1,?1)", [team.reference.id])?;
     db.pragma_update(None, "user_version", 9)?;
     Ok(())
 }
 
-pub(crate) fn insert(db: &Connection, config: TeamConfig) -> Result<TeamRevision> {
+pub(crate) fn insert(db: &Connection, config: ExecutionConfig) -> Result<ExecutionSnapshot> {
     config.validate()?;
     db.execute("INSERT INTO teams(revision) VALUES(1)", [])?;
-    let reference = TeamRef {
+    let reference = ExecutionRef {
         id: db.last_insert_rowid(),
         revision: 1,
     };
@@ -706,16 +710,16 @@ pub(crate) fn insert(db: &Connection, config: TeamConfig) -> Result<TeamRevision
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
         params![reference.id, reference.revision, encode(&config)?],
     )?;
-    Ok(TeamRevision { reference, config })
+    Ok(ExecutionSnapshot { reference, config })
 }
 
 pub(crate) fn write_revision(
     db: &Connection,
-    expected: TeamRef,
-    config: TeamConfig,
-) -> Result<TeamRevision> {
+    expected: ExecutionRef,
+    config: ExecutionConfig,
+) -> Result<ExecutionSnapshot> {
     config.validate()?;
-    let reference = TeamRef {
+    let reference = ExecutionRef {
         id: expected.id,
         revision: expected
             .revision
@@ -733,12 +737,12 @@ pub(crate) fn write_revision(
         )? == 1,
         "team changed; reload before editing"
     );
-    let team = TeamRevision { reference, config };
+    let team = ExecutionSnapshot { reference, config };
     crate::roles::index_team(db, &team)?;
     Ok(team)
 }
 
-fn active(db: &Connection, id: i64) -> Result<TeamRef> {
+fn active(db: &Connection, id: i64) -> Result<ExecutionRef> {
     let revision = db
         .query_row(
             "SELECT revision FROM teams WHERE id=?1 AND deleted=0 AND ad_hoc=0",
@@ -746,19 +750,19 @@ fn active(db: &Connection, id: i64) -> Result<TeamRef> {
             |row| row.get(0),
         )
         .context("team is missing or deleted")?;
-    Ok(TeamRef { id, revision })
+    Ok(ExecutionRef { id, revision })
 }
 
-pub(crate) fn revision(db: &Connection, reference: TeamRef) -> Result<TeamRevision> {
+pub(crate) fn revision(db: &Connection, reference: ExecutionRef) -> Result<ExecutionSnapshot> {
     let config = decode(db.query_row(
         "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
         params![reference.id, reference.revision],
         |row| row.get(0),
     )?)?;
-    Ok(TeamRevision { reference, config })
+    Ok(ExecutionSnapshot { reference, config })
 }
 
-pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<TeamRef> {
+pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<ExecutionRef> {
     let id = match team {
         Some(id) => id,
         None => db.query_row(
@@ -770,7 +774,7 @@ pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<TeamRef> {
     active(db, id)
 }
 
-pub(crate) fn attach(db: &Connection, task: i64, team: TeamRef) -> Result<()> {
+pub(crate) fn attach(db: &Connection, task: i64, team: ExecutionRef) -> Result<()> {
     ensure!(
         revision(db, team)?
             .config
@@ -808,7 +812,7 @@ pub(crate) fn bind_assignment(
     // Keep validation of the proposal's own fixed choices; they cannot be
     // silently relaxed while adopting the team's constraints.
     selection.validate(&assignment.model)?;
-    let binding = assignment.team.clone().unwrap_or(TeamExecution {
+    let binding = assignment.team.clone().unwrap_or(ExecutionBinding {
         team: reference,
         function: None,
     });
@@ -816,7 +820,7 @@ pub(crate) fn bind_assignment(
         binding.team == reference,
         "assignment uses a different team or configuration revision"
     );
-    let config = crate::limits::effective_team(db, task.id)?.config;
+    let config = crate::limits::effective_execution(db, task.id)?.config;
     let orchestrated: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
         [task.id],
@@ -856,11 +860,11 @@ pub(crate) fn bind_assignment(
 }
 
 impl Store {
-    pub fn teams(&self) -> Result<Vec<TeamRevision>> {
+    pub fn teams(&self) -> Result<Vec<ExecutionSnapshot>> {
         let mut query = self.db.prepare("SELECT t.id,t.revision,r.data FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 ORDER BY t.id")?;
         let rows = query.query_map([], |row| {
             Ok((
-                TeamRef {
+                ExecutionRef {
                     id: row.get(0)?,
                     revision: row.get(1)?,
                 },
@@ -869,7 +873,7 @@ impl Store {
         })?;
         rows.map(|row| {
             let (reference, data) = row?;
-            Ok(TeamRevision {
+            Ok(ExecutionSnapshot {
                 reference,
                 config: decode(data)?,
             })
@@ -877,17 +881,17 @@ impl Store {
         .collect()
     }
 
-    pub fn default_team(&self) -> Result<TeamRevision> {
+    pub fn default_team(&self) -> Result<ExecutionSnapshot> {
         let tx = self.db.unchecked_transaction()?;
         revision(&tx, choose(&tx, None)?)
     }
 
     /// Historical revisions remain readable after editing or deleting a team.
-    pub fn team_revision(&self, reference: TeamRef) -> Result<TeamRevision> {
+    pub fn execution_snapshot(&self, reference: ExecutionRef) -> Result<ExecutionSnapshot> {
         revision(&self.db, reference)
     }
 
-    pub fn create_team(&mut self, mut config: TeamConfig) -> Result<TeamRevision> {
+    pub fn create_team(&mut self, mut config: ExecutionConfig) -> Result<ExecutionSnapshot> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -902,7 +906,11 @@ impl Store {
         Ok(team)
     }
 
-    pub fn copy_team(&mut self, source: TeamRef, name: impl Into<String>) -> Result<TeamRevision> {
+    pub fn copy_team(
+        &mut self,
+        source: ExecutionRef,
+        name: impl Into<String>,
+    ) -> Result<ExecutionSnapshot> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -919,7 +927,11 @@ impl Store {
         Ok(team)
     }
 
-    pub fn update_team(&mut self, expected: TeamRef, config: TeamConfig) -> Result<TeamRevision> {
+    pub fn update_team(
+        &mut self,
+        expected: ExecutionRef,
+        config: ExecutionConfig,
+    ) -> Result<ExecutionSnapshot> {
         config.validate()?;
         let tx = self
             .db
@@ -968,7 +980,7 @@ impl Store {
     /// Deleting the default requires an explicit replacement in this transaction.
     pub fn delete_team(
         &mut self,
-        expected: TeamRef,
+        expected: ExecutionRef,
         replacement_default: Option<i64>,
     ) -> Result<()> {
         let tx = self
@@ -1045,7 +1057,7 @@ impl Store {
     ) -> Result<Assignment> {
         let tx = self.db.unchecked_transaction()?;
         let task = task(&tx, task_id)?;
-        proposal.team = Some(TeamExecution {
+        proposal.team = Some(ExecutionBinding {
             team: task.team.context("task has no selected team")?,
             function,
         });

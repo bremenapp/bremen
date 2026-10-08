@@ -12,7 +12,7 @@ pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024;
 struct CommandWorkspace {
     task_id: i64,
     workspace: std::path::PathBuf,
-    team: Option<TeamRef>,
+    team: Option<ExecutionRef>,
     checkpoint: i64,
     managed: Option<GitWorkspace>,
     identity: FileIdentity,

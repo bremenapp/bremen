@@ -44,14 +44,14 @@ pub struct RoleEvidence {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskPlanState {
-    pub team: TeamRef,
+    pub team: ExecutionRef,
     pub revision: i64,
     pub plan: TaskPlan,
     pub evidence: Vec<RoleEvidence>,
 }
 
 impl TaskPlan {
-    pub(crate) fn validate(&self, team: &TeamConfig) -> Result<()> {
+    pub(crate) fn validate(&self, team: &ExecutionConfig) -> Result<()> {
         ensure!(
             !self.reason.trim().is_empty(),
             "a task plan requires a reason"
@@ -407,7 +407,7 @@ mod tests {
             product: "fixture".into(),
             model: "fixture".into(),
         };
-        let mut team = TeamConfig::recommended(
+        let mut team = ExecutionConfig::recommended(
             "Fixture",
             &[TeamRecommendation {
                 target: RecommendationTarget::Team,
@@ -419,7 +419,7 @@ mod tests {
                 effort: EffortSupport::ModelDefined,
             }],
         )?;
-        team.roles.push(TeamRole {
+        team.roles.push(ExecutionRole {
             inherits_role_effort: false,
             effort_requires_selection: false,
             definition: None,
