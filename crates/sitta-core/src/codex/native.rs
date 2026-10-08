@@ -239,7 +239,10 @@ impl CodexAttempt {
         request: &CodexApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
-        store.refresh_policy(&mut self.policy);
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         if decision == ApprovalDecision::Approve {
             if let Err(error) = self
                 .state

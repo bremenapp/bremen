@@ -52,6 +52,7 @@ fn catalog() -> Vec<ModelCapabilities> {
 }
 fn proposal(name: &str) -> Assignment {
     Assignment {
+        purpose: None,
         model: model(name),
         role: "implementation".into(),
         team: None,
@@ -105,6 +106,7 @@ fn policy() -> Policy {
                 model: model(name),
                 allow_workspace_write: true,
                 limits: vec![QuotaLimit {
+                    continue_until_reset: None,
                     window: "weekly".into(),
                     max_percent: 80.,
                     max_age_ms: 60_000,
@@ -200,11 +202,12 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     let mut edited = copy.config;
     edited.roles.retain(|role| role.id != "verification");
     edited.roles.push(ExecutionRole {
+        symbol: RoleSymbol::Sparkles,
         inherits_role_effort: false,
         effort_requires_selection: false,
         definition: None,
         inherits_role_model: false,
-        kind: RoleKind::Review,
+        kind: None,
         required: false,
         id: "custom-review".into(),
         name: "내 리뷰".into(),
@@ -707,36 +710,25 @@ fn recommendation_set(version: &str, implementation: &str) -> RecommendationSet 
 }
 
 #[test]
-fn starter_roles_separate_read_only_work_from_review() {
+fn starter_roles_have_per_call_permissions_without_fixed_kinds() {
     let p = Project::new();
     let config = p.store.default_team().unwrap().config;
-    let kinds: Vec<_> = config
-        .roles
-        .iter()
-        .map(|r| (r.id.as_str(), r.kind))
-        .collect();
-    assert_eq!(
-        kinds,
-        vec![
-            ("orchestrator", RoleKind::Work),
-            ("explore", RoleKind::ReadOnly),
-            ("implementation", RoleKind::Work),
-            ("verification", RoleKind::Review),
-        ]
-    );
+    assert_eq!(config.permission_contract, PermissionContract::PerCall);
+    assert!(config.roles.iter().all(|r| r.kind.is_none()));
     assert!(config.functions.is_empty());
     assert_eq!(config.orchestrator.as_deref(), Some("orchestrator"));
 }
 
 #[test]
-fn read_only_roles_cannot_be_assigned_workspace_writes() {
+fn read_only_calls_cannot_be_assigned_workspace_writes() {
     let mut p = Project::new();
     let team = p.store.create_team(config("Read only", "a")).unwrap();
     let task = p.task("read-only", Some(team.reference.id));
     let mut writing = proposal("a");
     writing.role = "explore".into();
+    writing.purpose = Some(Purpose::ReadOnly);
     let error = start(&mut p.store, task.id, writing.clone()).unwrap_err();
-    assert!(error.to_string().contains("cannot write the workspace"));
+    assert!(error.to_string().contains("writes do not match"));
     writing.writes_workspace = false;
     assert_eq!(
         start(&mut p.store, task.id, writing)
@@ -861,12 +853,12 @@ fn newer_recommendations_are_compared_and_applied_per_target() {
 }
 
 #[test]
-fn read_only_roles_request_read_only_work() {
+fn initial_calls_use_work_regardless_of_role_name() {
     let mut p = Project::new();
     let team = p.store.create_team(config("Purposes", "a")).unwrap();
     for (role, purpose) in [
-        ("explore", orchestration::Purpose::ReadOnly),
-        ("verification", orchestration::Purpose::Review),
+        ("explore", orchestration::Purpose::Work),
+        ("verification", orchestration::Purpose::Work),
         ("implementation", orchestration::Purpose::Work),
     ] {
         let request =
@@ -883,11 +875,11 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         .store
         .create_role(
             RoleDefinition {
+                symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
                 model: Some(model("a")),
                 name: "API work".into(),
                 instructions: "Preserve response compatibility".into(),
-                kind: RoleKind::Work,
                 functions: vec![],
             },
             &catalog(),
@@ -1075,11 +1067,11 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         .store
         .create_role(
             RoleDefinition {
+                symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
                 model: Some(model("a")),
                 name: "UX review".into(),
                 instructions: "Inspect the user journey".into(),
-                kind: RoleKind::ReadOnly,
                 functions: vec![],
             },
             &catalog(),
@@ -1100,7 +1092,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         )
         .unwrap();
     let mut tampered = team.config.clone();
-    tampered.roles[0].kind = RoleKind::Work;
+    tampered.roles[0].instructions = "Change the independent definition through a team".into();
     assert!(p.store.update_team(team.reference, tampered).is_err());
     let db = rusqlite::Connection::open(&p.db).unwrap();
     assert_eq!(
@@ -1201,6 +1193,7 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
     store
         .create_role(
             RoleDefinition {
+                symbol: RoleSymbol::Sparkles,
                 effort: Some(if selected == "b" {
                     Effort::ModelDefined
                 } else {
@@ -1209,7 +1202,6 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
                 model: Some(model(selected)),
                 name: name.into(),
                 instructions: "Handle the request".into(),
-                kind: RoleKind::Work,
                 functions: vec![],
             },
             &catalog(),
@@ -1482,7 +1474,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        22
+        23
     );
     assert_eq!(
         p.store
@@ -1971,7 +1963,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        22
+        23
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2046,4 +2038,170 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
         Some(pinned.config.roles[1].id.as_str())
     );
     assert_eq!(p.store.crews().unwrap(), before);
+}
+
+#[test]
+fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
+    let mut p = Project::new();
+    let roles = p.store.roles().unwrap();
+    for (name, expected) in [
+        ("Lead", RoleSymbol::Compass),
+        ("Explore", RoleSymbol::MagnifyingGlass),
+        ("Implementation", RoleSymbol::Code),
+        ("Verification", RoleSymbol::ShieldCheck),
+        ("General", RoleSymbol::Sparkles),
+    ] {
+        assert_eq!(
+            roles
+                .iter()
+                .find(|r| r.definition.name == name)
+                .unwrap()
+                .definition
+                .symbol,
+            expected
+        );
+    }
+    let lead = roles.iter().find(|r| r.definition.name == "Lead").unwrap();
+    let task = p.task("pinned-symbol", None);
+    let snapshot = p.store.execution_snapshot(task.team.unwrap()).unwrap();
+    let mut edited = lead.definition.clone();
+    edited.symbol = RoleSymbol::Bug;
+    p.store.update_role(lead.reference, edited, &[]).unwrap();
+    assert_eq!(
+        p.store.default_team().unwrap().config.roles[0].symbol,
+        RoleSymbol::Bug
+    );
+    assert_eq!(
+        p.store.execution_snapshot(task.team.unwrap()).unwrap(),
+        snapshot
+    );
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    let mut legacy = serde_json::to_value(&snapshot.config).unwrap();
+    for role in legacy["roles"].as_array_mut().unwrap() {
+        role.as_object_mut().unwrap().remove("symbol");
+    }
+    let raw = legacy.to_string();
+    db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![snapshot.reference.id, snapshot.reference.revision, raw],
+    )
+    .unwrap();
+    p.reopen();
+    assert_eq!(
+        p.store
+            .execution_snapshot(snapshot.reference)
+            .unwrap()
+            .config
+            .roles[0]
+            .symbol,
+        RoleSymbol::Compass
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![snapshot.reference.id, snapshot.reference.revision],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        raw
+    );
+    let mut explicit = legacy["roles"][0].clone();
+    explicit["symbol"] = serde_json::json!("sparkles");
+    assert_eq!(
+        serde_json::from_value::<ExecutionRole>(explicit.clone())
+            .unwrap()
+            .symbol,
+        RoleSymbol::Sparkles
+    );
+    explicit["symbol"] = serde_json::json!("unknown");
+    assert!(serde_json::from_value::<ExecutionRole>(explicit).is_err());
+}
+
+#[test]
+fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams() {
+    let mut p = Project::new();
+    let saved = p.store.create_team(config("Historical", "a")).unwrap();
+    let old_task = p.task("old-permissions", Some(saved.reference.id));
+    let raw = rusqlite::Connection::open(&p.db).unwrap();
+    let mut legacy = serde_json::to_value(&saved.config).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("permission_contract");
+    for role in legacy["roles"].as_array_mut().unwrap() {
+        role["kind"] = serde_json::json!(if role["id"] == "explore" {
+            "read_only"
+        } else {
+            "work"
+        });
+    }
+    let original = legacy.to_string();
+    raw.execute(
+        "UPDATE team_revisions SET data=?1 WHERE team_id=?2 AND revision=?3",
+        rusqlite::params![original, saved.reference.id, saved.reference.revision],
+    )
+    .unwrap();
+    raw.pragma_update(None, "user_version", 22).unwrap();
+    p.reopen();
+    let historical = p.store.execution_snapshot(saved.reference).unwrap();
+    assert_eq!(
+        historical.config.permission_contract,
+        PermissionContract::LegacyRoles
+    );
+    assert_eq!(
+        p.store.task(old_task.id).unwrap().team,
+        Some(saved.reference)
+    );
+    assert_eq!(
+        orchestration::ModelRequest::configured(&historical, "explore", None, "Inspect", "legacy")
+            .unwrap()
+            .purpose,
+        Purpose::ReadOnly
+    );
+    let retained: String = raw
+        .query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![saved.reference.id, saved.reference.revision],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, original);
+    let current = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == saved.reference.id)
+        .unwrap();
+    assert_eq!(current.reference.revision, saved.reference.revision + 1);
+    assert_eq!(
+        current.config.permission_contract,
+        PermissionContract::PerCall
+    );
+    assert!(current.config.roles.iter().all(|r| r.kind.is_none()));
+    let new_task = p.task("new-permissions", Some(current.reference.id));
+    let mut work = proposal("a");
+    work.role = "explore".into();
+    work.purpose = Some(Purpose::Work);
+    assert!(start(&mut p.store, old_task.id, work.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("cannot write"));
+    assert!(
+        start(&mut p.store, new_task.id, work)
+            .unwrap()
+            .assignment
+            .writes_workspace
+    );
+    p.reopen();
+    assert_eq!(
+        p.store
+            .teams()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.reference.id == saved.reference.id)
+            .unwrap()
+            .reference,
+        current.reference
+    );
 }

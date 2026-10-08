@@ -22,10 +22,8 @@ pub struct ExecutionOverrides {
     pub effort: Option<Preference<Effort>>,
 }
 
-/// Review roles run in a separate read-only attempt and their evidence expires
-/// when later work changes the artifacts. Read-only roles also cannot write, but
-/// deliver work results such as research that later writes do not invalidate.
-/// Role names carry no authority.
+/// Historical role permissions, retained only for immutable legacy task snapshots.
+/// New compositions use the purpose of each call instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleKind {
@@ -38,6 +36,7 @@ pub enum RoleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedExecutionRole")]
 pub struct ExecutionRole {
+    pub symbol: RoleSymbol,
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
     pub inherits_role_model: bool,
@@ -46,8 +45,8 @@ pub struct ExecutionRole {
     pub effort_requires_selection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<RoleRef>,
-    #[serde(default)]
-    pub kind: RoleKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RoleKind>,
     /// An explicit team requirement; optional roles may be omitted with a reason.
     #[serde(default)]
     pub required: bool,
@@ -62,6 +61,7 @@ pub struct ExecutionRole {
 // when reading old JSON while preserving the original task revision on disk.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
+    symbol: Option<RoleSymbol>,
     #[serde(default)]
     inherits_role_model: bool,
     inherits_role_effort: Option<bool>,
@@ -69,7 +69,7 @@ struct SavedExecutionRole {
     effort_requires_selection: bool,
     definition: Option<RoleRef>,
     #[serde(default)]
-    kind: RoleKind,
+    kind: Option<RoleKind>,
     #[serde(default)]
     required: bool,
     id: String,
@@ -81,6 +81,9 @@ struct SavedExecutionRole {
 impl From<SavedExecutionRole> for ExecutionRole {
     fn from(saved: SavedExecutionRole) -> Self {
         Self {
+            symbol: saved
+                .symbol
+                .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
             inherits_role_effort: saved
                 .inherits_role_effort
                 .unwrap_or(saved.inherits_role_model),
@@ -108,8 +111,20 @@ pub struct ExecutionFunction {
     pub execution: Option<ExecutionOverrides>,
 }
 
+/// Saved execution contract, not a user preference. Old task snapshots default
+/// to their original role permissions; new compositions use per-call purposes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionContract {
+    #[default]
+    LegacyRoles,
+    PerCall,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionConfig {
+    #[serde(default)]
+    pub permission_contract: PermissionContract,
     /// Populated only from explicit, separately recorded task model changes.
     #[serde(
         default,
@@ -364,6 +379,21 @@ impl ExecutionOverrides {
 }
 
 impl ExecutionConfig {
+    pub(crate) fn per_call_permissions(&mut self) {
+        self.permission_contract = PermissionContract::PerCall;
+        for role in &mut self.roles {
+            role.kind = None;
+        }
+    }
+    pub(crate) fn initial_purpose(&self, role: &str) -> Result<Purpose> {
+        let role = self.role(role)?;
+        Ok(if self.permission_contract == PermissionContract::PerCall {
+            Purpose::Work
+        } else {
+            Purpose::of(role.kind.unwrap_or_default())
+        })
+    }
+
     /// Editable starter roles/functions, with automatic model and effort defaults
     /// when no concrete recommendation is supplied. Discovery is supplied data:
     /// this function does not contact providers or open their processes.
@@ -373,6 +403,7 @@ impl ExecutionConfig {
         catalog: &[ModelCapabilities],
     ) -> Result<Self> {
         let mut value = Self {
+            permission_contract: PermissionContract::PerCall,
             runtime_models: Default::default(),
             composition: CompositionKind::SavedTeam,
             name: name.into(),
@@ -380,17 +411,18 @@ impl ExecutionConfig {
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
-                ("orchestrator", "Lead", RoleKind::Work, "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Handle a small task yourself and skip unnecessary role calls."),
-                ("explore", "Explore", RoleKind::ReadOnly, "Read the code, documents and history needed for the assigned question and report concise findings."),
-                ("implementation", "Implementation", RoleKind::Work, "Implement the requested change and respond to verification failures."),
-                ("verification", "Verification", RoleKind::Review, "Independently inspect the changes and propose checks grounded in the requested outcome."),
-            ].into_iter().map(|(id, name, kind, instructions)| ExecutionRole {
+                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Handle a small task yourself and skip unnecessary role calls."),
+                ("explore", "Explore", "Read the code, documents and history needed for the assigned question and report concise findings."),
+                ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
+                ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
+            ].into_iter().map(|(id, name, instructions)| ExecutionRole {
+                symbol: RoleSymbol::for_name(name),
                 definition: None,
             inherits_role_model: false,
             inherits_role_effort: false,
             effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
-                kind,
+                kind: None,
                 required: false,
                 execution: ExecutionOverrides::default(),
                 functions: vec![],
@@ -699,6 +731,26 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn migrate_permissions(db: &Connection) -> Result<()> {
+    let mut query = db.prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0")?;
+    let refs = query
+        .query_map([], |r| {
+            Ok(ExecutionRef {
+                id: r.get(0)?,
+                revision: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for reference in refs {
+        let mut config = revision(db, reference)?.config;
+        if config.permission_contract == PermissionContract::LegacyRoles {
+            config.per_call_permissions();
+            write_revision(db, reference, config)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn insert(db: &Connection, config: ExecutionConfig) -> Result<ExecutionSnapshot> {
     config.validate()?;
     db.execute("INSERT INTO teams(revision) VALUES(1)", [])?;
@@ -836,7 +888,9 @@ pub(crate) fn bind_assignment(
         crate::task_plan::authorize_role(db, task, &assignment.role)?;
     }
     ensure!(
-        config.role(&assignment.role)?.kind == RoleKind::Work || !assignment.writes_workspace,
+        config.permission_contract == PermissionContract::PerCall
+            || config.role(&assignment.role)?.kind.unwrap_or_default() == RoleKind::Work
+            || !assignment.writes_workspace,
         "a review or read-only role cannot write the workspace"
     );
     let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;

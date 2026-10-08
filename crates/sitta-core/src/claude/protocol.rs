@@ -86,6 +86,9 @@ pub struct ClaudeQuota {
     pub observations: Vec<QuotaObservation>,
     pub overage: Option<OverageEvidence>,
     pub blocked: bool,
+    /// Explicit ordinary exhaustion; unknown and historical blocks stay generic.
+    #[serde(default)]
+    pub exhaustion_only: bool,
     pub unsupported: Vec<String>,
     /// Expiry of the rejection evidence, independent of later window renewals.
     #[serde(default)]
@@ -135,10 +138,9 @@ impl ClaudeQuota {
             "Claude 계정·제품이 일치하지 않습니다"
         );
         ensure!(
-            !self.blocked && self.unsupported.is_empty(),
+            (!self.blocked || self.exhaustion_only) && self.unsupported.is_empty(),
             "Claude 한도가 차단됐거나 해석할 수 없는 구간이 있습니다"
         );
-        authorize(p, a, &self.observations, now)?;
         let rule = p
             .models
             .iter()
@@ -173,6 +175,25 @@ impl ClaudeQuota {
                     .all(|l| now - extra.observed_ms <= l.max_age_ms),
             "Claude 추가 과금이 켜졌거나 상태 갱신이 필요합니다"
         );
+        let admission = authorize(p, a, &self.observations, now);
+        if self.blocked {
+            let exhausted = admission.as_ref().err().is_some_and(|error| {
+                error
+                    .downcast_ref::<QuotaLimitReached>()
+                    .is_some_and(|limit| {
+                        !limit.can_continue
+                            && self
+                                .observations
+                                .iter()
+                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
+                    })
+            });
+            ensure!(
+                exhausted,
+                "Claude 한도가 차단됐거나 해석할 수 없는 구간이 있습니다"
+            );
+        }
+        admission?;
         Ok(())
     }
     fn rejection_expiry(&self) -> Option<i64> {
@@ -183,6 +204,20 @@ impl ClaudeQuota {
             // Older saved snapshots have no separate expiry. Anchor them once
             // to their saved windows; subsequent reads must keep that anchor.
             self.rejection_expires_ms
+                .or_else(|| {
+                    (self.blocked
+                        && self.exhaustion_only
+                        && self.unsupported.is_empty()
+                        && self.overage.as_ref().is_none_or(|e| e.disabled))
+                    .then(|| {
+                        self.observations
+                            .iter()
+                            .filter(|o| o.used_percent == 100.0 && o.resets_ms > o.observed_ms)
+                            .map(|o| o.resets_ms)
+                            .max()
+                    })
+                    .flatten()
+                })
                 .or_else(|| self.observations.iter().map(|o| o.resets_ms).max())
         } else {
             None
@@ -196,6 +231,10 @@ impl ClaudeQuota {
             let old_expiry = old.rejection_expiry();
             let rejection_active = old_expiry.is_some_and(|expires| expires > now);
             if rejection_active {
+                if old.blocked {
+                    self.exhaustion_only =
+                        old.exhaustion_only && (!self.blocked || self.exhaustion_only);
+                }
                 self.blocked |= old.blocked;
                 for name in &old.unsupported {
                     if !self.unsupported.contains(name) {
@@ -214,12 +253,14 @@ impl ClaudeQuota {
                         // A cached dormant row cannot erase an observed active
                         // window, even when its last reported usage was zero.
                         self.blocked = true;
+                        self.exhaustion_only = false;
                         rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
                         *o = p.clone();
                         continue;
                     }
                     if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
                         self.blocked = true;
+                        self.exhaustion_only = false;
                         rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
                     }
                     if p.used_percent > o.used_percent {
@@ -422,6 +463,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
 }
 pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     let mut result = ClaudeQuota {
+        exhaustion_only: v.get("status").and_then(Value::as_str) == Some("rejected"),
         blocked: !matches!(
             v.get("status").and_then(Value::as_str),
             Some("allowed" | "allowed_warning")

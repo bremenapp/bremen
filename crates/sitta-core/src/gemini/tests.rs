@@ -6,6 +6,7 @@ fn quota_value(remaining: f64) -> Value {
 }
 fn assignment() -> Assignment {
     Assignment {
+        purpose: None,
         model: ModelId {
             provider: "google".into(),
             account: "fixture".into(),
@@ -30,6 +31,7 @@ fn policy(a: &Assignment) -> Policy {
             model: a.model.clone(),
             allow_workspace_write: true,
             limits: vec![QuotaLimit {
+                continue_until_reset: None,
                 window: "gemini-weekly".into(),
                 max_percent: 80.,
                 max_age_ms: 60_000,

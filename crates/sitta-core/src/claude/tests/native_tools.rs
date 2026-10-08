@@ -379,6 +379,7 @@ pub(super) fn live_native_fixture_with_sample(
             limits: ["300m", "10080m"]
                 .into_iter()
                 .map(|window| QuotaLimit {
+                    continue_until_reset: None,
                     window: window.into(),
                     max_percent: 100.,
                     max_age_ms: 120_000,
@@ -390,6 +391,7 @@ pub(super) fn live_native_fixture_with_sample(
         .create_task("bounded native tool integration fixture", &workspace)
         .unwrap();
     let assignment = Assignment {
+        purpose: None,
         model,
         selection: Some(ExecutionSelection {
             preferences: ExecutionPreferences::default(),

@@ -83,6 +83,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
                 .iter()
                 .filter(|r| r.required || r.id == workflow.source.role)
                 .map(|r| RoleResponsibility {
+                    requires_review: false,
                     role: r.id.clone(),
                     scope: "Inspect the temporary project".into(),
                     acceptance: "The local fixture completes".into(),
@@ -438,17 +439,18 @@ fn native_contract_matches_swift() -> Result<()> {
     let mut replies = serde_json::Map::new();
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
             model: Some(host.settings.catalog[0].model.clone()),
             name: "Protocol role".into(),
             instructions: "Inspect the fixture".into(),
-            kind: RoleKind::ReadOnly,
             functions: vec![],
         },
     })?;
     let role: RoleRevision = serde_json::from_value(created_role.clone())?;
     let mut definition = role.definition;
     definition.instructions = "Inspect the fixture without writes".into();
+    definition.symbol = RoleSymbol::Eye;
     let updated_role = host.dispatch(Request::UpdateRole {
         expected: role.reference,
         definition,
@@ -572,6 +574,18 @@ fn native_contract_matches_swift() -> Result<()> {
     run(&mut limit_host)?;
     let limit = wait(&limit_host, |s| !s.running && s.limit_question.is_some())?;
     replies.insert("limit_control".into(), serde_json::to_value(limit)?);
+    replies.insert(
+        "native_plan".into(),
+        serde_json::to_value(NativePlan {
+            attempt_id: 42,
+            role: "orchestrator".into(),
+            turn_id: "turn".into(),
+            steps: vec![NativePlanStep {
+                step: "Inspect".into(),
+                status: NativePlanStatus::InProgress,
+            }],
+        })?,
+    );
     limit_host.dispatch(Request::Shutdown {})?;
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
@@ -582,7 +596,17 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 48);
+    assert_eq!(requests.len(), 49);
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::AnswerLimit {
+                choice: LimitChoice::ContinueTo100,
+                ..
+            },
+            ..
+        }
+    )));
     assert!(requests.iter().any(|r| matches!(r, Request::Crews {})));
     for kind in ["role", "team", "ad_hoc"] {
         assert!(requests.iter().any(|r| match r {
@@ -1052,13 +1076,13 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     Ok(())
 }
 
-fn create_host_role(host: &mut AppHost, name: &str, kind: RoleKind) -> Result<RoleRevision> {
+fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        symbol: RoleSymbol::Sparkles,
         effort: Some(Effort::Level("low".into())),
         model: Some(host.settings.catalog[0].model.clone()),
         name: name.into(),
         instructions: "Handle the fixture request".into(),
-        kind,
         functions: vec![],
     };
     Ok(serde_json::from_value(
@@ -1069,7 +1093,7 @@ fn create_host_role(host: &mut AppHost, name: &str, kind: RoleKind) -> Result<Ro
 #[test]
 fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let role = create_host_role(&mut host, "Inspect", RoleKind::ReadOnly)?;
+    let role = create_host_role(&mut host, "Inspect")?;
     let listed = host.dispatch(Request::Roles {})?;
     assert!(listed["roles"]
         .as_array()
@@ -1089,7 +1113,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             planner: None,
         })?)?;
     assert!(team.config.roles[0].inherits_role_model);
-    assert_eq!(team.config.roles[0].kind, RoleKind::ReadOnly);
+    assert_eq!(team.config.roles[0].kind, None);
     let task = host
         .store
         .create_task_with_team("Pinned", &p.workspace, Some(team.reference.id))?;
@@ -1238,10 +1262,10 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                 );
             }
         }
-        let first = create_host_role(&mut host, "General", RoleKind::Work)?;
+        let first = create_host_role(&mut host, "General")?;
         let mut roles = vec![first.reference];
         if kind == "ad_hoc" || (kind == "legacy" && mode == WorkspaceMode::GitWorktree) {
-            roles.push(create_host_role(&mut host, "Explore", RoleKind::ReadOnly)?.reference);
+            roles.push(create_host_role(&mut host, "Explore")?.reference);
         }
         let crew = match kind {
             "team" => CrewSelection::Team {
@@ -1411,6 +1435,91 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     }
     assert_eq!(host.store.task_model_changes(p.task.id)?[0].model, model);
     assert_eq!(host.store.execution_snapshot(pinned.reference)?, pinned);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn task_view_exposes_current_native_steps_and_durable_responsibilities() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    response(
+        &p,
+        &host,
+        flow::Action::Ask {
+            question: "Inspect the saved plan".into(),
+        },
+    )?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    data["native_plan"] = json!([
+        {"step":"Inspect", "status":"completed"},
+        {"step":"Implement", "status":"inProgress"},
+        {"step":"Check", "status":"pending"}
+    ]);
+    data["wait_before_complete"] = json!(true);
+    fs::write(path, serde_json::to_vec(&data)?)?;
+    run(&mut host)?;
+    let current = wait(&host, |s| s.native_plan.is_some())?;
+    let plan = current.native_plan.unwrap();
+    assert_eq!(plan.role, "orchestrator");
+    assert_eq!(plan.steps[1].status, NativePlanStatus::InProgress);
+    assert_eq!(plan.steps[2].status, NativePlanStatus::Pending);
+    host.dispatch(Request::Detach {})?;
+    let reattached = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(reattached["control"]["running"], true);
+    assert_eq!(
+        reattached["control"]["native_plan"],
+        serde_json::to_value(&plan)?
+    );
+    fs::write(p.root.path().join("codex/turn-release"), "")?;
+    let done = wait(&host, |s| !s.running && s.question.is_some())?;
+    assert!(done.native_plan.is_none());
+    let responsibilities = done.task_plan.unwrap();
+    assert_eq!(
+        responsibilities.plan.responsibilities[0].role,
+        "orchestrator"
+    );
+    assert_eq!(responsibilities.evidence.len(), 1);
+    let reopened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(
+        reopened["control"]["task_plan"]["revision"],
+        responsibilities.revision
+    );
+    assert!(reopened["control"]["native_plan"].is_null());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    let limit = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    response(
+        &p,
+        &host,
+        flow::Action::Ask {
+            question: "Finished under task exception".into(),
+        },
+    )?;
+    fs::write(p.root.path().join("codex/native-quota"), "95")?;
+    apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: limit.session,
+            revision: limit.revision,
+            workflow_revision: limit.workflow_revision,
+            choice: LimitChoice::ContinueTo100,
+        },
+    )?;
+    let done = wait(&host, |s| {
+        !s.running && s.question.as_deref() == Some("Finished under task exception")
+    })?;
+    assert!(done.limit_question.is_none());
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

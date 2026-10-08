@@ -1,6 +1,25 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// The admitted purpose of one model call; role names grant no permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Work,
+    Review,
+    ReadOnly,
+    FollowUp,
+}
+impl Purpose {
+    pub(crate) fn of(kind: crate::RoleKind) -> Self {
+        match kind {
+            crate::RoleKind::Work => Self::Work,
+            crate::RoleKind::Review => Self::Review,
+            crate::RoleKind::ReadOnly => Self::ReadOnly,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelId {
     pub provider: String,
@@ -17,6 +36,9 @@ pub enum Billing {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Assignment {
+    /// Missing only in historical or direct low-level assignments.
+    #[serde(default)]
+    pub purpose: Option<Purpose>,
     pub model: ModelId,
     /// None preserves historical records; new execution requires a resolved selection.
     #[serde(default)]
@@ -30,12 +52,20 @@ pub struct Assignment {
     pub writes_workspace: bool,
 }
 impl Assignment {
+    fn saved_purpose(&self) -> Option<Purpose> {
+        // Old writable attempts were work calls. Preserve their conversation
+        // reuse without treating historical read-only evidence as a review.
+        self.purpose
+            .or_else(|| self.writes_workspace.then_some(Purpose::Work))
+    }
+
     pub(crate) fn same_execution(&self, other: &Self) -> bool {
         self.model == other.model
             && self.role == other.role
             && self.team == other.team
             && self.billing == other.billing
             && self.writes_workspace == other.writes_workspace
+            && self.saved_purpose() == other.saved_purpose()
             && self.selection.as_ref().map(|s| &s.effort)
                 == other.selection.as_ref().map(|s| &s.effort)
     }
@@ -498,4 +528,28 @@ pub struct CommandStop {
     pub command_id: Option<i64>,
     pub external_writers_stopped: bool,
     pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execution_identity_preserves_legacy_work_but_separates_readonly_and_review() {
+        let old: Assignment = serde_json::from_value(serde_json::json!({
+            "model":{"provider":"p","account":"a","product":"s","model":"m"},
+            "role":"lead", "billing":"Subscription", "writes_workspace":true
+        }))
+        .unwrap();
+        let mut new = old.clone();
+        new.purpose = Some(Purpose::Work);
+        assert!(old.same_execution(&new));
+        new.writes_workspace = false;
+        new.purpose = Some(Purpose::ReadOnly);
+        let mut review = new.clone();
+        review.purpose = Some(Purpose::Review);
+        assert!(!new.same_execution(&review));
+        review.purpose = None;
+        assert!(!new.same_execution(&review));
+    }
 }

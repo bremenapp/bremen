@@ -267,6 +267,7 @@ impl Store {
             "git_workspaces",
             "task_limits",
             "task_model_changes",
+            "task_quota_grants",
             "task_teams",
             "task_trash",
         ] {

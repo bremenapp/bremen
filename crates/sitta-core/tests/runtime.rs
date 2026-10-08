@@ -23,6 +23,7 @@ fn model(name: &str) -> ModelId {
 }
 fn assignment(name: &str) -> Assignment {
     Assignment {
+        purpose: None,
         model: model(name),
         selection: Some(ExecutionSelection {
             preferences: ExecutionPreferences::default(),
@@ -45,11 +46,13 @@ fn policy() -> Policy {
                 allow_workspace_write: true,
                 limits: vec![
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "5h".into(),
                         max_percent: 90.0,
                         max_age_ms: 30_000,
                     },
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "weekly".into(),
                         max_percent: 80.0,
                         max_age_ms: 30_000,

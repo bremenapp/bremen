@@ -233,3 +233,78 @@ fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
     assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));
     assert!(shared.state.lock().unwrap().waiting_until.is_none());
 }
+
+#[test]
+fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result<()> {
+    let (_root, original, mut flow) = fixture()?;
+    let task = original.store.task(original.task_id)?;
+    // A crash leaves these durable rows while the new runtime has no worker.
+    let attempt = Attempt {
+        id: 1,
+        task_id: task.id,
+        assignment: Assignment {
+            purpose: Some(Purpose::Work),
+            model: ModelId {
+                provider: "openai".into(),
+                account: "fixture".into(),
+                product: "codex".into(),
+                model: "fixture".into(),
+            },
+            selection: None,
+            team: None,
+            role: "orchestrator".into(),
+            billing: Billing::Subscription,
+            writes_workspace: true,
+        },
+        started_ms: 1,
+        ended_ms: None,
+        last_seq: 0,
+        outcome: None,
+        stop_requested: None,
+        stop: None,
+        reason: "Interrupted display fixture".into(),
+        previous_attempt: None,
+        previous_seq: None,
+        input_checkpoint: None,
+    };
+    original.store.db.execute(
+        "INSERT INTO attempts VALUES(1,?1,?2)",
+        params![task.id, serde_json::to_string(&attempt)?],
+    )?;
+    original.store.db.execute(
+        "INSERT INTO leases VALUES(?1,?2,1)",
+        params![task.workspace.to_string_lossy(), task.id],
+    )?;
+    original.store.db.execute("INSERT INTO provider_states VALUES(1,?1)", [json!({"turn_status":"Running","turn_id":"before-crash","plan":[["Inspect", "inProgress"]]}).to_string()])?;
+    flow["active"] = json!({"Model":1});
+    original.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        params![task.id, flow.to_string()],
+    )?;
+    crate::store::state(&original.store.db, task.id, TaskState::Running)?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let view = app.open_task(task.id)?;
+    let reopened = view.snapshot()?;
+    assert!(!reopened.running && reopened.native_plan.is_none());
+    assert_eq!(
+        reopened.recovery,
+        Some(ProcessOwner::Attempt { attempt_id: 1 })
+    );
+    assert!(!reopened.can_run);
+    // Reattaching to an existing running worker retains its current plan.
+    view.execution.shared.state.lock().unwrap().running = true;
+    let attached = app.open_task(task.id)?;
+    assert_eq!(
+        attached.snapshot()?.native_plan.unwrap().turn_id,
+        "before-crash"
+    );
+    view.execution.shared.state.lock().unwrap().recovering = true;
+    assert!(attached.snapshot()?.native_plan.is_none());
+    assert_eq!(
+        recovery::owner(&view.store, task.id)?,
+        Some(ProcessOwner::Attempt { attempt_id: 1 })
+    );
+    view.execution.shared.state.lock().unwrap().running = false;
+    app.shutdown()?;
+    Ok(())
+}

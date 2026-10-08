@@ -26,6 +26,8 @@ def complete(state):
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def native_work(plan):
+    if plan.get("native_plan"):
+        notify("turn/plan/updated", {"threadId":thread_id,"turnId":turn,"plan":plan["native_plan"]})
     if plan.get('progress'):
         for method in ['item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta']:
             for source_thread, source_turn in [('foreign-thread', turn), (thread_id, 'stale-turn')]:
@@ -148,6 +150,7 @@ for line in sys.stdin:
             while not (root/'quota-release').exists(): time.sleep(.001)
         bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
+        if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})

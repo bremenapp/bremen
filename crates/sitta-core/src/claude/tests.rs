@@ -43,6 +43,7 @@ impl Project {
                 limits: ["300m", "10080m"]
                     .into_iter()
                     .map(|window| QuotaLimit {
+                        continue_until_reset: None,
                         window: window.into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
@@ -54,6 +55,7 @@ impl Project {
             .start_attempt(
                 task.id,
                 Assignment {
+                    purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
                         preferences: ExecutionPreferences::default(),
@@ -403,6 +405,157 @@ fn subscription_rate_update_preserves_but_does_not_refresh_overage_evidence() {
             .is_err());
     }
 }
+
+#[test]
+fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let raw = json!({"status":"rejected","rateLimitType":"five_hour",
+        "isUsingOverage":false,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled",
+        "unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":at/1000+3600},
+        "seven_day":{"utilization":0.2,"resetsAt":at/1000+604800}}});
+    let quota = protocol::rate_event(&p.discovery.account, &raw, at).unwrap();
+    let check = |quota: &ClaudeQuota| {
+        quota
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap_err()
+    };
+    let error = check(&quota);
+    let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
+    assert_eq!(limit.window, "300m");
+    assert!(!limit.can_continue);
+    let restored: ClaudeQuota =
+        serde_json::from_value(serde_json::to_value(&quota).unwrap()).unwrap();
+    assert!(check(&restored).is::<QuotaLimitReached>());
+    for (path, value) in [
+        ("/status", json!("unknown")),
+        ("/rateLimitType", json!("seven_day_opus")),
+        ("/isUsingOverage", json!(true)),
+        ("/overageDisabledReason", json!("out_of_credits")),
+        ("/unifiedWindows/five_hour/utilization", json!(0.95)),
+        ("/unifiedWindows/five_hour/resetsAt", json!(at / 1000 - 1)),
+        ("/unifiedWindows/seven_day/resetsAt", json!(at / 1000 - 1)),
+    ] {
+        let mut rejected = raw.clone();
+        *rejected.pointer_mut(path).unwrap() = value;
+        let rejected = protocol::rate_event(&p.discovery.account, &rejected, at).unwrap();
+        assert!(!check(&rejected).is::<QuotaLimitReached>(), "{path}");
+    }
+    let mut unknown_reset = raw.clone();
+    unknown_reset["unifiedWindows"]["five_hour"]["resetsAt"] = Value::Null;
+    assert!(protocol::rate_event(&p.discovery.account, &unknown_reset, at).is_err());
+    let mut historical = serde_json::to_value(&quota).unwrap();
+    historical
+        .as_object_mut()
+        .unwrap()
+        .remove("exhaustion_only");
+    let historical: ClaudeQuota = serde_json::from_value(historical).unwrap();
+    for merged in [
+        quota.clone().merge(Some(historical.clone()), at),
+        historical.merge(Some(quota.clone()), at),
+    ] {
+        assert!(!check(&merged).is::<QuotaLimitReached>());
+    }
+    let mut shifted = raw.clone();
+    shifted["unifiedWindows"]["five_hour"]["resetsAt"] = json!(at / 1000 + 3602);
+    let shifted = protocol::rate_event(&p.discovery.account, &shifted, at)
+        .unwrap()
+        .merge(Some(quota), at);
+    assert!(!check(&shifted).is::<QuotaLimitReached>());
+}
+
+#[test]
+fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
+    let mut p = Project::new();
+    let at = now().unwrap();
+    let short_reset = (at / 1000 + 3600) * 1000;
+    let weekly_reset = (at / 1000 + 604800) * 1000;
+    let raw = json!({"status":"rejected","rateLimitType":"five_hour",
+        "isUsingOverage":false,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled",
+        "unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":short_reset/1000},
+        "seven_day":{"utilization":0.2,"resetsAt":weekly_reset/1000}}});
+    let blocked = protocol::rate_event(&p.discovery.account, &raw, at)
+        .unwrap()
+        .merge(None, at);
+    assert_eq!(blocked.rejection_expires_ms, Some(short_reset));
+    for (path, value) in [
+        ("/unifiedWindows/five_hour/utilization", json!(0.95)),
+        ("/status", json!("unknown")),
+        ("/rateLimitType", json!("seven_day_opus")),
+        ("/overageDisabledReason", json!("out_of_credits")),
+    ] {
+        let mut conservative = raw.clone();
+        *conservative.pointer_mut(path).unwrap() = value;
+        let conservative = protocol::rate_event(&p.discovery.account, &conservative, at)
+            .unwrap()
+            .merge(None, at);
+        assert_eq!(
+            conservative.rejection_expires_ms,
+            Some(weekly_reset),
+            "{path}"
+        );
+        for merged in [
+            blocked.clone().merge(Some(conservative.clone()), at),
+            conservative.merge(Some(blocked.clone()), at),
+        ] {
+            assert_eq!(merged.rejection_expires_ms, Some(weekly_reset), "{path}");
+        }
+    }
+    let mut sparse = raw.clone();
+    sparse.as_object_mut().unwrap().remove("overageStatus");
+    sparse
+        .as_object_mut()
+        .unwrap()
+        .remove("overageDisabledReason");
+    let sparse = protocol::rate_event(&p.discovery.account, &sparse, at)
+        .unwrap()
+        .merge(Some(blocked.clone()), at);
+    assert_eq!(sparse.rejection_expires_ms, Some(short_reset));
+    let mut both = raw.clone();
+    both["unifiedWindows"]["seven_day"]["utilization"] = json!(1.0);
+    let both = protocol::rate_event(&p.discovery.account, &both, at)
+        .unwrap()
+        .merge(None, at);
+    assert_eq!(both.rejection_expires_ms, Some(weekly_reset));
+    p.store
+        .merge_provider_snapshot(
+            "anthropic",
+            &p.discovery.account,
+            |_: Option<ClaudeQuota>| Ok(blocked),
+        )
+        .unwrap();
+    p.store = Store::open(&p.store.path).unwrap();
+    let after = short_reset + 1;
+    let mut refreshed = raw.clone();
+    refreshed["status"] = json!("allowed");
+    refreshed["unifiedWindows"]["five_hour"]["utilization"] = json!(0.0);
+    refreshed["unifiedWindows"]["five_hour"]["resetsAt"] = json!(short_reset / 1000 + 3600);
+    let remaining = protocol::rate_event(&p.discovery.account, &refreshed, after)
+        .unwrap()
+        .merge(Some(both), after);
+    let error = remaining
+        .authorize(&p.attempt.assignment, &p.policy, after)
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<QuotaLimitReached>().unwrap().window,
+        "10080m"
+    );
+    for refresh_at in [after, after + 1] {
+        let fresh = protocol::rate_event(&p.discovery.account, &refreshed, refresh_at).unwrap();
+        let merged = p
+            .store
+            .merge_provider_snapshot("anthropic", &p.discovery.account, |old| {
+                Ok(fresh.merge(old, refresh_at))
+            })
+            .unwrap();
+        merged
+            .authorize(&p.attempt.assignment, &p.policy, refresh_at)
+            .unwrap();
+        assert!(!merged.blocked);
+        assert_eq!(merged.rejection_expires_ms, None);
+        p.store = Store::open(&p.store.path).unwrap();
+    }
+}
 #[test]
 fn v3_migration_preserves_tasks_and_new_account_snapshots() {
     let p = Project::new();
@@ -459,6 +612,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             .iter()
             .filter(|o| o.bucket.product == "claude-code")
             .map(|o| QuotaLimit {
+                continue_until_reset: None,
                 window: o.bucket.window.clone(),
                 max_percent: 80.,
                 max_age_ms: 60_000,
@@ -473,6 +627,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             }],
         };
         let assignment = Assignment {
+            purpose: None,
             model,
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences::default(),
@@ -911,6 +1066,7 @@ fn live_subscription_quota_admission() {
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
     let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let a = Assignment {
+        purpose: None,
         model: ModelId {
             provider: "anthropic".into(),
             product: "claude-code".into(),
@@ -935,6 +1091,7 @@ fn live_subscription_quota_admission() {
             limits: ["300m", "10080m"]
                 .into_iter()
                 .map(|window| QuotaLimit {
+                    continue_until_reset: None,
                     window: window.into(),
                     max_percent: 80.,
                     max_age_ms: 60_000,

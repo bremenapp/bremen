@@ -107,11 +107,13 @@ impl Project {
                 allow_workspace_write: true,
                 limits: vec![
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "300m".into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
                     },
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "10080m".into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
@@ -123,6 +125,7 @@ impl Project {
             .start_attempt(
                 task.id,
                 Assignment {
+                    purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
                         preferences: ExecutionPreferences::default(),
@@ -616,6 +619,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             .iter()
             .filter(|o| o.bucket.product == "codex")
             .map(|o| QuotaLimit {
+                continue_until_reset: None,
                 window: o.bucket.window.clone(),
                 max_percent: 80.,
                 max_age_ms: 60_000,
@@ -630,6 +634,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             }],
         };
         let assignment = Assignment {
+            purpose: None,
             model,
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences::default(),
@@ -907,6 +912,146 @@ fn rejected_quota_refresh_is_saved_before_returning() {
         .unwrap();
     assert_eq!(saved.quota.observations[0].used_percent, 90.);
     assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
+        "rateLimits":{"limitId":"codex","rateLimitReachedType":"rate_limit_reached",
+        "spendControlReached":false,
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    let check = |quota: &CodexQuota| {
+        quota
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap_err()
+    };
+    let error = check(&quota);
+    let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
+    assert_eq!(limit.window, "300m");
+    assert!(!limit.can_continue);
+    let restored: CodexQuota =
+        serde_json::from_value(serde_json::to_value(&quota).unwrap()).unwrap();
+    assert!(check(&restored).is::<QuotaLimitReached>());
+
+    for (path, value) in [
+        ("/ordinaryUsageAllowed", json!(false)),
+        ("/ordinaryUsageAllowed", Value::Null),
+        (
+            "/rateLimits/rateLimitReachedType",
+            json!("workspace_owner_credits_depleted"),
+        ),
+        ("/rateLimits/rateLimitReachedType", json!("unknown")),
+        ("/rateLimits/spendControlReached", json!(true)),
+        ("/rateLimits/primary/usedPercent", json!(95)),
+        ("/rateLimits/primary/resetsAt", json!(at / 1000 - 1)),
+        ("/rateLimits/secondary/windowDurationMins", json!(123)),
+        ("/rateLimits/secondary/resetsAt", json!(at / 1000 - 1)),
+    ] {
+        let mut rejected = raw.clone();
+        *rejected.pointer_mut(path).unwrap() = value;
+        let rejected = protocol::quota(&p.discovery.account, &rejected, at).unwrap();
+        assert!(!check(&rejected).is::<QuotaLimitReached>(), "{path}");
+    }
+    let mut unknown_reset = raw.clone();
+    unknown_reset["rateLimits"]["primary"]["resetsAt"] = Value::Null;
+    assert!(protocol::quota(&p.discovery.account, &unknown_reset, at).is_err());
+    let mut historical = serde_json::to_value(&quota).unwrap();
+    historical
+        .as_object_mut()
+        .unwrap()
+        .remove("exhausted_products");
+    let historical: CodexQuota = serde_json::from_value(historical).unwrap();
+    for merged in [
+        quota.clone().merge(Some(historical.clone()), at),
+        historical.merge(Some(quota.clone()), at),
+    ] {
+        assert!(!check(&merged).is::<QuotaLimitReached>());
+    }
+    let mut shifted = raw.clone();
+    shifted["rateLimits"]["primary"]["resetsAt"] = json!(at / 1000 + 3602);
+    let shifted = protocol::quota(&p.discovery.account, &shifted, at)
+        .unwrap()
+        .merge(Some(quota), at);
+    assert!(!check(&shifted).is::<QuotaLimitReached>());
+}
+
+#[test]
+fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
+    let mut p = Project::new("");
+    let at = now().unwrap();
+    let short_reset = (at / 1000 + 3600) * 1000;
+    let weekly_reset = (at / 1000 + 604800) * 1000;
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
+        "rateLimits":{"limitId":"codex","rateLimitReachedType":"rate_limit_reached",
+        "spendControlReached":false,
+        "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":short_reset/1000},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":weekly_reset/1000}}});
+    let blocked = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert_eq!(blocked.rejection_expires_ms, Some(short_reset));
+    for (path, value) in [
+        ("/rateLimits/primary/usedPercent", json!(95)),
+        ("/rateLimits/rateLimitReachedType", json!("unknown")),
+        ("/rateLimits/spendControlReached", json!(true)),
+    ] {
+        let mut conservative = raw.clone();
+        *conservative.pointer_mut(path).unwrap() = value;
+        let conservative = protocol::quota(&p.discovery.account, &conservative, at).unwrap();
+        assert_eq!(
+            conservative.rejection_expires_ms,
+            Some(weekly_reset),
+            "{path}"
+        );
+        for merged in [
+            blocked.clone().merge(Some(conservative.clone()), at),
+            conservative.merge(Some(blocked.clone()), at),
+        ] {
+            assert_eq!(merged.rejection_expires_ms, Some(weekly_reset), "{path}");
+        }
+    }
+    let mut both = raw.clone();
+    both["rateLimits"]["secondary"]["usedPercent"] = json!(100);
+    let both = protocol::quota(&p.discovery.account, &both, at).unwrap();
+    assert_eq!(both.rejection_expires_ms, Some(weekly_reset));
+    p.store
+        .merge_provider_snapshot("openai", &p.discovery.account, |_: Option<CodexQuota>| {
+            Ok(blocked)
+        })
+        .unwrap();
+    p.store = Store::open(&p.store.path).unwrap();
+    let after = short_reset + 1;
+    let mut refreshed = raw.clone();
+    refreshed["rateLimits"]["rateLimitReachedType"] = Value::Null;
+    refreshed["rateLimits"]["primary"]["usedPercent"] = json!(0);
+    refreshed["rateLimits"]["primary"]["resetsAt"] = json!(short_reset / 1000 + 3600);
+    let remaining = protocol::quota(&p.discovery.account, &refreshed, after)
+        .unwrap()
+        .merge(Some(both), after);
+    let error = remaining
+        .authorize(&p.attempt.assignment, &p.policy, after)
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<QuotaLimitReached>().unwrap().window,
+        "10080m"
+    );
+    for refresh_at in [after, after + 1] {
+        let fresh = protocol::quota(&p.discovery.account, &refreshed, refresh_at).unwrap();
+        let merged = p
+            .store
+            .merge_provider_snapshot("openai", &p.discovery.account, |old| {
+                Ok(fresh.merge(old, refresh_at))
+            })
+            .unwrap();
+        merged
+            .authorize(&p.attempt.assignment, &p.policy, refresh_at)
+            .unwrap();
+        assert!(merged.blocked_products.is_empty());
+        assert_eq!(merged.rejection_expires_ms, None);
+        p.store = Store::open(&p.store.path).unwrap();
+    }
 }
 
 #[test]

@@ -99,6 +99,7 @@ impl Discovery {
     pub fn assignment(&self, client: &Client) -> Assignment {
         let (provider, product) = client.provider.identity();
         Assignment {
+            purpose: None,
             model: ModelId {
                 provider: provider.into(),
                 product: product.into(),
@@ -140,6 +141,7 @@ impl Discovery {
                     .iter()
                     .filter(|o| o.bucket.product == assignment.model.product)
                     .map(|o| QuotaLimit {
+                        continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
                         max_age_ms: 60_000,

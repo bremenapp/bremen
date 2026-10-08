@@ -548,7 +548,10 @@ impl CodexAttempt {
     }
 
     fn refresh_quota(&mut self, store: &mut Store) -> Result<()> {
-        store.refresh_policy(&mut self.policy);
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         let (account, _) =
             protocol::account(&self.rpc(store, "account/read", json!({"refreshToken":false}))?)?;
         ensure!(
@@ -592,6 +595,7 @@ impl CodexAttempt {
         self.refresh_quota(store)?;
         let previous = self.state.clone();
         self.state.turn_id = None;
+        self.state.plan.clear();
         self.state.usage_turn_id = None;
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.background_cleaned = false;
@@ -938,6 +942,7 @@ impl CodexAttempt {
                 }
                 "turn/plan/updated" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
+                        || self.state.turn_status != Some(TurnStatus::Running)
                     {
                         return Ok(());
                     }
@@ -951,7 +956,9 @@ impl CodexAttempt {
                         .map(|v| {
                             let step = text(v, "step")?;
                             ensure!(step.len() <= 4096, "Codex plan step exceeds size limit");
-                            Ok((step.to_owned(), text(v, "status")?.to_owned()))
+                            let status = text(v, "status")?;
+                            crate::NativePlanStep::codex(step, status)?;
+                            Ok((step.to_owned(), status.to_owned()))
                         })
                         .collect::<Result<_>>()?;
                     self.emit(CodexEvent::Plan(self.state.plan.clone()))?;

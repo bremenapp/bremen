@@ -77,6 +77,8 @@ pub struct Snapshot {
     pub question: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
+    pub task_plan: Option<crate::TaskPlanState>,
+    pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
     /// While set, the worker waits for this reported quota reset (ms) and then
@@ -304,6 +306,12 @@ impl TaskController {
                         && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
             question,
             limit_question: limit,
+            task_plan: store.task_plan(self.task_id)?,
+            native_plan: if state.running && !state.recovering {
+                crate::task_plan::native_plan(&store.db, &flow)?
+            } else {
+                None
+            },
             pending_messages,
             publication: flow
                 .publication

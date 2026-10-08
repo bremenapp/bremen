@@ -28,7 +28,7 @@ func fixtureControl(_ session: String) -> JSON {
     "running": .bool(false), "cancelling": .bool(false), "recovering": .bool(false),
     "recovery": .null, "pending": .null, "status": .null,
     "can_run": .bool(true), "can_cancel": .bool(false), "question": .null,
-    "limit_question": .null, "waiting_until": .null,
+    "task_plan": .null, "native_plan": .null, "limit_question": .null, "waiting_until": .null,
     "pending_messages": .integer(0), "publication": .null,
   ])
 }
