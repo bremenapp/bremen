@@ -1,6 +1,278 @@
 use super::*;
 use tempfile::TempDir;
 
+fn parse_action(action: serde_json::Value, team: &ExecutionSnapshot) -> Result<Decision> {
+    Decision::parse(
+        &json!({"progress":Progress::default(),"action":action}).to_string(),
+        team,
+    )
+}
+
+#[test]
+fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Result<()> {
+    let mut config = ExecutionConfig::recommended("Proposals", &[], &[])?;
+    config.preferences = ExecutionPreferences {
+        model: Preference::Fixed(ModelId {
+            provider: "fixture".into(),
+            account: "local".into(),
+            product: "subscription".into(),
+            model: "configured".into(),
+        }),
+        effort: Preference::Fixed("high".into()),
+    };
+    let team = ExecutionSnapshot {
+        reference: ExecutionRef { id: 1, revision: 1 },
+        config,
+    };
+    let work = json!({"role":"implementation","function":null,"purpose":"work","instructions":"Repair the failure","reason":"Failed check"});
+    let review = json!({"role":"verification","purpose":"review","instructions":"Inspect independently","reason":"Verify repair"});
+    let action = json!({"kind":"check","commands":[{"program":"/usr/bin/true","args":[],"directory":"."}],
+        "on_failure":work,"on_success":review});
+    let decision = parse_action(action.clone(), &team)?;
+    let Action::Check {
+        on_failure,
+        on_success,
+        ..
+    } = &decision.action
+    else {
+        unreachable!()
+    };
+    assert_eq!(on_failure.purpose, Purpose::Work);
+    assert_eq!(on_success.as_ref().unwrap().purpose, Purpose::Review);
+    assert_eq!(on_success.as_ref().unwrap().model.model, "configured");
+    assert_eq!(on_success.as_ref().unwrap().effort, Effort::from("high"));
+    // Persisted decisions remain fully resolved and readable without migration.
+    let saved = serde_json::to_value(&decision)?;
+    let reopened: Decision = serde_json::from_value(saved.clone())?;
+    assert_eq!(serde_json::to_value(reopened)?, saved);
+    assert_eq!(
+        serde_json::to_value(Decision::parse(&saved.to_string(), &team)?)?,
+        saved
+    );
+    // Purpose remains a per-call model choice even for resumed legacy replies.
+    for purpose in [Purpose::Work, Purpose::ReadOnly, Purpose::Review] {
+        for mut proposal in [action.clone(), saved["action"].clone()] {
+            proposal["on_success"]["purpose"] = serde_json::to_value(purpose)?;
+            let Action::Check { on_success, .. } = parse_action(proposal, &team)?.action else {
+                unreachable!()
+            };
+            assert_eq!(on_success.unwrap().purpose, purpose);
+        }
+    }
+    let mut missing = action.clone();
+    missing["on_success"]
+        .as_object_mut()
+        .unwrap()
+        .remove("purpose");
+    assert!(parse_action(missing, &team).unwrap_err().is::<Rejected>());
+    let mut historical = team.clone();
+    historical.config.permission_contract = PermissionContract::LegacyRoles;
+    historical
+        .config
+        .roles
+        .iter_mut()
+        .find(|r| r.id == "verification")
+        .unwrap()
+        .kind = Some(RoleKind::Review);
+    for mut proposal in [action.clone(), saved["action"].clone()] {
+        parse_action(proposal.clone(), &historical)?;
+        proposal["on_success"]["purpose"] = json!("work");
+        assert!(parse_action(proposal, &historical).is_err());
+    }
+    let mut optional = action.clone();
+    optional.as_object_mut().unwrap().remove("on_success");
+    assert!(matches!(
+        parse_action(optional, &team)?.action,
+        Action::Check {
+            on_success: None,
+            ..
+        }
+    ));
+
+    for slot in ["on_failure", "on_success"] {
+        for (field, value) in [
+            (
+                "model",
+                json!({"provider":"fixture","account":"local","product":"subscription","model":"another"}),
+            ),
+            ("effort", json!({"kind":"level","value":"low"})),
+        ] {
+            let mut legacy = saved.clone();
+            legacy["action"][slot][field] = value.clone();
+            let error = Decision::parse(&legacy.to_string(), &team).unwrap_err();
+            assert!(
+                !error.is::<Rejected>(),
+                "execution drift must not trigger content repair"
+            );
+            let mut partial = action.clone();
+            partial[slot][field] = value;
+            assert!(parse_action(partial, &team).is_err());
+        }
+        let mut unknown = action.clone();
+        unknown[slot]["role"] = json!("outside-team");
+        assert!(parse_action(unknown, &team).is_err());
+        let mut disabled = action.clone();
+        disabled[slot]["function"] = json!("disabled");
+        assert!(parse_action(disabled, &team).is_err());
+    }
+    for field in ["fallback", "alternatives", "writes_workspace"] {
+        let mut invalid = work.clone();
+        invalid[field] = json!(true);
+        assert!(parse_action(json!({"kind":"model","request":invalid}), &team).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<()> {
+    let mut config = ExecutionConfig::recommended("Prompt team", &[], &[])?;
+    let model = ModelId {
+        provider: "fixture".into(),
+        account: "local".into(),
+        product: "subscription".into(),
+        model: "base".into(),
+    };
+    config.preferences = ExecutionPreferences {
+        model: Preference::Fixed(model.clone()),
+        effort: Preference::Fixed("low".into()),
+    };
+    config.roles[1].required = true;
+    config.roles[1].execution.effort = Some(Preference::Fixed("high".into()));
+    config.functions = vec![
+        ExecutionFunction {
+            id: "inspect".into(),
+            name: "Inspect".into(),
+            instructions: "Inspect independently and retain limitations.".into(),
+            execution: Some(ExecutionOverrides {
+                model: Some(Preference::Fixed(ModelId {
+                    model: "function".into(),
+                    ..model.clone()
+                })),
+                effort: None,
+            }),
+        },
+        ExecutionFunction {
+            id: "local".into(),
+            name: "Local".into(),
+            instructions: "No model call or permission grant.".into(),
+            execution: None,
+        },
+    ];
+    config.roles[1].functions = vec!["inspect".into(), "local".into()];
+    config.roles[2].functions = vec!["inspect".into()];
+    config.runtime_models.insert(
+        config.roles[2].id.clone(),
+        ExecutionPreferences {
+            model: Preference::Fixed(ModelId {
+                model: "user-changed".into(),
+                ..model.clone()
+            }),
+            effort: Preference::Fixed("medium".into()),
+        },
+    );
+    let team = ExecutionSnapshot {
+        reference: ExecutionRef {
+            id: 42,
+            revision: 3,
+        },
+        config,
+    };
+    let context = prompt_team(&team);
+    assert_eq!(context["instructions"], team.config.instructions);
+    assert_eq!(context["orchestrator"], "orchestrator");
+    assert_eq!(context["permission_contract"], "per_call");
+    for (index, role) in team.config.roles.iter().enumerate() {
+        let projected = &context["roles"][index];
+        assert_eq!(projected["id"], role.id);
+        assert_eq!(projected["instructions"], role.instructions);
+        assert_eq!(projected["kind"], serde_json::to_value(role.kind)?);
+        assert_eq!(projected["required"], role.required);
+        for function in std::iter::once(None).chain(role.functions.iter().filter_map(|id| {
+            team.config
+                .functions
+                .iter()
+                .find(|f| &f.id == id)
+                .filter(|f| f.execution.is_some())
+                .map(|_| Some(id.as_str()))
+        })) {
+            let expected = ModelRequest::configured(&team, &role.id, function, "work", "test")?;
+            let decision = parse_action(
+                json!({"kind":"model","request":{
+                    "role":role.id,"function":function,"purpose":expected.purpose,"instructions":"work","reason":"test"
+                }}),
+                &team,
+            )?;
+            let Action::Model { request } = decision.action else {
+                unreachable!()
+            };
+            assert_eq!(
+                serde_json::to_value(request)?,
+                serde_json::to_value(expected)?
+            );
+        }
+    }
+    assert!(context["roles"][1]["functions"][1]["unavailable"].is_string());
+    for (index, function) in team.config.functions.iter().enumerate() {
+        assert_eq!(
+            context["functions"][index]["instructions"],
+            function.instructions
+        );
+    }
+    assert!(context["roles"][2]["functions"][0]["unavailable"].is_null());
+    assert!(!context.to_string().contains("user-changed"));
+    assert!(!context.to_string().contains("effort"));
+    Ok(())
+}
+
+#[test]
+fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() -> Result<()> {
+    let mut config = ExecutionConfig::recommended("Legacy team", &[], &[])?;
+    config.roles[0].required = true;
+    config.roles[0].functions = vec!["legacy".into()];
+    config.functions = vec![ExecutionFunction {
+        id: "legacy".into(),
+        name: "Legacy function".into(),
+        instructions: "Configured function".into(),
+        execution: Some(ExecutionOverrides {
+            model: Some(Preference::Fixed(ModelId {
+                provider: "fixture".into(),
+                account: "local".into(),
+                product: "subscription".into(),
+                model: "configured".into(),
+            })),
+            effort: Some(Preference::Fixed(Effort::ModelDefined)),
+        }),
+    }];
+    let mut team = ExecutionSnapshot {
+        reference: ExecutionRef { id: 1, revision: 1 },
+        config,
+    };
+    let context = prompt_team(&team);
+    assert_eq!(
+        context["roles"].as_array().unwrap().len(),
+        team.config.roles.len()
+    );
+    assert_eq!(context["roles"][0]["required"], true);
+    assert!(context["roles"][0]["unavailable"].is_string());
+    assert!(context["roles"][0]["functions"][0]["unavailable"].is_null());
+    let action = json!({"kind":"model","request":{
+        "role":"orchestrator","function":"legacy","purpose":"work","instructions":"work","reason":"test"
+    }});
+    let Action::Model { request } = parse_action(action.clone(), &team)?.action else {
+        unreachable!()
+    };
+    assert_eq!(request.model.model, "configured");
+    assert_eq!(request.effort, Effort::ModelDefined);
+    let mut primary = action.clone();
+    primary["request"]["function"] = serde_json::Value::Null;
+    assert!(parse_action(primary, &team).is_err());
+    team.config.roles[0].effort_requires_selection = true;
+    let blocked = prompt_team(&team);
+    assert!(blocked["roles"][0]["functions"][0]["unavailable"].is_string());
+    assert!(parse_action(action, &team).is_err());
+    Ok(())
+}
+
 fn finish_fixture_model(
     store: &mut Store,
     flow: &mut Workflow,
@@ -193,6 +465,70 @@ impl CompletedCheck {
             |r| r.get(0),
         )?)
     }
+}
+
+#[test]
+fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
+    let mut fixture = CompletedCheck::new()?;
+    let task_id = fixture.flow.task_id;
+    fixture
+        .store
+        .send_message(task_id, "followup", "Keep the existing public API.")?;
+    fixture.store.apply_pending_messages(&mut fixture.flow)?;
+    let delivered_id = fixture.flow.user_message.unwrap();
+    fixture
+        .store
+        .send_message(task_id, "later", "This message has not been applied yet.")?;
+    fixture.flow.last_response = Some("Earlier assessment, not fresh evidence.".into());
+    let request = &fixture.flow.source;
+    let (text, command, message_ids) = prompt(&fixture.store, &fixture.flow, request)?;
+    let data: serde_json::Value = serde_json::from_str(text.split_once("Task data:\n").unwrap().1)?;
+    let original = serde_json::to_value(fixture.store.handoff(task_id)?)?;
+    for field in ["task", "checkpoint", "previous_attempt"] {
+        assert_eq!(data["handoff"][field], original[field]);
+    }
+    let original_request = serde_json::to_value(request)?;
+    for field in ["role", "function", "purpose", "instructions", "reason"] {
+        assert_eq!(data["execution"][field], original_request[field]);
+    }
+    assert!(data["execution"].get("model").is_none());
+    assert!(data["execution"].get("effort").is_none());
+    assert_eq!(
+        data["responsibilities"],
+        serde_json::to_value(fixture.store.task_plan(task_id)?)?
+    );
+    assert_eq!(
+        data["user_messages"],
+        fixture
+            .store
+            .message_context(task_id, fixture.flow.user_message)?
+    );
+    assert_eq!(
+        data["user_messages"]["messages"][0]["text"],
+        "Keep the existing public API."
+    );
+    assert_eq!(message_ids, vec![delivered_id]);
+    assert_eq!(
+        data["user_messages"]["messages"].as_array().unwrap().len(),
+        1
+    );
+    assert!(!text.contains("This message has not been applied yet."));
+    assert_eq!(
+        data["previous_response"],
+        serde_json::to_value(&fixture.flow.last_response)?
+    );
+    let (expected_command, last_command) = fixture.store.last_workflow_command(task_id)?;
+    assert_eq!(command, expected_command);
+    assert_eq!(data["last_command"], serde_json::to_value(last_command)?);
+    assert!(data.get("available_models").is_none());
+    assert!(data.get("model_policy").is_none());
+    assert!(data["handoff"]["team"].get("preferences").is_none());
+    assert!(!text.contains("Do not perform edits or checks in follow_up."));
+    fixture.flow.source.purpose = Purpose::FollowUp;
+    let (followup, _, _) = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?;
+    assert!(followup.contains("Do not perform edits or checks in follow_up."));
+    assert!(followup.contains("the host separately authorizes the proposed scope"));
+    Ok(())
 }
 
 #[test]

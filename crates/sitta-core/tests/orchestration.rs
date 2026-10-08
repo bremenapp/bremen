@@ -306,7 +306,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
             .into(),
         limitations: vec![],
     });
-    serde_json::to_string(&flow::Decision {
+    let mut proposal = serde_json::to_value(&flow::Decision {
         response: Some("사용자에게 전달할 응답입니다.".into()),
         plan,
         contribution,
@@ -317,7 +317,21 @@ fn decision(p: &Project, action: flow::Action) -> String {
         },
         action,
     })
-    .unwrap()
+    .unwrap();
+    // Model replies propose roles; the executor supplies execution settings.
+    for field in ["request", "on_failure", "on_success"] {
+        if let Some(request) = proposal["action"]
+            .get_mut(field)
+            .and_then(|v| v.as_object_mut())
+        {
+            if request.contains_key("role") {
+                for execution in ["model", "effort"] {
+                    request.remove(execution);
+                }
+            }
+        }
+    }
+    proposal.to_string()
 }
 fn response(p: &Project, which: Provider, text: &str, write: Option<&str>) -> Result<()> {
     p.mode(which, "workflow")?;
@@ -1617,8 +1631,17 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
         )?;
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let before = p.store.task_plan(p.task.id)?.unwrap();
-        let mut invalid: serde_json::Value =
-            serde_json::from_str(&decision(&p, flow::Action::Model { request: review }))?;
+        let mut invalid: serde_json::Value = serde_json::from_str(&decision(
+            &p,
+            flow::Action::Model {
+                request: review.clone(),
+            },
+        ))?;
+        // Resumed old conversations may still emit a full execution request.
+        // Compatibility cannot turn a model-authored override into authority.
+        if matches!(mode, "model" | "effort") {
+            invalid["action"]["request"] = serde_json::to_value(&review)?;
+        }
         match mode {
             "replan" => {
                 invalid["plan"] = serde_json::to_value(&before.plan)?;
@@ -1893,7 +1916,7 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
             request: first.clone(),
         },
     );
-    let mut second: flow::Decision = serde_json::from_str(&decision(
+    let mut second: flow::DecisionData<flow::RoleRequest> = serde_json::from_str(&decision(
         &p,
         flow::Action::Check {
             commands: vec![check()],
@@ -2831,7 +2854,7 @@ fn followup_during_model_turn_preempts_the_old_continuation_and_resumes_context(
         flow::Purpose::Work,
     );
     start(&mut p, initial.clone(), &[])?;
-    let mut old: flow::Decision =
+    let mut old: flow::DecisionData<flow::RoleRequest> =
         serde_json::from_str(&decision(&p, flow::Action::Model { request: initial }))?;
     old.response = Some("Obsolete next-step proposal".into());
     let next = decision(
@@ -3190,7 +3213,7 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
             request: first.clone(),
         },
     );
-    let mut second: flow::Decision = serde_json::from_str(&decision(
+    let mut second: flow::DecisionData<flow::RoleRequest> = serde_json::from_str(&decision(
         &p,
         flow::Action::Check {
             commands: vec![check()],
@@ -3273,7 +3296,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
             request: first.clone(),
         },
     );
-    let mut second: flow::Decision = serde_json::from_str(&decision(
+    let mut second: flow::DecisionData<flow::RoleRequest> = serde_json::from_str(&decision(
         &p,
         flow::Action::Check {
             commands: vec![check()],
