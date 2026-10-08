@@ -732,7 +732,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=5;")
+        .execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=5;")
         .unwrap();
     p.reopen();
     assert!(p.store.git_workspace(task.id).unwrap().is_none());
@@ -1224,6 +1224,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
+    p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
     p.store.db.pragma_update(None, "user_version", 6).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();
@@ -1232,7 +1233,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        20
+        21
     );
     assert!(p
         .store
@@ -1333,6 +1334,7 @@ fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
             "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
+    p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
     p.store.db.pragma_update(None, "user_version", 7).unwrap();
     let before = workspace_revision(&task.workspace).unwrap();
     p.reopen();

@@ -44,12 +44,7 @@ fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
     Ok(command.output()?)
 }
 
-fn git_revision(
-    workspace: &Path,
-    baseline: Option<&str>,
-    hash: &mut Sha256,
-    buffer: &mut [u8],
-) -> Result<()> {
+pub(crate) fn git_paths(workspace: &Path, baseline: Option<&str>) -> Result<BTreeSet<PathBuf>> {
     let head = git(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     ensure!(
         head.status.success() || head.status.code() == Some(1),
@@ -98,6 +93,16 @@ fn git_revision(
         );
         paths.insert(path);
     }
+    Ok(paths)
+}
+
+fn git_revision(
+    workspace: &Path,
+    baseline: Option<&str>,
+    hash: &mut Sha256,
+    buffer: &mut [u8],
+) -> Result<()> {
+    let paths = git_paths(workspace, baseline)?;
     field(hash, b"git-artifacts-v1");
     for path in paths {
         // Never follow a replaced parent into files outside the task workspace.

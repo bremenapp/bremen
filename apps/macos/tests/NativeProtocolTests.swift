@@ -100,6 +100,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ name: String) throws -> Value {
       try NativeResponse<Value>.decode(responseData(fixtures[name]!))
     }
+    let changes = try decode(CurrentFolderChangesReply.self, "changes")
+    precondition(changes.baseline != nil && !changes.changes.isEmpty)
+    try rejects(CurrentFolderChangesReply.self, changing(fixtures["changes"]!, "baseline", to: nil))
     let home = try decode(HomeReply.self, "home")
     let view = try decode(TaskViewReply.self, "view")
     let state = try decode(StateReply.self, "state")
@@ -213,6 +216,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!)))),
+      requestJSON(NativeRequests.CurrentFolderChanges(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

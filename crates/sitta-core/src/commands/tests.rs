@@ -338,7 +338,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store.db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; PRAGMA user_version=4;").unwrap();
+    p.store.db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=4;").unwrap();
     p.reopen();
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
     p.store.complete_task(p.task.id, verified).unwrap();
@@ -471,7 +471,7 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
         p.store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,?2,?3,0,?3,8,?4)",
             rusqlite::params![id,task,format!("message-{id}"),status]).unwrap();
     }
-    p.store.db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=16;").unwrap();
+    p.store.db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
     p.reopen();
     assert_eq!(
         serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap(),

@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 20, "database requires a newer Sitta version");
+            ensure!(version <= 21, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 20, "database requires a newer Sitta version");
+        ensure!(version <= 21, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -554,6 +554,13 @@ impl Store {
             // v19 roles project their saved defaults as role models on read;
             // absent inheritance flags preserve every old team's explicit values.
             tx.pragma_update(None, "user_version", 20)?;
+        }
+        if version < 21 {
+            tx.execute_batch("CREATE TABLE workspace_baselines(task_id INTEGER PRIMARY KEY REFERENCES tasks(id), data TEXT NOT NULL);
+                CREATE TABLE workspace_texts(hash TEXT PRIMARY KEY, text TEXT NOT NULL);
+                CREATE TABLE workspace_files(task_id INTEGER NOT NULL REFERENCES tasks(id), path BLOB NOT NULL, data TEXT NOT NULL, text_hash TEXT REFERENCES workspace_texts(hash), PRIMARY KEY(task_id,path));
+                CREATE INDEX workspace_files_text ON workspace_files(text_hash);
+                PRAGMA user_version=21;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1494,6 +1501,8 @@ pub(crate) fn create_task_in(
     db.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
+    #[cfg(target_os = "macos")]
+    crate::current_folder::save(db, id, &workspace, database)?;
     let value = task(db, id)?;
     audit(db, id, None, "created", &value)?;
     Ok(value)

@@ -20,6 +20,10 @@ pub mod changes;
 pub mod claude;
 #[cfg(target_os = "macos")]
 pub mod codex;
+#[cfg(target_os = "macos")]
+mod current_folder;
+#[cfg(target_os = "macos")]
+pub use current_folder::*;
 mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;

@@ -238,6 +238,18 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?1)"), [id])?;
         }
         tx.execute("DELETE FROM command_output WHERE command_id IN (SELECT id FROM commands WHERE task_id=?1)", [id])?;
+        let hashes = {
+            let mut query = tx.prepare("SELECT DISTINCT text_hash FROM workspace_files WHERE task_id=?1 AND text_hash IS NOT NULL")?;
+            let rows = query
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        tx.execute("DELETE FROM workspace_files WHERE task_id=?1", [id])?;
+        for hash in hashes {
+            tx.execute("DELETE FROM workspace_texts WHERE hash=?1 AND NOT EXISTS(SELECT 1 FROM workspace_files WHERE text_hash=?1)", [hash])?;
+        }
+        tx.execute("DELETE FROM workspace_baselines WHERE task_id=?1", [id])?;
         // Order follows foreign keys; shared teams and provider observations stay.
         for table in [
             "publications",
@@ -567,7 +579,7 @@ mod tests {
             .db
             .execute("DELETE FROM timeline_entries WHERE task_id=?1", [task.id])
             .unwrap();
-        store.db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; PRAGMA user_version=17;").unwrap();
+        store.db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines; PRAGMA user_version=17;").unwrap();
         drop(store);
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let page = store.timeline(task.id, None, 100).unwrap();
