@@ -165,13 +165,14 @@ fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String
     )))
 }
 fn scan(
+    database: &Path,
     root: &Path,
     known: impl Iterator<Item = Vec<u8>>,
     mut visit: impl FnMut(&[u8], &WorkspaceFile, Option<String>) -> Result<()>,
 ) -> Result<Manifest> {
     let mut selected = BTreeSet::new();
     if root.join(".git").try_exists()? {
-        selected = crate::workspace::git_paths(root, None)?;
+        selected = crate::git_workspace::current_paths(database, root)?;
     } else {
         paths(root, Path::new(""), &mut selected)?;
     }
@@ -216,7 +217,7 @@ pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> 
         git: root.join(".git").try_exists()?,
         preexisting_git_changes: preexisting(database, root)?,
     };
-    let saved = scan(root, std::iter::empty(), |path, file, text| {
+    let saved = scan(database, root, std::iter::empty(), |path, file, text| {
         let text_hash = text.as_ref().map(|_| file.hash.as_str());
         if let Some(text) = text {
             db.execute(
@@ -231,7 +232,7 @@ pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> 
         Ok(())
     })?;
     ensure!(
-        scan(root, saved.keys().cloned(), |_, _, _| Ok(()))? == saved
+        scan(database, root, saved.keys().cloned(), |_, _, _| Ok(()))? == saved
             && preexisting(database, root)? == baseline.preexisting_git_changes,
         "workspace changed while saving its starting baseline; retry task creation"
     );
@@ -319,6 +320,7 @@ impl Store {
                 Ok(())
             };
         let after = scan(
+            &self.path,
             &task.workspace,
             before.keys().cloned(),
             |path, file, text| add(path, Some(file), text),
@@ -328,6 +330,7 @@ impl Store {
         }
         ensure!(
             scan(
+                &self.path,
                 &task.workspace,
                 before.keys().chain(after.keys()).cloned(),
                 |_, _, _| Ok(())
@@ -462,6 +465,117 @@ mod tests {
         assert!(!root.join("filter-ran").exists() && !root.join("monitor-ran").exists());
         Ok(())
     }
+    #[test]
+    fn git_baseline_respects_global_and_xdg_ignores_without_retaining_private_text() -> Result<()> {
+        const CHILD: &str = "SITTA_BASELINE_IGNORE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            for source in ["global", "xdg"] {
+                let environment = tempfile::tempdir()?;
+                let home = environment.path().join("home");
+                let xdg = environment.path().join("config");
+                fs::create_dir_all(&home)?;
+                fs::create_dir_all(xdg.join("git"))?;
+                if source == "global" {
+                    fs::write(home.join("private-ignore"), "*.private\n")?;
+                    fs::write(
+                        home.join(".gitconfig"),
+                        "[core]\nexcludesFile = ~/private-ignore\n",
+                    )?;
+                } else {
+                    fs::write(xdg.join("git/ignore"), "*.private\n")?;
+                }
+                let output = Command::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        "current_folder::tests::git_baseline_respects_global_and_xdg_ignores_without_retaining_private_text",
+                        "--nocapture",
+                    ])
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", &home)
+                    .env("XDG_CONFIG_HOME", &xdg)
+                    .env(CHILD, source)
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "{source} ignore fixture failed: {}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                );
+            }
+            return Ok(());
+        }
+        let (_temp, mut store, root) = fixture()?;
+        git(&root, &["init", "-q"])?;
+        fs::write(root.join("tracked.private"), "tracked before")?;
+        git(&root, &["add", "-f", "tracked.private"])?;
+        fs::write(root.join("untracked.private"), "private baseline contents")?;
+        let task = store.create_task("honor source ignores", &root)?;
+        let retained: i64 = store.db.query_row(
+            "SELECT count(*) FROM workspace_texts WHERE text=?1",
+            ["private baseline contents"],
+            |r| r.get(0),
+        )?;
+        assert_eq!(retained, 0);
+        let baseline = store.current_folder_changes(task.id)?;
+        assert!(!baseline
+            .baseline
+            .unwrap()
+            .preexisting_git_changes
+            .iter()
+            .any(|change| { change.display_path == "untracked.private" }));
+        let fingerprint = crate::workspace_revision(&root)?;
+        fs::write(root.join("untracked.private"), "changed private contents")?;
+        assert!(store.current_folder_changes(task.id)?.changes.is_empty());
+        // Baseline privacy must not narrow the established verification scope.
+        assert_ne!(crate::workspace_revision(&root)?, fingerprint);
+        fs::write(root.join("tracked.private"), "tracked after")?;
+        let changes = store.current_folder_changes(task.id)?.changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].display_path, "tracked.private");
+        assert_eq!(changes[0].before_text.as_deref(), Some("tracked before"));
+        Ok(())
+    }
+
+    #[test]
+    fn git_baseline_paths_stay_in_selected_folder_despite_worktree_config() -> Result<()> {
+        let (temp, mut store, root) = fixture()?;
+        git(&root, &["init", "-q"])?;
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("outside-only"), "outside private contents")?;
+        fs::write(root.join("selected-only"), "selected before")?;
+        git(
+            &root,
+            &["config", "core.worktree", outside.to_str().unwrap()],
+        )?;
+        let task = store.create_task("selected folder", &root)?;
+        let baseline = store.current_folder_changes(task.id)?.baseline.unwrap();
+        assert_eq!(baseline.preexisting_git_changes.len(), 1);
+        assert_eq!(
+            baseline.preexisting_git_changes[0].display_path,
+            "selected-only"
+        );
+        let retained: Vec<Vec<u8>> = store
+            .db
+            .prepare("SELECT path FROM workspace_files WHERE task_id=?1 ORDER BY path")?
+            .query_map([task.id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(retained, vec![b"selected-only".to_vec()]);
+        let fingerprint = crate::workspace_revision(&root)?;
+        fs::write(root.join("selected-only"), "selected after")?;
+        assert_ne!(crate::workspace_revision(&root)?, fingerprint);
+        fs::write(root.join("new-selected"), "new contents")?;
+        let changes = store.current_folder_changes(task.id)?.changes;
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].display_path, "new-selected");
+        assert_eq!(changes[1].display_path, "selected-only");
+        assert_eq!(changes[1].before_text.as_deref(), Some("selected before"));
+        assert_eq!(changes[1].after_text.as_deref(), Some("selected after"));
+        assert!(!serde_json::to_string(&changes)?.contains("outside private contents"));
+        Ok(())
+    }
+
     #[test]
     fn preexisting_git_status_honors_text_conversion_and_filemode_without_normalizing_baseline(
     ) -> Result<()> {
