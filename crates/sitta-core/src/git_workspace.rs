@@ -289,7 +289,27 @@ fn git_in(
     Ok(out)
 }
 fn metadata(lock: &Lock, root: &Path, own: bool, values: &[&str]) -> Result<Vec<u8>> {
-    let out = git(lock, root, own, &args(values), None, None, METADATA_LIMIT)?;
+    metadata_in(
+        lock,
+        root,
+        if own {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+    )
+}
+fn metadata_in(lock: &Lock, root: &Path, context: GitContext, values: &[&str]) -> Result<Vec<u8>> {
+    let out = git_in(
+        lock,
+        root,
+        context,
+        &args(values),
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
     ensure!(
         out.total <= METADATA_LIMIT as u64,
         "Git metadata exceeds the supported size"
@@ -1377,6 +1397,35 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+// Capture source files using their ordinary ignore rules, pinned to the selected
+// folder even when repository configuration names another worktree. Verification
+// fingerprints deliberately retain their separate, broader artifact scope.
+pub(crate) fn current_paths(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let head = metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &["rev-parse", "--revs-only", "HEAD"],
+    )?;
+    let mut values = vec![
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    if !head.is_empty() {
+        values.push("--with-tree=HEAD");
+    }
+    crate::workspace::artifact_paths(&metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+    )?)
 }
 
 // Rebuild a disposable index from object entries so assume-unchanged and stale
