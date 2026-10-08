@@ -238,3 +238,43 @@ struct ShutdownReply: Decodable, Sendable {
   }
 }
 struct DetachReply: Decodable, Sendable { let detached: Bool }
+
+
+struct WorkspaceFile: Decodable, Sendable {
+  enum Kind: String, Decodable, Sendable { case file, directory, symlink }
+  let kind: Kind
+  let mode: UInt32
+  let size: UInt64
+  let hash: String
+  let text_available: Bool
+}
+struct PreexistingGitChange: Decodable, Sendable {
+  let path: [UInt8]
+  let display_path: String
+  let index_status: String
+  let worktree_status: String
+}
+struct WorkspaceBaseline: Decodable, Sendable {
+  let captured_ms: Int64
+  let git: Bool
+  let preexisting_git_changes: [PreexistingGitChange]
+}
+struct WorkspaceFileChange: Decodable, Sendable {
+  let path: [UInt8]
+  let display_path: String
+  let before: WorkspaceFile?
+  let after: WorkspaceFile?
+  let before_text: String?
+  let after_text: String?
+  let text_omitted: Bool
+}
+struct CurrentFolderChangesReply: Decodable, Sendable {
+  let baseline: WorkspaceBaseline?
+  let changes: [WorkspaceFileChange]
+  private enum Key: String, CodingKey { case baseline, changes }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    baseline = try fields.decode(WorkspaceBaseline?.self, forKey: .baseline)
+    changes = try fields.decode([WorkspaceFileChange].self, forKey: .changes)
+  }
+}

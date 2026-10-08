@@ -401,6 +401,29 @@ fn native_contract_matches_swift() -> Result<()> {
     let checker = std::env::var_os("SITTA_NATIVE_CONTRACT_CHECK")
         .context("missing Swift protocol checker")?;
     let (p, mut host) = fixture()?;
+    fs::write(
+        p.workspace.join("baseline-fixture"),
+        "changed after creation",
+    )?;
+    let initial = snapshot(&host)?;
+    let changes = host.dispatch(Request::CurrentFolderChanges {
+        task_id: p.task.id,
+        session: initial.session.clone(),
+    })?;
+    assert!(host
+        .dispatch(Request::CurrentFolderChanges {
+            task_id: p.task.id,
+            session: "stale".into()
+        })
+        .is_err());
+    assert_eq!(
+        host.dispatch(Request::Diff {
+            task_id: p.task.id,
+            session: initial.session
+        })?,
+        changes
+    );
+    fs::remove_file(p.workspace.join("baseline-fixture"))?;
     command(&p, &host, "print('must not execute without approval')")?;
     let s = snapshot(&host)?;
     let action = apply(
@@ -413,6 +436,7 @@ fn native_contract_matches_swift() -> Result<()> {
     )?;
     let pending = wait(&host, |s| s.pending.is_some())?;
     let mut replies = serde_json::Map::new();
+    replies.insert("changes".into(), changes);
     replies.insert("home".into(), host.home(None)?);
     replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
@@ -489,7 +513,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 28);
+    assert_eq!(requests.len(), 29);
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())

@@ -1,0 +1,626 @@
+//! Durable current-folder comparison. Hash all artifacts, retain bounded UTF-8
+//! text once per content hash, and leave original files and Git indexes alone.
+use crate::{store::*, Store};
+use anyhow::{ensure, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{OpenOptionsExt, PermissionsExt},
+    },
+    path::{Component, Path, PathBuf},
+};
+
+const TEXT_LIMIT: usize = 1024 * 1024;
+const REPLY_TEXT_LIMIT: usize = 2 * TEXT_LIMIT;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceEntryKind {
+    File,
+    Directory,
+    Symlink,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFile {
+    pub kind: WorkspaceEntryKind,
+    pub mode: u32,
+    pub size: u64,
+    pub hash: String,
+    pub text_available: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreexistingGitChange {
+    pub path: Vec<u8>,
+    pub display_path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceBaseline {
+    pub captured_ms: i64,
+    pub git: bool,
+    pub preexisting_git_changes: Vec<PreexistingGitChange>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceFileChange {
+    pub path: Vec<u8>,
+    pub display_path: String,
+    pub before: Option<WorkspaceFile>,
+    pub after: Option<WorkspaceFile>,
+    pub before_text: Option<String>,
+    pub after_text: Option<String>,
+    pub text_omitted: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CurrentFolderChanges {
+    // None explicitly means an older task has no recorded creation baseline.
+    pub baseline: Option<WorkspaceBaseline>,
+    pub changes: Vec<WorkspaceFileChange>,
+}
+
+type Manifest = BTreeMap<Vec<u8>, WorkspaceFile>;
+fn relative(raw: &[u8]) -> Result<PathBuf> {
+    let path = PathBuf::from(std::ffi::OsString::from_vec(raw.to_vec()));
+    ensure!(
+        !raw.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_))),
+        "invalid workspace artifact path"
+    );
+    Ok(path)
+}
+fn paths(root: &Path, dir: &Path, selected: &mut BTreeSet<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(root.join(dir))? {
+        let entry = entry?;
+        if dir.as_os_str().is_empty() && entry.file_name() == ".git" {
+            continue;
+        }
+        let path = dir.join(entry.file_name());
+        let info = fs::symlink_metadata(entry.path())?;
+        selected.insert(path.clone());
+        if info.is_dir() {
+            paths(root, &path, selected)?;
+        }
+    }
+    Ok(())
+}
+fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String>)>> {
+    let mut parent = root.to_path_buf();
+    for part in path.parent().unwrap_or(Path::new("")).components() {
+        parent.push(part);
+        match fs::symlink_metadata(&parent) {
+            Ok(info) if info.is_dir() => (),
+            Ok(_) => return Ok(None), // Deleted child below a replaced parent; never follow it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let absolute = root.join(path);
+    let info = match fs::symlink_metadata(&absolute) {
+        Ok(info) => info,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
+    let mut size = 0;
+    let kind = if info.file_type().is_symlink() {
+        bytes = fs::read_link(&absolute)?.as_os_str().as_bytes().to_vec();
+        size = bytes.len() as u64;
+        hash.update(&bytes);
+        WorkspaceEntryKind::Symlink
+    } else if info.is_dir() {
+        WorkspaceEntryKind::Directory
+    } else {
+        ensure!(
+            info.is_file(),
+            "unsupported workspace entry: {}",
+            path.display()
+        );
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&absolute)?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "workspace entry changed type while reading"
+        );
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+            size += count as u64;
+            if size <= TEXT_LIMIT as u64 {
+                bytes.extend_from_slice(&buffer[..count]);
+            } else {
+                bytes.clear();
+            }
+        }
+        WorkspaceEntryKind::File
+    };
+    let text = if kind != WorkspaceEntryKind::Directory
+        && size <= TEXT_LIMIT as u64
+        && !bytes.contains(&0)
+    {
+        String::from_utf8(bytes).ok()
+    } else {
+        None
+    };
+    Ok(Some((
+        WorkspaceFile {
+            kind,
+            mode: info.permissions().mode() & 0o777,
+            size,
+            hash: format!("{:x}", hash.finalize()),
+            text_available: text.is_some(),
+        },
+        text,
+    )))
+}
+fn scan(
+    root: &Path,
+    known: impl Iterator<Item = Vec<u8>>,
+    mut visit: impl FnMut(&[u8], &WorkspaceFile, Option<String>) -> Result<()>,
+) -> Result<Manifest> {
+    let mut selected = BTreeSet::new();
+    if root.join(".git").try_exists()? {
+        selected = crate::workspace::git_paths(root, None)?;
+    } else {
+        paths(root, Path::new(""), &mut selected)?;
+    }
+    for path in known {
+        selected.insert(relative(&path)?);
+    }
+    let mut entries = BTreeMap::new();
+    for path in selected {
+        if let Some((info, text)) = read(root, &path)? {
+            let raw = path.as_os_str().as_bytes().to_vec();
+            visit(&raw, &info, text)?;
+            entries.insert(raw, info);
+        }
+    }
+    Ok(entries)
+}
+fn preexisting(database: &Path, root: &Path) -> Result<Vec<PreexistingGitChange>> {
+    if !root.join(".git").try_exists()? {
+        return Ok(Vec::new());
+    }
+    crate::git_workspace::current_status(database, root)?
+        .split(|b| *b == 0)
+        .filter(|b| !b.is_empty())
+        .map(|entry| {
+            ensure!(
+                entry.len() >= 4 && entry[2] == b' ',
+                "invalid Git status record"
+            );
+            relative(&entry[3..])?;
+            Ok(PreexistingGitChange {
+                path: entry[3..].to_vec(),
+                display_path: String::from_utf8_lossy(&entry[3..]).into_owned(),
+                index_status: String::from_utf8(vec![entry[0]])?,
+                worktree_status: String::from_utf8(vec![entry[1]])?,
+            })
+        })
+        .collect()
+}
+pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> Result<()> {
+    let baseline = WorkspaceBaseline {
+        captured_ms: now()?,
+        git: root.join(".git").try_exists()?,
+        preexisting_git_changes: preexisting(database, root)?,
+    };
+    let saved = scan(root, std::iter::empty(), |path, file, text| {
+        let text_hash = text.as_ref().map(|_| file.hash.as_str());
+        if let Some(text) = text {
+            db.execute(
+                "INSERT OR IGNORE INTO workspace_texts(hash,text) VALUES(?1,?2)",
+                params![file.hash, text],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO workspace_files(task_id,path,data,text_hash) VALUES(?1,?2,?3,?4)",
+            params![task, path, encode(file)?, text_hash],
+        )?;
+        Ok(())
+    })?;
+    ensure!(
+        scan(root, saved.keys().cloned(), |_, _, _| Ok(()))? == saved
+            && preexisting(database, root)? == baseline.preexisting_git_changes,
+        "workspace changed while saving its starting baseline; retry task creation"
+    );
+    db.execute(
+        "INSERT INTO workspace_baselines(task_id,data) VALUES(?1,?2)",
+        params![task, encode(&baseline)?],
+    )?;
+    Ok(())
+}
+impl Store {
+    /// Compare a current-folder task with its immutable creation baseline.
+    /// Reads are refused while Sitta has an active or unconfirmed writer.
+    pub fn current_folder_changes(&mut self, id: i64) -> Result<CurrentFolderChanges> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = task(&tx, id)?;
+        let managed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM git_workspaces WHERE task_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        ensure!(!managed, "use git_diff for a managed worktree");
+        workspace_free(&tx, &task.workspace)?;
+        let baseline: Option<String> = tx
+            .query_row(
+                "SELECT data FROM workspace_baselines WHERE task_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(baseline) = baseline else {
+            return Ok(CurrentFolderChanges {
+                baseline: None,
+                changes: Vec::new(),
+            });
+        };
+        let baseline: WorkspaceBaseline = decode(baseline)?;
+        let before: Manifest = {
+            let mut query =
+                tx.prepare("SELECT path,data FROM workspace_files WHERE task_id=?1 ORDER BY path")?;
+            let rows = query.query_map([id], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.map(|row| {
+                let (path, data) = row?;
+                Ok((path, decode(data)?))
+            })
+            .collect::<Result<_>>()?
+        };
+        let mut changes = Vec::new();
+        let mut budget = REPLY_TEXT_LIMIT;
+        let mut add =
+            |path: &[u8], after: Option<&WorkspaceFile>, text: Option<String>| -> Result<()> {
+                let old = before.get(path);
+                if old == after {
+                    return Ok(());
+                }
+                let mut before_text = None;
+                if let Some(old) = old.filter(|f| f.text_available && f.size <= budget as u64) {
+                    before_text = tx
+                        .query_row(
+                            "SELECT text FROM workspace_texts WHERE hash=?1",
+                            [&old.hash],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    budget -= before_text.as_ref().map_or(0, String::len);
+                }
+                let after_text = text.filter(|t| t.len() <= budget);
+                budget -= after_text.as_ref().map_or(0, String::len);
+                let text_omitted = old.is_some_and(|f| f.kind != WorkspaceEntryKind::Directory)
+                    && before_text.is_none()
+                    || after.is_some_and(|f| f.kind != WorkspaceEntryKind::Directory)
+                        && after_text.is_none();
+                changes.push(WorkspaceFileChange {
+                    path: path.to_vec(),
+                    display_path: String::from_utf8_lossy(path).into_owned(),
+                    before: old.cloned(),
+                    after: after.cloned(),
+                    before_text,
+                    after_text,
+                    text_omitted,
+                });
+                Ok(())
+            };
+        let after = scan(
+            &task.workspace,
+            before.keys().cloned(),
+            |path, file, text| add(path, Some(file), text),
+        )?;
+        for path in before.keys().filter(|p| !after.contains_key(*p)) {
+            add(path, None, None)?;
+        }
+        ensure!(
+            scan(
+                &task.workspace,
+                before.keys().chain(after.keys()).cloned(),
+                |_, _, _| Ok(())
+            )? == after,
+            "workspace changed while reading its changes; retry"
+        );
+        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        tx.commit()?;
+        Ok(CurrentFolderChanges {
+            baseline: Some(baseline),
+            changes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{os::unix::fs::symlink, process::Command};
+    fn fixture() -> Result<(tempfile::TempDir, Store, PathBuf)> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("project");
+        fs::create_dir(&workspace)?;
+        let store = Store::open(&root.path().join("tasks.sqlite"))?;
+        Ok((root, store, workspace))
+    }
+    fn git(root: &Path, args: &[&str]) -> Result<()> {
+        ensure!(
+            Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()?
+                .status
+                .success(),
+            "fixture Git failed"
+        );
+        Ok(())
+    }
+    #[test]
+    fn creation_baseline_survives_reopen_and_compares_text_modes_links_and_deletions() -> Result<()>
+    {
+        let (_root, mut store, root) = fixture()?;
+        fs::write(root.join("edit"), "before\n")?;
+        fs::write(root.join("delete"), "deleted\n")?;
+        fs::write(root.join("mode"), "same")?;
+        symlink("/outside/before", root.join("link"))?;
+        let task = store.create_task("compare", &root)?;
+        assert!(store.current_folder_changes(task.id)?.changes.is_empty());
+        fs::write(root.join("edit"), "after\n")?;
+        fs::write(root.join("new"), "new\n")?;
+        fs::remove_file(root.join("delete"))?;
+        fs::set_permissions(root.join("mode"), fs::Permissions::from_mode(0o700))?;
+        fs::remove_file(root.join("link"))?;
+        symlink("/outside/after", root.join("link"))?;
+        let db = store.path.clone();
+        drop(store);
+        let mut store = Store::open(&db)?;
+        let changes = store.current_folder_changes(task.id)?;
+        assert_eq!(changes.changes.len(), 5);
+        let edit = changes
+            .changes
+            .iter()
+            .find(|c| c.display_path == "edit")
+            .unwrap();
+        assert_eq!(edit.before_text.as_deref(), Some("before\n"));
+        assert_eq!(edit.after_text.as_deref(), Some("after\n"));
+        let link = changes
+            .changes
+            .iter()
+            .find(|c| c.display_path == "link")
+            .unwrap();
+        assert_eq!(link.after_text.as_deref(), Some("/outside/after"));
+        assert!(changes
+            .changes
+            .iter()
+            .find(|c| c.display_path == "delete")
+            .unwrap()
+            .after
+            .is_none());
+        assert!(!changes.baseline.unwrap().git);
+        Ok(())
+    }
+    #[test]
+    fn git_dirty_baseline_is_separate_and_does_not_run_filters_or_modify_index() -> Result<()> {
+        let (_root, mut store, root) = fixture()?;
+        git(&root, &["init", "-q"])?;
+        git(&root, &["config", "user.name", "Fixture"])?;
+        git(&root, &["config", "user.email", "fixture@example.test"])?;
+        fs::write(root.join("source"), "committed\n")?;
+        fs::write(root.join("hidden"), "original\n")?;
+        git(&root, &["add", "."])?;
+        git(&root, &["commit", "-qm", "fixture"])?;
+        fs::write(root.join("source"), "staged before\n")?;
+        git(&root, &["add", "source"])?;
+        fs::write(root.join("source"), "unstaged before\n")?;
+        git(&root, &["update-index", "--assume-unchanged", "hidden"])?;
+        fs::write(root.join("hidden"), "hidden dirty\n")?;
+        fs::write(root.join("new"), "preexisting untracked")?;
+        fs::write(root.join(".gitignore"), "ignored\n")?;
+        fs::write(root.join("ignored"), "cache")?;
+        fs::write(root.join(".gitattributes"), "source filter=trap\n")?;
+        git(
+            &root,
+            &["config", "filter.trap.clean", "touch filter-ran; cat"],
+        )?;
+        git(&root, &["config", "filter.trap.required", "true"])?;
+        git(&root, &["config", "core.fsmonitor", "touch monitor-ran"])?;
+        let index = fs::read(root.join(".git/index"))?;
+        let task = store.create_task("dirty", &root)?;
+        let clean = store.current_folder_changes(task.id)?;
+        assert!(clean.changes.is_empty());
+        let old = clean.baseline.unwrap().preexisting_git_changes;
+        let source = old.iter().find(|c| c.display_path == "source").unwrap();
+        assert_eq!(
+            (&*source.index_status, &*source.worktree_status),
+            ("M", "M")
+        );
+        assert!(old
+            .iter()
+            .any(|c| c.display_path == "hidden" && c.worktree_status == "M"));
+        fs::write(root.join("source"), "task edit\n")?;
+        fs::write(root.join("ignored"), "cache changed")?;
+        let result = store.current_folder_changes(task.id)?;
+        assert_eq!(result.changes.len(), 1);
+        assert_eq!(
+            result.changes[0].before_text.as_deref(),
+            Some("unstaged before\n")
+        );
+        assert_eq!(result.changes[0].after_text.as_deref(), Some("task edit\n"));
+        assert_eq!(fs::read(root.join(".git/index"))?, index);
+        assert!(!root.join("filter-ran").exists() && !root.join("monitor-ran").exists());
+        Ok(())
+    }
+    #[test]
+    fn binary_large_files_and_reply_budget_keep_complete_change_metadata() -> Result<()> {
+        let (_root, mut store, root) = fixture()?;
+        fs::write(root.join("binary"), [0, 1, 2])?;
+        fs::write(root.join("large"), vec![b'a'; TEXT_LIMIT + 1])?;
+        for name in ["text-a", "text-b", "text-c"] {
+            fs::write(root.join(name), vec![b'b'; TEXT_LIMIT])?;
+        }
+        let task = store.create_task("large", &root)?;
+        fs::write(root.join("binary"), [0, 2, 3])?;
+        fs::write(root.join("large"), vec![b'z'; TEXT_LIMIT + 1])?;
+        for name in ["text-a", "text-b", "text-c"] {
+            fs::write(root.join(name), vec![b'c'; TEXT_LIMIT])?;
+        }
+        let changes = store.current_folder_changes(task.id)?.changes;
+        assert_eq!(changes.len(), 5);
+        assert!(changes.iter().filter(|c| c.text_omitted).count() >= 4);
+        let text_bytes: usize = changes
+            .iter()
+            .map(|c| {
+                c.before_text.as_ref().map_or(0, String::len)
+                    + c.after_text.as_ref().map_or(0, String::len)
+            })
+            .sum();
+        assert!(text_bytes <= REPLY_TEXT_LIMIT);
+        assert!(changes
+            .iter()
+            .all(|c| c.before.as_ref().unwrap().hash != c.after.as_ref().unwrap().hash));
+        Ok(())
+    }
+    #[test]
+    fn baseline_text_is_shared_and_reclaimed_only_after_last_task_purge() -> Result<()> {
+        let (_root, mut store, root) = fixture()?;
+        fs::write(root.join("file"), "shared baseline")?;
+        let first = store.create_task("first", &root)?;
+        let second = store.create_task("second", &root)?;
+        let count = |store: &Store| -> Result<i64> {
+            Ok(store
+                .db
+                .query_row("SELECT count(*) FROM workspace_texts", [], |r| r.get(0))?)
+        };
+        assert_eq!(count(&store)?, 1);
+        for (task, remaining) in [(first.id, 1), (second.id, 0)] {
+            store.trash_task(task)?;
+            store.db.execute(
+                "UPDATE task_trash SET expires_ms=0 WHERE task_id=?1",
+                [task],
+            )?;
+            assert!(store.purge_expired_tasks()?.is_empty());
+            assert_eq!(count(&store)?, remaining);
+        }
+        assert_eq!(fs::read_to_string(root.join("file"))?, "shared baseline");
+        Ok(())
+    }
+    #[test]
+    fn legacy_tasks_have_no_invented_baseline_and_unconfirmed_writers_block_reads() -> Result<()> {
+        let (_root, mut store, root) = fixture()?;
+        let task = store.create_task("legacy", &root)?;
+        store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines; PRAGMA user_version=20;")?;
+        let db = store.path.clone();
+        drop(store);
+        let mut store = Store::open(&db)?;
+        assert!(store.current_folder_changes(task.id)?.baseline.is_none());
+        store.db.execute(
+            "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
+            [task.id],
+        )?;
+        let command = store.db.last_insert_rowid();
+        store.db.execute(
+            "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
+            params![task.workspace.to_str(), task.id, command],
+        )?;
+        assert!(store.current_folder_changes(task.id).is_err());
+        Ok(())
+    }
+    #[test]
+    fn unusual_paths_and_replaced_symlink_parents_never_read_external_contents() -> Result<()> {
+        let (temp, mut store, root) = fixture()?;
+        let raw = b"line\nname".to_vec();
+        let name = std::ffi::OsString::from_vec(raw.clone());
+        fs::write(root.join(&name), "original")?;
+        fs::create_dir(root.join("dir"))?;
+        fs::write(root.join("dir/child"), "inside")?;
+        let external = temp.path().join("outside");
+        fs::create_dir(&external)?;
+        fs::write(external.join("child"), "must not read external content")?;
+        let task = store.create_task("paths", &root)?;
+        fs::write(root.join(name), "changed")?;
+        fs::remove_dir_all(root.join("dir"))?;
+        symlink(&external, root.join("dir"))?;
+        let changes = store.current_folder_changes(task.id)?.changes;
+        assert!(changes
+            .iter()
+            .any(|c| c.path == raw && c.after_text.as_deref() == Some("changed")));
+        let child = changes
+            .iter()
+            .find(|c| c.display_path == "dir/child")
+            .unwrap();
+        assert!(child.after.is_none() && child.after_text.is_none());
+        assert!(!serde_json::to_string(&changes)?.contains("must not read external content"));
+        Ok(())
+    }
+    #[test]
+    fn git_intent_to_add_is_unstaged_and_conflicted_indexes_remain_readable() -> Result<()> {
+        use std::io::Write;
+        let (_temp, mut store, root) = fixture()?;
+        git(&root, &["init", "-q"])?;
+        git(&root, &["config", "user.name", "Fixture"])?;
+        git(&root, &["config", "user.email", "fixture@example.test"])?;
+        fs::write(root.join("source"), "new")?;
+        git(&root, &["add", "-N", "source"])?;
+        let task = store.create_task("intent", &root)?;
+        let old = store
+            .current_folder_changes(task.id)?
+            .baseline
+            .unwrap()
+            .preexisting_git_changes;
+        let source = old.iter().find(|c| c.display_path == "source").unwrap();
+        assert_eq!(
+            (&*source.index_status, &*source.worktree_status),
+            (" ", "A")
+        );
+        git(&root, &["add", "source"])?;
+        git(&root, &["commit", "-qm", "fixture"])?;
+        let output = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD:source"])
+            .output()?;
+        ensure!(output.status.success(), "missing fixture blob");
+        let oid = String::from_utf8(output.stdout)?.trim().to_owned();
+        let entries = format!(
+            "0 {}\tsource\0{}",
+            "0".repeat(40),
+            (1..=3)
+                .map(|stage| format!("100644 {oid} {stage}\tsource\0"))
+                .collect::<String>()
+        );
+        let mut child = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&root)
+            .args(["update-index", "-z", "--index-info"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(entries.as_bytes())?;
+        ensure!(child.wait()?.success(), "conflict fixture failed");
+        let index = fs::read(root.join(".git/index"))?;
+        let task = store.create_task("conflict", &root)?;
+        let changes = store.current_folder_changes(task.id)?;
+        assert!(changes.changes.is_empty());
+        assert!(changes
+            .baseline
+            .unwrap()
+            .preexisting_git_changes
+            .iter()
+            .any(|c| c.display_path == "source"
+                && c.index_status == "U"
+                && c.worktree_status == "U"));
+        assert_eq!(fs::read(root.join(".git/index"))?, index);
+        Ok(())
+    }
+}

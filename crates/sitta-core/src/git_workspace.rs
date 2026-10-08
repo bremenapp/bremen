@@ -1339,3 +1339,71 @@ impl Store {
         Ok(())
     }
 }
+
+// Rebuild a disposable index from object entries so assume-unchanged and stale
+// stat caches cannot hide pre-task edits. Keep conflict stages and never stage
+// source content or run its filters.
+pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let entries = metadata(&lock, root, true, &["ls-files", "--stage", "-z"])?;
+    let temporary = NamedTempFile::new_in(database.parent().context("missing store directory")?)?;
+    fs::remove_file(temporary.path())?;
+    let files = Some(GitFiles {
+        index: temporary.path(),
+        objects: None,
+    });
+    git(
+        &lock,
+        root,
+        true,
+        &args(&["read-tree", "--empty"]),
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    git(
+        &lock,
+        root,
+        true,
+        &args(&["update-index", "-z", "--index-info"]),
+        Some(&entries),
+        files,
+        METADATA_LIMIT,
+    )?;
+    let mut values = without_filters(&lock, root, true)?;
+    values.extend(args(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+    ]));
+    let original = git(&lock, root, true, &values, None, None, METADATA_LIMIT)?;
+    let mut out = git(&lock, root, true, &values, None, files, METADATA_LIMIT)?;
+    ensure!(
+        out.total <= METADATA_LIMIT as u64 && original.total <= METADATA_LIMIT as u64,
+        "Git status exceeds the supported size"
+    );
+    // Object entries do not carry intent-to-add. Keep the real index column;
+    // the fresh index still supplies worktree changes hidden by stat/skip flags.
+    let original: std::collections::BTreeMap<_, _> = original
+        .bytes
+        .split(|b| *b == 0)
+        .filter(|row| row.len() >= 4)
+        .map(|row| (&row[3..], [row[0], row[1]]))
+        .collect();
+    for row in out
+        .bytes
+        .split_mut(|b| *b == 0)
+        .filter(|row| row.len() >= 4)
+    {
+        if let Some(status) = original.get(&row[3..]) {
+            row[0] = status[0];
+            if status[1] == b'A' {
+                row[1] = b'A';
+            }
+        }
+    }
+    Ok(out.bytes)
+}
