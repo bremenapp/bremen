@@ -93,6 +93,7 @@ impl CompletedCheck {
         };
         config.roles[0].definition = None;
         config.roles[0].inherits_role_model = false;
+        config.roles[0].inherits_role_effort = false;
         config.roles[0].execution = ExecutionOverrides::default();
         config.roles[0].kind = RoleKind::Review;
         let configured = store.update_team(team.reference, config)?;

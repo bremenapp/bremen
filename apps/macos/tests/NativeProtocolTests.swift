@@ -139,6 +139,31 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!overriddenTeam.config.roles[0].inherits_role_model)
     precondition(inheritedTeam.config.roles[0].inherits_role_model)
     precondition(inheritedTeam.config.model(for: inheritedTeam.config.roles[0]) == updatedRole.definition.model)
+    precondition(updatedRole.definition.effort == .level("low"))
+    let effortOverride = try decode(RoleTeamRevision.self, "effort_override")
+    precondition(effortOverride.config.roles[0].inherits_role_model)
+    precondition(!effortOverride.config.roles[0].inherits_role_effort)
+    precondition(effortOverride.config.effort(for: effortOverride.config.roles[0]) == .level("high"))
+    precondition(inheritedTeam.config.effort(for: inheritedTeam.config.roles[0]) == .level("low"))
+    let taskExecution = try decode(RoleTeamRevision.self, "task_execution")
+    precondition(taskExecution.config.effort(for: taskExecution.config.roles[0]) == .level("high"))
+    var blockedConfig = fixtures["effort_override"]!["config"]
+    let blockedMember = changing(blockedConfig["roles"].items[0], "effort_requires_selection", to: .bool(true))
+    blockedConfig = changing(blockedConfig, "roles", to: .array([blockedMember]))
+    let blockedTeam = try NativeResponse<RoleTeamRevision>.decode(responseData(changing(fixtures["effort_override"]!, "config", to: blockedConfig)))
+    precondition(blockedTeam.config.effort(for: blockedTeam.config.roles[0]) == nil)
+    let runtimeConfig = changing(fixtures["task_execution"]!["config"], "runtime_models", to: .object([
+      taskExecution.config.roles[0].id: fixtures["inherited_role_team"]!["config"]["roles"].items[0]["execution"]
+    ]))
+    let runtimeTeam = try NativeResponse<RoleTeamRevision>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
+    precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))
+    precondition(limit.limit_question!.effort == .level("high"))
+    precondition(roles.models[0].effort.supports(.level("low")))
+    precondition(!roles.models[0].effort.supports(.modelDefined))
+    let definedSupport = try JSONDecoder().decode(EffortSupport.self, from: Data(#"{"kind":"model_defined"}"#.utf8))
+    precondition(definedSupport.choices == [.modelDefined])
+    let legacyEffort = try JSONDecoder().decode(Effort.self, from: Data(#""high""#.utf8))
+    precondition(legacyEffort == .level("high"))
     try rejects(RoleRevision.self, changing(fixtures["created_role"]!, "reference", to: nil))
     try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "limit_question", to: .object([:])))
     let id = view.timeline.task.id
@@ -211,11 +236,14 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: nil)),
+      requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: .level("high"))),
+      requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil)),
+      requestJSON(NativeRequests.TaskExecution(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "current", base: "HEAD", roles: [updatedRole.reference], request: "Inspect")),
       requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "git_worktree", base: "HEAD", roles: [updatedRole.reference], planner: updatedRole.id, request: "Inspect")),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
-      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!)))),
+      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!, effort: .level("low"))))),
       requestJSON(NativeRequests.CurrentFolderChanges(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
     ]

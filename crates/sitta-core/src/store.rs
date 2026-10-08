@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 21, "database requires a newer Sitta version");
+            ensure!(version <= 22, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 21, "database requires a newer Sitta version");
+        ensure!(version <= 22, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -561,6 +561,10 @@ impl Store {
                 CREATE TABLE workspace_files(task_id INTEGER NOT NULL REFERENCES tasks(id), path BLOB NOT NULL, data TEXT NOT NULL, text_hash TEXT REFERENCES workspace_texts(hash), PRIMARY KEY(task_id,path));
                 CREATE INDEX workspace_files_text ON workspace_files(text_hash);
                 PRAGMA user_version=21;")?;
+        }
+        if version < 22 {
+            // Explicit effort and independent inheritance are incompatible with old writers.
+            tx.pragma_update(None, "user_version", 22)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

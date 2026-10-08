@@ -47,6 +47,7 @@ struct RoleFunction: Codable, Equatable, Sendable {
 
 struct RoleDefinition: Codable, Equatable, Sendable {
   var model: ModelIdentity?
+  var effort: Effort? = nil
   var name: String
   var instructions: String
   var kind: RoleKind
@@ -61,8 +62,7 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
 
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
-  // Provider effort is execution metadata, not a separate role setting.
-  let effort: JSON
+  let effort: EffortSupport
 }
 
 struct RolesReply: Decodable, Sendable {
@@ -73,7 +73,92 @@ struct RolesReply: Decodable, Sendable {
 struct RoleBinding: Encodable, Sendable {
   let role: RoleReference
   var model: ModelIdentity? = nil
+  var effort: Effort? = nil
   var required = false
+}
+
+enum Effort: Codable, Equatable, Hashable, Sendable {
+  case level(String)
+  case modelDefined
+  private enum Key: String, CodingKey { case kind, value }
+  init(from decoder: Decoder) throws {
+    if let legacy = try? decoder.singleValueContainer().decode(String.self) {
+      self = .level(legacy)
+      return
+    }
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(String.self, forKey: .kind) {
+    case "level": self = .level(try fields.decode(String.self, forKey: .value))
+    case "model_defined": self = .modelDefined
+    default: throw DecodingError.dataCorruptedError(forKey: .kind, in: fields, debugDescription: "Unknown effort")
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .level(let value):
+      try fields.encode("level", forKey: .kind)
+      try fields.encode(value, forKey: .value)
+    case .modelDefined: try fields.encode("model_defined", forKey: .kind)
+    }
+  }
+}
+
+enum EffortSupport: Codable, Equatable, Sendable {
+  case levels([String])
+  case modelDefined
+  private enum Key: String, CodingKey { case kind, values }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(String.self, forKey: .kind) {
+    case "levels": self = .levels(try fields.decode([String].self, forKey: .values))
+    case "model_defined": self = .modelDefined
+    default: throw DecodingError.dataCorruptedError(forKey: .kind, in: fields, debugDescription: "Unknown effort support")
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .levels(let values):
+      try fields.encode("levels", forKey: .kind)
+      try fields.encode(values, forKey: .values)
+    case .modelDefined: try fields.encode("model_defined", forKey: .kind)
+    }
+  }
+  var choices: [Effort] {
+    switch self {
+    case .levels(let values): return values.map(Effort.level)
+    case .modelDefined: return [.modelDefined]
+    }
+  }
+  func supports(_ effort: Effort) -> Bool { choices.contains(effort) }
+}
+
+enum EffortPreference: Codable, Equatable, Sendable {
+  case sitta
+  case fixed(Effort)
+  private enum Key: String, CodingKey { case mode, value }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(String.self, forKey: .mode) {
+    case "sitta": self = .sitta
+    case "fixed": self = .fixed(try fields.decode(Effort.self, forKey: .value))
+    default: throw DecodingError.dataCorruptedError(forKey: .mode, in: fields, debugDescription: "Unknown effort preference")
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .sitta: try fields.encode("sitta", forKey: .mode)
+    case .fixed(let effort):
+      try fields.encode("fixed", forKey: .mode)
+      try fields.encode(effort, forKey: .value)
+    }
+  }
+  var effort: Effort? {
+    if case .fixed(let effort) = self { return effort }
+    return nil
+  }
 }
 
 enum ModelPreference: Codable, Equatable, Sendable {
@@ -107,9 +192,15 @@ enum ModelPreference: Codable, Equatable, Sendable {
 
 struct RoleTeamRevision: Decodable, Sendable, Identifiable {
   struct Configuration: Decodable, Sendable {
-    struct Preferences: Decodable, Sendable { let model: ModelPreference }
+    struct Preferences: Decodable, Sendable {
+      let model: ModelPreference
+      let effort: EffortPreference
+    }
     struct Member: Decodable, Sendable, Identifiable {
-      struct Execution: Decodable, Sendable { let model: ModelPreference? }
+      struct Execution: Decodable, Sendable {
+        let model: ModelPreference?
+        let effort: EffortPreference?
+      }
       let id: String
       let definition: RoleReference?
       let name: String
@@ -117,6 +208,8 @@ struct RoleTeamRevision: Decodable, Sendable, Identifiable {
       let kind: RoleKind
       let required: Bool
       let inherits_role_model: Bool
+      let inherits_role_effort: Bool
+      let effort_requires_selection: Bool
       let execution: Execution
     }
     let name: String
@@ -124,8 +217,13 @@ struct RoleTeamRevision: Decodable, Sendable, Identifiable {
     let orchestrator: String?
     let preferences: Preferences
     let roles: [Member]
+    let runtime_models: [String: Preferences]?
     func model(for member: Member) -> ModelIdentity? {
-      (member.execution.model ?? preferences.model).model
+      (runtime_models?[member.id]?.model ?? member.execution.model ?? preferences.model).model
+    }
+    func effort(for member: Member) -> Effort? {
+      guard !member.effort_requires_selection else { return nil }
+      return (runtime_models?[member.id]?.effort ?? member.execution.effort ?? preferences.effort).effort
     }
   }
   let reference: TeamReference
@@ -136,6 +234,7 @@ struct RoleTeamRevision: Decodable, Sendable, Identifiable {
 struct LimitQuestion: Codable, Equatable, Sendable {
   let role: String
   let model: ModelIdentity
+  var effort: Effort? = nil
   let resets_ms: Int64
   let reason: String
   let models: [ModelCapability]
@@ -144,16 +243,17 @@ struct LimitQuestion: Codable, Equatable, Sendable {
 
 enum LimitChoice: Encodable, Sendable {
   case wait, stop
-  case switchModel(ModelIdentity)
-  private enum Key: String, CodingKey { case choice, model }
+  case switchModel(ModelIdentity, effort: Effort? = nil)
+  private enum Key: String, CodingKey { case choice, model, effort }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
     case .wait: try fields.encode("wait", forKey: .choice)
     case .stop: try fields.encode("stop", forKey: .choice)
-    case .switchModel(let model):
+    case .switchModel(let model, let effort):
       try fields.encode("switch", forKey: .choice)
       try fields.encode(model, forKey: .model)
+      try fields.encodeIfPresent(effort, forKey: .effort)
     }
   }
 }

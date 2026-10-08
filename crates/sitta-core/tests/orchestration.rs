@@ -241,6 +241,7 @@ fn start(
             .unwrap();
         role.definition = None;
         role.inherits_role_model = false;
+        role.inherits_role_effort = false;
         role.kind = if request.purpose == flow::Purpose::Review {
             RoleKind::Review
         } else {
@@ -676,6 +677,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     config.instructions = "TEAM-CONTEXT-MARKER".into();
     config.roles[0].definition = None;
     config.roles[0].inherits_role_model = false;
+    config.roles[0].inherits_role_effort = false;
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
     p.pin_fixture_team(updated.reference)?;
@@ -1151,7 +1153,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        21
+        22
     );
     Ok(())
 }
@@ -2470,6 +2472,8 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(TeamRole {
+            inherits_role_effort: false,
+            effort_requires_selection: false,
             definition: None,
             inherits_role_model: false,
             id: "security".into(),
@@ -3456,16 +3460,59 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
     unknown.model = "unavailable".into();
     assert!(p
         .store
-        .answer_limit(p.task.id, revision, LimitChoice::Switch { model: unknown })
+        .answer_limit(
+            p.task.id,
+            revision,
+            LimitChoice::Switch {
+                effort: None,
+                model: unknown
+            }
+        )
         .is_err());
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
-    p.store.answer_limit(
+    let question_before = serde_json::to_value(p.store.limit_question(p.task.id)?)?;
+    for effort in [None, Some(Effort::from("high"))] {
+        assert!(p
+            .store
+            .answer_limit(
+                p.task.id,
+                revision,
+                LimitChoice::Switch {
+                    model: other.clone(),
+                    effort,
+                }
+            )
+            .is_err());
+        assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
+        assert_eq!(
+            serde_json::to_value(p.store.limit_question(p.task.id)?)?,
+            question_before
+        );
+        assert!(p.store.task_model_changes(p.task.id)?.is_empty());
+    }
+    let question = p.store.limit_question(p.task.id)?.unwrap();
+    let index = question
+        .models
+        .iter()
+        .position(|candidate| candidate.model == other)
+        .unwrap()
+        + 1;
+    assert!(p
+        .store
+        .send_message_at(
+            p.task.id,
+            "invalid-effort",
+            &format!("모델 {index} / effort high"),
+            Some(revision)
+        )
+        .is_err());
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
+    assert!(p.store.send_message_at(
         p.task.id,
-        revision,
-        LimitChoice::Switch {
-            model: other.clone(),
-        },
-    )?;
+        "selected-effort",
+        &format!("모델 {index} / effort model_defined"),
+        Some(revision)
+    )?);
     assert!(p
         .store
         .answer_limit(p.task.id, revision, LimitChoice::Wait)
@@ -3516,6 +3563,7 @@ fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<
         "orchestrator",
         flow::Purpose::Work,
     );
+    let original_effort = first.effort.clone();
     start(&mut p, first, &[])?;
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
@@ -3533,8 +3581,15 @@ fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<
     p.store.answer_limit(
         p.task.id,
         saved.revision,
-        LimitChoice::Switch { model: other },
+        LimitChoice::Switch {
+            effort: None,
+            model: other,
+        },
     )?;
+    assert_eq!(
+        p.store.task_model_changes(p.task.id)?[0].effort,
+        original_effort
+    );
     p.mode(Provider::Claude, "high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
@@ -3578,6 +3633,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
                 p.task.id,
                 revision,
                 LimitChoice::Switch {
+                    effort: Some(replacement.effort.clone()),
                     model: replacement.model.clone(),
                 },
             )?;
@@ -3843,6 +3899,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     .model;
     let role = p.store.create_role(
         RoleDefinition {
+            effort: Some(Effort::Level("low".into())),
             model: Some(original_model.clone()),
             name: "General".into(),
             instructions: "Handle the fixture request".into(),
@@ -3854,12 +3911,13 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let team = p.store.create_role_team(
         "Inherited",
         &[RoleBinding {
+            effort: None,
             role: role.reference,
             model: None,
             required: false,
         }],
         None,
-        &[],
+        &models.catalog,
     )?;
     p.pin_fixture_team(team.reference)?;
     let first = flow::ModelRequest::configured(
@@ -3892,6 +3950,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         p.task.id,
         revision,
         LimitChoice::Switch {
+            effort: Some(Effort::ModelDefined),
             model: switched_model.clone(),
         },
     )?;

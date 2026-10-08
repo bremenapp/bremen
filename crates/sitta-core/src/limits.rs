@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct LimitQuestion {
     pub role: String,
     pub model: ModelId,
+    #[serde(default)]
+    pub effort: Option<Effort>,
     pub resets_ms: i64,
     pub reason: String,
     pub models: Vec<ModelCapabilities>,
@@ -30,14 +32,24 @@ impl LimitQuestion {
             format!("약 {}시간 {}분 뒤 리셋 예정", minutes / 60, minutes % 60)
         };
         let mut text = format!("{} 역할의 사용 한도에 닿았습니다. {reset}.\n리셋까지 기다리기 / 다른 모델로 이어 가기 / 멈추기 중 선택하세요.\n답변: 기다리기, 모델 번호, 또는 멈추기. 앱을 다시 열면 자동 실행하지 않습니다.", self.role);
+        if let Some(effort) = &self.effort {
+            text.push_str(&format!("\n현재 effort: {}", effort_label(effort)));
+        }
+        text.push_str(
+            "\n기존 effort를 지원하지 않는 모델은 ‘모델 번호 / effort 값’으로 선택하세요.",
+        );
         for (index, model) in self.models.iter().enumerate() {
             text.push_str(&format!(
-                "\n모델 {}: {} / {} / {} / {}",
+                "\n모델 {}: {} / {} / {} / {} · effort: {}",
                 index + 1,
                 model.model.provider,
                 model.model.account,
                 model.model.product,
-                model.model.model
+                model.model.model,
+                match &model.effort {
+                    EffortSupport::Levels(levels) => levels.join(", "),
+                    EffortSupport::ModelDefined => "model_defined".into(),
+                }
             ));
         }
         if self.models.is_empty() {
@@ -50,6 +62,11 @@ impl LimitQuestion {
             "기다리기" | "리셋까지 기다리기" | "wait" => Ok(LimitChoice::Wait),
             "멈추기" | "stop" => Ok(LimitChoice::Stop),
             value => {
+                let (value, effort) = match value.split_once(" / effort ") {
+                    Some((model, "model_defined")) => (model, Some(Effort::ModelDefined)),
+                    Some((model, level)) => (model, Some(Effort::Level(level.trim().into()))),
+                    None => (value, None),
+                };
                 let index = value
                     .strip_prefix("모델 ")
                     .or_else(|| value.strip_prefix("model "))
@@ -64,9 +81,16 @@ impl LimitQuestion {
                     .context("현재 질문에 표시된 모델 번호를 선택하세요")?
                     .model
                     .clone();
-                Ok(LimitChoice::Switch { model })
+                Ok(LimitChoice::Switch { model, effort })
             }
         }
+    }
+}
+
+fn effort_label(effort: &Effort) -> &str {
+    match effort {
+        Effort::Level(level) => level,
+        Effort::ModelDefined => "model_defined",
     }
 }
 
@@ -74,7 +98,11 @@ impl LimitQuestion {
 #[serde(tag = "choice", rename_all = "snake_case")]
 pub enum LimitChoice {
     Wait,
-    Switch { model: ModelId },
+    Switch {
+        model: ModelId,
+        #[serde(default)]
+        effort: Option<Effort>,
+    },
     Stop,
 }
 
@@ -240,14 +268,14 @@ pub(crate) fn answer_in(
             crate::messages::cancel_outstanding(db, task_id)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
-        LimitChoice::Switch { model } => {
+        LimitChoice::Switch { model, effort } => {
             ensure!(
                 model != &question.model,
                 "select another model or wait for the reset"
             );
             let previous = ExecutionPreferences {
                 model: Preference::Fixed(request.model.clone()),
-                effort: Preference::Fixed(request.effort.clone()),
+                effort: Preference::Fixed(effort.clone().unwrap_or(request.effort.clone())),
             };
             let choices = crate::roles::model_execution(model, &previous, &question.models)?;
             let Preference::Fixed(effort) = choices.effort else {
@@ -366,6 +394,7 @@ impl Store {
         let question = LimitQuestion {
             role: request.role.clone(),
             model: request.model.clone(),
+            effort: Some(request.effort.clone()),
             resets_ms,
             reason,
             models: catalog

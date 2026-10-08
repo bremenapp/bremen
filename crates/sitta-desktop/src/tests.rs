@@ -438,6 +438,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let mut replies = serde_json::Map::new();
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            effort: Some(Effort::Level("low".into())),
             model: Some(host.settings.catalog[0].model.clone()),
             name: "Protocol role".into(),
             instructions: "Inspect the fixture".into(),
@@ -456,6 +457,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let team_value = host.dispatch(Request::CreateRoleTeam {
         name: "Protocol team".into(),
         bindings: vec![RoleBinding {
+            effort: None,
             role: role.reference,
             model: None,
             required: true,
@@ -474,6 +476,21 @@ fn native_contract_matches_swift() -> Result<()> {
         role: role.reference.id,
         model: None,
     })?;
+    let inherited_team: TeamRevision = serde_json::from_value(inherited_value.clone())?;
+    let effort_override = host.dispatch(Request::SetRoleExecution {
+        expected: inherited_team.reference,
+        role: role.reference.id,
+        model: None,
+        effort: Some("high".into()),
+    })?;
+    replies.insert("effort_override".into(), effort_override);
+    replies.insert(
+        "task_execution".into(),
+        host.dispatch(Request::TaskExecution {
+            task_id: p.task.id,
+            session: pending.session.clone(),
+        })?,
+    );
     replies.insert("roles".into(), host.dispatch(Request::Roles {})?);
     replies.insert("teams".into(), host.dispatch(Request::Teams {})?);
     replies.insert("created_role".into(), created_role);
@@ -564,12 +581,27 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 41);
+    assert_eq!(requests.len(), 44);
+    assert!(requests.iter().any(|r| matches!(r, Request::SetRoleExecution { effort: Some(Effort::Level(value)), .. } if value == "high")));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::SetRoleExecution {
+            model: None,
+            effort: None,
+            ..
+        }
+    )));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::TaskExecution { .. })));
     assert!(requests.iter().any(|r| matches!(
         r,
         Request::Action {
             action: Action::AnswerLimit {
-                choice: LimitChoice::Switch { .. },
+                choice: LimitChoice::Switch {
+                    effort: Some(Effort::Level(_)),
+                    ..
+                },
                 ..
             },
             ..
@@ -1013,6 +1045,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
 
 fn create_host_role(host: &mut AppHost, name: &str, kind: RoleKind) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        effort: Some(Effort::Level("low".into())),
         model: Some(host.settings.catalog[0].model.clone()),
         name: name.into(),
         instructions: "Handle the fixture request".into(),
@@ -1038,6 +1071,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     let team: TeamRevision = serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
         name: "Read only".into(),
         bindings: vec![RoleBinding {
+            effort: None,
             role: role.reference,
             model: None,
             required: true,
@@ -1089,6 +1123,60 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     assert_eq!(host.store.task_execution_team(task.id)?, team);
     assert!(host.store.report(task.id)?.attempts.is_empty());
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    let changed: TeamRevision =
+        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
+            expected: latest.reference,
+            role: role.reference.id,
+            model: None,
+            effort: Some("high".into()),
+        })?)?;
+    assert!(!changed.config.roles[0].inherits_role_effort);
+    assert!(changed.config.roles[0].inherits_role_model);
+    assert_eq!(
+        changed
+            .config
+            .configured_execution(&changed.config.roles[0].id, None)?
+            .1,
+        Effort::from("high")
+    );
+    for expected in [latest.reference, changed.reference] {
+        assert!(host
+            .dispatch(Request::SetRoleExecution {
+                expected,
+                role: role.reference.id,
+                model: None,
+                effort: Some("unsupported".into()),
+            })
+            .is_err());
+    }
+    let reset: TeamRevision =
+        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
+            expected: changed.reference,
+            role: role.reference.id,
+            model: None,
+            effort: None,
+        })?)?;
+    assert!(reset.config.roles[0].inherits_role_effort);
+    assert_eq!(
+        reset
+            .config
+            .configured_execution(&reset.config.roles[0].id, None)?
+            .1,
+        Effort::from("low")
+    );
+    assert!(host
+        .dispatch(Request::TaskExecution {
+            task_id: task.id,
+            session: "wrong".into()
+        })
+        .is_err());
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    let session = snapshot(&host)?.session;
+    let pinned: TeamRevision = serde_json::from_value(host.dispatch(Request::TaskExecution {
+        task_id: task.id,
+        session,
+    })?)?;
+    assert_eq!(pinned, team);
     let mut missing = updated.definition;
     missing.model = None;
     assert!(host
@@ -1203,6 +1291,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
             revision: current.revision,
             workflow_revision: original.workflow_revision,
             choice: LimitChoice::Switch {
+                effort: None,
                 model: model.clone()
             },
         }
@@ -1216,7 +1305,10 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
             session: current.session.clone(),
             revision: current.revision,
             workflow_revision: current.workflow_revision,
-            choice: LimitChoice::Switch { model: unknown },
+            choice: LimitChoice::Switch {
+                effort: None,
+                model: unknown
+            },
         }
     )
     .is_err());
@@ -1237,6 +1329,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
             revision: current.revision,
             workflow_revision: current.workflow_revision,
             choice: LimitChoice::Switch {
+                effort: None,
                 model: model.clone(),
             },
         },
