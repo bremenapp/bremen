@@ -35,6 +35,8 @@ fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
             "-C",
         ])
         .arg(workspace)
+        // Resolve against -C so relative workspace arguments also stay pinned.
+        .arg("--work-tree=.")
         .args(args);
     // Repository-local ~/includes still need the existing home directory for
     // expansion; that does not opt into global configuration.
@@ -78,6 +80,10 @@ pub(crate) fn git_paths(workspace: &Path, baseline: Option<&str>) -> Result<BTre
         );
         entries.extend(original.stdout);
     }
+    artifact_paths(&entries)
+}
+
+pub(crate) fn artifact_paths(entries: &[u8]) -> Result<BTreeSet<PathBuf>> {
     let mut paths = BTreeSet::new();
     for raw in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         ensure!(
@@ -227,10 +233,11 @@ mod tests {
 
     #[test]
     fn git_cache_exclusion_keeps_tracked_ignored_and_untracked_source_changes() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let cwd = std::env::current_dir()?;
+        let root = tempfile::tempdir_in(&cwd)?;
         let dir = root.path();
         for args in [
-            vec!["init", "-q"],
+            vec!["--git-dir=.git", "init", "-q"],
             vec!["config", "user.name", "Fixture"],
             vec!["config", "user.email", "fixture@example.test"],
         ] {
@@ -247,6 +254,7 @@ mod tests {
         );
         fs::write(dir.join(".gitignore"), "cache/\ntracked.txt\n")?;
         let initial = workspace_revision(dir)?;
+        assert_eq!(workspace_revision(dir.strip_prefix(&cwd)?)?, initial);
         fs::create_dir(dir.join("cache"))?;
         fs::write(dir.join("cache/result"), "generated")?;
         assert_eq!(workspace_revision(dir)?, initial);
@@ -267,7 +275,9 @@ mod tests {
         assert_ne!(workspace_revision(dir)?, deleted);
         fs::create_dir(dir.join("nested"))?;
         ensure!(
-            git(&dir.join("nested"), &["init", "-q"])?.status.success(),
+            git(&dir.join("nested"), &["--git-dir=.git", "init", "-q"])?
+                .status
+                .success(),
             "nested fixture setup failed"
         );
         fs::write(dir.join("nested/file"), "nested source")?;
