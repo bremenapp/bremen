@@ -559,6 +559,22 @@ impl AppHost {
                     model: Preference::Fixed(model),
                     effort: Preference::Fixed(effort),
                 };
+                // The existing team editor configures unconfigured starter roles
+                // through shared team values until the role editor is available.
+                for role in &mut team.config.roles {
+                    if role.inherits_role_model
+                        && (role.execution.model == Some(Preference::Sitta)
+                            || role.execution.effort == Some(Preference::Sitta))
+                    {
+                        if role.execution.model == Some(Preference::Sitta) {
+                            role.execution.model = None;
+                        }
+                        if role.execution.effort == Some(Preference::Sitta) {
+                            role.execution.effort = None;
+                        }
+                        role.inherits_role_model = false;
+                    }
+                }
                 self.store.update_team(expected, team.config)?;
                 self.home(None)
             }

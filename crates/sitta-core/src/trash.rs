@@ -788,7 +788,23 @@ mod tests {
     #[test]
     fn purging_an_ad_hoc_task_removes_its_private_snapshot_but_keeps_roles() {
         let (_root, mut store, task) = fixture();
-        let role = store.roles().unwrap().pop().unwrap().reference;
+        let role = store.roles().unwrap().pop().unwrap();
+        let model = crate::ModelId {
+            provider: "fixture".into(),
+            account: "fixture".into(),
+            product: "subscription".into(),
+            model: "role-model".into(),
+        };
+        let catalog = [crate::ModelCapabilities {
+            model: model.clone(),
+            effort: crate::EffortSupport::ModelDefined,
+        }];
+        let mut definition = role.definition;
+        definition.model = Some(model);
+        let role = store
+            .update_role(role.reference, definition, &catalog)
+            .unwrap()
+            .reference;
         let ad_hoc = store
             .create_task_with_roles("ad hoc", &task.workspace, &[role], None)
             .unwrap();

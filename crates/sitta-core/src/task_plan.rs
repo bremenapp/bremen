@@ -421,6 +421,7 @@ mod tests {
         )?;
         team.roles.push(TeamRole {
             definition: None,
+            inherits_role_model: false,
             id: "compatibility".into(),
             name: "Compatibility".into(),
             kind: RoleKind::Review,

@@ -240,6 +240,7 @@ fn start(
             .find(|r| r.id == request.role)
             .unwrap();
         role.definition = None;
+        role.inherits_role_model = false;
         role.kind = if request.purpose == flow::Purpose::Review {
             RoleKind::Review
         } else {
@@ -674,6 +675,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     let mut config = team.config;
     config.instructions = "TEAM-CONTEXT-MARKER".into();
     config.roles[0].definition = None;
+    config.roles[0].inherits_role_model = false;
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
     p.pin_fixture_team(updated.reference)?;
@@ -1149,7 +1151,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        19
+        20
     );
     Ok(())
 }
@@ -2469,6 +2471,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let mut config = team.config;
         config.roles.push(TeamRole {
             definition: None,
+            inherits_role_model: false,
             id: "security".into(),
             name: "Security".into(),
             kind: RoleKind::Review,
@@ -3807,5 +3810,156 @@ fn handled_limit_receipts_do_not_consume_or_cancel_older_unseen_instructions() -
         }
         assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshots() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(
+        &mut p,
+        &[Provider::Codex, Provider::Gemini, Provider::Claude],
+    )?;
+    let original_model = request(
+        &models.catalog,
+        Provider::Codex,
+        "unused",
+        flow::Purpose::Work,
+    )
+    .model;
+    let switched_model = request(
+        &models.catalog,
+        Provider::Gemini,
+        "unused",
+        flow::Purpose::Work,
+    )
+    .model;
+    let future_model = request(
+        &models.catalog,
+        Provider::Claude,
+        "unused",
+        flow::Purpose::Work,
+    )
+    .model;
+    let role = p.store.create_role(
+        RoleDefinition {
+            model: Some(original_model.clone()),
+            name: "General".into(),
+            instructions: "Handle the fixture request".into(),
+            kind: RoleKind::Work,
+            functions: vec![],
+        },
+        &models.catalog,
+    )?;
+    let team = p.store.create_role_team(
+        "Inherited",
+        &[RoleBinding {
+            role: role.reference,
+            model: None,
+            required: false,
+        }],
+        None,
+        &[],
+    )?;
+    p.pin_fixture_team(team.reference)?;
+    let first = flow::ModelRequest::configured(
+        &team,
+        &team.config.roles[0].id,
+        None,
+        "Inspect the fixture",
+        "User request",
+    )?;
+    p.store.start_workflow(p.task.id, first)?;
+    p.mode(Provider::Codex, "quota-high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let question = p.store.limit_question(p.task.id)?.unwrap();
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+    let mut definition = role.definition.clone();
+    definition.model = Some(future_model.clone());
+    let updated = p
+        .store
+        .update_role(role.reference, definition, &models.catalog)?;
+    assert_eq!(
+        p.store.limit_question(p.task.id)?.unwrap().model,
+        question.model
+    );
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
+    assert_eq!(p.store.task_execution_team(p.task.id)?, team);
+    p.store.answer_limit(
+        p.task.id,
+        revision,
+        LimitChoice::Switch {
+            model: switched_model.clone(),
+        },
+    )?;
+    let change = serde_json::to_value(p.store.task_model_changes(p.task.id)?)?;
+    response(
+        &p,
+        Provider::Gemini,
+        &decision(
+            &p,
+            flow::Action::Complete {
+                assessment: Assessment {
+                    summary: "Done".into(),
+                    evidence: "Read fixture".into(),
+                    limitations: vec![],
+                },
+            },
+        ),
+        None,
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Advanced
+    );
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let next_workspace = p.root.path().join("future-role-work");
+    fs::create_dir(&next_workspace)?;
+    let future = p.store.create_task_with_team(
+        "Use updated role",
+        &next_workspace,
+        Some(team.reference.id),
+    )?;
+    assert_eq!(
+        p.store
+            .task_execution_team(future.id)?
+            .config
+            .configured_execution(&team.config.roles[0].id, None)?
+            .0,
+        future_model
+    );
+    let mut definition = updated.definition;
+    definition.model = Some(original_model);
+    p.store
+        .update_role(updated.reference, definition, &models.catalog)?;
+    p.reopen()?;
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    assert_eq!(p.store.team_revision(team.reference)?, team);
+    assert_eq!(
+        p.store
+            .task_execution_team(p.task.id)?
+            .config
+            .configured_execution(&team.config.roles[0].id, None)?
+            .0,
+        switched_model
+    );
+    assert_eq!(
+        serde_json::to_value(p.store.task_model_changes(p.task.id)?)?,
+        change
+    );
+    assert_eq!(
+        p.store
+            .task_execution_team(future.id)?
+            .config
+            .configured_execution(&team.config.roles[0].id, None)?
+            .0,
+        future_model
+    );
     Ok(())
 }

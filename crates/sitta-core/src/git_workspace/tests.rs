@@ -1232,7 +1232,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        19
+        20
     );
     assert!(p
         .store
@@ -1623,6 +1623,22 @@ fn trash_retains_original_directory_converted_to_shared_bare_repository() {
 fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     let mut p = Project::new();
     let role = p.store.roles().unwrap().pop().unwrap();
+    let model = ModelId {
+        provider: "fixture".into(),
+        account: "fixture".into(),
+        product: "subscription".into(),
+        model: "role-model".into(),
+    };
+    let catalog = [ModelCapabilities {
+        model: model.clone(),
+        effort: EffortSupport::ModelDefined,
+    }];
+    let mut definition = role.definition.clone();
+    definition.model = Some(model);
+    let role = p
+        .store
+        .update_role(role.reference, definition, &catalog)
+        .unwrap();
     let task = p
         .store
         .create_git_task_with_roles("one role", &p.source, "HEAD", &[role.reference], None)
@@ -1644,6 +1660,8 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         .is_some());
     let mut definition = role.definition;
     definition.instructions = "New definition".into();
-    p.store.update_role(role.reference, definition).unwrap();
+    p.store
+        .update_role(role.reference, definition, &[])
+        .unwrap();
     assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), config);
 }

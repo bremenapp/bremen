@@ -34,6 +34,9 @@ pub enum RoleKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamRole {
+    /// False preserves explicit team execution in historical snapshots.
+    #[serde(default)]
+    pub inherits_role_model: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<RoleRef>,
     #[serde(default)]
@@ -335,6 +338,7 @@ impl TeamConfig {
                 ("verification", "Verification", RoleKind::Review, "Independently inspect the changes and propose checks grounded in the requested outcome."),
             ].into_iter().map(|(id, name, kind, instructions)| TeamRole {
                 definition: None,
+            inherits_role_model: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
                 kind,
                 required: false,
@@ -867,6 +871,19 @@ impl Store {
             "team changed; reload before editing"
         );
         let mut config = config;
+        let previous = revision(&tx, expected)?.config;
+        for member in &mut config.roles {
+            if member.inherits_role_model
+                && previous
+                    .roles
+                    .iter()
+                    .find(|r| r.id == member.id)
+                    .is_some_and(|r| r.execution != member.execution)
+            {
+                // The compatibility host edits concrete team execution directly.
+                member.inherits_role_model = false;
+            }
+        }
         ensure!(
             config.composition == CompositionKind::SavedTeam,
             "cannot turn a saved team into an ad-hoc composition"
