@@ -21,6 +21,143 @@ struct TeamReference: Codable, Equatable, Sendable {
   let revision: Int64
 }
 
+struct ModelIdentity: Codable, Equatable, Hashable, Sendable {
+  let provider: String
+  let account: String
+  let product: String
+  let model: String
+}
+
+struct RoleReference: Codable, Equatable, Sendable {
+  let id: Int64
+  let revision: Int64
+}
+
+enum RoleKind: String, Codable, Sendable {
+  case work, review
+  case readOnly = "read_only"
+}
+
+struct RoleFunction: Codable, Equatable, Sendable {
+  var id: String
+  var name: String
+  var instructions: String
+  var calls_model: Bool
+}
+
+struct RoleDefinition: Codable, Equatable, Sendable {
+  var model: ModelIdentity?
+  var name: String
+  var instructions: String
+  var kind: RoleKind
+  var functions: [RoleFunction] = []
+}
+
+struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
+  let reference: RoleReference
+  let definition: RoleDefinition
+  var id: Int64 { reference.id }
+}
+
+struct ModelCapability: Codable, Equatable, Sendable {
+  let model: ModelIdentity
+  // Provider effort is execution metadata, not a separate role setting.
+  let effort: JSON
+}
+
+struct RolesReply: Decodable, Sendable {
+  let roles: [RoleRevision]
+  let models: [ModelCapability]
+}
+
+struct RoleBinding: Encodable, Sendable {
+  let role: RoleReference
+  var model: ModelIdentity? = nil
+  var required = false
+}
+
+enum ModelPreference: Codable, Equatable, Sendable {
+  case sitta
+  case fixed(ModelIdentity)
+  private enum Key: String, CodingKey { case mode, value }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(String.self, forKey: .mode) {
+    case "sitta": self = .sitta
+    case "fixed": self = .fixed(try fields.decode(ModelIdentity.self, forKey: .value))
+    default:
+      throw DecodingError.dataCorruptedError(
+        forKey: .mode, in: fields, debugDescription: "Unknown model preference")
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .sitta: try fields.encode("sitta", forKey: .mode)
+    case .fixed(let model):
+      try fields.encode("fixed", forKey: .mode)
+      try fields.encode(model, forKey: .value)
+    }
+  }
+  var model: ModelIdentity? {
+    if case .fixed(let model) = self { return model }
+    return nil
+  }
+}
+
+struct RoleTeamRevision: Decodable, Sendable, Identifiable {
+  struct Configuration: Decodable, Sendable {
+    struct Preferences: Decodable, Sendable { let model: ModelPreference }
+    struct Member: Decodable, Sendable, Identifiable {
+      struct Execution: Decodable, Sendable { let model: ModelPreference? }
+      let id: String
+      let definition: RoleReference?
+      let name: String
+      let instructions: String
+      let kind: RoleKind
+      let required: Bool
+      let inherits_role_model: Bool
+      let execution: Execution
+    }
+    let name: String
+    let instructions: String
+    let orchestrator: String?
+    let preferences: Preferences
+    let roles: [Member]
+    func model(for member: Member) -> ModelIdentity? {
+      (member.execution.model ?? preferences.model).model
+    }
+  }
+  let reference: TeamReference
+  let config: Configuration
+  var id: Int64 { reference.id }
+}
+
+struct LimitQuestion: Codable, Equatable, Sendable {
+  let role: String
+  let model: ModelIdentity
+  let resets_ms: Int64
+  let reason: String
+  let models: [ModelCapability]
+  let waiting: Bool
+}
+
+enum LimitChoice: Encodable, Sendable {
+  case wait, stop
+  case switchModel(ModelIdentity)
+  private enum Key: String, CodingKey { case choice, model }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .wait: try fields.encode("wait", forKey: .choice)
+    case .stop: try fields.encode("stop", forKey: .choice)
+    case .switchModel(let model):
+      try fields.encode("switch", forKey: .choice)
+      try fields.encode(model, forKey: .model)
+    }
+  }
+}
+
 enum ProcessOwner: Codable, Equatable, Sendable {
   case attempt(Int64)
   case command(Int64)
@@ -64,6 +201,8 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   let can_run: Bool
   let can_cancel: Bool
   @RequiredNullable var question: String?
+  @RequiredNullable var limit_question: LimitQuestion?
+  @RequiredNullable var waiting_until: Int64?
   let pending_messages: UInt64
   // Publication and approval detail are displayed evidence, not action inputs.
   @RequiredNullable var publication: JSON?

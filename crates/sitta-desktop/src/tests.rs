@@ -413,6 +413,51 @@ fn native_contract_matches_swift() -> Result<()> {
     )?;
     let pending = wait(&host, |s| s.pending.is_some())?;
     let mut replies = serde_json::Map::new();
+    let created_role = host.dispatch(Request::CreateRole {
+        definition: RoleDefinition {
+            model: Some(host.settings.catalog[0].model.clone()),
+            name: "Protocol role".into(),
+            instructions: "Inspect the fixture".into(),
+            kind: RoleKind::ReadOnly,
+            functions: vec![],
+        },
+    })?;
+    let role: RoleRevision = serde_json::from_value(created_role.clone())?;
+    let mut definition = role.definition;
+    definition.instructions = "Inspect the fixture without writes".into();
+    let updated_role = host.dispatch(Request::UpdateRole {
+        expected: role.reference,
+        definition,
+    })?;
+    let role: RoleRevision = serde_json::from_value(updated_role.clone())?;
+    let team_value = host.dispatch(Request::CreateRoleTeam {
+        name: "Protocol team".into(),
+        bindings: vec![RoleBinding {
+            role: role.reference,
+            model: None,
+            required: true,
+        }],
+        planner: None,
+    })?;
+    let team: TeamRevision = serde_json::from_value(team_value.clone())?;
+    let override_value = host.dispatch(Request::SetRoleModel {
+        expected: team.reference,
+        role: role.reference.id,
+        model: role.definition.model.clone(),
+    })?;
+    let override_team: TeamRevision = serde_json::from_value(override_value.clone())?;
+    let inherited_value = host.dispatch(Request::SetRoleModel {
+        expected: override_team.reference,
+        role: role.reference.id,
+        model: None,
+    })?;
+    replies.insert("roles".into(), host.dispatch(Request::Roles {})?);
+    replies.insert("teams".into(), host.dispatch(Request::Teams {})?);
+    replies.insert("created_role".into(), created_role);
+    replies.insert("updated_role".into(), updated_role);
+    replies.insert("created_role_team".into(), team_value);
+    replies.insert("overridden_role_team".into(), override_value);
+    replies.insert("inherited_role_team".into(), inherited_value);
     replies.insert("home".into(), host.home(None)?);
     replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
@@ -480,6 +525,12 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
+    let (limit_project, mut limit_host) = fixture()?;
+    limit_project.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut limit_host)?;
+    let limit = wait(&limit_host, |s| !s.running && s.limit_question.is_some())?;
+    replies.insert("limit_control".into(), serde_json::to_value(limit)?);
+    limit_host.dispatch(Request::Shutdown {})?;
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
     let output = std::process::Command::new(checker).arg(path).output()?;
@@ -489,7 +540,17 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 28);
+    assert_eq!(requests.len(), 40);
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::AnswerLimit {
+                choice: LimitChoice::Switch { .. },
+                ..
+            },
+            ..
+        }
+    )));
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -706,17 +767,67 @@ fn host_claim_inheritance_fixture() -> Result<()> {
 }
 
 #[test]
-fn native_host_answers_limit_questions_through_the_existing_message_protocol() -> Result<()> {
-    for answer in ["기다리기", "멈추기"] {
+fn native_host_answers_limit_questions_through_text_and_structured_requests() -> Result<()> {
+    for (structured, answer) in [
+        (false, "기다리기"),
+        (false, "멈추기"),
+        (true, "기다리기"),
+        (true, "멈추기"),
+    ] {
         let (p, mut host) = fixture()?;
         p.mode(FixtureProvider::Codex, "quota-high")?;
         run(&mut host)?;
         let question = wait(&host, |s| !s.running && s.question.is_some())?;
         assert!(!question.can_run);
-        let request: Request = serde_json::from_value(serde_json::json!({
-            "op":"action", "task_id":p.task.id,
-            "action":{"action":"message","session":question.session,"message_id":"limit-answer","text":answer,"reply_to":question.workflow_revision}
-        }))?;
+        let details = question.limit_question.as_ref().unwrap();
+        assert!(details.resets_ms > 0);
+        assert_eq!(details.model, host.settings.catalog[0].model);
+        let request: Request = if structured {
+            let choice = if answer == "기다리기" {
+                LimitChoice::Wait
+            } else {
+                LimitChoice::Stop
+            };
+            for (session, revision, workflow_revision) in [
+                (
+                    "old-controller".to_owned(),
+                    question.revision,
+                    question.workflow_revision,
+                ),
+                (
+                    question.session.clone(),
+                    question.revision + 1,
+                    question.workflow_revision,
+                ),
+                (
+                    question.session.clone(),
+                    question.revision,
+                    question.workflow_revision + 1,
+                ),
+            ] {
+                assert!(host
+                    .dispatch(Request::Action {
+                        task_id: p.task.id,
+                        action: Action::AnswerLimit {
+                            session,
+                            revision,
+                            workflow_revision,
+                            choice: choice.clone()
+                        },
+                    })
+                    .is_err());
+            }
+            serde_json::from_value(json!({
+                "op":"action", "task_id":p.task.id,
+                "action":{"action":"answer_limit","session":question.session,"revision":question.revision,
+                    "workflow_revision":question.workflow_revision,"choice":choice}
+            }))?
+        } else {
+            serde_json::from_value(json!({
+                "op":"action", "task_id":p.task.id,
+                "action":{"action":"message","session":question.session,"message_id":"limit-answer","text":answer,"reply_to":question.workflow_revision}
+            }))?
+        };
         host.dispatch(request)?;
         if answer == "기다리기" {
             let waiting = wait(&host, |s| s.waiting_until.is_some())?;
@@ -725,6 +836,19 @@ fn native_host_answers_limit_questions_through_the_existing_message_protocol() -
             assert_eq!(reopened.workflow_revision, waiting.workflow_revision);
             assert_eq!(reopened.waiting_until, waiting.waiting_until);
             assert!(reopened.running);
+            if structured {
+                apply(
+                    &mut host,
+                    Action::AnswerLimit {
+                        session: reopened.session,
+                        revision: reopened.revision,
+                        workflow_revision: reopened.workflow_revision,
+                        choice: LimitChoice::Stop,
+                    },
+                )?;
+                wait(&host, |s| !s.running)?;
+                assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+            }
         } else {
             assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
         }
@@ -736,7 +860,7 @@ fn native_host_answers_limit_questions_through_the_existing_message_protocol() -
         assert!(!restored.running);
         assert!(restored.waiting_until.is_none());
         assert!(reopened.store.report(p.task.id)?.attempts.is_empty());
-        if answer == "기다리기" {
+        if answer == "기다리기" && !structured {
             assert!(restored.question.is_some());
         }
         reopened.dispatch(Request::Shutdown {})?;
@@ -860,5 +984,254 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
         host.store.user_messages(p.task.id, 0, 100)?[0].status,
         "applied"
     );
+    Ok(())
+}
+
+fn create_host_role(host: &mut AppHost, name: &str, kind: RoleKind) -> Result<RoleRevision> {
+    let definition = RoleDefinition {
+        model: Some(host.settings.catalog[0].model.clone()),
+        name: name.into(),
+        instructions: "Handle the fixture request".into(),
+        kind,
+        functions: vec![],
+    };
+    Ok(serde_json::from_value(
+        host.dispatch(Request::CreateRole { definition })?,
+    )?)
+}
+
+#[test]
+fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let role = create_host_role(&mut host, "Inspect", RoleKind::ReadOnly)?;
+    let listed = host.dispatch(Request::Roles {})?;
+    assert!(listed["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["reference"]["id"] == role.reference.id));
+    assert!(!listed["models"].as_array().unwrap().is_empty());
+    let team: TeamRevision = serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
+        name: "Read only".into(),
+        bindings: vec![RoleBinding {
+            role: role.reference,
+            model: None,
+            required: true,
+        }],
+        planner: None,
+    })?)?;
+    assert!(team.config.roles[0].inherits_role_model);
+    assert_eq!(team.config.roles[0].kind, RoleKind::ReadOnly);
+    let task = host
+        .store
+        .create_task_with_team("Pinned", &p.workspace, Some(team.reference.id))?;
+    let explicit: TeamRevision = serde_json::from_value(host.dispatch(Request::SetRoleModel {
+        expected: team.reference,
+        role: role.reference.id,
+        model: role.definition.model.clone(),
+    })?)?;
+    assert!(!explicit.config.roles[0].inherits_role_model);
+    assert!(host
+        .dispatch(Request::SetRoleModel {
+            expected: team.reference,
+            role: role.reference.id,
+            model: None,
+        })
+        .is_err());
+    let restored: TeamRevision = serde_json::from_value(host.dispatch(Request::SetRoleModel {
+        expected: explicit.reference,
+        role: role.reference.id,
+        model: None,
+    })?)?;
+    assert!(restored.config.roles[0].inherits_role_model);
+    let mut definition = role.definition.clone();
+    definition.instructions = "Read without modifying files".into();
+    let updated: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
+        expected: role.reference,
+        definition: definition.clone(),
+    })?)?;
+    assert!(host
+        .dispatch(Request::UpdateRole {
+            expected: role.reference,
+            definition
+        })
+        .is_err());
+    let teams: Vec<TeamRevision> = serde_json::from_value(host.dispatch(Request::Teams {})?)?;
+    let latest = teams
+        .iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    assert_eq!(latest.config.roles[0].definition, Some(updated.reference));
+    assert_eq!(host.store.task_execution_team(task.id)?, team);
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    let mut missing = updated.definition;
+    missing.model = None;
+    assert!(host
+        .dispatch(Request::CreateRole {
+            definition: missing
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn role_task_request_supports_single_and_multiple_roles_in_current_and_git_workspaces() -> Result<()>
+{
+    for mode in [WorkspaceMode::Current, WorkspaceMode::GitWorktree] {
+        let (p, mut host) = fixture()?;
+        if mode == WorkspaceMode::GitWorktree {
+            fs::write(p.workspace.join("tracked.txt"), "initial\n")?;
+            for args in [
+                vec!["init", "--quiet"],
+                vec!["add", "tracked.txt"],
+                vec![
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "initial",
+                ],
+            ] {
+                let output = std::process::Command::new("/usr/bin/git")
+                    .current_dir(&p.workspace)
+                    .args(args)
+                    .output()?;
+                ensure!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+        let first = create_host_role(&mut host, "General", RoleKind::Work)?;
+        let mut roles = vec![first.reference];
+        if mode == WorkspaceMode::GitWorktree {
+            roles.push(create_host_role(&mut host, "Explore", RoleKind::ReadOnly)?.reference);
+        }
+        let count = host.store.teams()?.len();
+        p.mode(FixtureProvider::Codex, "quota-high")?;
+        let result = host.dispatch(Request::CreateTaskWithRoles {
+            project: p.workspace.clone(),
+            mode,
+            base: "HEAD".into(),
+            roles: roles.clone(),
+            planner: Some(first.reference.id),
+            request: "Inspect this folder".into(),
+        })?;
+        assert!(result["run_error"].is_null());
+        let id = result["task_id"].as_i64().unwrap();
+        let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+        let selected = host.store.task_execution_team(id)?;
+        assert_eq!(selected.config.composition, CompositionKind::AdHoc);
+        assert_eq!(selected.config.roles.len(), roles.len());
+        assert_eq!(selected.config.roles[0].definition, Some(first.reference));
+        assert_eq!(host.store.teams()?.len(), count);
+        assert_eq!(
+            host.store.git_workspace(id)?.is_some(),
+            mode == WorkspaceMode::GitWorktree
+        );
+        assert!(host.store.report(id)?.attempts.is_empty());
+        apply(
+            &mut host,
+            Action::AnswerLimit {
+                session: question.session,
+                revision: question.revision,
+                workflow_revision: question.workflow_revision,
+                choice: LimitChoice::Stop,
+            },
+        )?;
+        assert_eq!(host.store.task(id)?.state, TaskState::Interrupted);
+        host.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}
+
+#[test]
+fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    let original = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let pinned = host.store.task_execution_team(p.task.id)?;
+    let other = p.fixture(FixtureProvider::Claude)?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Claude,
+            executable: other.executable,
+        },
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let current = snapshot(&host)?;
+    let model = current.limit_question.as_ref().unwrap().models[0]
+        .model
+        .clone();
+    assert!(apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: current.session.clone(),
+            revision: current.revision,
+            workflow_revision: original.workflow_revision,
+            choice: LimitChoice::Switch {
+                model: model.clone()
+            },
+        }
+    )
+    .is_err());
+    let mut unknown = model.clone();
+    unknown.model = "not-in-question".into();
+    assert!(apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: current.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            choice: LimitChoice::Switch { model: unknown },
+        }
+    )
+    .is_err());
+    apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: current.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            choice: LimitChoice::Wait,
+        },
+    )?;
+    let current = wait(&host, |s| s.waiting_until.is_some())?;
+    apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: current.session,
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            choice: LimitChoice::Switch {
+                model: model.clone(),
+            },
+        },
+    )?;
+    let resumed = wait(&host, |s| s.pending.is_some() || !s.running)?;
+    if resumed.running {
+        assert_eq!(resumed.pending.as_ref().unwrap().kind, "claude_approval");
+        assert!(!p.workspace.join("result.txt").exists());
+        apply(
+            &mut host,
+            Action::Cancel {
+                session: resumed.session,
+                revision: resumed.revision,
+            },
+        )?;
+        wait(&host, |s| !s.running)?;
+    }
+    assert_eq!(host.store.task_model_changes(p.task.id)?[0].model, model);
+    assert_eq!(host.store.team_revision(pinned.reference)?, pinned);
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

@@ -59,6 +59,25 @@ pub(super) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    Roles {},
+    Teams {},
+    CreateRole {
+        definition: RoleDefinition,
+    },
+    UpdateRole {
+        expected: RoleRef,
+        definition: RoleDefinition,
+    },
+    CreateRoleTeam {
+        name: String,
+        bindings: Vec<RoleBinding>,
+        planner: Option<i64>,
+    },
+    SetRoleModel {
+        expected: TeamRef,
+        role: i64,
+        model: Option<ModelId>,
+    },
     ConfigureTeam {
         expected: TeamRef,
         model: ModelId,
@@ -76,6 +95,14 @@ pub(super) enum Request {
         mode: WorkspaceMode,
         base: String,
         team: TeamRef,
+        request: String,
+    },
+    CreateTaskWithRoles {
+        project: PathBuf,
+        mode: WorkspaceMode,
+        base: String,
+        roles: Vec<RoleRef>,
+        planner: Option<i64>,
         request: String,
     },
     PrepareTask {
@@ -105,6 +132,14 @@ pub(super) enum Request {
         session: String,
     },
     Shutdown {},
+}
+
+enum TaskSelection {
+    Team(TeamRef),
+    Roles {
+        roles: Vec<RoleRef>,
+        planner: Option<i64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,6 +444,79 @@ impl AppHost {
         self.home(None)
     }
 
+    fn create_task(
+        &mut self,
+        project: PathBuf,
+        mode: WorkspaceMode,
+        base: String,
+        request: String,
+        selection: TaskSelection,
+    ) -> Result<Value> {
+        ensure!(
+            !request.trim().is_empty() && request.len() <= 16 * 1024,
+            "작업 요청은 1–16,384바이트로 입력하세요"
+        );
+        if mode == WorkspaceMode::GitWorktree {
+            ensure!(
+                !base.trim().is_empty() && base.len() <= 1024,
+                "작업을 시작할 Git 기준을 입력하세요"
+            );
+        }
+        if let TaskSelection::Team(team) = &selection {
+            let selected = self
+                .store
+                .teams()?
+                .into_iter()
+                .find(|t| t.reference == *team)
+                .context("팀 구성이 바뀌었습니다. 다시 선택하세요")?;
+            let role = selected
+                .config
+                .orchestrator
+                .as_deref()
+                .context("팀의 오케스트레이션 역할을 선택하세요")?;
+            flow::ModelRequest::configured(&selected, role, None, &request, "사용자의 새 작업")?;
+        }
+        let project = project.canonicalize()?;
+        ensure!(project.is_dir(), "프로젝트 폴더를 선택하세요");
+        let mut next = self.settings.clone();
+        next.projects.retain(|p| p != &project);
+        next.projects.insert(0, project.clone());
+        next.projects.truncate(20);
+        next.project_modes.insert(project.clone(), mode);
+        next.project_modes
+            .retain(|path, _| next.projects.contains(path));
+        self.save_settings(&next)?;
+        self.settings = next;
+        let task = match (mode, &selection) {
+            (WorkspaceMode::Current, TaskSelection::Team(team)) => self
+                .store
+                .create_task_with_team(&request, &project, Some(team.id))?,
+            (WorkspaceMode::GitWorktree, TaskSelection::Team(team)) => self
+                .store
+                .create_git_task_with_team(&request, &project, &base, Some(team.id))?,
+            (WorkspaceMode::Current, TaskSelection::Roles { roles, planner }) => self
+                .store
+                .create_task_with_roles(&request, &project, roles, *planner)?,
+            (WorkspaceMode::GitWorktree, TaskSelection::Roles { roles, planner }) => self
+                .store
+                .create_git_task_with_roles(&request, &project, &base, roles, *planner)?,
+        };
+        if let TaskSelection::Team(team) = selection {
+            ensure!(
+                task.team == Some(team),
+                "생성 중 팀이 바뀌었습니다. 저장된 작업의 팀을 확인하세요"
+            );
+        }
+        self.prepare(task.id)
+            .with_context(|| format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id))?;
+        self.open_task(task.id)?;
+        // Sending a new request runs it. A failed start keeps the saved task;
+        // reopening a task never runs it.
+        let run_error = self.run_current().err().map(|e| format!("{e:#}"));
+        Ok(json!({ "task_id": task.id, "view": self.current(None)?,
+            "home": self.home(None)?, "run_error": run_error }))
+    }
+
     fn prepare(&mut self, task_id: i64) -> Result<()> {
         let task = self.store.task(task_id)?;
         ensure!(
@@ -539,6 +647,44 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
+            Request::Roles {} => {
+                Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
+            }
+            Request::Teams {} => Ok(serde_json::to_value(self.store.teams()?)?),
+            Request::CreateRole { definition } => Ok(serde_json::to_value(
+                self.store.create_role(definition, &self.settings.catalog)?,
+            )?),
+            Request::UpdateRole {
+                expected,
+                definition,
+            } => Ok(serde_json::to_value(self.store.update_role(
+                expected,
+                definition,
+                &self.settings.catalog,
+            )?)?),
+            Request::CreateRoleTeam {
+                name,
+                bindings,
+                planner,
+            } => {
+                ensure!(name.len() <= 256, "팀 이름은 256바이트 이내로 입력하세요");
+                Ok(serde_json::to_value(self.store.create_role_team(
+                    name,
+                    &bindings,
+                    planner,
+                    &self.settings.catalog,
+                )?)?)
+            }
+            Request::SetRoleModel {
+                expected,
+                role,
+                model,
+            } => Ok(serde_json::to_value(self.store.set_role_model(
+                expected,
+                role,
+                model,
+                &self.settings.catalog,
+            )?)?),
             Request::ConfigureTeam {
                 expected,
                 model,
@@ -593,72 +739,21 @@ impl AppHost {
                 base,
                 team,
                 request,
-            } => {
-                ensure!(
-                    !request.trim().is_empty() && request.len() <= 16 * 1024,
-                    "작업 요청은 1–16,384바이트로 입력하세요"
-                );
-                let selected = self
-                    .store
-                    .teams()?
-                    .into_iter()
-                    .find(|t| t.reference == team)
-                    .context("팀 구성이 바뀌었습니다. 다시 선택하세요")?;
-                let role = selected
-                    .config
-                    .orchestrator
-                    .as_deref()
-                    .context("팀의 오케스트레이션 역할을 선택하세요")?;
-                flow::ModelRequest::configured(
-                    &selected,
-                    role,
-                    None,
-                    &request,
-                    "사용자의 새 작업",
-                )?;
-                let project = project.canonicalize()?;
-                ensure!(project.is_dir(), "프로젝트 폴더를 선택하세요");
-                let mut next = self.settings.clone();
-                next.projects.retain(|p| p != &project);
-                next.projects.insert(0, project.clone());
-                next.projects.truncate(20);
-                next.project_modes.insert(project.clone(), mode);
-                next.project_modes
-                    .retain(|path, _| next.projects.contains(path));
-                self.save_settings(&next)?;
-                self.settings = next;
-                let task = match mode {
-                    WorkspaceMode::Current => {
-                        self.store
-                            .create_task_with_team(&request, &project, Some(team.id))?
-                    }
-                    WorkspaceMode::GitWorktree => {
-                        ensure!(
-                            !base.trim().is_empty() && base.len() <= 1024,
-                            "작업을 시작할 Git 기준을 입력하세요"
-                        );
-                        self.store.create_git_task_with_team(
-                            &request,
-                            &project,
-                            &base,
-                            Some(team.id),
-                        )?
-                    }
-                };
-                ensure!(
-                    task.team == Some(team),
-                    "생성 중 팀이 바뀌었습니다. 저장된 작업의 팀을 확인하세요"
-                );
-                self.prepare(task.id).with_context(|| {
-                    format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id)
-                })?;
-                self.open_task(task.id)?;
-                // Sending a new request runs it. A failed start keeps the saved
-                // task and reports why; reopening a task never runs it.
-                let run_error = self.run_current().err().map(|e| format!("{e:#}"));
-                Ok(json!({ "task_id": task.id, "view": self.current(None)?,
-                    "home": self.home(None)?, "run_error": run_error }))
-            }
+            } => self.create_task(project, mode, base, request, TaskSelection::Team(team)),
+            Request::CreateTaskWithRoles {
+                project,
+                mode,
+                base,
+                roles,
+                planner,
+                request,
+            } => self.create_task(
+                project,
+                mode,
+                base,
+                request,
+                TaskSelection::Roles { roles, planner },
+            ),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
                 self.open_task(task_id)
