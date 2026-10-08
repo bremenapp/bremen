@@ -127,6 +127,10 @@ pub(super) enum Request {
         session: String,
         reference: TimelineReference,
     },
+    CurrentFolderChanges {
+        task_id: i64,
+        session: String,
+    },
     Diff {
         task_id: i64,
         session: String,
@@ -794,9 +798,21 @@ impl AppHost {
                     self.reader.reference(task_id, &reference)?,
                 )?)
             }
+            Request::CurrentFolderChanges { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.current_folder_changes(task_id)?,
+                )?)
+            }
             Request::Diff { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(self.store.git_diff(task_id)?)?)
+                if self.store.git_workspace(task_id)?.is_some() {
+                    Ok(serde_json::to_value(self.store.git_diff(task_id)?)?)
+                } else {
+                    Ok(serde_json::to_value(
+                        self.store.current_folder_changes(task_id)?,
+                    )?)
+                }
             }
         }
     }

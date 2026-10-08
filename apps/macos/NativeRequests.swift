@@ -274,3 +274,13 @@ enum TaskAction: Encodable, Sendable {
     }
   }
 }
+
+
+extension NativeRequests {
+  struct CurrentFolderChanges: NativeRequest {
+    static let operation = "current_folder_changes"
+    typealias Reply = CurrentFolderChangesReply
+    let task_id: Int64
+    let session: String
+  }
+}

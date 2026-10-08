@@ -126,6 +126,35 @@ fn git(
     files: Option<GitFiles<'_>>,
     limit: usize,
 ) -> Result<Capture> {
+    git_in(
+        lock,
+        directory,
+        if own_repo {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+        input,
+        files,
+        limit,
+    )
+}
+
+enum GitContext {
+    Managed,
+    Source,
+    CurrentFolder,
+}
+fn git_in(
+    lock: &Lock,
+    directory: &Path,
+    context: GitContext,
+    values: &[OsString],
+    input: Option<&[u8]>,
+    files: Option<GitFiles<'_>>,
+    limit: usize,
+) -> Result<Capture> {
     let mut command = Command::new("/usr/bin/git");
     command
         .env_clear()
@@ -152,15 +181,9 @@ fn git(
             "-c",
             "core.splitIndex=false",
             "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.filemode=true",
-            "-c",
             "core.sparseCheckout=false",
             "-c",
             "core.sparseCheckoutCone=false",
-            "-c",
-            "core.attributesFile=/dev/null",
             "-c",
             "gc.auto=0",
             "-c",
@@ -173,18 +196,34 @@ fn git(
         .current_dir(directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if matches!(context, GitContext::CurrentFolder) {
+        // Report Git's interpretation of pre-existing changes. Raw task file
+        // comparisons separately retain the actual bytes and permission bits.
+        // The caller disables all configured external filters before status.
+        command.env_remove("GIT_ATTR_NOSYSTEM");
+    } else {
+        command.args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.filemode=true",
+            "-c",
+            "core.attributesFile=/dev/null",
+        ]);
+    }
     // Linked worktrees read repository-local includes such as ~/shared.config.
     // HOME enables path expansion without enabling global/system configuration.
     if let Some(home_directory) = std::env::var_os("HOME") {
         command.env("HOME", home_directory);
     }
-    if own_repo {
+    if !matches!(context, GitContext::Source) {
         command
             .arg("--git-dir")
             .arg(directory.join(".git"))
             .arg("--work-tree")
             .arg(directory);
-    } else {
+    }
+    if !matches!(context, GitContext::Managed) {
         // Standard global/system ignore rules are part of the source file list.
         // These operations do not run filters; hooks/fsmonitor are disabled.
         command
@@ -250,7 +289,27 @@ fn git(
     Ok(out)
 }
 fn metadata(lock: &Lock, root: &Path, own: bool, values: &[&str]) -> Result<Vec<u8>> {
-    let out = git(lock, root, own, &args(values), None, None, METADATA_LIMIT)?;
+    metadata_in(
+        lock,
+        root,
+        if own {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+    )
+}
+fn metadata_in(lock: &Lock, root: &Path, context: GitContext, values: &[&str]) -> Result<Vec<u8>> {
+    let out = git_in(
+        lock,
+        root,
+        context,
+        &args(values),
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
     ensure!(
         out.total <= METADATA_LIMIT as u64,
         "Git metadata exceeds the supported size"
@@ -1338,4 +1397,117 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+// Capture source files using their ordinary ignore rules, pinned to the selected
+// folder even when repository configuration names another worktree. Verification
+// fingerprints deliberately retain their separate, broader artifact scope.
+pub(crate) fn current_paths(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let head = metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &["rev-parse", "--revs-only", "HEAD"],
+    )?;
+    let mut values = vec![
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    if !head.is_empty() {
+        values.push("--with-tree=HEAD");
+    }
+    crate::workspace::artifact_paths(&metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+    )?)
+}
+
+// Rebuild a disposable index from object entries so assume-unchanged and stale
+// stat caches cannot hide pre-task edits. Keep conflict stages and never stage
+// source content or run its filters.
+pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let entries = metadata(&lock, root, true, &["ls-files", "--stage", "-z"])?;
+    let temporary = NamedTempFile::new_in(database.parent().context("missing store directory")?)?;
+    fs::remove_file(temporary.path())?;
+    let files = Some(GitFiles {
+        index: temporary.path(),
+        objects: None,
+    });
+    git(
+        &lock,
+        root,
+        true,
+        &args(&["read-tree", "--empty"]),
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    git(
+        &lock,
+        root,
+        true,
+        &args(&["update-index", "-z", "--index-info"]),
+        Some(&entries),
+        files,
+        METADATA_LIMIT,
+    )?;
+    let mut values = without_filters(&lock, root, false)?;
+    values.extend(args(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+    ]));
+    let original = git_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
+    let mut out = git_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    ensure!(
+        out.total <= METADATA_LIMIT as u64 && original.total <= METADATA_LIMIT as u64,
+        "Git status exceeds the supported size"
+    );
+    // Object entries do not carry intent-to-add. Keep the real index column;
+    // the fresh index still supplies worktree changes hidden by stat/skip flags.
+    let original: std::collections::BTreeMap<_, _> = original
+        .bytes
+        .split(|b| *b == 0)
+        .filter(|row| row.len() >= 4)
+        .map(|row| (&row[3..], [row[0], row[1]]))
+        .collect();
+    for row in out
+        .bytes
+        .split_mut(|b| *b == 0)
+        .filter(|row| row.len() >= 4)
+    {
+        if let Some(status) = original.get(&row[3..]) {
+            row[0] = status[0];
+            if status[1] == b'A' {
+                row[1] = b'A';
+            }
+        }
+    }
+    Ok(out.bytes)
 }
