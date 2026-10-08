@@ -463,6 +463,65 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn preexisting_git_status_honors_text_conversion_and_filemode_without_normalizing_baseline(
+    ) -> Result<()> {
+        for attributes in [false, true] {
+            let (_root, mut store, root) = fixture()?;
+            git(&root, &["init", "-q"])?;
+            git(&root, &["config", "user.name", "Fixture"])?;
+            git(&root, &["config", "user.email", "fixture@example.test"])?;
+            git(&root, &["config", "core.autocrlf", "false"])?;
+            fs::write(root.join("file"), "original\n")?;
+            git(&root, &["add", "file"])?;
+            git(&root, &["commit", "-qm", "fixture"])?;
+            if attributes {
+                let path = root.parent().unwrap().join("attributes");
+                fs::write(&path, "file text eol=crlf\n")?;
+                git(
+                    &root,
+                    &["config", "core.attributesFile", path.to_str().unwrap()],
+                )?;
+            } else {
+                git(&root, &["config", "core.autocrlf", "true"])?;
+            }
+            git(&root, &["config", "core.filemode", "false"])?;
+            fs::remove_file(root.join("file"))?;
+            git(&root, &["checkout", "--", "file"])?;
+            fs::set_permissions(root.join("file"), fs::Permissions::from_mode(0o755))?;
+            assert_eq!(fs::read(root.join("file"))?, b"original\r\n");
+            let status = Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&root)
+                .args(["status", "--porcelain=v1"])
+                .output()?;
+            assert!(status.status.success() && status.stdout.is_empty());
+            // Repository config must not redirect the baseline's Git status
+            // to a different working directory than the selected folder.
+            let elsewhere = root.parent().unwrap().join("elsewhere");
+            fs::create_dir(&elsewhere)?;
+            fs::write(elsewhere.join("file"), "different external contents\n")?;
+            git(
+                &root,
+                &["config", "core.worktree", elsewhere.to_str().unwrap()],
+            )?;
+            let index = fs::read(root.join(".git/index"))?;
+            let task = store.create_task("preserve Git interpretation", &root)?;
+            let clean = store.current_folder_changes(task.id)?;
+            assert!(clean.baseline.unwrap().preexisting_git_changes.is_empty());
+            assert!(clean.changes.is_empty());
+            fs::write(root.join("file"), "changed\r\n")?;
+            fs::set_permissions(root.join("file"), fs::Permissions::from_mode(0o644))?;
+            let changed = store.current_folder_changes(task.id)?.changes;
+            assert_eq!(changed.len(), 1);
+            assert_eq!(changed[0].before_text.as_deref(), Some("original\r\n"));
+            assert_eq!(changed[0].after_text.as_deref(), Some("changed\r\n"));
+            assert_eq!(changed[0].before.as_ref().unwrap().mode, 0o755);
+            assert_eq!(changed[0].after.as_ref().unwrap().mode, 0o644);
+            assert_eq!(fs::read(root.join(".git/index"))?, index);
+        }
+        Ok(())
+    }
+    #[test]
     fn binary_large_files_and_reply_budget_keep_complete_change_metadata() -> Result<()> {
         let (_root, mut store, root) = fixture()?;
         fs::write(root.join("binary"), [0, 1, 2])?;

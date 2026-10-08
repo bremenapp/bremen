@@ -126,6 +126,35 @@ fn git(
     files: Option<GitFiles<'_>>,
     limit: usize,
 ) -> Result<Capture> {
+    git_in(
+        lock,
+        directory,
+        if own_repo {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+        input,
+        files,
+        limit,
+    )
+}
+
+enum GitContext {
+    Managed,
+    Source,
+    CurrentFolder,
+}
+fn git_in(
+    lock: &Lock,
+    directory: &Path,
+    context: GitContext,
+    values: &[OsString],
+    input: Option<&[u8]>,
+    files: Option<GitFiles<'_>>,
+    limit: usize,
+) -> Result<Capture> {
     let mut command = Command::new("/usr/bin/git");
     command
         .env_clear()
@@ -152,15 +181,9 @@ fn git(
             "-c",
             "core.splitIndex=false",
             "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.filemode=true",
-            "-c",
             "core.sparseCheckout=false",
             "-c",
             "core.sparseCheckoutCone=false",
-            "-c",
-            "core.attributesFile=/dev/null",
             "-c",
             "gc.auto=0",
             "-c",
@@ -173,18 +196,34 @@ fn git(
         .current_dir(directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if matches!(context, GitContext::CurrentFolder) {
+        // Report Git's interpretation of pre-existing changes. Raw task file
+        // comparisons separately retain the actual bytes and permission bits.
+        // The caller disables all configured external filters before status.
+        command.env_remove("GIT_ATTR_NOSYSTEM");
+    } else {
+        command.args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.filemode=true",
+            "-c",
+            "core.attributesFile=/dev/null",
+        ]);
+    }
     // Linked worktrees read repository-local includes such as ~/shared.config.
     // HOME enables path expansion without enabling global/system configuration.
     if let Some(home_directory) = std::env::var_os("HOME") {
         command.env("HOME", home_directory);
     }
-    if own_repo {
+    if !matches!(context, GitContext::Source) {
         command
             .arg("--git-dir")
             .arg(directory.join(".git"))
             .arg("--work-tree")
             .arg(directory);
-    } else {
+    }
+    if !matches!(context, GitContext::Managed) {
         // Standard global/system ignore rules are part of the source file list.
         // These operations do not run filters; hooks/fsmonitor are disabled.
         command
@@ -1370,7 +1409,7 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         files,
         METADATA_LIMIT,
     )?;
-    let mut values = without_filters(&lock, root, true)?;
+    let mut values = without_filters(&lock, root, false)?;
     values.extend(args(&[
         "status",
         "--porcelain=v1",
@@ -1379,8 +1418,24 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         "--untracked-files=all",
         "--ignore-submodules=all",
     ]));
-    let original = git(&lock, root, true, &values, None, None, METADATA_LIMIT)?;
-    let mut out = git(&lock, root, true, &values, None, files, METADATA_LIMIT)?;
+    let original = git_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
+    let mut out = git_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
     ensure!(
         out.total <= METADATA_LIMIT as u64 && original.total <= METADATA_LIMIT as u64,
         "Git status exceeds the supported size"
