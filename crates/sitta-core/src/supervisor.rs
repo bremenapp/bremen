@@ -133,6 +133,8 @@ struct Observed {
 }
 fn observe(pid: i32) -> Result<Option<Observed>> {
     ensure!(pid > 1, "invalid process identity");
+    #[cfg(test)]
+    tests::check_observation(pid)?;
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     // Apple's proc_info.h defines PROC_PIDTBSDINFO and the start-time fields.
     let len = unsafe {
@@ -391,6 +393,30 @@ pub(crate) fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
     Ok(Some(ExitStatus::from_raw(raw)))
 }
 fn cleanup(
+    store: &mut Store,
+    record: &mut ProcessRecord,
+    child: Option<&mut Child>,
+) -> Result<bool> {
+    let result = cleanup_group(store, record, child);
+    if let (Err(error), ProcessOwner::Attempt { attempt_id }) = (&result, record.owner) {
+        // An inspection failure is not termination evidence. Keep the active
+        // attempt and lease so this handle or restart recovery can retry.
+        let tx = store.db.transaction()?;
+        let attempt = crate::store::attempt(&tx, attempt_id)?;
+        crate::store::owns_lease(&tx, &attempt)?;
+        crate::store::state(&tx, attempt.task_id, TaskState::Blocked)?;
+        crate::store::audit(
+            &tx,
+            attempt.task_id,
+            Some(attempt_id),
+            "process_cleanup_failed",
+            &format!("{error:#}"),
+        )?;
+        tx.commit()?;
+    }
+    result
+}
+fn cleanup_group(
     store: &mut Store,
     record: &mut ProcessRecord,
     mut child: Option<&mut Child>,
