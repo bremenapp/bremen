@@ -28,6 +28,7 @@ mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
 pub mod content;
+mod crews;
 #[cfg(target_os = "macos")]
 mod file_tools;
 #[cfg(target_os = "macos")]
@@ -61,6 +62,7 @@ pub mod trash;
 mod workspace;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
+pub use crews::*;
 pub use limits::*;
 pub use messages::{StaleMessageQuestion, UserMessage};
 pub use model::*;

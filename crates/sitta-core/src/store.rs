@@ -68,12 +68,12 @@ pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
     task_including_trash(db, id)
 }
 pub(crate) fn task_including_trash(db: &Connection, id: i64) -> Result<Task> {
-    let (request, workspace, state, team): (String, String, String, Option<TeamRef>) = db.query_row(
+    let (request, workspace, state, team): (String, String, String, Option<ExecutionRef>) = db.query_row(
         "SELECT t.request,t.workspace,t.state,s.team_id,s.revision FROM tasks t LEFT JOIN task_teams s ON s.task_id=t.id WHERE t.id=?1",
         [id],
         |r| {
             let team = match r.get::<_, Option<i64>>(3)? {
-                Some(id) => Some(TeamRef { id, revision: r.get(4)? }),
+                Some(id) => Some(ExecutionRef { id, revision: r.get(4)? }),
                 None => None,
             };
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, team))
@@ -1491,7 +1491,7 @@ pub(crate) fn create_task_in(
     database: &Path,
     request: &str,
     workspace: &Path,
-    reference: TeamRef,
+    reference: ExecutionRef,
 ) -> Result<Task> {
     ensure!(!request.trim().is_empty(), "request is required");
     let workspace = workspace.canonicalize()?;

@@ -825,7 +825,7 @@ mod tests {
         store.trash_task(ad_hoc.id).unwrap();
         expire(&store, ad_hoc.id);
         store.purge_task(ad_hoc.id).unwrap();
-        assert!(store.team_revision(snapshot).is_err());
+        assert!(store.execution_snapshot(snapshot).is_err());
         assert!(store.role_revision(role).is_ok());
         assert_eq!(store.teams().unwrap().len(), 1);
         assert!(task.workspace.join("user.txt").exists());

@@ -190,7 +190,7 @@ pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> 
     .transpose()
 }
 
-pub(crate) fn effective_team(db: &Connection, task_id: i64) -> Result<TeamRevision> {
+pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<ExecutionSnapshot> {
     let task = task_including_trash(db, task_id)?;
     let mut team = crate::teams::revision(db, task.team.context("task has no configuration")?)?;
     let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role)")?;
@@ -220,10 +220,10 @@ impl Store {
             .collect()
     }
 
-    /// Effective execution values for this task. `team_revision` remains the
+    /// Effective execution values for this task. `execution_snapshot` remains the
     /// unchanged starting snapshot; explicit model changes are separately saved.
-    pub fn task_execution_team(&self, task: i64) -> Result<TeamRevision> {
-        effective_team(&self.db, task)
+    pub fn task_execution_snapshot(&self, task: i64) -> Result<ExecutionSnapshot> {
+        effective_execution(&self.db, task)
     }
 }
 

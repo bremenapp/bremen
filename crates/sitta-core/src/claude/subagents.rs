@@ -32,7 +32,7 @@ impl ClaudeAttempt {
     pub(super) fn child_definition(&self, store: &Store) -> Result<Value> {
         let mut instructions = String::from("You are a read-only helper for the parent's current Sitta role. Follow the bounded delegation request. Inspect actual files using Read, Glob and Grep. Return concise findings with file references and limitations. Do not write files, execute commands, spawn agents, change models, or claim to complete another role. Return a report, not a Sitta Decision object.");
         if let Some(execution) = &self.assignment.team {
-            let team = store.team_revision(execution.team)?.config;
+            let team = store.execution_snapshot(execution.team)?.config;
             let role = team
                 .roles
                 .iter()
