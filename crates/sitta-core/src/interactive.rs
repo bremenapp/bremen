@@ -75,6 +75,8 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
+    /// Structured quota details from the same read transaction as the revisions.
+    pub limit_question: Option<crate::LimitQuestion>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
     /// While set, the worker waits for this reported quota reset (ms) and then
@@ -103,6 +105,12 @@ pub enum Action {
         workflow_revision: i64,
         answer: String,
     },
+    AnswerLimit {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        choice: crate::LimitChoice,
+    },
     Recover {
         session: String,
         revision: u64,
@@ -126,6 +134,7 @@ impl Action {
             Self::Message { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
+            | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
             | Self::Cancel { session, .. }
             | Self::Respond { session, .. } => session,
@@ -136,6 +145,7 @@ impl Action {
             Self::Message { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
+            | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
             | Self::Cancel { revision, .. }
             | Self::Respond { revision, .. } => Some(*revision),
@@ -293,6 +303,7 @@ impl TaskController {
                     || (flow.decision_repair.is_some()
                         && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
             question,
+            limit_question: limit,
             pending_messages,
             publication: flow
                 .publication
@@ -391,6 +402,21 @@ impl TaskController {
             }
             _ => {}
         }
+        if state.running && state.waiting_until.is_some() {
+            if let Action::AnswerLimit {
+                workflow_revision,
+                choice,
+                ..
+            } = action
+            {
+                // Reuse the waiting worker. The durable answer is committed
+                // before it wakes, and core admission still checks every retry.
+                store.answer_limit(self.task_id, workflow_revision, choice)?;
+                state.changed();
+                self.execution.shared.ready.notify_all();
+                return Ok(());
+            }
+        }
         ensure!(!state.running, "이미 실행 중입니다");
         ensure!(
             recovery::owner(store, self.task_id)?.is_none(),
@@ -414,6 +440,14 @@ impl TaskController {
                 ..
             } => {
                 store.answer_workflow_at(self.task_id, Some(workflow_revision), &answer)?;
+                saved = store.workflow(self.task_id)?.unwrap();
+            }
+            Action::AnswerLimit {
+                workflow_revision,
+                choice,
+                ..
+            } => {
+                store.answer_limit(self.task_id, workflow_revision, choice)?;
                 saved = store.workflow(self.task_id)?.unwrap();
             }
             _ => unreachable!(),

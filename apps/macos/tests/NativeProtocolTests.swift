@@ -24,7 +24,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
       "recovery", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
-      "publication",
+      "publication", "limit_question", "waiting_until",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
     }
@@ -119,6 +119,25 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(stream.status == .complete)
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
+    let roles = try decode(RolesReply.self, "roles")
+    let teams = try decode([RoleTeamRevision].self, "teams")
+    let createdRole = try decode(RoleRevision.self, "created_role")
+    let updatedRole = try decode(RoleRevision.self, "updated_role")
+    let createdTeam = try decode(RoleTeamRevision.self, "created_role_team")
+    let overriddenTeam = try decode(RoleTeamRevision.self, "overridden_role_team")
+    let inheritedTeam = try decode(RoleTeamRevision.self, "inherited_role_team")
+    let limit = try decode(ControlSnapshot.self, "limit_control")
+    precondition(limit.limit_question!.resets_ms > 0 && limit.question != nil)
+    precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
+    precondition(teams.contains { $0.id == createdTeam.id })
+    precondition(updatedRole.reference.revision > createdRole.reference.revision)
+    precondition(updatedRole.definition.kind == .readOnly)
+    precondition(createdTeam.config.roles[0].inherits_role_model)
+    precondition(!overriddenTeam.config.roles[0].inherits_role_model)
+    precondition(inheritedTeam.config.roles[0].inherits_role_model)
+    precondition(inheritedTeam.config.model(for: inheritedTeam.config.roles[0]) == updatedRole.definition.model)
+    try rejects(RoleRevision.self, changing(fixtures["created_role"]!, "reference", to: nil))
+    try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "limit_question", to: .object([:])))
     let id = view.timeline.task.id
     let snapshot = state.control
     let prompt = snapshot.pending!
@@ -183,6 +202,17 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
         NativeRequests.Reference(
           task_id: id, session: snapshot.session, reference: .init(kind: .message, id: 1))),
       requestJSON(NativeRequests.Diff(task_id: id, session: snapshot.session)),
+      requestJSON(NativeRequests.Roles()), requestJSON(NativeRequests.Teams()),
+      requestJSON(NativeRequests.CreateRole(definition: updatedRole.definition)),
+      requestJSON(NativeRequests.UpdateRole(expected: updatedRole.reference, definition: updatedRole.definition)),
+      requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
+      requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
+      requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: nil)),
+      requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "current", base: "HEAD", roles: [updatedRole.reference], request: "Inspect")),
+      requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "git_worktree", base: "HEAD", roles: [updatedRole.reference], planner: updatedRole.id, request: "Inspect")),
+      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
+      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
+      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!)))),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

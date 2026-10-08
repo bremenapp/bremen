@@ -124,6 +124,50 @@ enum NativeRequests {
     typealias Reply = ProjectInfoReply
     let project: String
   }
+  struct Roles: NativeRequest {
+    static let operation = "roles"
+    typealias Reply = RolesReply
+  }
+  struct Teams: NativeRequest {
+    static let operation = "teams"
+    typealias Reply = [RoleTeamRevision]
+  }
+  struct CreateRole: NativeRequest {
+    static let operation = "create_role"
+    typealias Reply = RoleRevision
+    let definition: RoleDefinition
+  }
+  struct UpdateRole: NativeRequest {
+    static let operation = "update_role"
+    typealias Reply = RoleRevision
+    let expected: RoleReference
+    let definition: RoleDefinition
+  }
+  struct CreateRoleTeam: NativeRequest {
+    static let operation = "create_role_team"
+    typealias Reply = RoleTeamRevision
+    let name: String
+    let bindings: [RoleBinding]
+    var planner: Int64? = nil
+  }
+  struct SetRoleModel: NativeRequest {
+    static let operation = "set_role_model"
+    typealias Reply = RoleTeamRevision
+    let expected: TeamReference
+    let role: Int64
+    // nil removes this team's override and restores the role model.
+    let model: ModelIdentity?
+  }
+  struct CreateTaskWithRoles: NativeRequest {
+    static let operation = "create_task_with_roles"
+    typealias Reply = CreatedTaskReply
+    let project: String
+    let mode: String
+    let base: String
+    let roles: [RoleReference]
+    var planner: Int64? = nil
+    let request: String
+  }
   struct ConfigureTeam: NativeRequest {
     static let operation = "configure_team"
     typealias Reply = HomeReply
@@ -183,12 +227,13 @@ enum NativeRequests {
 enum TaskAction: Encodable, Sendable {
   case run(session: String, revision: UInt64, workflow: Int64)
   case cancel(session: String, revision: UInt64)
+  case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text,
-      reply_to
+      reply_to, choice
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
@@ -198,6 +243,12 @@ enum TaskAction: Encodable, Sendable {
       try fields.encode(session, forKey: .session)
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
+    case .answerLimit(let session, let revision, let workflow, let choice):
+      try fields.encode("answer_limit", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(choice, forKey: .choice)
     case .cancel(let session, let revision):
       try fields.encode("cancel", forKey: .action)
       try fields.encode(session, forKey: .session)
