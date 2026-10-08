@@ -1233,7 +1233,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        21
+        22
     );
     assert!(p
         .store
@@ -1637,6 +1637,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     }];
     let mut definition = role.definition.clone();
     definition.model = Some(model);
+    definition.effort = Some(crate::Effort::ModelDefined);
     let role = p
         .store
         .update_role(role.reference, definition, &catalog)
@@ -1666,4 +1667,33 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         .update_role(role.reference, definition, &[])
         .unwrap();
     assert_eq!(p.store.team_revision(task.team.unwrap()).unwrap(), config);
+}
+
+#[test]
+fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
+    let mut p = Project::new();
+    let team = p.store.default_team().unwrap();
+    let mut config = team.config;
+    config.roles[0].effort_requires_selection = true;
+    let team = p.store.update_team(team.reference, config).unwrap();
+    let branches = p.git(&["branch", "--list"]);
+    let error = p
+        .store
+        .create_git_task_with_team("blocked effort", &p.source, "HEAD", Some(team.reference.id))
+        .unwrap_err();
+    assert!(error.to_string().contains("supported effort"));
+    assert_eq!(
+        p.store
+            .db
+            .query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        fs::read_dir(p.store.path.with_extension("workspaces"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(p.git(&["branch", "--list"]), branches);
 }

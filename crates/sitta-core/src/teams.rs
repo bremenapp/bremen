@@ -33,10 +33,14 @@ pub enum RoleKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedTeamRole")]
 pub struct TeamRole {
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
     pub inherits_role_model: bool,
+    pub inherits_role_effort: bool,
+    #[serde(default)]
+    pub effort_requires_selection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<RoleRef>,
     #[serde(default)]
@@ -49,6 +53,46 @@ pub struct TeamRole {
     pub instructions: String,
     pub execution: ExecutionOverrides,
     pub functions: Vec<String>,
+}
+
+// v20/v21 coupled effort inheritance to model inheritance. Project that contract
+// when reading old JSON while preserving the original task revision on disk.
+#[derive(Deserialize)]
+struct SavedTeamRole {
+    #[serde(default)]
+    inherits_role_model: bool,
+    inherits_role_effort: Option<bool>,
+    #[serde(default)]
+    effort_requires_selection: bool,
+    definition: Option<RoleRef>,
+    #[serde(default)]
+    kind: RoleKind,
+    #[serde(default)]
+    required: bool,
+    id: String,
+    name: String,
+    instructions: String,
+    execution: ExecutionOverrides,
+    functions: Vec<String>,
+}
+impl From<SavedTeamRole> for TeamRole {
+    fn from(saved: SavedTeamRole) -> Self {
+        Self {
+            inherits_role_effort: saved
+                .inherits_role_effort
+                .unwrap_or(saved.inherits_role_model),
+            inherits_role_model: saved.inherits_role_model,
+            effort_requires_selection: saved.effort_requires_selection,
+            definition: saved.definition,
+            kind: saved.kind,
+            required: saved.required,
+            id: saved.id,
+            name: saved.name,
+            instructions: saved.instructions,
+            execution: saved.execution,
+            functions: saved.functions,
+        }
+    }
 }
 
 /// A configurable task function, not an installed tool or an execution permission.
@@ -339,6 +383,8 @@ impl TeamConfig {
             ].into_iter().map(|(id, name, kind, instructions)| TeamRole {
                 definition: None,
             inherits_role_model: false,
+            inherits_role_effort: false,
+            effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
                 kind,
                 required: false,
@@ -582,6 +628,10 @@ impl TeamConfig {
         role: &str,
         function: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
+        ensure!(
+            !self.role(role)?.effort_requires_selection,
+            "choose an effort supported by the role's current model before starting work"
+        );
         let choices = self.execution_preferences(role, function)?;
         let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
         else {
@@ -721,6 +771,14 @@ pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<TeamRef> {
 }
 
 pub(crate) fn attach(db: &Connection, task: i64, team: TeamRef) -> Result<()> {
+    ensure!(
+        revision(db, team)?
+            .config
+            .roles
+            .iter()
+            .all(|r| !r.effort_requires_selection),
+        "choose a supported effort for each role before creating a task"
+    );
     db.execute("INSERT INTO task_teams VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision", params![task, team.id, team.revision])?;
     Ok(())
 }
@@ -873,15 +931,17 @@ impl Store {
         let mut config = config;
         let previous = revision(&tx, expected)?.config;
         for member in &mut config.roles {
-            if member.inherits_role_model
-                && previous
-                    .roles
-                    .iter()
-                    .find(|r| r.id == member.id)
-                    .is_some_and(|r| r.execution != member.execution)
-            {
-                // The compatibility host edits concrete team execution directly.
-                member.inherits_role_model = false;
+            if let Some(old) = previous.roles.iter().find(|r| r.id == member.id) {
+                if old.execution.model != member.execution.model {
+                    member.inherits_role_model = false;
+                }
+                if old.execution.effort != member.execution.effort {
+                    member.inherits_role_effort = false;
+                }
+                ensure!(
+                    !old.effort_requires_selection || member.effort_requires_selection,
+                    "use set_role_execution to resolve an unsupported effort"
+                );
             }
         }
         ensure!(

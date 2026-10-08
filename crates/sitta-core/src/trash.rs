@@ -813,6 +813,7 @@ mod tests {
         }];
         let mut definition = role.definition;
         definition.model = Some(model);
+        definition.effort = Some(crate::Effort::ModelDefined);
         let role = store
             .update_role(role.reference, definition, &catalog)
             .unwrap()

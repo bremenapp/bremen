@@ -911,10 +911,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::trash::ensure_workspace_available(&tx, &source)?;
         let reference = select(&tx)?;
-        let directory = tempfile::Builder::new()
+        let pending_directory = tempfile::Builder::new()
             .prefix("task-")
-            .tempdir_in(&manager)?
-            .keep();
+            .tempdir_in(&manager)?;
+        let directory = pending_directory.path().to_path_buf();
         let token = directory
             .file_name()
             .context("missing workspace name")?
@@ -945,6 +945,8 @@ impl Store {
         )?;
         audit(&tx, id, None, "git_workspace_preparing", &value)?;
         tx.commit()?;
+        // Failed configuration validation must not leave an untracked workspace.
+        let _ = pending_directory.keep();
         self.prepare_git(&lock, &mut value, &selected)
             .with_context(|| {
                 format!("Git task {id} remains recorded; inspect its workspace before recovery")

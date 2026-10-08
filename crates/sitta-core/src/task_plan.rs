@@ -420,6 +420,8 @@ mod tests {
             }],
         )?;
         team.roles.push(TeamRole {
+            inherits_role_effort: false,
+            effort_requires_selection: false,
             definition: None,
             inherits_role_model: false,
             id: "compatibility".into(),

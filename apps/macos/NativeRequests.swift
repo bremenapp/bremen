@@ -158,6 +158,21 @@ enum NativeRequests {
     // nil removes this team's override and restores the role model.
     let model: ModelIdentity?
   }
+  struct SetRoleExecution: NativeRequest {
+    static let operation = "set_role_execution"
+    typealias Reply = RoleTeamRevision
+    let expected: TeamReference
+    let role: Int64
+    // Each nil independently restores the corresponding role setting.
+    let model: ModelIdentity?
+    let effort: Effort?
+  }
+  struct TaskExecution: NativeRequest {
+    static let operation = "task_execution"
+    typealias Reply = RoleTeamRevision
+    let task_id: Int64
+    let session: String
+  }
   struct CreateTaskWithRoles: NativeRequest {
     static let operation = "create_task_with_roles"
     typealias Reply = CreatedTaskReply

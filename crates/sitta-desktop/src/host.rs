@@ -78,6 +78,16 @@ pub(super) enum Request {
         role: i64,
         model: Option<ModelId>,
     },
+    SetRoleExecution {
+        expected: TeamRef,
+        role: i64,
+        model: Option<ModelId>,
+        effort: Option<Effort>,
+    },
+    TaskExecution {
+        task_id: i64,
+        session: String,
+    },
     ConfigureTeam {
         expected: TeamRef,
         model: ModelId,
@@ -689,6 +699,24 @@ impl AppHost {
                 model,
                 &self.settings.catalog,
             )?)?),
+            Request::SetRoleExecution {
+                expected,
+                role,
+                model,
+                effort,
+            } => Ok(serde_json::to_value(self.store.set_role_execution(
+                expected,
+                role,
+                model,
+                effort,
+                &self.settings.catalog,
+            )?)?),
+            Request::TaskExecution { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.task_execution_team(task_id)?,
+                )?)
+            }
             Request::ConfigureTeam {
                 expected,
                 model,
@@ -712,18 +740,25 @@ impl AppHost {
                 // The existing team editor configures unconfigured starter roles
                 // through shared team values until the role editor is available.
                 for role in &mut team.config.roles {
-                    if role.inherits_role_model
-                        && (role.execution.model == Some(Preference::Sitta)
-                            || role.execution.effort == Some(Preference::Sitta))
-                    {
-                        if role.execution.model == Some(Preference::Sitta) {
-                            role.execution.model = None;
-                        }
-                        if role.execution.effort == Some(Preference::Sitta) {
-                            role.execution.effort = None;
-                        }
+                    if role.inherits_role_model && role.execution.model == Some(Preference::Sitta) {
+                        role.execution.model = None;
                         role.inherits_role_model = false;
                     }
+                    if role.inherits_role_effort && role.execution.effort == Some(Preference::Sitta)
+                    {
+                        role.execution.effort = None;
+                        role.inherits_role_effort = false;
+                    }
+                }
+                for role in &team.config.roles {
+                    let (model, effort) = team.config.configured_execution(&role.id, None)?;
+                    ExecutionSelection::resolve(
+                        team.config.execution_preferences(&role.id, None)?,
+                        &model,
+                        effort,
+                        "사용자의 크루 실행값",
+                        &self.settings.catalog,
+                    )?;
                 }
                 self.store.update_team(expected, team.config)?;
                 self.home(None)
