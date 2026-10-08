@@ -24,7 +24,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
       "recovery", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
-      "publication", "limit_question", "waiting_until",
+      "publication", "limit_question", "waiting_until", "task_plan", "native_plan",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
     }
@@ -149,7 +149,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)
-    precondition(updatedRole.definition.kind == .readOnly)
+    precondition(updatedRole.definition.symbol == .eye)
+    precondition(createdTeam.config.roles[0].symbol == .eye)
+    precondition(createdTeam.config.permission_contract == .perCall)
+    precondition(createdTeam.config.roles[0].kind == nil)
     precondition(createdTeam.config.roles[0].inherits_role_model)
     precondition(!overriddenTeam.config.roles[0].inherits_role_model)
     precondition(inheritedTeam.config.roles[0].inherits_role_model)
@@ -173,6 +176,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let runtimeTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
     precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))
     precondition(limit.limit_question!.effort == .level("high"))
+    precondition(limit.limit_question!.can_continue && limit.limit_question!.window != nil)
+    precondition(state.control.task_plan!.plan.responsibilities.count > 0)
+    precondition(state.control.task_plan!.evidence[0].assessment.evidence.count > 0)
+    let nativePlan = try decode(NativePlan.self, "native_plan")
+    precondition(nativePlan.steps[0].status == .inProgress && nativePlan.attempt_id == 42)
+    let badStep = changing(fixtures["native_plan"]!["steps"].items[0], "status", to: .string("unknown"))
+    try rejects(NativePlan.self, changing(fixtures["native_plan"]!, "steps", to: .array([badStep])))
     precondition(roles.models[0].effort.supports(.level("low")))
     precondition(!roles.models[0].effort.supports(.modelDefined))
     let definedSupport = try JSONDecoder().decode(EffortSupport.self, from: Data(#"{"kind":"model_defined"}"#.utf8))
@@ -261,6 +271,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "current", base: "HEAD", roles: [updatedRole.reference], request: "Inspect")),
       requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "git_worktree", base: "HEAD", roles: [updatedRole.reference], planner: updatedRole.id, request: "Inspect")),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
+      requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .continueTo100))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!, effort: .level("low"))))),
       requestJSON(NativeRequests.CurrentFolderChanges(task_id: id, session: snapshot.session)),

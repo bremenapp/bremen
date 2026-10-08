@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LimitQuestion {
+    #[serde(default)]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub can_continue: bool,
     pub role: String,
     pub model: ModelId,
     #[serde(default)]
@@ -32,6 +36,11 @@ impl LimitQuestion {
             format!("약 {}시간 {}분 뒤 리셋 예정", minutes / 60, minutes % 60)
         };
         let mut text = format!("{} 역할의 사용 한도에 닿았습니다. {reset}.\n리셋까지 기다리기 / 다른 모델로 이어 가기 / 멈추기 중 선택하세요.\n답변: 기다리기, 모델 번호, 또는 멈추기. 앱을 다시 열면 자동 실행하지 않습니다.", self.role);
+        if self.can_continue {
+            text.push_str(
+                "\n이 작업만 100%까지 계속할 수도 있습니다. 답변: 이 작업만 100%까지 계속",
+            );
+        }
         if let Some(effort) = &self.effort {
             text.push_str(&format!("\n현재 effort: {}", effort_label(effort)));
         }
@@ -60,6 +69,7 @@ impl LimitQuestion {
     fn parse(&self, answer: &str) -> Result<LimitChoice> {
         match answer.trim() {
             "기다리기" | "리셋까지 기다리기" | "wait" => Ok(LimitChoice::Wait),
+            "이 작업만 100%까지 계속" | "continue_to_100" => Ok(LimitChoice::ContinueTo100),
             "멈추기" | "stop" => Ok(LimitChoice::Stop),
             value => {
                 let (value, effort) = match value.split_once(" / effort ") {
@@ -97,6 +107,8 @@ fn effort_label(effort: &Effort) -> &str {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "choice", rename_all = "snake_case")]
 pub enum LimitChoice {
+    #[serde(rename = "continue_to_100")]
+    ContinueTo100,
     Wait,
     Switch {
         model: ModelId,
@@ -207,6 +219,34 @@ pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<Execu
     Ok(team)
 }
 
+/// Bind fresh task-only exceptions to an otherwise unchanged global policy.
+pub(crate) fn apply_grants(db: &Connection, task_id: i64, policy: &mut Policy) -> Result<()> {
+    for model in &mut policy.models {
+        for limit in &mut model.limits {
+            limit.continue_until_reset = None;
+        }
+    }
+    let mut query =
+        db.prepare_cached("SELECT model,window,resets_ms FROM task_quota_grants WHERE task_id=?1")?;
+    let rows = query.query_map([task_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (model, window, reset) = row?;
+        let model: ModelId = decode(model)?;
+        if let Some(rule) = policy.models.iter_mut().find(|r| r.model == model) {
+            if let Some(limit) = rule.limits.iter_mut().find(|l| l.window == window) {
+                limit.continue_until_reset = Some(reset);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn limit_question(&self, task: i64) -> Result<Option<LimitQuestion>> {
         read(&self.db, task)
@@ -255,6 +295,17 @@ pub(crate) fn answer_in(
         "limit question belongs to another execution"
     );
     match &choice {
+        LimitChoice::ContinueTo100 => {
+            ensure!(
+                question.can_continue && question.resets_ms > now()?,
+                "현재 한도 질문에서는 100%까지 계속할 수 없습니다. 한도를 다시 확인하세요"
+            );
+            let window = question.window.as_ref().context("한도 구간이 없습니다")?;
+            db.execute("INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id,model,window) DO UPDATE SET resets_ms=excluded.resets_ms",
+                params![task_id, encode(&question.model)?, window, question.resets_ms])?;
+            audit(db, task_id, None, "task_quota_granted", &question)?;
+            db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
+        }
         LimitChoice::Wait => {
             question.waiting = true;
             db.execute(
@@ -376,7 +427,7 @@ impl Store {
         &mut self,
         flow: &mut crate::orchestration::Workflow,
         catalog: &[ModelCapabilities],
-        resets_ms: i64,
+        limit: &crate::policy::QuotaLimitReached,
         reason: String,
     ) -> Result<crate::orchestration::Status> {
         let tx = self
@@ -392,10 +443,12 @@ impl Store {
             anyhow::bail!("limit needs a model action")
         };
         let question = LimitQuestion {
+            window: Some(limit.window.clone()),
+            can_continue: limit.can_continue,
             role: request.role.clone(),
             model: request.model.clone(),
             effort: Some(request.effort.clone()),
-            resets_ms,
+            resets_ms: limit.resets_ms,
             reason,
             models: catalog
                 .iter()
@@ -452,5 +505,73 @@ impl Store {
         crate::orchestration::storage::update(&tx, flow)?;
         tx.commit()?;
         Ok(None)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn grants_are_task_model_window_scoped_and_live_policy_keeps_its_caps() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let one = store.create_task("one", &workspace)?;
+        let two = store.create_task("two", &workspace)?;
+        let model = ModelId {
+            provider: "p".into(),
+            account: "a".into(),
+            product: "s".into(),
+            model: "m".into(),
+        };
+        let policy = Policy {
+            revision: "initial".into(),
+            models: ["m", "other"]
+                .into_iter()
+                .map(|name| ModelPolicy {
+                    model: ModelId {
+                        model: name.into(),
+                        ..model.clone()
+                    },
+                    allow_workspace_write: true,
+                    limits: ["short", "weekly"]
+                        .into_iter()
+                        .map(|window| QuotaLimit {
+                            window: window.into(),
+                            max_percent: 90.0,
+                            max_age_ms: 60_000,
+                            continue_until_reset: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        store.db.execute(
+            "INSERT INTO task_quota_grants VALUES(?1,?2,'short',9000)",
+            params![one.id, encode(&model)?],
+        )?;
+        let source = std::sync::Arc::new(std::sync::RwLock::new(policy.clone()));
+        store.live_policy = Some(source.clone());
+        let mut applied = policy.clone();
+        store.refresh_policy(one.id, &mut applied)?;
+        assert_eq!(applied.models[0].limits[0].continue_until_reset, Some(9000));
+        assert_eq!(applied.models[0].limits[1].continue_until_reset, None);
+        assert_eq!(applied.models[1].limits[0].continue_until_reset, None);
+        store.refresh_policy(two.id, &mut applied)?;
+        assert_eq!(applied, policy);
+        source.write().unwrap().models[0].limits[0].max_percent = 70.0;
+        store.refresh_policy(one.id, &mut applied)?;
+        assert_eq!(applied.models[0].limits[0].max_percent, 70.0);
+        assert_eq!(applied.models[0].limits[0].continue_until_reset, Some(9000));
+        assert_eq!(
+            source.read().unwrap().models[0].limits[0].continue_until_reset,
+            None
+        );
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite"))?;
+        apply_grants(&store.db, one.id, &mut applied)?;
+        assert_eq!(applied.models[0].limits[0].continue_until_reset, Some(9000));
+        Ok(())
     }
 }

@@ -22,6 +22,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
             model: assignment.model.clone(),
             allow_workspace_write: true,
             limits: vec![QuotaLimit {
+                continue_until_reset: None,
                 window: "gemini-weekly".into(),
                 max_percent: 80.,
                 max_age_ms: 60_000,
@@ -526,6 +527,7 @@ fn live_connect(p: &mut Project) -> Result<GeminiAttempt> {
     eprintln!("live native: discover account, models and quota");
     let d = GeminiDiscovery::read(&mut p.store, &executable)?;
     let assignment = Assignment {
+        purpose: None,
         model: ModelId {
             provider: "google".into(),
             product: "antigravity-cli".into(),
@@ -548,6 +550,7 @@ fn live_connect(p: &mut Project) -> Result<GeminiAttempt> {
             model: assignment.model.clone(),
             allow_workspace_write: true,
             limits: vec![QuotaLimit {
+                continue_until_reset: None,
                 window: "gemini-weekly".into(),
                 max_percent: 100.,
                 max_age_ms: 60_000,

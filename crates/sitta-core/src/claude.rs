@@ -467,7 +467,10 @@ impl ClaudeAttempt {
         }
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
-        store.refresh_policy(&mut self.policy);
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         let result = self.refresh_observation(store);
         if result.is_err() {
             self.state.protocol_failed = true;

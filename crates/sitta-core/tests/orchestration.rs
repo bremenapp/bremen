@@ -183,6 +183,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                     .observations()
                     .iter()
                     .map(|o| QuotaLimit {
+                        continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
@@ -242,15 +243,19 @@ fn start(
         role.definition = None;
         role.inherits_role_model = false;
         role.inherits_role_effort = false;
-        role.kind = if request.purpose == flow::Purpose::Review {
-            RoleKind::Review
-        } else {
-            RoleKind::Work
-        };
         role.execution.model = Some(Preference::Fixed(request.model.clone()));
         role.execution.effort = Some(Preference::Fixed(request.effort.clone()));
         role.required = true;
     }
+    let reviews: Vec<_> = std::iter::once(&initial)
+        .chain(roles)
+        .filter(|r| r.purpose == flow::Purpose::Review)
+        .map(|r| r.role.clone())
+        .collect();
+    fs::write(
+        p.root.path().join("review-roles.json"),
+        serde_json::to_vec(&reviews)?,
+    )?;
     let saved = p.store.update_team(team.reference, config)?;
     p.pin_fixture_team(saved.reference)?;
     p.store.start_workflow(p.task.id, initial)
@@ -264,6 +269,12 @@ fn decision(p: &Project, action: flow::Action) -> String {
     };
     let team = p.store.execution_snapshot(flow.team).unwrap();
     let existing = p.store.task_plan(p.task.id).unwrap();
+    let review_path = p.root.path().join("review-roles.json");
+    let reviews: Vec<String> = if review_path.exists() {
+        serde_json::from_slice(&fs::read(review_path).unwrap()).unwrap()
+    } else {
+        vec![]
+    };
     let plan = existing.is_none().then(|| TaskPlan {
         responsibilities: team
             .config
@@ -271,6 +282,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
             .iter()
             .filter(|r| r.required || r.id == active.role)
             .map(|r| RoleResponsibility {
+                requires_review: reviews.contains(&r.id),
                 role: r.id.clone(),
                 scope: "Inspect or repair the fixture API".into(),
                 acceptance: "Greeting shape and trimming satisfy the request".into(),
@@ -1153,7 +1165,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        22
+        23
     );
     Ok(())
 }
@@ -1216,6 +1228,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
                 .observations()
                 .iter()
                 .map(|o| QuotaLimit {
+                    continue_until_reset: None,
                     window: o.bucket.window.clone(),
                     max_percent: 80.,
                     max_age_ms: 60_000,
@@ -1564,7 +1577,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
 
 #[test]
 fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
-    for mode in ["replan", "finish", "model", "effort", "kind", "unassigned"] {
+    for mode in ["replan", "finish", "model", "effort", "unassigned"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
         let initial = request(
@@ -1618,9 +1631,6 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             }
             "effort" => {
                 invalid["action"]["request"]["effort"] = json!({"kind":"level","value":"low"});
-            }
-            "kind" => {
-                invalid["action"]["request"]["purpose"] = json!("work");
             }
             _ => {
                 let mut unused = initial;
@@ -2472,13 +2482,14 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,
             effort_requires_selection: false,
             definition: None,
             inherits_role_model: false,
             id: "security".into(),
             name: "Security".into(),
-            kind: RoleKind::Review,
+            kind: None,
             required: true,
             instructions: "Inspect security independently".into(),
             execution: ExecutionOverrides::default(),
@@ -3326,6 +3337,7 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     assert!(question.reason.contains("quota limit reached"));
     assert!(!question.waiting);
     let bypass = Assignment {
+        purpose: None,
         model: first.model.clone(),
         role: first.role.clone(),
         team: None,
@@ -3899,11 +3911,11 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     .model;
     let role = p.store.create_role(
         RoleDefinition {
+            symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
             model: Some(original_model.clone()),
             name: "General".into(),
             instructions: "Handle the fixture request".into(),
-            kind: RoleKind::Work,
             functions: vec![],
         },
         &models.catalog,
@@ -4020,5 +4032,123 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
             .0,
         future_model
     );
+    Ok(())
+}
+
+#[test]
+fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let original_policy = serde_json::to_value(&models.policy)?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first.clone(), &[])?;
+    let pinned = p.store.execution_snapshot(p.task.team.unwrap())?;
+    p.mode(Provider::Codex, "quota-high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let question = p.store.limit_question(p.task.id)?.unwrap();
+    assert!(question.can_continue && question.window.is_some());
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+    assert!(p
+        .store
+        .answer_limit(p.task.id, revision + 1, LimitChoice::ContinueTo100)
+        .is_err());
+    p.store
+        .answer_limit(p.task.id, revision, LimitChoice::ContinueTo100)?;
+    assert!(p.store.limit_question(p.task.id)?.is_none());
+    assert!(p
+        .store
+        .answer_limit(p.task.id, revision, LimitChoice::ContinueTo100)
+        .is_err());
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: first }),
+        None,
+    )?;
+    fs::write(p.root.path().join("codex/native-quota"), "95")?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    data["next_quota"] = json!(100);
+    fs::write(path, serde_json::to_vec(&data)?)?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let next = p.store.limit_question(p.task.id)?.unwrap();
+    assert_eq!(next.window, question.window);
+    assert!(!next.can_continue);
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    assert!(p
+        .store
+        .answer_limit(p.task.id, flow.revision, LimitChoice::ContinueTo100)
+        .is_err());
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    assert!(report.attempts[0]
+        .attempt
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
+    assert_eq!(serde_json::to_value(&models.policy)?, original_policy);
+    assert_eq!(p.store.execution_snapshot(p.task.team.unwrap())?, pinned);
+    Ok(())
+}
+
+#[test]
+fn a_role_can_change_purpose_but_work_cannot_satisfy_required_review() -> Result<()> {
+    for purpose in [flow::Purpose::Work, flow::Purpose::ReadOnly] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let first = request(&models.catalog, Provider::Codex, "orchestrator", purpose);
+        let mut review = first.clone();
+        review.purpose = flow::Purpose::Review;
+        start(&mut p, first, std::slice::from_ref(&review))?;
+        let mut host = Host::new();
+        let complete = flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Fixture complete".into(),
+                evidence: "Inspected fixture source".into(),
+                limitations: vec![],
+            },
+        };
+        response(&p, Provider::Codex, &decision(&p, complete.clone()), None)?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert!(p
+            .store
+            .workflow(p.task.id)?
+            .unwrap()
+            .decision_repair
+            .is_some());
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        response(
+            &p,
+            Provider::Codex,
+            &decision(&p, flow::Action::Model { request: review }),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        response(&p, Provider::Codex, &decision(&p, complete), None)?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        let plan = p.store.task_plan(p.task.id)?.unwrap();
+        assert_eq!(plan.evidence.len(), 1);
+        assert_eq!(plan.evidence[0].purpose, Some(Purpose::Review));
+        let report = p.store.report(p.task.id)?;
+        let first = &report.attempts.first().unwrap().attempt;
+        let last = &report.attempts.last().unwrap().attempt;
+        assert_eq!(first.assignment.purpose, Some(purpose));
+        assert_eq!(last.assignment.purpose, Some(Purpose::Review));
+        assert_ne!(first.id, last.id);
+        assert!(!last.assignment.writes_workspace);
+    }
     Ok(())
 }

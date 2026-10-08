@@ -53,6 +53,9 @@ pub(crate) fn audit(
             entry(
                 TimelineKind::Task,
                 match choice {
+                    crate::LimitChoice::ContinueTo100 => {
+                        "이 작업만 현재 구간의 100%까지 계속하기로 했습니다"
+                    }
                     crate::LimitChoice::Wait => "리셋까지 기다리기를 선택했습니다",
                     crate::LimitChoice::Switch { .. } => "다른 모델로 이어 가기를 선택했습니다",
                     crate::LimitChoice::Stop => "한도 질문에서 멈추기를 선택했습니다",

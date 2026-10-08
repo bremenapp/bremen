@@ -433,7 +433,10 @@ impl GeminiAttempt {
         request: &GeminiApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
-        store.refresh_policy(&mut self.policy);
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         if decision == ApprovalDecision::Approve {
             self.refresh_native_quota(store)?;
         }

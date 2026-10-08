@@ -107,11 +107,13 @@ impl Project {
                 allow_workspace_write: true,
                 limits: vec![
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "300m".into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
                     },
                     QuotaLimit {
+                        continue_until_reset: None,
                         window: "10080m".into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
@@ -123,6 +125,7 @@ impl Project {
             .start_attempt(
                 task.id,
                 Assignment {
+                    purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
                         preferences: ExecutionPreferences::default(),
@@ -616,6 +619,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             .iter()
             .filter(|o| o.bucket.product == "codex")
             .map(|o| QuotaLimit {
+                continue_until_reset: None,
                 window: o.bucket.window.clone(),
                 max_percent: 80.,
                 max_age_ms: 60_000,
@@ -630,6 +634,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             }],
         };
         let assignment = Assignment {
+            purpose: None,
             model,
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences::default(),

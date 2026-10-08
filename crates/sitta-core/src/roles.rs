@@ -11,8 +11,38 @@ pub struct RoleRef {
     pub revision: i64,
 }
 
+/// Stable asset identifiers; rendering belongs to the client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleSymbol {
+    Compass,
+    MagnifyingGlass,
+    Code,
+    ShieldCheck,
+    #[default]
+    Sparkles,
+    Pen,
+    Eye,
+    Flask,
+    Book,
+    Bug,
+}
+impl RoleSymbol {
+    pub(crate) fn for_name(name: &str) -> Self {
+        match name {
+            "Lead" => Self::Compass,
+            "Explore" => Self::MagnifyingGlass,
+            "Implementation" => Self::Code,
+            "Verification" => Self::ShieldCheck,
+            _ => Self::Sparkles,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedRoleDefinition")]
 pub struct RoleDefinition {
+    pub symbol: RoleSymbol,
     /// None is retained for initial or historical roles not yet configured.
     #[serde(default)]
     pub model: Option<ModelId>,
@@ -20,8 +50,31 @@ pub struct RoleDefinition {
     pub effort: Option<Effort>,
     pub name: String,
     pub instructions: String,
-    pub kind: RoleKind,
     pub functions: Vec<RoleFunction>,
+}
+
+#[derive(Deserialize)]
+struct SavedRoleDefinition {
+    model: Option<ModelId>,
+    effort: Option<Effort>,
+    symbol: Option<RoleSymbol>,
+    name: String,
+    instructions: String,
+    functions: Vec<RoleFunction>,
+}
+impl From<SavedRoleDefinition> for RoleDefinition {
+    fn from(saved: SavedRoleDefinition) -> Self {
+        Self {
+            symbol: saved
+                .symbol
+                .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
+            model: saved.model,
+            effort: saved.effort,
+            name: saved.name,
+            instructions: saved.instructions,
+            functions: saved.functions,
+        }
+    }
 }
 
 /// Role instructions can describe a function without choosing another model.
@@ -109,6 +162,7 @@ pub enum CompositionKind {
 
 fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
+        symbol: role.symbol,
         model: match config.execution_preferences(&role.id, None)?.model {
             Preference::Fixed(model) => Some(model),
             Preference::Sitta => None,
@@ -119,7 +173,6 @@ fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefi
         },
         name: role.name.clone(),
         instructions: role.instructions.clone(),
-        kind: role.kind,
         functions: role
             .functions
             .iter()
@@ -179,6 +232,7 @@ fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 }
 
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
+    config.per_call_permissions();
     config.validate()?;
     ensure!(
         config.runtime_models.is_empty(),
@@ -302,11 +356,11 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
     }
     // A general role is available even when upgrading a customized installation.
     insert(db, RoleDefinition {
+        symbol: RoleSymbol::Sparkles,
         model: None,
         effort: None,
         name: "General".into(),
         instructions: "Handle the request from planning through completion. Verify the result with evidence appropriate to the work.".into(),
-        kind: RoleKind::Work,
         functions: vec![],
     })?;
     Ok(())
@@ -416,6 +470,7 @@ fn compose(
             config.functions.push(function);
         }
         config.roles.push(ExecutionRole {
+            symbol: role.definition.symbol,
             definition: Some(*reference),
             inherits_role_model: models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
@@ -425,7 +480,7 @@ fn compose(
             id,
             name: role.definition.name,
             instructions: role.definition.instructions,
-            kind: role.definition.kind,
+            kind: None,
             required: models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
                 .is_some_and(|v| v.required),
@@ -614,8 +669,9 @@ impl Store {
                 }
                 member.definition = Some(role.reference);
                 member.name = role.definition.name.clone();
+                member.symbol = role.definition.symbol;
                 member.instructions = role.definition.instructions.clone();
-                member.kind = role.definition.kind;
+                member.kind = None;
             }
             config.functions.retain(|f| {
                 !retired.contains(&f.id) || config.roles.iter().any(|r| r.functions.contains(&f.id))

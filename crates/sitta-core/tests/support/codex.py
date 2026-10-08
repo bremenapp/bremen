@@ -26,6 +26,8 @@ def complete(state):
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def native_work(plan):
+    if plan.get("native_plan"):
+        notify("turn/plan/updated", {"threadId":thread_id,"turnId":turn,"plan":plan["native_plan"]})
     if plan.get('progress'):
         for method in ['item/reasoning/summaryTextDelta', 'item/commandExecution/outputDelta']:
             for source_thread, source_turn in [('foreign-thread', turn), (thread_id, 'stale-turn')]:

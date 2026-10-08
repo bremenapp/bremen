@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 22, "database requires a newer Sitta version");
+            ensure!(version <= 23, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 22, "database requires a newer Sitta version");
+        ensure!(version <= 23, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -566,6 +566,10 @@ impl Store {
             // Explicit effort and independent inheritance are incompatible with old writers.
             tx.pragma_update(None, "user_version", 22)?;
         }
+        if version < 23 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS task_quota_grants(task_id INTEGER NOT NULL REFERENCES tasks(id),model TEXT NOT NULL,window TEXT NOT NULL,resets_ms INTEGER NOT NULL,PRIMARY KEY(task_id,model,window)); PRAGMA user_version=23;")?;
+            crate::teams::migrate_permissions(&tx)?;
+        }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -670,15 +674,17 @@ impl Store {
     pub(crate) fn admission_policy(&self, id: i64) -> Result<Policy> {
         let raw: String = self.db.query_row(
             "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1", [id], |r| r.get(0))?;
-        let (policy, _): (Policy, Vec<QuotaObservation>) = decode(raw)?;
+        let (mut policy, _): (Policy, Vec<QuotaObservation>) = decode(raw)?;
+        crate::limits::apply_grants(&self.db, self.attempt(id)?.task_id, &mut policy)?;
         Ok(policy)
     }
 
     /// Refresh a cached policy at a turn or tool admission, never on a timer.
-    pub(crate) fn refresh_policy(&self, policy: &mut Policy) {
+    pub(crate) fn refresh_policy(&self, task_id: i64, policy: &mut Policy) -> Result<()> {
         if let Some(source) = &self.live_policy {
             *policy = source.read().unwrap().clone();
         }
+        crate::limits::apply_grants(&self.db, task_id, policy)
     }
 
     /// Preserve a quota-only stop separately from permission/protocol failure.
@@ -831,12 +837,15 @@ impl Store {
                 "artifacts changed before native turn submission; reconcile before continuing"
             );
         }
+        let mut policy = policy.clone();
+        crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;
+        let policy = &policy;
         authorize(policy, &value.assignment, observations, now()?)?;
         let previous: String = tx.query_row(
             "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1",
             [id], |r| r.get(0))?;
         let (previous, _): (Policy, Vec<QuotaObservation>) = decode(previous)?;
-        if previous != *policy {
+        if encode(&previous)? != encode(policy)? {
             audit(
                 &tx,
                 value.task_id,
@@ -961,7 +970,9 @@ impl Store {
                 && task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed before process activation"
         );
-        authorize(policy, &value.assignment, &observations, now()?)?;
+        let mut policy = policy.clone();
+        crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;
+        authorize(&policy, &value.assignment, &observations, now()?)?;
         activate()?;
         record.phase = ProcessPhase::Running;
         tx.execute(
@@ -1021,6 +1032,9 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut policy = policy.clone();
+        crate::limits::apply_grants(&tx, task_id, &mut policy)?;
+        let policy = &policy;
         authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
         crate::teams::bind_assignment(&tx, &task, &mut assignment)?;

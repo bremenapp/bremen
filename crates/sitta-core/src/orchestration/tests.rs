@@ -16,8 +16,9 @@ fn finish_fixture_model(
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
-                allow_workspace_write: false,
+                allow_workspace_write: true,
                 limits: vec![QuotaLimit {
+                    continue_until_reset: None,
                     window: "fixture".into(),
                     max_percent: 80.0,
                     max_age_ms: 60_000,
@@ -95,7 +96,6 @@ impl CompletedCheck {
         config.roles[0].inherits_role_model = false;
         config.roles[0].inherits_role_effort = false;
         config.roles[0].execution = ExecutionOverrides::default();
-        config.roles[0].kind = RoleKind::Review;
         let configured = store.update_team(team.reference, config)?;
         let task = store.create_task_with_team(
             &task.request,
@@ -111,6 +111,7 @@ impl CompletedCheck {
         let attempt_id = finish_fixture_model(&mut store, &mut flow, &request)?;
         let plan = TaskPlan {
             responsibilities: vec![RoleResponsibility {
+                requires_review: true,
                 role: "orchestrator".into(),
                 scope: "inspect fixture".into(),
                 acceptance: "unchanged files".into(),

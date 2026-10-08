@@ -33,6 +33,22 @@ struct RoleReference: Codable, Equatable, Sendable {
   let revision: Int64
 }
 
+enum RoleSymbol: String, Codable, CaseIterable, Sendable {
+  case compass, code, sparkles, pen, eye, flask, book, bug
+  case magnifyingGlass = "magnifying_glass"
+  case shieldCheck = "shield_check"
+}
+
+enum PermissionContract: String, Codable, Sendable {
+  case legacyRoles = "legacy_roles"
+  case perCall = "per_call"
+}
+enum CallPurpose: String, Codable, Sendable {
+  case work, review
+  case readOnly = "read_only"
+  case followUp = "follow_up"
+}
+
 enum RoleKind: String, Codable, Sendable {
   case work, review
   case readOnly = "read_only"
@@ -50,7 +66,7 @@ struct RoleDefinition: Codable, Equatable, Sendable {
   var effort: Effort? = nil
   var name: String
   var instructions: String
-  var kind: RoleKind
+  var symbol: RoleSymbol = .sparkles
   var functions: [RoleFunction] = []
 }
 
@@ -272,7 +288,9 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let definition: RoleReference?
       let name: String
       let instructions: String
-      let kind: RoleKind
+      // Only historical execution snapshots carry a fixed role kind.
+      let kind: RoleKind?
+      let symbol: RoleSymbol
       let required: Bool
       let inherits_role_model: Bool
       let inherits_role_effort: Bool
@@ -281,6 +299,7 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
     }
     let name: String
     let instructions: String
+    let permission_contract: PermissionContract
     let orchestrator: String?
     let preferences: Preferences
     let roles: [Member]
@@ -300,6 +319,8 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
 }
 
 struct LimitQuestion: Codable, Equatable, Sendable {
+  var window: String? = nil
+  var can_continue: Bool = false
   let role: String
   let model: ModelIdentity
   var effort: Effort? = nil
@@ -310,12 +331,13 @@ struct LimitQuestion: Codable, Equatable, Sendable {
 }
 
 enum LimitChoice: Encodable, Sendable {
-  case wait, stop
+  case wait, stop, continueTo100
   case switchModel(ModelIdentity, effort: Effort? = nil)
   private enum Key: String, CodingKey { case choice, model, effort }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .continueTo100: try fields.encode("continue_to_100", forKey: .choice)
     case .wait: try fields.encode("wait", forKey: .choice)
     case .stop: try fields.encode("stop", forKey: .choice)
     case .switchModel(let model, let effort):
@@ -356,6 +378,57 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
   let detail: JSON
 }
 
+struct NativePlan: Codable, Equatable, Sendable {
+  struct Step: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+      case pending, completed
+      case inProgress = "in_progress"
+    }
+    let step: String
+    let status: Status
+  }
+  let attempt_id: Int64
+  let role: String
+  let turn_id: String
+  let steps: [Step]
+}
+
+struct TaskPlanState: Codable, Equatable, Sendable {
+  struct Plan: Codable, Equatable, Sendable {
+    struct Responsibility: Codable, Equatable, Sendable {
+      let role: String
+      let scope: String
+      let acceptance: String
+      let requires_review: Bool
+    }
+    struct OmittedRole: Codable, Equatable, Sendable {
+      let role: String
+      let reason: String
+    }
+    let responsibilities: [Responsibility]
+    let omitted: [OmittedRole]
+    let reason: String
+  }
+  struct Evidence: Codable, Equatable, Sendable {
+    struct Assessment: Codable, Equatable, Sendable {
+      let summary: String
+      let evidence: String
+      let limitations: [String]
+    }
+    let role: String
+    let attempt_id: Int64
+    let workspace_revision: String
+    let last_command: Int64?
+    let last_tool: Int64?
+    let assessment: Assessment
+    let purpose: CallPurpose?
+  }
+  let team: ExecutionReference
+  let revision: Int64
+  let plan: Plan
+  let evidence: [Evidence]
+}
+
 struct ControlSnapshot: Codable, Equatable, Sendable {
   let session: String
   let revision: UInt64
@@ -370,6 +443,8 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   let can_cancel: Bool
   @RequiredNullable var question: String?
   @RequiredNullable var limit_question: LimitQuestion?
+  @RequiredNullable var task_plan: TaskPlanState? = nil
+  @RequiredNullable var native_plan: NativePlan? = nil
   @RequiredNullable var waiting_until: Int64?
   let pending_messages: UInt64
   // Publication and approval detail are displayed evidence, not action inputs.

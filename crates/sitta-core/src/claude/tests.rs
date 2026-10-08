@@ -43,6 +43,7 @@ impl Project {
                 limits: ["300m", "10080m"]
                     .into_iter()
                     .map(|window| QuotaLimit {
+                        continue_until_reset: None,
                         window: window.into(),
                         max_percent: 80.,
                         max_age_ms: 60_000,
@@ -54,6 +55,7 @@ impl Project {
             .start_attempt(
                 task.id,
                 Assignment {
+                    purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
                         preferences: ExecutionPreferences::default(),
@@ -459,6 +461,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             .iter()
             .filter(|o| o.bucket.product == "claude-code")
             .map(|o| QuotaLimit {
+                continue_until_reset: None,
                 window: o.bucket.window.clone(),
                 max_percent: 80.,
                 max_age_ms: 60_000,
@@ -473,6 +476,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             }],
         };
         let assignment = Assignment {
+            purpose: None,
             model,
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences::default(),
@@ -911,6 +915,7 @@ fn live_subscription_quota_admission() {
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
     let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let a = Assignment {
+        purpose: None,
         model: ModelId {
             provider: "anthropic".into(),
             product: "claude-code".into(),
@@ -935,6 +940,7 @@ fn live_subscription_quota_admission() {
             limits: ["300m", "10080m"]
                 .into_iter()
                 .map(|window| QuotaLimit {
+                    continue_until_reset: None,
                     window: window.into(),
                     max_percent: 80.,
                     max_age_ms: 60_000,

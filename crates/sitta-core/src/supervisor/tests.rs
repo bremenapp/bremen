@@ -70,6 +70,7 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
         .start_attempt(
             task,
             Assignment {
+                purpose: None,
                 model: model(),
                 selection: Some(ExecutionSelection {
                     preferences: ExecutionPreferences::default(),
@@ -87,6 +88,7 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                     model: model(),
                     allow_workspace_write: true,
                     limits: vec![QuotaLimit {
+                        continue_until_reset: None,
                         window: "test".into(),
                         max_percent: 80.0,
                         max_age_ms: 30_000,

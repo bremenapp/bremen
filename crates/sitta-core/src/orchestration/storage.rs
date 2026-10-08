@@ -147,7 +147,7 @@ fn previous_orchestration_request(
             function: binding.function,
             model: assignment.model,
             effort,
-            purpose: Purpose::of(team.config.role(role)?.kind),
+            purpose: team.config.initial_purpose(role)?,
             instructions: String::new(),
             reason: String::new(),
         }));
@@ -859,7 +859,7 @@ impl Store {
         request.purpose = if completion.is_some() {
             Purpose::FollowUp
         } else {
-            Purpose::of(team.config.role(orchestrator)?.kind)
+            team.config.initial_purpose(orchestrator)?
         };
         request.instructions = instructions.into();
         request.reason = reason.into();

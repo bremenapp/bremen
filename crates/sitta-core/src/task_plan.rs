@@ -10,6 +10,8 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleResponsibility {
+    #[serde(default)]
+    pub requires_review: bool,
     pub role: String,
     pub scope: String,
     pub acceptance: String,
@@ -32,6 +34,8 @@ pub struct TaskPlan {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleEvidence {
+    #[serde(default)]
+    pub purpose: Option<Purpose>,
     pub role: String,
     pub attempt_id: i64,
     pub workspace_revision: String,
@@ -48,6 +52,97 @@ pub struct TaskPlanState {
     pub revision: i64,
     pub plan: TaskPlan,
     pub evidence: Vec<RoleEvidence>,
+}
+
+/// Provider-native progress for the active attempt and turn, separate from the
+/// durable responsibility plan. Absence means the provider supplied no list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativePlan {
+    pub attempt_id: i64,
+    pub role: String,
+    pub turn_id: String,
+    pub steps: Vec<NativePlanStep>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativePlanStep {
+    pub step: String,
+    pub status: NativePlanStatus,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativePlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+impl NativePlanStep {
+    pub(crate) fn codex(step: &str, status: &str) -> Result<Self> {
+        ensure!(step.len() <= 4096, "Codex plan step exceeds size limit");
+        let status = match status {
+            "pending" => NativePlanStatus::Pending,
+            "inProgress" | "in_progress" => NativePlanStatus::InProgress,
+            "completed" => NativePlanStatus::Completed,
+            _ => anyhow::bail!("unknown Codex plan status"),
+        };
+        Ok(Self {
+            step: step.into(),
+            status,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn native_plan(
+    db: &Connection,
+    flow: &crate::orchestration::Workflow,
+) -> Result<Option<NativePlan>> {
+    let Some(crate::orchestration::ActiveStep::Model(id)) = flow.active else {
+        return Ok(None);
+    };
+    let attempt = attempt(db, id)?;
+    if attempt.ended_ms.is_some()
+        || attempt.stop_requested.is_some()
+        || attempt.task_id != flow.task_id
+    {
+        return Ok(None);
+    }
+    let state: Option<String> = db
+        .query_row(
+            "SELECT data FROM provider_states WHERE attempt_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(state) = state else { return Ok(None) };
+    let state: serde_json::Value = decode(state)?;
+    if state["turn_status"] != "Running" {
+        return Ok(None);
+    }
+    let Some(turn_id) = state["turn_id"].as_str() else {
+        return Ok(None);
+    };
+    // The Codex adapter validates these values before saving. Historical tuples
+    // are projected here without rewriting the provider or task history.
+    let steps = if attempt.assignment.model.provider == "openai"
+        && attempt.assignment.model.product == "codex"
+    {
+        let tuples: Vec<(String, String)> = serde_json::from_value(state["plan"].clone())?;
+        tuples
+            .iter()
+            .map(|(step, status)| NativePlanStep::codex(step, status))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        return Ok(None);
+    };
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(NativePlan {
+        attempt_id: id,
+        role: attempt.assignment.role,
+        turn_id: turn_id.into(),
+        steps,
+    }))
 }
 
 impl TaskPlan {
@@ -260,6 +355,7 @@ pub(crate) fn accept(
             "role result does not match the model checkpoint"
         );
         let evidence = RoleEvidence {
+            purpose: attempt.assignment.purpose,
             role: role.clone(),
             attempt_id,
             workspace_revision: saved.workspace_revision.clone(),
@@ -337,7 +433,30 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
                     format!("responsibility is unfinished: {}", duty.role),
                 )
             })?;
-        if team.config.role(&duty.role)?.kind == RoleKind::Review {
+        let needs_review = if team.config.permission_contract == PermissionContract::PerCall {
+            duty.requires_review
+        } else {
+            team.config.role(&duty.role)?.kind == Some(RoleKind::Review)
+        };
+        if needs_review {
+            if team.config.permission_contract == PermissionContract::PerCall {
+                let source = attempt(db, result.attempt_id)?;
+                if result.purpose != Some(Purpose::Review) {
+                    return Err(Rejected::new(
+                        Issue::UnfinishedRole,
+                        format!(
+                            "responsibility requires review-purpose evidence: {}",
+                            duty.role
+                        ),
+                    )
+                    .into());
+                }
+                ensure!(source.assignment.purpose == Some(Purpose::Review)
+                    && !source.assignment.writes_workspace
+                    && source.outcome == Some(Outcome::Succeeded)
+                    && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
+                    "responsibility requires a successful review-purpose attempt with confirmed cleanup");
+            }
             let mut tools = db.prepare(
                 "SELECT t.data,a.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2 ORDER BY t.id",
             )?;
@@ -420,19 +539,21 @@ mod tests {
             }],
         )?;
         team.roles.push(ExecutionRole {
+            symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,
             effort_requires_selection: false,
             definition: None,
             inherits_role_model: false,
             id: "compatibility".into(),
             name: "Compatibility".into(),
-            kind: RoleKind::Review,
+            kind: None,
             required: true,
             instructions: "Check existing callers".into(),
             execution: ExecutionOverrides::default(),
             functions: vec![],
         });
         let duty = |role: &str| RoleResponsibility {
+            requires_review: false,
             role: role.into(),
             scope: "Request scope".into(),
             acceptance: "Acceptance criteria".into(),

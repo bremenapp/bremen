@@ -396,6 +396,7 @@ impl AppHost {
                         .any(|limit: &QuotaLimit| limit.window == bucket.window)
                 {
                     limits.push(QuotaLimit {
+                        continue_until_reset: None,
                         window: bucket.window.clone(),
                         max_percent: overrides
                             .get(&bucket.window)

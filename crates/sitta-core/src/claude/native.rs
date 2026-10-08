@@ -41,7 +41,7 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     replace(&mut spec.args, "--tools", &TOOLS.join(","))?;
     replace(&mut spec.args, "--permission-mode", "default")?;
     replace(&mut spec.args, "--allowedTools", "")?;
-    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review or read-only role must remain read-only.")?;
+    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review or read-only call must remain read-only.")?;
     let i = spec.args.iter().position(|v| v == "--settings").unwrap() + 1;
     let mut settings: Value =
         serde_json::from_str(spec.args[i].to_str().context("invalid settings")?)?;
@@ -351,7 +351,10 @@ impl ClaudeAttempt {
         request: &ClaudeApproval,
         mut decision: ApprovalDecision,
     ) -> Result<()> {
-        store.refresh_policy(&mut self.policy);
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         if decision == ApprovalDecision::Approve {
             if let Err(error) = self
                 .state
@@ -394,7 +397,7 @@ impl ClaudeAttempt {
             .tools
             .get(key)
             .context("Claude 도구가 없습니다")?;
-        // Shell commands have arbitrary effects. A read-only role cannot elevate
+        // Shell commands have arbitrary effects. A read-only call cannot elevate
         // into one, even with host input. Background execution is unsupported.
         if (!self.assignment.writes_workspace
             && matches!(tool.name.as_str(), "Bash" | "Write" | "Edit"))

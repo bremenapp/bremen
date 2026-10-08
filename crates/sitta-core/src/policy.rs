@@ -23,6 +23,9 @@ pub struct QuotaObservation {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaLimit {
+    /// Applied from a task grant; never accepted from settings or model input.
+    #[serde(skip)]
+    pub continue_until_reset: Option<i64>,
     pub window: String,
     pub max_percent: f64,
     pub max_age_ms: i64,
@@ -44,6 +47,8 @@ pub struct Policy {
 /// time is the provider's observation, not a promise that capacity returns then.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaLimitReached {
+    #[serde(default)]
+    pub can_continue: bool,
     pub window: String,
     pub resets_ms: i64,
 }
@@ -69,6 +74,12 @@ pub fn authorize(
         "API budget reservation is not implemented; paid execution is blocked"
     );
     ensure!(!assignment.role.trim().is_empty(), "role is required");
+    ensure!(
+        assignment
+            .purpose
+            .is_none_or(|purpose| assignment.writes_workspace == (purpose == crate::Purpose::Work)),
+        "writes do not match the admitted call purpose"
+    );
     assignment
         .selection
         .as_ref()
@@ -144,8 +155,14 @@ pub fn authorize(
             "{}: refresh required",
             limit.window
         );
-        if value.used_percent >= limit.max_percent {
+        let ceiling = if limit.continue_until_reset == Some(value.resets_ms) {
+            100.0
+        } else {
+            limit.max_percent
+        };
+        if value.used_percent >= ceiling {
             return Err(QuotaLimitReached {
+                can_continue: ceiling < 100.0 && value.used_percent < 100.0,
                 window: limit.window.clone(),
                 resets_ms: value.resets_ms,
             }
@@ -174,6 +191,7 @@ mod tests {
                 model: model.clone(),
                 allow_workspace_write: true,
                 limits: vec![QuotaLimit {
+                    continue_until_reset: None,
                     window: "five_hour".into(),
                     max_percent: 90.0,
                     max_age_ms: 60_000,
@@ -181,6 +199,7 @@ mod tests {
             }],
         };
         let assignment = Assignment {
+            purpose: None,
             role: "work".into(),
             team: None,
             model: model.clone(),
@@ -207,14 +226,58 @@ mod tests {
             resets_ms: 9_000,
             window_not_started: false,
         };
-        let error = authorize(&policy, &assignment, &[observation], 2_000).unwrap_err();
+        let error = authorize(
+            &policy,
+            &assignment,
+            std::slice::from_ref(&observation),
+            2_000,
+        )
+        .unwrap_err();
         assert_eq!(
             error.downcast_ref::<QuotaLimitReached>(),
             Some(&QuotaLimitReached {
+                can_continue: true,
                 window: "five_hour".into(),
                 resets_ms: 9_000
             })
         );
         assert_eq!(error.to_string(), "five_hour: quota limit reached");
+        let mut granted = policy.clone();
+        granted.models[0].limits[0].continue_until_reset = Some(9_000);
+        assert!(authorize(
+            &granted,
+            &assignment,
+            std::slice::from_ref(&observation),
+            2_000
+        )
+        .is_ok());
+        let mut full = observation.clone();
+        full.used_percent = 100.0;
+        let error = authorize(&granted, &assignment, &[full], 2_000).unwrap_err();
+        assert!(
+            !error
+                .downcast_ref::<QuotaLimitReached>()
+                .unwrap()
+                .can_continue
+        );
+        let mut reset = observation.clone();
+        reset.resets_ms = 10_000;
+        assert!(authorize(&granted, &assignment, &[reset], 2_000).is_err());
+        let mut weekly = observation.clone();
+        weekly.bucket.window = "weekly".into();
+        let mut weekly_limit = policy.models[0].limits[0].clone();
+        weekly_limit.window = "weekly".into();
+        granted.models[0].limits.push(weekly_limit);
+        let error = authorize(&granted, &assignment, &[observation, weekly], 2_000).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<QuotaLimitReached>().unwrap().window,
+            "weekly"
+        );
+        // Runtime exceptions cannot be imported from settings or serialized as global caps.
+        let saved = serde_json::to_value(&granted).unwrap();
+        assert_eq!(saved["models"][0]["limits"][0]["max_percent"], 90.0);
+        assert!(saved["models"][0]["limits"][0]
+            .get("continue_until_reset")
+            .is_none());
     }
 }
