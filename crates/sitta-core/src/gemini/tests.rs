@@ -1,3 +1,5 @@
+// These tests retain the legacy file-tool compatibility contract.
+#![allow(deprecated)]
 use super::*;
 use std::{fs, process::Command};
 
@@ -848,7 +850,7 @@ use crate::test_support as provider_fixture;
 
 #[test]
 fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race() -> Result<()> {
-    use crate::codex::ApprovalDecision;
+    use crate::providers::ApprovalDecision;
     use provider_fixture::{Discovery, Project, Provider};
     fn approval(s: &mut GeminiAttempt, store: &mut Store) -> Result<GeminiApproval> {
         let end = Instant::now() + Duration::from_secs(10);

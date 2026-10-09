@@ -1,3 +1,5 @@
+// These tests retain the legacy file-tool compatibility contract.
+#![allow(deprecated)]
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt, thread};
 use tempfile::TempDir;
@@ -1632,6 +1634,8 @@ fn live_runtime_preflight_without_model_calls() {
 #[test]
 fn provider_submission_uses_and_records_current_policy_even_with_the_same_revision() {
     let mut p = Project::new("");
+    let session = p.connect();
+    let state = session.state().clone();
     let shared = std::sync::Arc::new(std::sync::RwLock::new(p.policy.clone()));
     p.store.live_policy = Some(shared.clone());
     shared.write().unwrap().models[0].limits[0].max_percent = 1.;
@@ -1640,7 +1644,7 @@ fn provider_submission_uses_and_records_current_policy_even_with_the_same_revisi
         .store
         .activate_provider_turn(
             p.attempt.id,
-            &json!({}),
+            &state,
             &p.policy,
             &p.discovery.quota.observations,
             || {
@@ -1655,7 +1659,7 @@ fn provider_submission_uses_and_records_current_policy_even_with_the_same_revisi
     p.store
         .activate_provider_turn(
             p.attempt.id,
-            &json!({}),
+            &state,
             &p.policy,
             &p.discovery.quota.observations,
             || {

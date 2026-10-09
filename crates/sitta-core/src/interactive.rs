@@ -9,10 +9,9 @@ mod tests;
 pub use runtime::TaskRuntime;
 
 use crate::{
-    claude::ClaudeApproval,
-    codex::{ApprovalDecision, CodexApproval},
-    gemini::GeminiApproval,
-    orchestration as flow, *,
+    orchestration as flow,
+    providers::{ApprovalDecision, NativeApproval},
+    *,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -777,12 +776,6 @@ struct InputRequest {
     kind: &'static str,
     approval: Option<NativeApproval>,
 }
-#[derive(Clone, PartialEq)]
-enum NativeApproval {
-    Codex(CodexApproval),
-    Claude(ClaudeApproval),
-    Gemini(GeminiApproval),
-}
 impl InteractiveHost {
     fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
         ensure!(
@@ -977,23 +970,11 @@ impl flow::Host for InteractiveHost {
             .into(),
         }))
     }
-    fn codex_approval(&mut self, request: &CodexApproval) -> Result<Option<ApprovalDecision>> {
-        self.native_approval(NativeApproval::Codex(request.clone()))
+    fn approval(&mut self, request: &NativeApproval) -> Result<Option<ApprovalDecision>> {
+        self.native_approval(request.clone())
     }
-    fn codex_approval_resolved(&mut self, request: &CodexApproval) -> Result<()> {
-        self.native_approval_resolved(NativeApproval::Codex(request.clone()))
-    }
-    fn claude_approval(&mut self, request: &ClaudeApproval) -> Result<Option<ApprovalDecision>> {
-        self.native_approval(NativeApproval::Claude(request.clone()))
-    }
-    fn claude_approval_resolved(&mut self, request: &ClaudeApproval) -> Result<()> {
-        self.native_approval_resolved(NativeApproval::Claude(request.clone()))
-    }
-    fn gemini_approval(&mut self, request: &GeminiApproval) -> Result<Option<ApprovalDecision>> {
-        self.native_approval(NativeApproval::Gemini(request.clone()))
-    }
-    fn gemini_approval_resolved(&mut self, request: &GeminiApproval) -> Result<()> {
-        self.native_approval_resolved(NativeApproval::Gemini(request.clone()))
+    fn approval_resolved(&mut self, request: &NativeApproval) -> Result<()> {
+        self.native_approval_resolved(request.clone())
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;

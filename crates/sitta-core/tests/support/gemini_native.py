@@ -57,7 +57,7 @@ def common(identity=None):
     brain = root / 'antigravity-cli/brain' / identity
     return {'conversationId': identity, 'modelName': 'gemini-fixture', 'workspacePaths': [str(Path.cwd())], 'artifactDirectoryPath': str(brain), 'transcriptPath': str(brain / '.system_generated/logs/transcript_full.jsonl')}
 
-def hook(value, identity=None, post=False):
+def hook(value, identity=None, post=False, drain_after_interrupt=False):
     with socket.socket(socket.AF_UNIX) as peer:
         peer.connect(str(root / 'config/g'))
         request = common(identity) | value
@@ -69,7 +69,7 @@ def hook(value, identity=None, post=False):
         # A fast automatic reply may already have closed the peer. Read the
         # buffered response directly; JSON completion does not require EOF.
         data = b''
-        while not interrupted:
+        while not interrupted or drain_after_interrupt:
             if select.select([peer], [], [], .05)[0]:
                 part = peer.recv(4096)
                 if not part: break
@@ -161,7 +161,15 @@ for line in sys.stdin:
     message = json.loads(line)['message']['content']
     workspace = Path(message.splitlines()[0].removeprefix('Task workspace: '))
     m = mode()
-    if m == 'hold':
+    if m in ('early-eof', 'truncated-eof'):
+        if m == 'truncated-eof': print('{"event":', end='', flush=True)
+        sys.exit(0)
+    if m == 'unsafe':
+        emit({'event':'step_update', 'step_update':{'conversation_id':session, 'step_type':'command', 'tool_name':'execute'}})
+        continue
+    if m == 'limited':
+        (root / 'quota-high').touch()
+    if m in ('hold', 'limited'):
         while not interrupted: time.sleep(.01)
     elif m == 'workflow':
         command_file = base / 'workflow-native-command'
@@ -182,14 +190,19 @@ for line in sys.stdin:
         command = (base / 'native-command').read_text()
         tool('run_command', {'CommandLine': command, 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
     else:
-        tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
+        tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': ((workspace / 'result.txt').read_text() if (workspace / 'result.txt').exists() else '') + '|gemini' if m == 'handoff' else '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
-        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''})
+        # File-only handoff holds explicitly report idle after interruption.
+        # Command/workflow fixtures retain their missing-stop failure behavior.
+        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
     record(step_index, 'MODEL', 'PLANNER_RESPONSE', 'current thinking ' + str(total_turns))
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
-    emit({'event': 'result', 'result': {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'structured_output': {'actions': [], 'summary': summary}, 'usage': {'input_tokens': total_turns * 100, 'output_tokens': total_turns * 10, 'thinking_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': total_turns * 110}}})
+    result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'structured_output': {'actions': [], 'summary': summary}}
+    if m not in ('no-usage', 'hold'):
+        result['usage'] = {'input_tokens': total_turns * 100, 'output_tokens': total_turns * 10, 'thinking_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': total_turns * 110}
+    emit({'event': 'result', 'result': result})
     if interrupted: break

@@ -390,13 +390,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         is_final: false,
     }))
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnStatus {
-    Running,
-    Completed,
-    Failed,
-    Interrupted,
-}
+pub use crate::providers::TurnStatus;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GeminiState {
     pub attempt_id: i64,
@@ -437,7 +431,7 @@ pub enum GeminiEvent {
     Approval(super::GeminiApproval),
     ApprovalResolved {
         request: super::GeminiApproval,
-        decision: Option<crate::codex::ApprovalDecision>,
+        decision: Option<crate::providers::ApprovalDecision>,
     },
     Tool(crate::AgentToolRun),
     Content(crate::content::ContentEvent),

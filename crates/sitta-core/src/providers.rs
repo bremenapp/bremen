@@ -1,0 +1,370 @@
+//! The supported CLI adapters and their shared application boundary.
+//! Protocols, quota evidence and physical cleanup remain adapter-owned.
+mod state;
+pub(crate) use state::{saved_usage, State};
+
+use crate::{claude::*, codex::*, gemini::*, *};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Codex,
+    Claude,
+    Gemini,
+}
+impl Provider {
+    pub fn identity(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Codex => ("openai", "codex"),
+            Self::Claude => ("anthropic", "claude-code"),
+            Self::Gemini => ("google", "antigravity-cli"),
+        }
+    }
+    pub fn for_model(model: &ModelId) -> Option<Self> {
+        [Self::Codex, Self::Claude, Self::Gemini]
+            .into_iter()
+            .find(|p| p.matches(model))
+    }
+    pub(crate) fn matches(self, model: &ModelId) -> bool {
+        let (provider, product) = self.identity();
+        model.provider == provider && model.product == product
+    }
+    pub(crate) fn tool_instructions(self) -> &'static str {
+        match self {
+            Self::Codex => crate::codex::tool_instructions(),
+            Self::Claude => crate::claude::tool_instructions(),
+            Self::Gemini => crate::gemini::tool_instructions(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    pub provider: Provider,
+    pub executable: PathBuf,
+}
+impl Client {
+    pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
+        match self.provider {
+            Provider::Codex => {
+                CodexDiscovery::read(store, &self.executable, workspace).map(Discovery::Codex)
+            }
+            Provider::Claude => {
+                ClaudeDiscovery::read(store, &self.executable, workspace).map(Discovery::Claude)
+            }
+            Provider::Gemini => {
+                GeminiDiscovery::read(store, &self.executable).map(Discovery::Gemini)
+            }
+        }
+    }
+}
+pub enum Discovery {
+    Codex(CodexDiscovery),
+    Claude(ClaudeDiscovery),
+    Gemini(GeminiDiscovery),
+}
+impl Discovery {
+    pub fn capabilities(&self) -> Vec<ModelCapabilities> {
+        match self {
+            Self::Codex(d) => d.capabilities(),
+            Self::Claude(d) => d.capabilities(),
+            Self::Gemini(d) => d.capabilities(),
+        }
+    }
+    pub fn observations(&self) -> &[QuotaObservation] {
+        match self {
+            Self::Codex(d) => &d.quota.observations,
+            Self::Claude(d) => &d.quota.observations,
+            Self::Gemini(d) => &d.quota.observations,
+        }
+    }
+    pub fn authorize(&self, assignment: &Assignment, policy: &Policy) -> Result<()> {
+        let at = crate::store::now()?;
+        match self {
+            Self::Codex(d) => d.quota.authorize(assignment, policy, at),
+            Self::Claude(d) => d.quota.authorize(assignment, policy, at),
+            Self::Gemini(d) => d.quota.authorize(assignment, policy, at),
+        }
+    }
+    pub(crate) fn connect(&self, store: &mut Store, id: i64) -> Result<NativeSession> {
+        match self {
+            Self::Codex(d) => CodexAttempt::connect_native(store, id, d)
+                .map(|s| NativeSession::Codex(Box::new(s))),
+            Self::Claude(d) => ClaudeAttempt::connect_native(store, id, d)
+                .map(|s| NativeSession::Claude(Box::new(s))),
+            Self::Gemini(d) => GeminiAttempt::connect_native(store, id, d)
+                .map(|s| NativeSession::Gemini(Box::new(s))),
+        }
+    }
+}
+
+/// The host's decision about the exact live request. Scope stays provider-defined:
+/// Codex may request a turn permission or file root; Claude and Gemini gate a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Approve,
+    Decline,
+    Cancel,
+}
+
+/// Retain connection-local identities and complete provider permission context.
+/// This type cannot be deserialized into execution authority.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NativeApproval {
+    Codex(CodexApproval),
+    Claude(ClaudeApproval),
+    Gemini(GeminiApproval),
+}
+
+pub(crate) enum NativeSession {
+    Codex(Box<CodexAttempt>),
+    Claude(Box<ClaudeAttempt>),
+    Gemini(Box<GeminiAttempt>),
+}
+
+pub(crate) enum Event {
+    Codex(CodexEvent),
+    Claude(ClaudeEvent),
+    Gemini(GeminiEvent),
+}
+
+/// Borrowed provider observations, never execution authority or verified results.
+#[derive(Debug)]
+pub enum ProviderEvent<'a> {
+    Codex(&'a CodexEvent),
+    Claude(&'a ClaudeEvent),
+    Gemini(&'a GeminiEvent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Terminal {
+    Completed,
+    Interrupted,
+    Failed,
+}
+impl Event {
+    pub fn as_ref(&self) -> ProviderEvent<'_> {
+        match self {
+            Self::Codex(e) => ProviderEvent::Codex(e),
+            Self::Claude(e) => ProviderEvent::Claude(e),
+            Self::Gemini(e) => ProviderEvent::Gemini(e),
+        }
+    }
+    // Codex resolutions are produced only by answer_approval. Claude and Gemini
+    // can also revoke a request independently; retire those host prompts promptly.
+    pub fn revoked_approval(&self) -> Option<NativeApproval> {
+        match self {
+            Self::Claude(ClaudeEvent::ApprovalResolved { request, .. }) => {
+                Some(NativeApproval::Claude(request.clone()))
+            }
+            Self::Gemini(GeminiEvent::ApprovalResolved { request, .. }) => {
+                Some(NativeApproval::Gemini(request.clone()))
+            }
+            _ => None,
+        }
+    }
+    pub fn result(self) -> (Option<String>, Option<Terminal>) {
+        fn terminal(status: TurnStatus) -> Option<Terminal> {
+            match status {
+                TurnStatus::Completed => Some(Terminal::Completed),
+                TurnStatus::Interrupted => Some(Terminal::Interrupted),
+                TurnStatus::Failed => Some(Terminal::Failed),
+                TurnStatus::Running => None,
+            }
+        }
+        match self {
+            Self::Codex(CodexEvent::Message {
+                text,
+                complete: true,
+                final_answer: true,
+                ..
+            })
+            | Self::Claude(ClaudeEvent::FinalAnswer { text }) => (Some(text), None),
+            Self::Codex(CodexEvent::Turn { status, .. }) => (None, terminal(status)),
+            Self::Claude(ClaudeEvent::Turn { status, .. }) => (None, terminal(status)),
+            Self::Gemini(GeminiEvent::Turn {
+                status, summary, ..
+            }) => (Some(summary), terminal(status)),
+            _ => (None, None),
+        }
+    }
+}
+impl NativeSession {
+    pub fn turns_started(&self) -> u64 {
+        match self {
+            Self::Codex(s) => s.state().turns_started,
+            Self::Claude(s) => s.state().turns_started,
+            Self::Gemini(s) => s.state().turns_started,
+        }
+    }
+    pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
+        match self {
+            Self::Codex(s) => s.start_turn(store, prompt).map(drop),
+            Self::Claude(s) => s.start_turn(store, prompt).map(drop),
+            Self::Gemini(s) => s.start_turn(store, prompt).map(drop),
+        }
+    }
+    pub fn poll(
+        &mut self,
+        store: &mut Store,
+        wait: Duration,
+        draining: bool,
+    ) -> Result<(Option<Event>, bool)> {
+        match self {
+            Self::Codex(s) => s
+                .poll_event(store, wait, draining)
+                .map(|(event, idle)| (event.map(Event::Codex), idle)),
+            Self::Claude(s) => s
+                .poll_event(store, wait, draining)
+                .map(|(event, idle)| (event.map(Event::Claude), idle)),
+            Self::Gemini(s) => s
+                .poll_event(store, wait, draining)
+                .map(|(event, idle)| (event.map(Event::Gemini), idle)),
+        }
+    }
+    pub fn running(&self) -> bool {
+        match self {
+            Self::Codex(s) => s.state().turn_status == Some(codex::TurnStatus::Running),
+            Self::Claude(s) => s.state().turn_status == Some(claude::TurnStatus::Running),
+            Self::Gemini(s) => s.state().turn_status == Some(gemini::TurnStatus::Running),
+        }
+    }
+    pub fn pending_approval(&self) -> Option<NativeApproval> {
+        match self {
+            Self::Codex(s) => s.pending_approval().cloned().map(NativeApproval::Codex),
+            Self::Claude(s) => s.pending_approval().cloned().map(NativeApproval::Claude),
+            Self::Gemini(s) => s.pending_approval().cloned().map(NativeApproval::Gemini),
+        }
+    }
+    pub fn answer_approval(
+        &mut self,
+        store: &mut Store,
+        request: &NativeApproval,
+        decision: ApprovalDecision,
+    ) -> Result<()> {
+        match (self, request) {
+            (Self::Codex(s), NativeApproval::Codex(r)) => s.answer_approval(store, r, decision),
+            (Self::Claude(s), NativeApproval::Claude(r)) => s.answer_approval(store, r, decision),
+            (Self::Gemini(s), NativeApproval::Gemini(r)) => s.answer_approval(store, r, decision),
+            _ => anyhow::bail!("approval belongs to another provider"),
+        }
+    }
+    pub fn settled(&self) -> bool {
+        match self {
+            Self::Codex(s) => {
+                !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
+            Self::Claude(s) => {
+                !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
+            Self::Gemini(s) => {
+                !s.state().protocol_failed
+                    && s.state().turn_id.is_some()
+                    && s.state().settled_turn == s.state().turn_id
+            }
+        }
+    }
+    pub fn turn_id(&self) -> Option<&str> {
+        match self {
+            Self::Codex(s) => s.state().turn_id.as_deref(),
+            Self::Claude(s) => s.state().turn_id.as_deref(),
+            Self::Gemini(s) => s.state().turn_id.as_deref(),
+        }
+    }
+    pub fn deferred_turns(&self) -> &[String] {
+        match self {
+            Self::Codex(s) => &s.state().deferred_turns,
+            Self::Claude(s) => &s.state().deferred_turns,
+            Self::Gemini(s) => &s.state().deferred_turns,
+        }
+    }
+    pub fn protocol_failed(&self) -> bool {
+        match self {
+            Self::Codex(s) => s.state().protocol_failed,
+            Self::Claude(s) => s.state().protocol_failed,
+            Self::Gemini(s) => s.state().protocol_failed,
+        }
+    }
+    pub fn attempt_id(&self) -> i64 {
+        match self {
+            Self::Codex(s) => s.state().attempt_id,
+            Self::Claude(s) => s.state().attempt_id,
+            Self::Gemini(s) => s.state().attempt_id,
+        }
+    }
+    pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
+        match self {
+            Self::Codex(s) => s.settle_native(store),
+            Self::Claude(s) => s.settle_native(store),
+            Self::Gemini(s) => s.settle_native(store),
+        }
+    }
+    pub fn defer(&mut self, store: &mut Store) -> Result<()> {
+        match self {
+            Self::Codex(s) => s.defer_native_stop(store),
+            Self::Claude(s) => s.defer_native_stop(store),
+            Self::Gemini(s) => s.defer_native_stop(store),
+        }
+    }
+    pub fn confirm_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
+        match self {
+            Self::Codex(s) => s.confirm_native_stop(store, receipt),
+            Self::Claude(s) => s.confirm_native_stop(store, receipt),
+            Self::Gemini(s) => s.confirm_native_stop(store, receipt),
+        }
+    }
+    pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
+        match self {
+            Self::Codex(s) => s.interrupt(store, outcome),
+            Self::Claude(s) => s.interrupt(store, outcome),
+            Self::Gemini(s) => s.interrupt(store, outcome),
+        }
+    }
+    pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        match self {
+            Self::Codex(s) => s.close(store),
+            Self::Claude(s) => s.close(store),
+            Self::Gemini(s) => s.close(store),
+        }
+    }
+    pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        match self {
+            Self::Codex(s) => s.abort(store, Outcome::Failed),
+            Self::Claude(s) => s.abort(store, Outcome::Failed),
+            Self::Gemini(s) => s.abort(store, Outcome::Failed),
+        }
+    }
+    pub fn close_for_messages(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        match self {
+            Self::Gemini(s) => s.close_without_continuation(store),
+            _ => self.close(store),
+        }
+    }
+}
+
+/// Status established by the adapter's own terminal protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+pub(crate) fn native_plan(attempt: &Attempt, raw: &str) -> Result<Option<NativePlan>> {
+    match Provider::for_model(&attempt.assignment.model) {
+        Some(Provider::Codex) => crate::codex::saved_native_plan(attempt, raw),
+        // These adapters do not report a verified native step list.
+        _ => Ok(None),
+    }
+}

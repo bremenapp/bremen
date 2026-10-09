@@ -359,8 +359,12 @@ impl Store {
                         let mut e = entry(
                             TimelineKind::Approval,
                             match decision {
-                                Some(crate::codex::ApprovalDecision::Approve) => "Claude 승인 전달",
-                                Some(crate::codex::ApprovalDecision::Decline) => "Claude 거절 전달",
+                                Some(crate::providers::ApprovalDecision::Approve) => {
+                                    "Claude 승인 전달"
+                                }
+                                Some(crate::providers::ApprovalDecision::Decline) => {
+                                    "Claude 거절 전달"
+                                }
                                 _ => "Claude 승인 요청 취소",
                             },
                         );
@@ -381,10 +385,10 @@ impl Store {
                         let mut e = entry(
                             TimelineKind::Approval,
                             match decision {
-                                Some(crate::codex::ApprovalDecision::Approve) => {
+                                Some(crate::providers::ApprovalDecision::Approve) => {
                                     "Antigravity 승인 전달"
                                 }
-                                Some(crate::codex::ApprovalDecision::Decline) => {
+                                Some(crate::providers::ApprovalDecision::Decline) => {
                                     "Antigravity 거절 전달"
                                 }
                                 _ => "Antigravity 승인 요청 취소",
@@ -406,7 +410,7 @@ impl Store {
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::ApprovalResolved { decision, .. }) => {
-                        use crate::codex::ApprovalDecision;
+                        use crate::providers::ApprovalDecision;
                         let mut e = entry(
                             TimelineKind::Approval,
                             match decision {

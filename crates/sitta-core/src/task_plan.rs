@@ -75,21 +75,6 @@ pub enum NativePlanStatus {
     InProgress,
     Completed,
 }
-impl NativePlanStep {
-    pub(crate) fn codex(step: &str, status: &str) -> Result<Self> {
-        ensure!(step.len() <= 4096, "Codex plan step exceeds size limit");
-        let status = match status {
-            "pending" => NativePlanStatus::Pending,
-            "inProgress" | "in_progress" => NativePlanStatus::InProgress,
-            "completed" => NativePlanStatus::Completed,
-            _ => anyhow::bail!("unknown Codex plan status"),
-        };
-        Ok(Self {
-            step: step.into(),
-            status,
-        })
-    }
-}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn native_plan(
@@ -114,35 +99,7 @@ pub(crate) fn native_plan(
         )
         .optional()?;
     let Some(state) = state else { return Ok(None) };
-    let state: serde_json::Value = decode(state)?;
-    if state["turn_status"] != "Running" {
-        return Ok(None);
-    }
-    let Some(turn_id) = state["turn_id"].as_str() else {
-        return Ok(None);
-    };
-    // The Codex adapter validates these values before saving. Historical tuples
-    // are projected here without rewriting the provider or task history.
-    let steps = if attempt.assignment.model.provider == "openai"
-        && attempt.assignment.model.product == "codex"
-    {
-        let tuples: Vec<(String, String)> = serde_json::from_value(state["plan"].clone())?;
-        tuples
-            .iter()
-            .map(|(step, status)| NativePlanStep::codex(step, status))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        return Ok(None);
-    };
-    if steps.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(NativePlan {
-        attempt_id: id,
-        role: attempt.assignment.role,
-        turn_id: turn_id.into(),
-        steps,
-    }))
+    crate::providers::native_plan(&attempt, &state)
 }
 
 impl TaskPlan {

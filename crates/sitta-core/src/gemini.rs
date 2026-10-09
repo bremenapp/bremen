@@ -167,6 +167,9 @@ impl GeminiAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<GeminiState>> {
         store.provider_state(id)
     }
+    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
+    /// implement native approval and termination confirmation.
+    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
     pub fn connect(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
         Self::connect_mode(store, id, discovery, false)
     }
@@ -754,7 +757,7 @@ impl GeminiAttempt {
         }
         self.emit(GeminiEvent::Turn {
             number: self.state.turns_started,
-            status: self.state.turn_status.clone().unwrap(),
+            status: self.state.turn_status.unwrap(),
             summary,
             needs_continuation: self.continuation.is_some(),
         })
@@ -886,3 +889,8 @@ impl GeminiAttempt {
 }
 #[cfg(test)]
 mod tests;
+
+/// Instructions for the native tools enabled by this adapter.
+pub(crate) fn tool_instructions() -> &'static str {
+    "Use Antigravity's native file and search tools and run_command within your role and assigned workspace. Use absolute paths and that workspace for command Cwd; it differs from the CLI working directory. Sitta authorizes each development tool call. Read-only and review calls cannot execute commands or write files. Keep commands in the foreground and use manage_task to wait for an admitted command's result. When useful, invoke sitta-reader for read-only inspection within your current role, using the inherited model and workspace. Wait for its automatic result; do not poll or message other agents. The helper's findings do not count as another team role's contribution. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. External integrations and persistent/background services are not connected."
+}
