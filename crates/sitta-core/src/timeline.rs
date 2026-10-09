@@ -95,6 +95,9 @@ pub struct TimelineEntry {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineTask {
+    /// The initial request is a task record, separate from follow-up message IDs.
+    #[serde(default)]
+    pub initial_delivery: Option<MessageReceipt>,
     pub id: i64,
     pub request: String,
     pub request_truncated: bool,
@@ -235,7 +238,19 @@ fn read_page(
         store::task_including_trash(&tx, task_id)?
     };
     let (request, request_truncated) = clip(&task.request, TEXT_LIMIT);
+    let initial_delivery = if version >= 25 {
+        tx.query_row(
+            "SELECT initial_delivery FROM tasks WHERE id=?1",
+            [task_id],
+            |r| r.get::<_, Option<String>>(0),
+        )?
+        .map(decode)
+        .transpose()?
+    } else {
+        None
+    };
     let task = TimelineTask {
+        initial_delivery,
         id: task.id,
         request,
         request_truncated,
@@ -320,8 +335,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=24).contains(&version),
-            "timeline requires a Sitta schema v14 through v24 database"
+            app == 0x53495454 && (14..=25).contains(&version),
+            "timeline requires a Sitta schema v14 through v25 database"
         );
         Ok(Self { db })
     }

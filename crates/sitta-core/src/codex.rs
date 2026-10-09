@@ -169,6 +169,42 @@ fn merge_quota(store: &mut Store, account: &str, quota: CodexQuota) -> Result<Co
     store.merge_provider_snapshot("openai", account, |old| Ok(quota.merge(old, at)))
 }
 
+fn read_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Result<CodexQuota> {
+    let at = now()?;
+    match protocol::quota(account, value, at) {
+        Ok(quota) => merge_quota(store, account, quota),
+        Err(error) => {
+            let windows = protocol::display_quota(account, value, at);
+            if !windows.is_empty() {
+                store.merge_provider_snapshot("openai", account, |old: Option<CodexQuota>| {
+                    let mut snapshot = old.unwrap_or_default();
+                    snapshot.update_display(windows);
+                    Ok(snapshot)
+                })?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn update_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Result<CodexQuota> {
+    let at = now()?;
+    let mut parse_error = None;
+    let snapshot =
+        store.merge_provider_snapshot("openai", account, |old: Option<CodexQuota>| {
+            let mut snapshot = old.context("Codex account quota snapshot is missing")?;
+            if let Err(error) = snapshot.update_bucket(account, value, at) {
+                snapshot.update_display(protocol::display_bucket(value, at));
+                parse_error = Some(error);
+            }
+            Ok(snapshot)
+        })?;
+    match parse_error {
+        Some(error) => Err(error),
+        None => Ok(snapshot),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
     executable: PathBuf,
@@ -230,12 +266,11 @@ impl CodexDiscovery {
             metadata_event,
         )?;
         let (account, plan) = protocol::account(&account_value)?;
-        let quota = protocol::quota(
+        let quota = read_quota_snapshot(
+            store,
             &account,
             &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
-            now()?,
         )?;
-        let quota = merge_quota(store, &account, quota)?;
         quota.check_included_usage()?;
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
@@ -559,8 +594,7 @@ impl CodexAttempt {
             "Codex authenticated account changed"
         );
         let value = self.rpc(store, "account/rateLimits/read", json!({}))?;
-        self.state.quota =
-            merge_quota(store, &account, protocol::quota(&account, &value, now()?)?)?;
+        self.state.quota = read_quota_snapshot(store, &account, &value)?;
         // A policy rejection must not hide the observation that caused it.
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.state
@@ -820,15 +854,7 @@ impl CodexAttempt {
                 .context("missing Codex quota event")?;
             // Bucket events have no account-wide permission field. Apply them
             // to the latest stored snapshot, not this connection's older copy.
-            self.state.quota = store.merge_provider_snapshot(
-                "openai",
-                &self.state.account,
-                |old: Option<CodexQuota>| {
-                    let mut snapshot = old.context("Codex account quota snapshot is missing")?;
-                    snapshot.update_bucket(&self.state.account, quota, now()?)?;
-                    Ok(snapshot)
-                },
-            )?;
+            self.state.quota = update_quota_snapshot(store, &self.state.account, quota)?;
             let admission = self
                 .state
                 .quota

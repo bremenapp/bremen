@@ -951,3 +951,95 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
     assert_eq!(display[1].duration_minutes, None);
     assert_eq!(display[1].used_percent, None);
 }
+
+#[test]
+fn screen_partial_gemini_observations_survive_strict_errors_without_changing_authority() {
+    let assignment = assignment();
+    let policy = policy(&assignment);
+    for previous in [None, Some(false), Some(true)] {
+        for (field, value, expected_percent, expected_reset) in [
+            ("reset_time", Value::Null, Some(20.), None),
+            ("reset_time", json!("invalid"), Some(20.), None),
+            (
+                "remaining_fraction",
+                Value::Null,
+                None,
+                Some(1894060800000_i64),
+            ),
+            (
+                "remaining_fraction",
+                json!(2.0),
+                None,
+                Some(1894060800000_i64),
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("usage.sqlite");
+            let mut store = Store::open(&path).unwrap();
+            let mut before = GeminiQuota {
+                display_windows: None,
+                observations: Vec::new(),
+                credits_disabled_ms: -1,
+                blocked_until_ms: None,
+                unsupported: None,
+            };
+            if let Some(blocked) = previous {
+                let mut raw = quota_value(0.5);
+                raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
+                before = protocol::quota("fixture", &raw, 100).unwrap();
+                before.blocked_until_ms = blocked.then_some(4000);
+                store
+                    .merge_provider_snapshot("google:antigravity-cli", "fixture", |_| {
+                        Ok(before.clone())
+                    })
+                    .unwrap();
+            }
+            let mut raw = quota_value(0.8);
+            raw["groups"][0]["buckets"][0][field] = value;
+            let strict_error = protocol::quota("fixture", &raw, 200).unwrap_err();
+            assert!(!strict_error.is::<GeminiQuotaRejection>());
+            let error = observe_quota(&mut store, "fixture", &raw, 200).unwrap_err();
+            assert_eq!(error.to_string(), strict_error.to_string());
+            drop(store);
+            let store = Store::open(&path).unwrap();
+            let usage = store.usage_windows().unwrap();
+            let primary = usage[0]
+                .windows
+                .iter()
+                .find(|w| w.window == "gemini-weekly")
+                .unwrap();
+            assert_eq!(primary.duration_minutes, Some(10080));
+            match expected_percent {
+                Some(expected) => assert!((primary.used_percent.unwrap() - expected).abs() < 1e-10),
+                None => assert_eq!(primary.used_percent, None),
+            }
+            assert_eq!(primary.resets_ms, expected_reset);
+            assert_eq!(primary.observed_ms, 200);
+            if previous.is_some() {
+                let retained = usage[0]
+                    .windows
+                    .iter()
+                    .find(|w| w.window == "3p-weekly")
+                    .unwrap();
+                assert_eq!(
+                    (retained.used_percent, retained.observed_ms),
+                    (Some(50.), 100)
+                );
+            }
+            let saved: String = store.db.query_row(
+                "SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='fixture'",
+                [], |r| r.get(0),
+            ).unwrap();
+            let saved: GeminiQuota = serde_json::from_str(&saved).unwrap();
+            assert_eq!(
+                saved.authorize(&assignment, &policy, 200).is_ok(),
+                before.authorize(&assignment, &policy, 200).is_ok()
+            );
+            let mut saved = serde_json::to_value(&saved).unwrap();
+            let mut before = serde_json::to_value(&before).unwrap();
+            saved.as_object_mut().unwrap().remove("display_windows");
+            before.as_object_mut().unwrap().remove("display_windows");
+            assert_eq!(saved, before);
+        }
+    }
+}

@@ -562,7 +562,7 @@ fn v3_migration_preserves_tasks_and_new_account_snapshots() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=3;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=3;")
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
     assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);
@@ -1386,4 +1386,190 @@ fn screen_windows_include_extra_scopes_and_keep_unknown_values_missing() {
     assert_eq!(windows[0].used_percent, Some(5.));
     assert_eq!(windows[2].observed_ms, 100);
     assert_eq!(next.observations[0].used_percent, 10.);
+}
+
+#[test]
+fn screen_scoped_windows_keep_identity_across_sparse_reordered_updates() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    let row = |scope, percent| {
+        json!({
+            "kind":"weekly_scoped", "group":"weekly", "scope":{"model":scope},
+            "percent":percent, "resets_at":"2099-01-01T00:00:00Z"
+        })
+    };
+    let mut first = quota_reply(10., 20.);
+    first["rate_limits"]["limits"] = json!([row("A", 10), row("B", 20)]);
+    let first = protocol::quota("display", &first, 100).unwrap();
+    assert!(!first.unsupported.is_empty());
+    store
+        .merge_provider_snapshot("anthropic", "display", |_| Ok(first))
+        .unwrap();
+    let mut next = quota_reply(10., 20.);
+    next["rate_limits"]["limits"] = json!([row("B", 30)]);
+    let next = protocol::quota("display", &next, 200).unwrap();
+    assert!(!next.unsupported.is_empty());
+    store
+        .merge_provider_snapshot("anthropic", "display", |old| Ok(next.merge(old, 200)))
+        .unwrap();
+    let usage = store.usage_windows().unwrap();
+    let scoped: Vec<_> = usage[0]
+        .windows
+        .iter()
+        .filter(|w| w.window.starts_with("limits."))
+        .collect();
+    assert_eq!(scoped.len(), 2);
+    let a = scoped.iter().find(|w| w.window.contains("\"A\"")).unwrap();
+    let b = scoped.iter().find(|w| w.window.contains("\"B\"")).unwrap();
+    assert_eq!((a.used_percent, a.observed_ms), (Some(10.), 100));
+    assert_eq!((b.used_percent, b.observed_ms), (Some(30.), 200));
+}
+
+#[test]
+fn screen_partial_claude_observations_survive_strict_errors_without_changing_authority() {
+    for with_previous in [false, true] {
+        for event in [false, true] {
+            for missing_percent in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("usage.sqlite");
+                let mut store = Store::open(&path).unwrap();
+                let mut before = ClaudeQuota::default();
+                if with_previous {
+                    let mut raw = quota_reply(90., 20.);
+                    raw["rate_limits"]["seven_day_opus"] =
+                        json!({"utilization":40,"resets_at":"2099-01-01T00:00:00Z"});
+                    before = protocol::quota("display", &raw, 100).unwrap();
+                    before.blocked = true;
+                    store
+                        .merge_provider_snapshot("anthropic", "display", |_| Ok(before.clone()))
+                        .unwrap();
+                }
+                let mut raw = if event {
+                    json!({"status":"allowed", "rateLimitType":"five_hour", "isUsingOverage":false,
+                        "unifiedWindows":{"five_hour":{"utilization":0.35,"resetsAt":4070908800_i64}}})
+                } else {
+                    quota_reply(35., 20.)
+                };
+                let window = if event {
+                    &mut raw["unifiedWindows"]["five_hour"]
+                } else {
+                    &mut raw["rate_limits"]["five_hour"]
+                };
+                let missing = if missing_percent {
+                    "utilization"
+                } else if event {
+                    "resetsAt"
+                } else {
+                    "resets_at"
+                };
+                window[missing] = Value::Null;
+                let strict_error = if event {
+                    protocol::rate_event("display", &raw, 200)
+                } else {
+                    protocol::quota("display", &raw, 200)
+                }
+                .unwrap_err();
+                let error = if event {
+                    observe_rate_event(&mut store, "display", &raw, 200)
+                } else {
+                    observe_quota(&mut store, "display", &raw, 200)
+                }
+                .unwrap_err();
+                assert_eq!(error.to_string(), strict_error.to_string());
+                drop(store);
+                let store = Store::open(&path).unwrap();
+                let usage = store.usage_windows().unwrap();
+                let primary = usage[0]
+                    .windows
+                    .iter()
+                    .find(|w| w.window == "300m")
+                    .unwrap();
+                assert_eq!(primary.duration_minutes, Some(300));
+                assert_eq!(
+                    primary.used_percent,
+                    if missing_percent { None } else { Some(35.) }
+                );
+                assert_eq!(
+                    primary.resets_ms,
+                    missing_percent.then_some(4070908800000_i64)
+                );
+                assert_eq!(primary.observed_ms, 200);
+                if with_previous {
+                    let retained = usage[0]
+                        .windows
+                        .iter()
+                        .find(|w| w.window == "seven_day_opus")
+                        .unwrap();
+                    assert_eq!(
+                        (retained.used_percent, retained.observed_ms),
+                        (Some(40.), 100)
+                    );
+                    if event {
+                        assert_eq!(
+                            usage[0]
+                                .windows
+                                .iter()
+                                .find(|w| w.window == "10080m")
+                                .unwrap()
+                                .observed_ms,
+                            100
+                        );
+                    }
+                }
+                let saved: String = store.db.query_row(
+                    "SELECT data FROM provider_snapshots WHERE provider='anthropic' AND account='display'",
+                    [], |r| r.get(0),
+                ).unwrap();
+                let mut saved: Value = serde_json::from_str(&saved).unwrap();
+                let mut before = serde_json::to_value(&before).unwrap();
+                saved.as_object_mut().unwrap().remove("display_windows");
+                before.as_object_mut().unwrap().remove("display_windows");
+                assert_eq!(saved, before);
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_partial_claude_limit_rows_fill_missing_canonical_windows_without_duplicates() {
+    for missing in [Value::Null, json!("invalid"), json!({})] {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+        let mut raw = quota_reply(35., 20.);
+        raw["rate_limits"]["five_hour"] = missing.clone();
+        raw["rate_limits"]["seven_day"] = missing;
+        raw["rate_limits"]["limits"][0]["resets_at"] = Value::Null;
+        raw["rate_limits"]["limits"][1]["percent"] = Value::Null;
+        assert!(observe_quota(&mut store, "display", &raw, 200).is_err());
+        let usage = store.usage_windows().unwrap();
+        assert_eq!(usage[0].windows.len(), 2);
+        let primary = usage[0]
+            .windows
+            .iter()
+            .find(|w| w.window == "300m")
+            .unwrap();
+        assert_eq!((primary.used_percent, primary.resets_ms), (Some(35.), None));
+        let weekly = usage[0]
+            .windows
+            .iter()
+            .find(|w| w.window == "10080m")
+            .unwrap();
+        assert_eq!(
+            (weekly.used_percent, weekly.resets_ms),
+            (None, Some(4070908800000_i64))
+        );
+        raw["rate_limits"]["five_hour"] = json!({"utilization":15,"resets_at":null});
+        assert!(observe_quota(&mut store, "display", &raw, 300).is_err());
+        let usage = store.usage_windows().unwrap();
+        assert_eq!(usage[0].windows.len(), 2);
+        let primary = usage[0]
+            .windows
+            .iter()
+            .find(|w| w.window == "300m")
+            .unwrap();
+        assert_eq!(
+            (primary.used_percent, primary.resets_ms, primary.observed_ms),
+            (Some(15.), None, 300)
+        );
+    }
 }

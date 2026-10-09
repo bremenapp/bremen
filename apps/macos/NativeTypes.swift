@@ -498,6 +498,7 @@ struct TimelineEntry: Codable, Equatable, Sendable {
   let stream: TimelineStream?
 }
 struct TimelineTask: Codable, Equatable, Sendable {
+  let initial_delivery: MessageReceipt?
   let id: Int64
   let request: String
   let request_truncated: Bool
@@ -797,6 +798,11 @@ struct TimelineCheck: Codable, Equatable, Sendable {
   let exit_code: Int32?
   let stdout: Output
   let stderr: Output
+}
+struct MessageReceipt: Codable, Equatable, Sendable {
+  let state: MessageDelivery.State?
+  let delivered_ms: Int64?
+  let attempt_id: Int64?
 }
 struct MessageDelivery: Codable, Equatable, Sendable {
   enum State: String, Codable, Sendable { case pending, delivered, handled, cancelled }

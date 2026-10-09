@@ -45,17 +45,30 @@ impl UsageWindow {
 /// Sparse provider updates retain other observed meters with their old timestamps.
 pub(crate) fn merge_display_windows(
     next: &mut Option<Vec<UsageWindow>>,
+    observations: &[QuotaObservation],
     previous: Option<Vec<UsageWindow>>,
+    previous_observations: &[QuotaObservation],
 ) {
-    if let Some(previous) = previous {
-        let next = next.get_or_insert_with(Vec::new);
-        for old in previous {
-            if !next
-                .iter()
-                .any(|n| n.window == old.window && n.product == old.product)
-            {
-                next.push(old);
-            }
+    // Older snapshots saved only observations. Read those facts before quota
+    // enforcement merges high-water marks into this update's observations.
+    let next = next.get_or_insert_with(|| {
+        observations
+            .iter()
+            .map(UsageWindow::from_observation)
+            .collect()
+    });
+    let previous = previous.unwrap_or_else(|| {
+        previous_observations
+            .iter()
+            .map(UsageWindow::from_observation)
+            .collect()
+    });
+    for old in previous {
+        if !next
+            .iter()
+            .any(|n| n.window == old.window && n.product == old.product)
+        {
+            next.push(old);
         }
     }
 }

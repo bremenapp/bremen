@@ -574,7 +574,7 @@ fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=2;",
+            "ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=2;",
         )
         .unwrap();
     let mut reopened = Store::open(&p.store.path).unwrap();
@@ -1681,11 +1681,17 @@ fn screen_windows_preserve_reported_values_without_weakening_high_water() {
     let display = q.display_windows.as_ref().unwrap();
     assert_eq!(display[0].used_percent, Some(20.));
     assert_eq!(display[0].observed_ms, 200);
-    q.update_bucket("display",&json!({"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":1000},"secondary":null}),300).unwrap();
-    let display = q.display_windows.as_ref().unwrap();
-    assert_eq!(display.len(), 2);
-    assert_eq!(display[1].observed_ms, 200);
-    assert_eq!(display[1].duration_minutes, Some(10080));
+    let mut saved = serde_json::to_value(&q).unwrap();
+    saved.as_object_mut().unwrap().remove("display_windows");
+    let legacy: CodexQuota = serde_json::from_value(saved).unwrap();
+    for mut q in [q, legacy] {
+        q.update_bucket("display",&json!({"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":1000},"secondary":null}),300).unwrap();
+        let display = q.display_windows.as_ref().unwrap();
+        assert_eq!(display.len(), 2);
+        assert_eq!(display[0].used_percent, Some(40.));
+        assert_eq!(display[1].observed_ms, 200);
+        assert_eq!(display[1].duration_minutes, Some(10080));
+    }
 }
 #[test]
 fn screen_native_tools_use_structured_actions_and_complete_patch_counts() {
@@ -1733,4 +1739,177 @@ fn screen_native_tools_use_structured_actions_and_complete_patch_counts() {
     ] {
         assert!(crate::timeline::patch_counts(incomplete).is_none());
     }
+}
+
+fn screen_quota_reply() -> Value {
+    json!({"accountId":"display", "ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "spendControlReached":true,
+            "primary":{"windowDurationMins":300,"usedPercent":90,"resetsAt":4070908800_i64},
+            "secondary":{"windowDurationMins":10080,"usedPercent":30,"resetsAt":4071513600_i64}}})
+}
+
+fn saved_screen_quota(store: &Store) -> CodexQuota {
+    let raw: String = store
+        .db
+        .query_row(
+            "SELECT data FROM provider_snapshots WHERE provider='openai' AND account='display'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+fn authorization_fields(quota: &CodexQuota) -> Value {
+    let mut value = serde_json::to_value(quota).unwrap();
+    value.as_object_mut().unwrap().remove("display_windows");
+    value
+}
+
+#[test]
+fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
+    for with_previous in [false, true] {
+        for use_map in [false, true] {
+            for (field, replacement, expected_duration, expected_percent, expected_reset) in [
+                (
+                    "windowDurationMins",
+                    Value::Null,
+                    None,
+                    Some(20.),
+                    Some(4070908800000_i64),
+                ),
+                (
+                    "usedPercent",
+                    Value::Null,
+                    Some(300),
+                    None,
+                    Some(4070908800000_i64),
+                ),
+                ("resetsAt", Value::Null, Some(300), Some(20.), None),
+                (
+                    "windowDurationMins",
+                    json!(-1),
+                    None,
+                    Some(20.),
+                    Some(4070908800000_i64),
+                ),
+                (
+                    "usedPercent",
+                    json!(101),
+                    Some(300),
+                    None,
+                    Some(4070908800000_i64),
+                ),
+                ("resetsAt", json!(i64::MAX), Some(300), Some(20.), None),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+                let before = if with_previous {
+                    read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap()
+                } else {
+                    CodexQuota::default()
+                };
+                let mut raw = screen_quota_reply();
+                raw["ordinaryUsageAllowed"] = json!(true);
+                raw["rateLimits"]["spendControlReached"] = json!(false);
+                raw["rateLimits"]["primary"]["usedPercent"] = json!(20);
+                raw["rateLimits"]["primary"][field] = replacement;
+                if use_map {
+                    let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
+                    raw["rateLimitsByLimitId"] = json!({"codex":bucket});
+                }
+                let strict_error = protocol::quota("display", &raw, now().unwrap()).unwrap_err();
+                let error = read_quota_snapshot(&mut store, "display", &raw).unwrap_err();
+                assert_eq!(error.to_string(), strict_error.to_string());
+                let usage = store.usage_windows().unwrap();
+                assert_eq!(usage.len(), 1);
+                assert_eq!(usage[0].windows.len(), 2);
+                let primary = usage[0]
+                    .windows
+                    .iter()
+                    .find(|w| w.window == "primary")
+                    .unwrap();
+                assert_eq!(primary.duration_minutes, expected_duration);
+                assert_eq!(primary.used_percent, expected_percent);
+                assert_eq!(primary.resets_ms, expected_reset);
+                assert!(primary.observed_ms > 0);
+                let saved = saved_screen_quota(&store);
+                assert_eq!(authorization_fields(&saved), authorization_fields(&before));
+                assert!(saved.check_included_usage().is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap();
+    let old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
+    let event = json!({"limitId":"codex", "primary":{
+        "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
+    let mut strict = before.clone();
+    let strict_error = strict
+        .update_bucket("display", &event, now().unwrap())
+        .unwrap_err();
+    let error = update_quota_snapshot(&mut store, "display", &event).unwrap_err();
+    assert_eq!(error.to_string(), strict_error.to_string());
+    let usage = store.usage_windows().unwrap();
+    assert_eq!(usage[0].windows.len(), 2);
+    let primary = &usage[0].windows[0];
+    assert_eq!(primary.window, "primary");
+    assert_eq!(primary.duration_minutes, None);
+    assert_eq!(primary.used_percent, Some(20.));
+    assert_eq!(primary.resets_ms, None);
+    assert_eq!(usage[0].windows[1], old_secondary);
+    let saved = saved_screen_quota(&store);
+    assert_eq!(authorization_fields(&saved), authorization_fields(&before));
+    assert!(saved.check_included_usage().is_err());
+}
+
+#[test]
+fn screen_partial_codex_reads_do_not_attribute_other_accounts_or_buckets() {
+    for mismatch in ["account", "bucket"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+        let mut raw = screen_quota_reply();
+        if mismatch == "account" {
+            raw["accountId"] = json!("other");
+        } else {
+            let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
+            raw["rateLimitsByLimitId"] = json!({"other":bucket});
+        }
+        assert!(read_quota_snapshot(&mut store, "display", &raw).is_err());
+        assert!(store.usage_windows().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    let mut legacy = protocol::quota("display", &screen_quota_reply(), 100).unwrap();
+    legacy.display_windows = None;
+    store
+        .merge_provider_snapshot("openai", "display", |_| Ok(legacy))
+        .unwrap();
+    let mut event = json!({"limitId":"codex", "primary":{
+        "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
+    assert!(update_quota_snapshot(&mut store, "display", &event).is_err());
+    let usage = store.usage_windows().unwrap();
+    assert_eq!(usage[0].windows.len(), 3);
+    assert!(usage[0]
+        .windows
+        .iter()
+        .any(|w| w.window == "300m" && w.observed_ms == 100));
+    event["primary"]["windowDurationMins"] = json!(300);
+    assert!(update_quota_snapshot(&mut store, "display", &event).is_err());
+    let usage = store.usage_windows().unwrap();
+    assert_eq!(usage[0].windows.len(), 2);
+    assert_eq!(usage[0].windows[0].window, "primary");
+    assert_eq!(usage[0].windows[0].duration_minutes, Some(300));
+    assert_eq!(usage[0].windows[1].window, "10080m");
+    assert_eq!(usage[0].windows[1].observed_ms, 100);
+    assert!(saved_screen_quota(&store).check_included_usage().is_err());
 }

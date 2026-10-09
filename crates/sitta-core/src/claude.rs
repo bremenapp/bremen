@@ -215,6 +215,55 @@ fn merge_quota(store: &mut Store, account: &str, q: ClaudeQuota) -> Result<Claud
     let at = now()?;
     store.merge_provider_snapshot("anthropic", account, |old| Ok(q.merge(old, at)))
 }
+fn save_quota_snapshot(
+    store: &mut Store,
+    account: &str,
+    result: Result<ClaudeQuota>,
+    display: impl FnOnce() -> Vec<UsageWindow>,
+) -> Result<ClaudeQuota> {
+    match result {
+        Ok(quota) => merge_quota(store, account, quota),
+        Err(error) => {
+            let mut windows = Some(display());
+            if windows.as_ref().is_some_and(|w| !w.is_empty()) {
+                store.merge_provider_snapshot(
+                    "anthropic",
+                    account,
+                    |old: Option<ClaudeQuota>| {
+                        let mut snapshot = old.unwrap_or_default();
+                        crate::presentation::merge_display_windows(
+                            &mut windows,
+                            &[],
+                            snapshot.display_windows.take(),
+                            &snapshot.observations,
+                        );
+                        snapshot.display_windows = windows;
+                        Ok(snapshot)
+                    },
+                )?;
+            }
+            Err(error)
+        }
+    }
+}
+fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Result<ClaudeQuota> {
+    save_quota_snapshot(store, account, protocol::quota(account, value, at), || {
+        protocol::display_quota(value, at, &[])
+    })
+}
+fn observe_rate_event(
+    store: &mut Store,
+    account: &str,
+    value: &Value,
+    at: i64,
+) -> Result<ClaudeQuota> {
+    save_quota_snapshot(
+        store,
+        account,
+        protocol::rate_event(account, value, at),
+        || protocol::display_rate_event(value, at, &[]),
+    )
+}
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     executable: PathBuf,
@@ -271,12 +320,12 @@ impl ClaudeDiscovery {
         let models = protocol::models(&init)?;
         validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
         validate_settings(&wire.call("get_settings", json!({}), wire::metadata)?, None)?;
-        let quota = protocol::quota(
+        let quota = observe_quota(
+            store,
             &account,
             &wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?,
             now()?,
         )?;
-        let quota = merge_quota(store, &account, quota)?;
         Ok(Self {
             executable: executable.into(),
             account,
@@ -518,8 +567,7 @@ impl ClaudeAttempt {
     }
     fn refresh_quota_observation(&mut self, store: &mut Store) -> Result<()> {
         let value = self.rpc(store, "get_usage", json!({"skip_behaviors":true}))?;
-        let quota = protocol::quota(&self.state.account, &value, now()?)?;
-        self.state.quota = merge_quota(store, &self.state.account, quota)?;
+        self.state.quota = observe_quota(store, &self.state.account, &value, now()?)?;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         Ok(())
     }
@@ -686,14 +734,14 @@ impl ClaudeAttempt {
                 self.interrupt_id = None;
             }
             "rate_limit_event" => {
-                let q = protocol::rate_event(
+                self.state.quota = observe_rate_event(
+                    store,
                     &self.state.account,
                     value
                         .get("rate_limit_info")
                         .context("Claude 한도 이벤트가 없습니다")?,
                     now()?,
                 )?;
-                self.state.quota = merge_quota(store, &self.state.account, q)?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
                 if self.state.turn_status == Some(TurnStatus::Running)

@@ -339,8 +339,11 @@ pub(crate) fn audit(
             });
         } else if kind == "decision_accepted" {
             let action = &raw["action"];
+            // Same-conversation continuation supersedes its contribution in
+            // task_plan; presentation must not revive discarded evidence.
             let assessment = raw
                 .get("contribution")
+                .filter(|_| raw["continuing"] != true)
                 .filter(|v| !v.is_null())
                 .or_else(|| action.get("assessment"))
                 .cloned()

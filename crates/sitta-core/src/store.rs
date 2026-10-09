@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 24, "database requires a newer Sitta version");
+            ensure!(version <= 25, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 24, "database requires a newer Sitta version");
+        ensure!(version <= 25, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -577,6 +577,11 @@ impl Store {
                 CREATE INDEX timeline_chapters ON timeline_entries(task_id,json_extract(data,'$.source.attempt_id'),json_extract(data,'$.payload.kind'),seq)
                 WHERE json_extract(data,'$.payload.kind') IN ('assignment','transition');
                 PRAGMA user_version=24;")?;
+        }
+        if version < 25 {
+            tx.execute_batch(
+                "ALTER TABLE tasks ADD COLUMN initial_delivery TEXT; PRAGMA user_version=25;",
+            )?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1524,7 +1529,7 @@ pub(crate) fn create_task_in(
     );
     let path = workspace.to_str().context("workspace path is not UTF-8")?;
     crate::trash::ensure_workspace_available(db, &workspace)?;
-    db.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)", params![request,path,encode(&TaskState::Ready)?])?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
     #[cfg(target_os = "macos")]

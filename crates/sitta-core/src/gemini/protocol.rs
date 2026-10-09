@@ -190,7 +190,9 @@ impl GeminiQuota {
         if let Some(old) = old {
             crate::presentation::merge_display_windows(
                 &mut self.display_windows,
+                &self.observations,
                 old.display_windows.clone(),
+                &old.observations,
             );
             if let Some(previous) = old.unsupported.filter(|r| r.active(at)) {
                 self.unsupported = Some(match self.unsupported.take() {

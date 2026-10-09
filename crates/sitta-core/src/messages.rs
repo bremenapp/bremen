@@ -82,7 +82,9 @@ pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
-    if !ids.is_empty() {
+    let initial = db.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','cancelled')
+        WHERE id=?1 AND (json_extract(initial_delivery,'$.state')='pending' OR json_type(initial_delivery,'$.state')='null')", [task_id])? != 0;
+    if initial || !ids.is_empty() {
         let mut e =
             crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 취소");
         e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
@@ -103,6 +105,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessage> {
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) struct SendingMessages {
+    initial: bool,
+    ids: Vec<i64>,
+}
+
 impl Store {
     #[cfg(target_os = "macos")]
     pub(crate) fn record_message_sending(
@@ -110,24 +118,66 @@ impl Store {
         task_id: i64,
         attempt_id: i64,
         ids: &[i64],
-    ) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
+    ) -> Result<SendingMessages> {
         let tx = self.db.transaction()?;
+        let initial = tx.execute(
+            "UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state',NULL)
+            WHERE id=?1 AND json_extract(initial_delivery,'$.state') IN ('pending','cancelled')",
+            [task_id],
+        )? != 0;
         let mut changed = Vec::new();
         for id in ids {
             if tx.execute("UPDATE user_messages SET delivery='sending' WHERE task_id=?1 AND id=?2 AND context_bytes>0 AND delivery='pending'", params![task_id,id])? != 0 { changed.push(*id); }
         }
-        if !changed.is_empty() {
+        if initial || !changed.is_empty() {
             let mut entry = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "사용자 메시지 전송 시작",
+                "사용자 메시지 전달 준비",
             );
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
-            entry.payload =
-                Some(crate::timeline::TimelinePayload::MessageDelivery { ids: changed });
+            entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery {
+                ids: changed.clone(),
+            });
             crate::timeline::append(&tx, task_id, entry)?;
+        }
+        tx.commit()?;
+        Ok(SendingMessages {
+            initial,
+            ids: changed,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_messages_unsent(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        sending: SendingMessages,
+    ) -> Result<()> {
+        if !sending.initial && sending.ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let initial = sending.initial
+            && tx.execute(
+                "UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','pending')
+            WHERE id=?1 AND json_type(initial_delivery,'$.state')='null'",
+                [task_id],
+            )? != 0;
+        let mut ids = Vec::new();
+        // Restore only receipts changed by this submission. A previous uncertain
+        // send stays uncertain even if a later retry was definitely not sent.
+        for id in sending.ids {
+            if tx.execute("UPDATE user_messages SET delivery='pending' WHERE task_id=?1 AND id=?2 AND delivery='sending'", params![task_id,id])? != 0 { ids.push(id); }
+        }
+        if initial || !ids.is_empty() {
+            let mut e = crate::timeline::entry(
+                crate::timeline::TimelineKind::Task,
+                "사용자 메시지 전달 대기",
+            );
+            e.source = Some(crate::timeline::source(&tx, attempt_id)?);
+            e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
+            crate::timeline::append(&tx, task_id, e)?;
         }
         tx.commit()?;
         Ok(())
@@ -139,11 +189,10 @@ impl Store {
         attempt_id: i64,
         ids: &[i64],
     ) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
         let tx = self.db.transaction()?;
         let at = now()?;
+        let initial = tx.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','delivered','$.delivered_ms',?2,'$.attempt_id',?3)
+            WHERE id=?1 AND json_type(initial_delivery,'$.state')='null'", params![task_id,at,attempt_id])? != 0;
         let mut changed = Vec::new();
         for id in ids {
             // Only the exact prompt's messages are acknowledged. Re-sending
@@ -152,7 +201,7 @@ impl Store {
                 WHERE task_id=?1 AND id=?2 AND context_bytes>0 AND delivery='sending'",
                 params![task_id, id, attempt_id, at])? != 0 { changed.push(*id); }
         }
-        if !changed.is_empty() {
+        if initial || !changed.is_empty() {
             let mut entry =
                 crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 전달");
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);

@@ -122,6 +122,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     let home = try decode(HomeReply.self, "home")
     let view = try decode(TaskViewReply.self, "view")
+    precondition(view.timeline.task.initial_delivery?.state == .delivered)
+    precondition(view.timeline.task.initial_delivery?.delivered_ms != nil)
     let state = try decode(StateReply.self, "state")
     let action = try decode(ActionReply.self, "action")
     let created = try decode(CreatedTaskReply.self, "created")

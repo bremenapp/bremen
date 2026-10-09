@@ -129,7 +129,7 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    store.db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
+    store.db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
     let store = Store::open(&path).unwrap();
@@ -584,6 +584,50 @@ fn screen_chapters_keep_assigned_history_and_observed_transition_evidence() {
 }
 #[cfg(target_os = "macos")]
 #[test]
+fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() {
+    let (_root, store, task) = project();
+    let mut a = saved_attempt(&store, task.id, 42);
+    a.ended_ms = Some(300);
+    a.outcome = Some(Outcome::Failed);
+    a.stop = Some(StopEvidence {
+        provider_finished: true,
+        owned_processes_stopped: true,
+        external_writers_stopped: true,
+        detail: "No process launched".into(),
+    });
+    let mut transition = entry(TimelineKind::Task, "Question accepted");
+    transition.source = Some(source(&store.db, a.id).unwrap());
+    transition.payload = Some(TimelinePayload::Transition {
+        end_reason: AttemptEndReason::AwaitingResponse,
+        assessment: None,
+        handoff: None,
+        planned_work: None,
+    });
+    append(&store.db, task.id, transition.clone()).unwrap();
+    assert_eq!(
+        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        Some(AttemptEndReason::Error)
+    );
+    transition.kind = TimelineKind::Error;
+    append(&store.db, task.id, transition).unwrap();
+    assert_eq!(
+        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        Some(AttemptEndReason::AwaitingResponse)
+    );
+    a.stop.as_mut().unwrap().external_writers_stopped = false;
+    assert_eq!(
+        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        Some(AttemptEndReason::Error)
+    );
+    a.outcome = Some(Outcome::Cancelled);
+    assert_eq!(
+        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        Some(AttemptEndReason::Cancelled)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cancellation() {
     let (_root, mut store, task) = project();
     let a = saved_attempt(&store, task.id, 42);
@@ -611,6 +655,17 @@ fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cance
     assert_eq!(ambiguous.messages.len(), 1);
     assert_eq!(ambiguous.messages[0].state, None);
     assert_eq!(ambiguous.messages[0].delivered_ms, None);
+    let retry = store
+        .record_message_sending(task.id, a.id, &[1, 3])
+        .unwrap();
+    store.record_messages_unsent(task.id, a.id, retry).unwrap();
+    let ambiguous = store.timeline(task.id, None, 200).unwrap();
+    assert_eq!(ambiguous.messages[0].state, None);
+    assert_eq!(
+        ambiguous.messages[2].state,
+        Some(MessageDeliveryState::Pending)
+    );
+    assert_eq!(ambiguous.task.initial_delivery.unwrap().state, None);
     store
         .record_message_delivery(task.id, a.id, &[1, 2])
         .unwrap();
@@ -794,4 +849,161 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
     assert_eq!(streams[1].started_ms, streams[0].started_ms);
     assert!(streams[1].ended_ms >= streams[0].started_ms);
     assert!(streams[2].started_ms.is_none() && streams[2].ended_ms.is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn screen_continuing_contribution_never_becomes_completion_evidence() {
+    let (_root, store, task) = project();
+    let mut a = saved_attempt(&store, task.id, 42);
+    audit(&store.db, task.id, Some(a.id), "admitted", &()).unwrap();
+    audit(&store.db, task.id, Some(a.id), "decision_accepted", &serde_json::json!({
+        "action": {"kind": "model", "request": {"role": "review", "reason": "Continue"}},
+        "continuing": true,
+        "contribution": {"summary": "Superseded", "evidence": "Not yet finished", "limitations": []}
+    })).unwrap();
+    let live = store.timeline(task.id, None, 100).unwrap();
+    let transition = live
+        .entries
+        .iter()
+        .find_map(|e| match &e.payload {
+            Some(TimelinePayload::Transition {
+                end_reason,
+                assessment,
+                handoff,
+                ..
+            }) => Some((end_reason, assessment, handoff)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(*transition.0, AttemptEndReason::Continuing);
+    assert!(transition.1.is_none() && transition.2.is_none());
+    assert!(live.chapters[0].assessment.is_none());
+    // Next-turn admission can stop the same conversation before a new decision.
+    a.ended_ms = Some(300);
+    a.outcome = Some(Outcome::Fallback);
+    store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?2 WHERE id=?1",
+            params![a.id, encode(&a).unwrap()],
+        )
+        .unwrap();
+    let stopped = store.timeline(task.id, Some(&live.cursor), 100).unwrap();
+    assert_eq!(
+        stopped.chapters[0].end_reason,
+        Some(AttemptEndReason::Continuing)
+    );
+    assert!(stopped.chapters[0].assessment.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_history() {
+    let (root, mut store, task) = project();
+    let a = saved_attempt(&store, task.id, 42);
+    assert_eq!(
+        store
+            .timeline(task.id, None, 100)
+            .unwrap()
+            .task
+            .initial_delivery
+            .unwrap()
+            .state,
+        Some(MessageDeliveryState::Pending)
+    );
+    crate::messages::cancel_outstanding(&store.db, task.id).unwrap();
+    assert_eq!(
+        store
+            .timeline(task.id, None, 100)
+            .unwrap()
+            .task
+            .initial_delivery
+            .unwrap()
+            .state,
+        Some(MessageDeliveryState::Cancelled)
+    );
+    // The initial request is included again when an explicitly resumed task starts.
+    store.record_message_sending(task.id, a.id, &[]).unwrap();
+    let unknown = store.timeline(task.id, None, 100).unwrap();
+    assert_eq!(unknown.task.initial_delivery.unwrap().state, None);
+    assert!(unknown.messages.is_empty());
+    store.record_message_delivery(task.id, a.id, &[]).unwrap();
+    let delivered = store.timeline(task.id, Some(&unknown.cursor), 100).unwrap();
+    let receipt = delivered.task.initial_delivery.unwrap();
+    assert_eq!(receipt.state, Some(MessageDeliveryState::Delivered));
+    assert_eq!(receipt.attempt_id, Some(a.id));
+    assert!(receipt.delivered_ms.is_some());
+    // A subsequent attempt cannot rewrite the first successful delivery.
+    store.record_message_sending(task.id, a.id, &[]).unwrap();
+    store.record_message_delivery(task.id, a.id, &[]).unwrap();
+    assert_eq!(
+        store.timeline(task.id, None, 100).unwrap().cursor,
+        delivered.cursor
+    );
+    drop(store);
+    let path = root.path().join("tasks.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        store
+            .timeline(task.id, None, 100)
+            .unwrap()
+            .task
+            .initial_delivery
+            .unwrap()
+            .delivered_ms,
+        receipt.delivered_ms
+    );
+    let history: String = store
+        .db
+        .query_row(
+            "SELECT group_concat(data) FROM timeline_entries WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .db
+        .execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; PRAGMA user_version=24;")
+        .unwrap();
+    let reader = TimelineReader::open(&path).unwrap();
+    assert!(reader
+        .page(task.id, None, 100)
+        .unwrap()
+        .task
+        .initial_delivery
+        .is_none());
+    drop(reader);
+    drop(store);
+    store = Store::open(&path).unwrap();
+    store.record_message_sending(task.id, a.id, &[]).unwrap();
+    store.record_message_delivery(task.id, a.id, &[]).unwrap();
+    assert!(store
+        .timeline(task.id, None, 100)
+        .unwrap()
+        .task
+        .initial_delivery
+        .is_none());
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT group_concat(data) FROM timeline_entries WHERE task_id=?1",
+                [task.id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        history
+    );
+    let new_task = store.create_task("New request", &task.workspace).unwrap();
+    assert_eq!(
+        store
+            .timeline(new_task.id, None, 100)
+            .unwrap()
+            .task
+            .initial_delivery
+            .unwrap()
+            .state,
+        Some(MessageDeliveryState::Pending)
+    );
 }

@@ -41,6 +41,7 @@ fn settle_or_abort(store: &mut Store, session: &mut Session, host: &mut impl Hos
 fn candidate_failed(
     store: &mut Store,
     task_id: i64,
+    attempt: Option<&Attempt>,
     model: &str,
     error: &anyhow::Error,
 ) -> Result<()> {
@@ -49,6 +50,20 @@ fn candidate_failed(
         "현재 후보로 작업을 이어갈 수 없음",
     );
     event.detail = format!("{model}: {error:#}");
+    if let Some(attempt) = attempt {
+        let chapter = crate::timeline::chapter(&store.db, attempt, 25)?;
+        event.source = Some(chapter.source);
+        event.payload = Some(crate::timeline::TimelinePayload::Transition {
+            end_reason: if error.is::<crate::policy::QuotaLimitReached>() {
+                crate::timeline::AttemptEndReason::AwaitingResponse
+            } else {
+                crate::timeline::AttemptEndReason::Error
+            },
+            assessment: None,
+            handoff: None,
+            planned_work: chapter.planned_work,
+        });
+    }
     store.observe_timeline(task_id, event)
 }
 
@@ -574,7 +589,7 @@ fn model_step(
         let (discovery, assignment) = match prepared {
             Ok(value) => value,
             Err(error) => {
-                candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
+                candidate_failed(store, flow.task_id, None, &candidate.model.model, &error)?;
 
                 break 'execution error;
             }
@@ -596,7 +611,7 @@ fn model_step(
         let attempt = match admitted {
             Ok(attempt) => attempt,
             Err(error) if error.is::<crate::policy::QuotaLimitReached>() => {
-                candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
+                candidate_failed(store, flow.task_id, None, &candidate.model.model, &error)?;
 
                 break 'execution error;
             }
@@ -623,7 +638,13 @@ fn model_step(
                     )?;
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
-                    candidate_failed(store, flow.task_id, &candidate.model.model, &error)?;
+                    candidate_failed(
+                        store,
+                        flow.task_id,
+                        Some(&attempt),
+                        &candidate.model.model,
+                        &error,
+                    )?;
 
                     break 'execution error;
                 }
@@ -676,7 +697,13 @@ fn model_step(
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
                         flow.active = Some(ActiveStep::Dispatching);
                         store.save_workflow(flow)?;
-                        candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
+                        candidate_failed(
+                            store,
+                            flow.task_id,
+                            Some(&attempt),
+                            &flow.source.model.model,
+                            &error,
+                        )?;
 
                         break 'execution error;
                     }
@@ -807,7 +834,13 @@ fn model_step(
                     }
                     flow.active = Some(ActiveStep::Dispatching);
                     store.save_workflow(flow)?;
-                    candidate_failed(store, flow.task_id, &flow.source.model.model, &error)?;
+                    candidate_failed(
+                        store,
+                        flow.task_id,
+                        Some(&attempt),
+                        &flow.source.model.model,
+                        &error,
+                    )?;
 
                     break 'execution error;
                 }
@@ -853,8 +886,13 @@ fn run_model(
         return Ok((Terminal::Interrupted, String::new()));
     }
     store.begin_timeline_turn(attempt.task_id)?;
-    store.record_message_sending(attempt.task_id, attempt.id, message_ids)?;
-    session.start(store, prompt)?;
+    let sending = store.record_message_sending(attempt.task_id, attempt.id, message_ids)?;
+    let turns = session.turns_started();
+    let started = session.start(store, prompt);
+    if started.is_err() && session.turns_started() == turns {
+        store.record_messages_unsent(attempt.task_id, attempt.id, sending)?;
+    }
+    started?;
     store.record_message_delivery(attempt.task_id, attempt.id, message_ids)?;
     let mut final_text = String::new();
     let mut stopping = false;

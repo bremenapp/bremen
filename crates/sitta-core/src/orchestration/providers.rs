@@ -116,6 +116,15 @@ pub(super) enum Terminal {
     Failed,
 }
 impl Session {
+    /// Every adapter restores this counter when admission fails before its
+    /// transport callback. An unchanged count on error proves no submission.
+    pub fn turns_started(&self) -> u64 {
+        match self {
+            Self::Codex { run, .. } => run.state().turns_started,
+            Self::Claude { run, .. } => run.state().turns_started,
+            Self::Gemini { run, .. } => run.state().turns_started,
+        }
+    }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         match self {
             Self::Codex { run: s, .. } => {

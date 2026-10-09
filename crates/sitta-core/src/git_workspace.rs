@@ -36,15 +36,19 @@ fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
     let mut counts = std::collections::BTreeMap::new();
     while let Some(field) = fields.next() {
         if field.first() == Some(&b':') {
-            let status = std::str::from_utf8(field)?
+            let metadata = std::str::from_utf8(field)?
                 .split_ascii_whitespace()
-                .last()
-                .context("missing Git change status")?;
+                .collect::<Vec<_>>();
+            ensure!(metadata.len() == 5, "invalid Git raw change metadata");
+            let status = metadata[4];
+            let mode_only =
+                metadata[0].strip_prefix(':') != Some(metadata[1]) && metadata[2] == metadata[3];
             let path = fields.next().context("missing Git change path")?.to_vec();
             let status = match status {
                 "A" => FileChangeStatus::Added,
                 "D" => FileChangeStatus::Deleted,
                 "T" => FileChangeStatus::TypeChanged,
+                "M" if mode_only => FileChangeStatus::ModeChanged,
                 "M" => FileChangeStatus::Modified,
                 _ => anyhow::bail!("unsupported Git change status"),
             };
@@ -81,9 +85,6 @@ fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
             .context("missing Git numstat entry")?;
         file.additions = added;
         file.deletions = deleted;
-        if file.status == FileChangeStatus::Modified && added == Some(0) && deleted == Some(0) {
-            file.status = FileChangeStatus::ModeChanged;
-        }
     }
     ensure!(counts.is_empty(), "unexpected Git numstat entry");
     Ok(files)
@@ -1080,7 +1081,7 @@ impl Store {
             .context("invalid workspace name")?
             .to_owned();
         tx.execute(
-            "INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)",
+            "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();
@@ -1272,10 +1273,12 @@ impl Store {
         let mut summary = overrides.clone();
         summary.extend(args(&[
             "diff",
+            "--no-color",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
             "--raw",
+            "--no-abbrev",
             "--numstat",
             "-z",
             &baseline,
@@ -1302,6 +1305,7 @@ impl Store {
         let mut diff = overrides;
         diff.extend(args(&[
             "diff",
+            "--no-color",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",

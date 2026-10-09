@@ -128,6 +128,13 @@ pub enum MessageDeliveryState {
     Cancelled,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MessageReceipt {
+    pub state: Option<MessageDeliveryState>,
+    pub delivered_ms: Option<i64>,
+    pub attempt_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MessageDelivery {
     pub message_id: i64,
     pub state: Option<MessageDeliveryState>,
@@ -148,7 +155,7 @@ pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<
     }))
 }
 
-pub(super) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<AttemptChapter> {
+pub(crate) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<AttemptChapter> {
     let id = a.id;
     let role = a
         .assignment
@@ -174,6 +181,7 @@ pub(super) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<Atte
         assessment: None,
         handoff: None,
     };
+    let mut rejected_for_response = false;
     if version >= 24 {
         // At most the latest assignment and transition, using the partial index.
         for kind in ["assignment", "transition"] {
@@ -190,6 +198,11 @@ pub(super) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<Atte
                         handoff,
                         planned_work,
                     }) => {
+                        // A rejected execution can end as Failed while its
+                        // confirmed limit boundary asks for a user response.
+                        // An accepted question does not override a later failure.
+                        rejected_for_response = e.kind == TimelineKind::Error
+                            && end_reason == AttemptEndReason::AwaitingResponse;
                         c.planned_work = planned_work.or(c.planned_work);
                         c.end_reason = a.ended_ms.map(|_| end_reason);
                         c.assessment = assessment;
@@ -203,7 +216,12 @@ pub(super) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<Atte
     if a.ended_ms.is_some() {
         match a.outcome {
             Some(Outcome::Cancelled) => c.end_reason = Some(AttemptEndReason::Cancelled),
-            Some(Outcome::Failed) => c.end_reason = Some(AttemptEndReason::Error),
+            Some(Outcome::Failed)
+                if !rejected_for_response
+                    || !a.stop.as_ref().is_some_and(StopEvidence::confirmed) =>
+            {
+                c.end_reason = Some(AttemptEndReason::Error)
+            }
             _ => {}
         }
     }
