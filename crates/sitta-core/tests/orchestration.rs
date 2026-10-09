@@ -14,6 +14,8 @@ const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.st
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
+#[path = "lead_supervision/mod.rs"]
+mod lead_supervision;
 fn check() -> CommandRequest {
     CommandRequest {
         program: "/usr/bin/python3".into(),
@@ -414,6 +416,27 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         start(&mut p, initial, &[repair.clone(), review.clone()])?;
         let mut host = Host::new();
         for contents in [BAD, GOOD] {
+            if contents == GOOD {
+                response(
+                    &p,
+                    writer,
+                    &decision(
+                        &p,
+                        flow::Action::Model {
+                            request: repair.clone(),
+                        },
+                    ),
+                    None,
+                )?;
+                assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+                response(
+                    &p,
+                    writer,
+                    &decision(&p, lead_supervision::complete()),
+                    Some(GOOD),
+                )?;
+                assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+            }
             response(
                 &p,
                 writer,
@@ -423,7 +446,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                         request: review.clone(),
                     },
                 ),
-                Some(contents),
+                (contents == BAD).then_some(BAD),
             )?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
@@ -446,21 +469,22 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
             )?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
-            let status = models.advance(&mut p, &mut host)?;
-            assert_eq!(
-                status,
-                if contents == GOOD {
-                    flow::Status::Completed
-                } else {
-                    flow::Status::Advanced
-                }
-            );
+            assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+            assert_eq!(lead_supervision::next_role(&p), "orchestrator");
             p.reopen()?;
         }
+        response(
+            &p,
+            writer,
+            &decision(&p, lead_supervision::complete()),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         assert_eq!(host.calls, 3);
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.task.state, TaskState::Completed);
-        assert_eq!(report.attempts.len(), 4);
+        assert_eq!(report.attempts.len(), 7);
         assert!(report
             .attempts
             .iter()
@@ -471,7 +495,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 .iter()
                 .map(|a| a.attempt.assignment.writes_workspace)
                 .collect::<Vec<_>>(),
-            [true, false, true, false]
+            [true, false, true, true, true, false, true]
         );
         assert!(report.tokens.input_tokens.unwrap() > 0);
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
@@ -1179,7 +1203,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        25
+        26
     );
     Ok(())
 }
@@ -1390,10 +1414,8 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         ),
         Some(GOOD),
     )?;
-    assert_eq!(
-        models.advance(&mut p, &mut host)?,
-        flow::Status::AwaitingInput("repaired".into())
-    );
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(lead_supervision::next_role(&p), "orchestrator");
     let submitted: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(p.root.path().join("claude/submitted"))?)?;
     let prompt = submitted
@@ -1545,16 +1567,23 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
             p.store.verification(p.task.id, checks)?.checks[0].exit_code,
             0
         );
-        let error = p.store.complete_task(p.task.id, checks).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("responsibility is unfinished: verification"),
-            "{error:#}"
-        );
+        assert!(p.store.complete_task(p.task.id, checks).is_err());
+        assert_eq!(lead_supervision::next_role(&p), "orchestrator");
         assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
         assert_eq!(p.store.task_plan(p.task.id)?.unwrap().evidence.len(), 2);
         p.reopen()?;
+        response(
+            &p,
+            writer,
+            &decision(
+                &p,
+                flow::Action::Model {
+                    request: review.clone(),
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         response(&p, reviewer, &decision(&p, flow::Action::Complete { assessment: Assessment {
             summary: "Verified API change".into(), evidence: "Inspected API source against the greeting requirement and the saved passing check".into(), limitations: vec![],
         } }), None)?;
@@ -1576,13 +1605,17 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
                 "submitted"
             };
             let submitted = fs::read_to_string(p.root.path().join(reviewer.name()).join(file))?;
-            assert!(
-                submitted.contains("verified_checks")
-                    && submitted.contains("supervised development checks")
-            );
+            assert!(submitted.contains("commands") && submitted.contains("exit_code"));
         }
+        response(
+            &p,
+            writer,
+            &decision(&p, lead_supervision::complete()),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 5);
         assert_eq!(p.store.commands(p.task.id)?.len(), 1);
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     }
@@ -1665,23 +1698,18 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
         let status = models.advance(&mut p, &mut host)?;
         if mode == "finish" {
             assert_eq!(status, flow::Status::Advanced);
-            assert!(p
-                .store
-                .workflow(p.task.id)?
-                .unwrap()
-                .decision_repair
-                .is_some());
-        } else {
-            assert!(
-                matches!(status, flow::Status::Paused(_)),
-                "{mode}: {status:?}"
-            );
+            assert_eq!(lead_supervision::next_role(&p), "orchestrator");
             assert!(p
                 .store
                 .workflow(p.task.id)?
                 .unwrap()
                 .decision_repair
                 .is_none());
+        } else {
+            assert!(
+                matches!(status, flow::Status::Paused(_)),
+                "{mode}: {status:?}"
+            );
         }
         let after = p.store.task_plan(p.task.id)?.unwrap();
         assert_eq!(before.plan, after.plan);
@@ -1783,12 +1811,12 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
                 .reconcile_workspace(p.task.id, Progress::default())?;
         } else if mode == "native-command" {
             p.store
-                .replan_workflow(p.task.id, initial, "run another native command")?;
+                .replan_workflow(p.task.id, initial.clone(), "run another native command")?;
             fs::write(
                 p.root.path().join("codex/workflow.json"),
                 serde_json::to_vec(&json!({
                     "text":decision(&p, flow::Action::Ask { question:"native command settled".into() }),
-                    "native_commands":[["/usr/bin/true"]]
+                    "native_commands":[["/usr/bin/false"]]
                 }))?,
             )?;
             assert_eq!(
@@ -1808,14 +1836,30 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
             "independent fixture command",
         )?;
         p.reopen()?;
-        let error = p.store.complete_task(p.task.id, verified).unwrap_err();
-        assert!(error.to_string().contains("review"), "{mode}: {error:#}");
+        assert!(
+            p.store.complete_task(p.task.id, verified).is_err(),
+            "{mode}"
+        );
+        p.store
+            .replan_workflow(p.task.id, initial, "lead inspects the changed evidence")?;
+        response(&p, Provider::Codex, &decision(&p, completion.clone()), None)?;
+        let status = models.advance(&mut p, &mut host)?;
+        assert!(
+            matches!(status, flow::Status::Paused(ref reason) if reason.contains("review")),
+            "{mode}: {status:?}"
+        );
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         p.store.replan_workflow(
             p.task.id,
             review,
             "review the current files and all later check results",
         )?;
-        response(&p, Provider::Claude, &decision(&p, completion), None)?;
+        response(
+            &p,
+            Provider::Claude,
+            &decision(&p, completion.clone()),
+            None,
+        )?;
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let new_review = p
             .store
@@ -1827,6 +1871,8 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
             .unwrap()
             .attempt_id;
         assert_ne!(old_review, new_review);
+        response(&p, Provider::Codex, &decision(&p, completion), None)?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
     }
     Ok(())
@@ -1895,7 +1941,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 2);
     Ok(())
 }
 
@@ -2557,9 +2603,16 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, flow::Action::Model { request: security }),
+                "text": decision(&p, flow::Action::Model { request: security.clone() }),
                 "native_commands": [["/bin/cat", "api.py"]]
             }))?,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        response(
+            &p,
+            provider,
+            &decision(&p, flow::Action::Model { request: security }),
+            None,
         )?;
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let before = p
@@ -2571,7 +2624,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, complete), "native_child": provider == Provider::Claude, "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
+                "text": decision(&p, complete.clone()), "native_child": provider == Provider::Claude, "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
             }))?,
         )?;
         let status = models.advance(&mut p, &mut host)?;
@@ -2583,13 +2636,9 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
                 .workspace_revision,
             before
         );
-        assert!(p
-            .store
-            .report(p.task.id)?
-            .attempts
-            .iter()
-            .skip(1)
-            .all(|a| !a.attempt.assignment.writes_workspace));
+        assert_eq!(status, flow::Status::Advanced);
+        response(&p, provider, &decision(&p, complete), None)?;
+        let status = models.advance(&mut p, &mut host)?;
         if succeeds {
             assert_eq!(
                 status,
@@ -4039,7 +4088,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
             model: None,
             required: false,
         }],
-        None,
+        Some(role.reference.id),
         &models.catalog,
     )?;
     p.pin_fixture_team(team.reference)?;

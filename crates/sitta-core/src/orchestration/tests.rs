@@ -1259,3 +1259,235 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -> Result<()> {
+    for (use_source, stale_bootstrap) in
+        [(true, false), (true, true), (false, false), (false, true)]
+    {
+        let mut f = CompletedCheck::new()?;
+        let mut team = f.store.task_execution_snapshot(f.flow.task_id)?;
+        let lead = team.config.orchestrator.clone().unwrap();
+        let mut model = f.flow.source.model.clone();
+        model.model = "historical-function-model".into();
+        team.config.functions.push(ExecutionFunction {
+            id: "historical-function".into(),
+            name: "Historical function".into(),
+            instructions: "Inspect the assigned results".into(),
+            execution: Some(ExecutionOverrides {
+                model: Some(Preference::Fixed(model.clone())),
+                effort: Some(Preference::Fixed(Effort::ModelDefined)),
+            }),
+        });
+        team.config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == lead)
+            .unwrap()
+            .functions
+            .push("historical-function".into());
+        let worker = team
+            .config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == "implementation")
+            .unwrap();
+        worker.execution = ExecutionOverrides {
+            model: Some(Preference::Fixed(f.flow.source.model.clone())),
+            effort: Some(Preference::Fixed(f.flow.source.effort.clone())),
+        };
+        let raw = serde_json::to_string(&team.config)?;
+        f.store.db.execute(
+            "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![team.reference.id, team.reference.revision, raw],
+        )?;
+        let report = f.store.report(f.flow.task_id)?;
+        let mut attempt = report.attempts[0].attempt.clone();
+        attempt.assignment.team.as_mut().unwrap().function = Some("historical-function".into());
+        attempt.assignment.model = model.clone();
+        // The original lead was a review call; recovering its binding must not
+        // silently broaden it to Work when the newer bootstrap field is absent.
+        f.store.db.execute(
+            "UPDATE attempts SET data=?2 WHERE id=?1",
+            rusqlite::params![attempt.id, serde_json::to_string(&attempt)?],
+        )?;
+        f.flow.contract = 1;
+        f.flow.active = None;
+        // Contract 1 retained its initial bootstrap even after a later lead
+        // call changed purpose or function. A present field may still be stale.
+        f.flow.orchestration_request = if stale_bootstrap {
+            let mut bootstrap = f.flow.source.clone();
+            bootstrap.purpose = Purpose::Work;
+            Some(bootstrap)
+        } else {
+            None
+        };
+        f.flow.source = ModelRequest::configured(
+            &team,
+            &lead,
+            Some("historical-function"),
+            "inspect",
+            "fixture",
+        )?;
+        f.flow.source.purpose = Purpose::Review;
+        if !use_source {
+            f.flow.source.role = "implementation".into();
+        }
+        f.store.save_workflow(&mut f.flow)?;
+        f.store.adopt_lead_contract(&mut f.flow)?;
+        let Action::Model { request } = &f.flow.action else {
+            unreachable!()
+        };
+        assert_eq!(request.role, lead);
+        assert_eq!(request.function.as_deref(), Some("historical-function"));
+        assert_eq!(request.model, model);
+        assert_eq!(request.effort, Effort::ModelDefined);
+        assert_eq!(request.purpose, Purpose::Review);
+        // Explicit recovery can intentionally select the configured primary
+        // lead call instead of the old function binding, with new instructions.
+        f.flow.contract = 1;
+        f.store.save_workflow(&mut f.flow)?;
+        let requested = ModelRequest::configured(
+            &team,
+            &lead,
+            None,
+            "Inspect the newly requested scope",
+            "explicit recovery",
+        )?;
+        f.store
+            .replan_workflow(f.flow.task_id, requested.clone(), "user changed the scope")?;
+        f.flow = f.store.workflow(f.flow.task_id)?.unwrap();
+        let Action::Model { request } = &f.flow.action else {
+            unreachable!()
+        };
+        assert_eq!(
+            serde_json::to_value(request)?,
+            serde_json::to_value(requested)?
+        );
+        // A specialist recovery proposal instead goes to the lead without
+        // losing the exact requested scope or being dispatched directly.
+        f.flow.contract = 1;
+        f.store.save_workflow(&mut f.flow)?;
+        let worker = ModelRequest::configured(
+            &team,
+            "implementation",
+            None,
+            "Repair only the newly reported endpoint",
+            "explicit worker proposal",
+        )?;
+        f.store
+            .replan_workflow(f.flow.task_id, worker, "inspect before repair")?;
+        f.flow = f.store.workflow(f.flow.task_id)?.unwrap();
+        let Action::Model { request } = &f.flow.action else {
+            unreachable!()
+        };
+        assert_eq!(request.role, lead);
+        assert!(f
+            .flow
+            .feedback
+            .contains("Repair only the newly reported endpoint"));
+        assert!(f.flow.feedback.contains("not yet executed"));
+
+        assert_eq!(
+            f.store.db.query_row(
+                "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![team.reference.id, team.reference.revision],
+                |r| r.get::<_, String>(0)
+            )?,
+            raw
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn historical_completed_followup_adoption_preserves_read_only_purpose_and_proof() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let original = f.flow.verification;
+    let proof = serde_json::to_value(f.store.task_plan(id)?)?;
+    f.store
+        .send_message(id, "followup", "Explain the completed result")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    let (input_command, _) = f.store.last_workflow_command(id)?;
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    f.store.accept_workflow_decision(
+        &mut f.flow,
+        attempt,
+        input_command,
+        Decision {
+            response: None,
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: Action::Ask {
+                question: "Which part?".into(),
+            },
+        },
+    )?;
+    f.flow.contract = 1;
+    f.store.save_workflow(&mut f.flow)?;
+    f.store.adopt_lead_contract(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    assert_eq!(request.purpose, Purpose::FollowUp);
+    assert_eq!(f.flow.verification, original);
+    assert_eq!(f.flow.completed_followup, original);
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    f.store.accept_workflow_decision(
+        &mut f.flow,
+        attempt,
+        input_command,
+        Decision {
+            response: Some("The result remains verified".into()),
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: Action::Reply,
+        },
+    )?;
+    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
+    assert_eq!(f.flow.verification, original);
+    assert_eq!(serde_json::to_value(f.store.task_plan(id)?)?, proof);
+    Ok(())
+}
+
+#[test]
+fn explicit_replan_of_a_historical_completed_followup_starts_new_work() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    f.store
+        .send_message(id, "followup", "Extend the completed result")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    f.flow.contract = 1;
+    f.store.save_workflow(&mut f.flow)?;
+    let team = f.store.task_execution_snapshot(id)?;
+    let work = ModelRequest::configured(
+        &team,
+        "orchestrator",
+        None,
+        "extend the result",
+        "new scope",
+    )?;
+    f.store
+        .replan_workflow(id, work, "new work requires fresh evidence")?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    assert_eq!(request.purpose, Purpose::Work);
+    assert!(f.flow.completed_followup.is_none());
+    assert!(f.flow.verification.is_none());
+    assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
+    finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    assert_ne!(f.store.task(id)?.state, TaskState::Completed);
+    Ok(())
+}

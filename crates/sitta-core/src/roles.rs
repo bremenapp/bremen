@@ -228,10 +228,17 @@ fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
 }
 
 fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
-    decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1", [id], |r| r.get(0)).context("role does not exist")?)
+    decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get(0)).context("role is missing or deleted")?)
 }
 
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
+    ensure!(config.orchestrator.is_some(), "a team requires a lead role");
+    normalize_definitions(db, config)
+}
+
+// Historical configurations may lack a lead. Import their definitions without
+// turning a new-write requirement into a database-open requirement.
+fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     config.per_call_permissions();
     config.validate()?;
     ensure!(
@@ -310,7 +317,7 @@ pub(crate) fn index_team(db: &Connection, team: &ExecutionSnapshot) -> Result<()
 }
 
 pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
-    db.execute_batch("CREATE TABLE roles(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL);
+    db.execute_batch("CREATE TABLE roles(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE role_revisions(role_id INTEGER NOT NULL REFERENCES roles(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(role_id,revision));
         CREATE TABLE team_roles(team_id INTEGER NOT NULL REFERENCES teams(id),role_id INTEGER NOT NULL REFERENCES roles(id),PRIMARY KEY(team_id,role_id));
         CREATE INDEX role_teams ON team_roles(role_id,team_id);
@@ -342,7 +349,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
             role.inherits_role_model = false;
             role.inherits_role_effort = false;
         }
-        normalize(db, &mut config)?;
+        normalize_definitions(db, &mut config)?;
         if fresh {
             for member in &mut config.roles {
                 member.inherits_role_model = true;
@@ -426,6 +433,27 @@ fn compose(
     catalog: &[ModelCapabilities],
 ) -> Result<ExecutionConfig> {
     ensure!(!selected.is_empty(), "select at least one role");
+    let planner = match planner {
+        Some(id) => id,
+        None => {
+            let default = crate::teams::revision(db, crate::teams::choose(db, None)?)?;
+            let id = default
+                .config
+                .orchestrator
+                .as_deref()
+                .context("the default team requires a lead")?;
+            default
+                .config
+                .role(id)?
+                .definition
+                .context("the lead role definition is missing")?
+                .id
+        }
+    };
+    ensure!(
+        selected.iter().any(|r| r.id == planner),
+        "include the lead role or explicitly designate a selected role as lead"
+    );
     let mut config = ExecutionConfig::recommended(name, &[], &[])?;
     config.roles.clear();
     config.functions.clear();
@@ -455,7 +483,7 @@ fn compose(
             );
         }
         let id = format!("role-{}", reference.id);
-        if planner == Some(reference.id) || (planner.is_none() && config.orchestrator.is_none()) {
+        if planner == reference.id {
             config.orchestrator = Some(id.clone());
         }
         let mut functions = Vec::new();
@@ -510,7 +538,7 @@ pub(crate) fn snapshot(
 
 impl Store {
     pub fn roles(&self) -> Result<Vec<RoleRevision>> {
-        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| decode(r?)).collect()
+        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| decode(r?)).collect()
     }
 
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
@@ -519,6 +547,29 @@ impl Store {
             params![reference.id, reference.revision],
             |r| r.get(0),
         )?)
+    }
+
+    /// Hide an unused role from future selections, keeping every saved revision.
+    pub fn delete_role(&mut self, expected: RoleRef) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            current(&tx, expected.id)?.reference == expected,
+            "role changed; reload before deleting"
+        );
+        let in_use: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM team_roles r JOIN teams t ON t.id=r.team_id WHERE r.role_id=?1 AND t.deleted=0 AND t.ad_hoc=0)",
+            [expected.id],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !in_use,
+            "remove the role from saved teams before deleting it"
+        );
+        tx.execute("UPDATE roles SET deleted=1 WHERE id=?1", [expected.id])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Create a reusable role with the user's selected model and supported effort.
@@ -705,6 +756,88 @@ impl Store {
         )?;
         let team = crate::teams::insert(&tx, config)?;
         index_team(&tx, &team)?;
+        tx.commit()?;
+        Ok(team)
+    }
+
+    /// Replace a saved team's membership using current role definitions and
+    /// validated execution choices. Existing task snapshots keep their revision.
+    pub fn update_role_team(
+        &mut self,
+        expected: ExecutionRef,
+        bindings: &[RoleBinding],
+        planner: Option<i64>,
+        catalog: &[ModelCapabilities],
+    ) -> Result<ExecutionSnapshot> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::teams::choose(&tx, Some(expected.id))? == expected,
+            "team changed; reload before editing"
+        );
+        let previous = crate::teams::revision(&tx, expected)?.config;
+        let planner = match planner {
+            Some(id) => id,
+            None => {
+                let lead = previous
+                    .orchestrator
+                    .as_deref()
+                    .context("choose a lead role before editing the team")?;
+                previous
+                    .role(lead)?
+                    .definition
+                    .context("the lead role definition is missing")?
+                    .id
+            }
+        };
+        let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();
+        let mut config = compose(
+            &tx,
+            previous.name.clone(),
+            &selected,
+            Some(planner),
+            Some(bindings),
+            catalog,
+        )?;
+        for member in &config.roles {
+            let Some(old) = previous
+                .roles
+                .iter()
+                .find(|r| r.definition.map(|d| d.id) == member.definition.map(|d| d.id))
+            else {
+                continue;
+            };
+            // A membership edit preserves explicit function choices. Changing
+            // this role's execution or inheritance retires them, just as
+            // set_role_execution does, so the new role settings take effect.
+            if old.inherits_role_model != member.inherits_role_model
+                || old.inherits_role_effort != member.inherits_role_effort
+                || previous.execution_preferences(&old.id, None)?
+                    != config.execution_preferences(&member.id, None)?
+            {
+                continue;
+            }
+            let old_prefix = format!("{}/", old.id);
+            let prefix = format!("{}/", member.id);
+            for function in config
+                .functions
+                .iter_mut()
+                .filter(|f| member.functions.contains(&f.id) && f.execution.is_some())
+            {
+                let local = function.id.strip_prefix(&prefix).unwrap_or(&function.id);
+                if let Some(saved) = previous.functions.iter().find(|f| {
+                    old.functions.contains(&f.id)
+                        && f.id.strip_prefix(&old_prefix).unwrap_or(&f.id) == local
+                        && f.execution.is_some()
+                }) {
+                    function.execution = saved.execution.clone();
+                }
+            }
+        }
+        config.instructions = previous.instructions;
+        config.origin = previous.origin;
+        let team = crate::teams::write_revision(&tx, expected, config)?;
         tx.commit()?;
         Ok(team)
     }

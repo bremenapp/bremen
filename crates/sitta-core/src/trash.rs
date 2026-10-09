@@ -820,7 +820,7 @@ mod tests {
             .unwrap()
             .reference;
         let ad_hoc = store
-            .create_task_with_roles("ad hoc", &task.workspace, &[role], None)
+            .create_task_with_roles("ad hoc", &task.workspace, &[role], Some(role.id))
             .unwrap();
         let snapshot = ad_hoc.team.unwrap();
         store.trash_task(ad_hoc.id).unwrap();

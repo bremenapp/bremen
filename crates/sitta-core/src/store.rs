@@ -420,7 +420,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 25, "database requires a newer Sitta version");
+            ensure!(version <= 26, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -441,7 +441,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 25, "database requires a newer Sitta version");
+        ensure!(version <= 26, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -567,6 +567,22 @@ impl Store {
             tx.execute_batch(
                 "ALTER TABLE tasks ADD COLUMN initial_delivery TEXT; PRAGMA user_version=25;",
             )?;
+        }
+        if version < 26 {
+            // Fresh role schemas already include this flag because importing
+            // their definitions uses the same active-role lookup as new writes.
+            let has_deleted: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('roles') WHERE name='deleted')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_deleted {
+                tx.execute(
+                    "ALTER TABLE roles ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            tx.pragma_update(None, "user_version", 26)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1497,6 +1513,22 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
         "verification failed"
     );
     crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
+    if let Some(flow) = crate::orchestration::storage::read(db, task.id)? {
+        let team = crate::teams::revision(db, flow.team)?;
+        ensure!(
+            team.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
+                && flow.checkpoint == Some(saved.id)
+                && matches!(
+                    flow.action,
+                    crate::orchestration::Action::Complete { .. }
+                        | crate::orchestration::Action::Check {
+                            on_success: None,
+                            ..
+                        }
+                ),
+            "completion requires an accepted lead decision for the current checkpoint"
+        );
+    }
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
     Ok(())

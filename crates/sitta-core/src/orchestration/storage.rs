@@ -147,7 +147,9 @@ fn previous_orchestration_request(
             function: binding.function,
             model: assignment.model,
             effort,
-            purpose: team.config.initial_purpose(role)?,
+            purpose: assignment
+                .purpose
+                .unwrap_or(team.config.initial_purpose(role)?),
             instructions: String::new(),
             reason: String::new(),
         }));
@@ -176,6 +178,55 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
         &json!({"revision":next,"active":flow.active}),
     )?;
     Ok(())
+}
+
+fn lead_request(
+    db: &rusqlite::Connection,
+    team: &ExecutionSnapshot,
+    flow: &Workflow,
+    instructions: &str,
+) -> Result<ModelRequest> {
+    let lead = team
+        .config
+        .orchestrator
+        .as_deref()
+        .context("a task requires a lead")?;
+    let previous = if flow.team == team.reference {
+        let saved = flow
+            .orchestration_request
+            .as_ref()
+            .filter(|r| r.role == lead);
+        let source = (flow.source.role == lead).then_some(&flow.source);
+        if flow.contract < 2 {
+            // Contract 1 kept the bootstrap in orchestration_request even after
+            // a later lead call changed purpose or function. Prefer that later
+            // source/admitted call before falling back to the initial binding.
+            match source {
+                Some(request) => Some(request.clone()),
+                None => previous_orchestration_request(db, flow.task_id, team, lead)?
+                    .or_else(|| saved.cloned()),
+            }
+        } else {
+            match saved.or(source) {
+                Some(request) => Some(request.clone()),
+                None => previous_orchestration_request(db, flow.task_id, team, lead)?,
+            }
+        }
+    } else {
+        None
+    };
+    let mut request = ModelRequest::configured(
+        team,
+        lead,
+        previous.as_ref().and_then(|r| r.function.as_deref()),
+        instructions,
+        "lead verification is required before continuing",
+    )?;
+    if let Some(previous) = previous.filter(|r| r.purpose != Purpose::FollowUp) {
+        request.purpose = previous.purpose;
+    }
+    request.validate(team)?;
+    Ok(request)
 }
 
 impl Store {
@@ -295,7 +346,7 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
-            contract: 1,
+            contract: 2,
             task_id,
             revision: 1,
             team: team.reference,
@@ -340,6 +391,52 @@ impl Store {
         audit(&tx, flow.task_id, None, "user_cancelled", &())?;
         tx.commit()?;
         *flow = cancelled;
+        Ok(())
+    }
+
+    pub(crate) fn adopt_lead_contract(&mut self, flow: &mut Workflow) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, flow.task_id)?;
+        workspace_free(&tx, &task.workspace)?;
+        ensure!(
+            flow.active.is_none(),
+            "previous execution requires cleanup before replanning"
+        );
+        let team = crate::limits::effective_execution(&tx, task.id)?;
+        ensure!(
+            task.team == Some(flow.team),
+            "team changed; explicitly replan before continuing"
+        );
+        let mut request = lead_request(&tx, &team, flow,
+            "Review the saved responsibility plan, artifacts, actual checks and pending proposal. Include the lead responsibility, preserve still-valid evidence and decide the next action. Do not replay an earlier action on assumption.")?;
+        if flow.completed_followup.is_some() {
+            request.purpose = Purpose::FollowUp;
+        }
+        let mut next = flow.clone();
+        next.contract = 2;
+        next.feedback = format!(
+            "Resuming under lead supervision. The previous proposal was not executed: {}",
+            serde_json::to_string(&flow.action)?
+        );
+        next.action = Action::Model {
+            request: request.clone(),
+        };
+        next.source = request.clone();
+        next.orchestration_request = Some(request);
+        next.decision_repair = None;
+        next.verification = flow.completed_followup;
+        update(&tx, &mut next)?;
+        audit(
+            &tx,
+            task.id,
+            None,
+            "lead_supervision_adopted",
+            &flow.contract,
+        )?;
+        tx.commit()?;
+        *flow = next;
         Ok(())
     }
 
@@ -413,7 +510,7 @@ impl Store {
         flow: &mut Workflow,
         attempt_id: i64,
         input_command: Option<i64>,
-        decision: Decision,
+        mut decision: Decision,
     ) -> Result<()> {
         let tx = self
             .db
@@ -429,6 +526,54 @@ impl Store {
                 "publish/reply requires a completed follow-up"
             )
         );
+        let mut result_feedback = None;
+        let team = crate::limits::effective_execution(&tx, task.id)?;
+        if flow.contract >= 2 {
+            let lead = team
+                .config
+                .orchestrator
+                .as_deref()
+                .context("a task requires a lead")?;
+            let owner = attempt(&tx, attempt_id)?;
+            if owner.assignment.role != lead {
+                let return_to_lead = lead_request(
+                    &tx,
+                    &team,
+                    flow,
+                    "Inspect the delegated result against its assigned scope and acceptance criteria, actual artifacts and recorded checks. Decide whether to request a focused repair, assign remaining work, ask the user or finish. Preserve valid evidence and the existing plan unless requirements change.",
+                )?;
+                match &decision.action {
+                    Action::Model { request } if request.role == owner.assignment.role => {}
+                    Action::Check { .. } => {
+                        // Both outcomes return to the lead; a worker cannot choose
+                        // another specialist or finish the task through checks.
+                        if let Action::Check {
+                            on_failure,
+                            on_success,
+                            ..
+                        } = &mut decision.action
+                        {
+                            *on_failure = return_to_lead.clone();
+                            *on_success = Some(Box::new(return_to_lead));
+                        }
+                    }
+                    _ => {
+                        result_feedback = Some(format!(
+                            "Delegated role {} returned this proposal: {}. Treat its claims as unverified until you inspect the referenced artifacts and recorded results.",
+                            owner.assignment.role, serde_json::to_string(&decision.action)?
+                        ));
+                        if let Action::Complete { assessment } = &decision.action {
+                            if decision.contribution.is_none() {
+                                decision.contribution = Some(assessment.clone());
+                            }
+                        }
+                        decision.action = Action::Model {
+                            request: return_to_lead,
+                        };
+                    }
+                }
+            }
+        }
         crate::task_plan::accept(
             &tx,
             &task,
@@ -466,13 +611,16 @@ impl Store {
             }
         }
         let mut next = flow.clone();
+        if team.config.orchestrator.as_deref() == Some(flow.source.role.as_str()) {
+            next.orchestration_request = Some(flow.source.clone());
+        }
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
             next.last_response = decision.response.clone();
         }
         next.active = None;
-        next.feedback.clear();
+        next.feedback = result_feedback.unwrap_or_default();
         next.decision_repair = None;
         next.verification = None;
         next.checkpoint = Some(saved.id);
@@ -762,6 +910,16 @@ impl Store {
         request.validate(&team)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
+        let (request, previous_proposal) = if flow.contract < 2
+            && team.config.orchestrator.as_deref() != Some(request.role.as_str())
+        {
+            (lead_request(
+                &tx, &team, &flow,
+                "Inspect the saved work and the requested next scope before continuing under lead supervision.",
+            )?, Some(serde_json::to_string(&request)?))
+        } else {
+            (request, None)
+        };
         if flow.team != team.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task_id])?;
             flow.orchestration_request = None;
@@ -770,7 +928,7 @@ impl Store {
             flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
-        flow.contract = 1;
+        flow.contract = 2;
         flow.decision_repair = None;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
@@ -783,6 +941,11 @@ impl Store {
         }
         flow.publication = None;
         flow.feedback = format!("Explicit replanning: {reason}. Earlier actions may already have executed. Inspect saved artifacts and actual command results; do not replay them on assumption.");
+        if let Some(proposal) = previous_proposal {
+            flow.feedback.push_str(&format!(
+                " Requested next action for lead assessment (not yet executed): {proposal}"
+            ));
+        }
         ensure!(
             flow.feedback.len() <= DECISION_LIMIT,
             "replanning input exceeds the transport limit"
@@ -883,7 +1046,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut next = flow.clone();
-        next.contract = 1;
+        next.contract = 2;
         next.decision_repair = None;
         next.team = team.reference;
         next.checkpoint = Some(saved.id);

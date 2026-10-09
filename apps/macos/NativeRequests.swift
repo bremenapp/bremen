@@ -156,6 +156,18 @@ enum NativeRequests {
     let expected: RoleReference
     let definition: RoleDefinition
   }
+  struct DeleteRole: NativeRequest {
+    static let operation = "delete_role"
+    typealias Reply = CrewsReply
+    let expected: RoleReference
+  }
+  struct UpdateRoleTeam: NativeRequest {
+    static let operation = "update_role_team"
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
+    let bindings: [RoleBinding]
+    var planner: Int64? = nil
+  }
   struct CreateRoleTeam: NativeRequest {
     static let operation = "create_role_team"
     typealias Reply = ExecutionSnapshot

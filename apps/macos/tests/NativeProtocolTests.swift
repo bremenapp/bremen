@@ -163,6 +163,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let createdTeam = try decode(ExecutionSnapshot.self, "created_role_team")
     let overriddenTeam = try decode(ExecutionSnapshot.self, "overridden_role_team")
     let inheritedTeam = try decode(ExecutionSnapshot.self, "inherited_role_team")
+    let updatedTeam = try decode(ExecutionSnapshot.self, "updated_team")
+    let afterDeletion = try decode(CrewsReply.self, "deleted_role")
+    precondition(updatedTeam.config.instructions == inheritedTeam.config.instructions)
+    precondition(updatedTeam.config.effort(for: updatedTeam.config.roles[0]) == .level("high"))
+    precondition(!afterDeletion.crews.contains { $0.name == "Removed role" })
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question != nil)
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
@@ -281,6 +286,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.Roles()), requestJSON(NativeRequests.Teams()),
       requestJSON(NativeRequests.CreateRole(definition: updatedRole.definition)),
       requestJSON(NativeRequests.UpdateRole(expected: updatedRole.reference, definition: updatedRole.definition)),
+      requestJSON(NativeRequests.DeleteRole(expected: updatedRole.reference)),
+      requestJSON(NativeRequests.UpdateRoleTeam(expected: updatedTeam.reference, bindings: [.init(role: updatedRole.reference, effort: .level("high"))], planner: updatedRole.id)),
       requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: nil)),

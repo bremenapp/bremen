@@ -589,7 +589,7 @@ pub fn advance_at(
         return Ok(Status::Interrupted);
     }
     ensure!(
-        flow.contract == 1,
+        matches!(flow.contract, 1 | 2),
         "saved workflow requires explicit replanning into role responsibilities"
     );
     if let Some(repair) = &flow.decision_repair {
@@ -615,6 +615,10 @@ pub fn advance_at(
     }
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
+    }
+    if flow.contract < 2 {
+        store.adopt_lead_contract(&mut flow)?;
+        return Ok(Status::Advanced);
     }
     if let Action::Ask { question } = &flow.action {
         return Ok(Status::AwaitingInput(question.clone()));
@@ -1202,7 +1206,7 @@ fn prompt(
         "purpose":request.purpose,"instructions":request.instructions,"reason":request.reason});
     let mut context = json!({"handoff":handoff, "execution":execution,
         "user_messages":user_messages, "previous_response":flow.last_response,
-        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"publication":publication::context(store, flow)?,"feedback":flow.feedback, "last_command":last_command,
+        "workflow_contract":flow.contract,"responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"publication":publication::context(store, flow)?,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
     let repair_instruction = if let Some(repair) = &flow.decision_repair {
@@ -1222,6 +1226,11 @@ fn prompt(
     } else {
         "Publish and reply actions are reserved for completed follow-ups."
     };
+    let lead_instruction = if flow.contract >= 2 {
+        "This task uses the lead supervision contract. The configured orchestrator is always the lead and must have a responsibility in the plan. The lead plans, assigns, verifies delegated results and owns the final answer; it may also perform the work itself in this call. Other roles work autonomously within their assignment, then return concrete artifacts, recorded checks and remaining issues to the lead. A worker's complete means its assigned result is ready for lead verification; ask or a request for another role also returns to the lead. Worker check outcomes return to the lead. The lead resumes with its saved call purpose and permissions. Choose read_only, work or review for subsequent calls according to the assigned scope. Successful inspection of unchanged artifacts preserves independent review; actual edits or failed checks require renewed review. Only the lead may finish the task or ask the user. Verify specialist results against the user's requirements and that role's acceptance criteria, not personal stylistic preferences. Preserve explicitly assigned scopes and required roles even when skipping them would save calls. Do not periodically invoke the lead to monitor ongoing work."
+    } else {
+        ""
+    };
     let tools = Provider::for_model(&request.model)
         .context("selected provider product is unsupported")?
         .tool_instructions();
@@ -1232,7 +1241,8 @@ Work toward the user's requested outcome. {tools} A work session may plan and im
 User messages are ordered additions to the original request; later instructions override conflicting earlier ones. When new messages arrive, decide whether they change current work, ask a question, or add independent work, and update the remaining scope accordingly. Keep relevant prior constraints and progress in your saved progress. The message context may omit older messages as indicated by omitted_before; do not invent their contents. The previous_response is conversational context, not new verification evidence.
 {repair_instruction}
 {followup_instruction}
-Before handing off, checking or completing, the orchestration role must provide a task plan assigning scope and acceptance criteria to each needed role, with a reason for each omitted role. Every team role must appear exactly once as assigned or omitted; required roles cannot be omitted. Assign implementation, investigation and review responsibilities to the configured roles when their scope applies; do not absorb another role's responsibility just because you can perform it. A small task may be assigned to the orchestration role itself. Explain optional omissions in the plan. The first call may both plan and do its own assigned work; no separate planning call is required. For a per_call contract, set requires_review for every responsibility: true requires an actual successful read-only review call for that role after the relevant edits, not a work/read_only contribution or self-reported check. Arrange another call of the same role with review purpose when necessary. Only the orchestration role can change the plan, with a concrete reason. A replacement plan invalidates earlier role evidence, so do not repeat an unchanged plan.
+{lead_instruction}
+Before handing off, checking or completing, the orchestration role must provide a task plan assigning scope and acceptance criteria to each needed role, with a reason for each omitted role. Every team role must appear exactly once as assigned or omitted; required roles cannot be omitted. Assign implementation, investigation and review responsibilities to the configured roles when their scope applies; do not absorb another role's responsibility just because you can perform it. A small task may be assigned to the orchestration role itself. Explain optional omissions in the plan. The first call may both plan and do its own assigned work; no separate planning call is required. For a per_call contract, set requires_review for every responsibility: true requires an actual successful read-only review call for that role after the relevant edits, not a work/read_only contribution or self-reported check. Arrange another call of the same role with review purpose when necessary. Only the orchestration role can change the plan, with a concrete reason. A changed plan invalidates earlier role evidence. Omit plan when keeping the current allocation; repeating an identical plan preserves evidence.
 Report contribution only when your assigned responsibility is satisfied. It is attributed to your current role and attempt, never to another role. For a review, inspect the actual artifacts and requirements independently, use saved checks as evidence, and do not merely accept the implementer's claims. If you find a problem, omit contribution and hand back a focused repair request. A later repair that changes files makes previous review evidence stale; arrange renewed review of the changed scope and affected behavior. Development checks do not replace assigned independent review. A successful check may set on_success to the next assigned role; use null only when every responsibility is complete and the task can finish.
 Choose verification grounded in the user's request, team instructions and changes. A separate read-only review session is optional unless those instructions require it; either work or review sessions may propose checks directly. Use check for meaningful executable checks: the application authorizes and runs them and uses saved process results, not claimed exit codes. Failure returns those results to on_failure. Use complete for tasks where a grounded assessment is sufficient, such as comparing a document edit with the request. Give the delivered result, concrete evidence (including relevant artifacts and why further commands are unnecessary), and any limitations. An assessment is recorded as your judgment, not an independently observed test or UI check. Do not use it to conceal required work or failed checks. Never fabricate execution or verification evidence.
 Use normal public commentary for brief progress updates when the provider has a separate commentary channel. Do not put Decision JSON or tool arguments in commentary. Include a response field containing the useful answer or update for the user, in the user's language; keep execution details in their structured fields. This text is shown as an agent response, not as proof of successful execution. For completion, provide a self-contained answer with the actual result and limitations. Do not describe private or unavailable reasoning. Finish with ONE JSON object, no Markdown fence or prose outside it. On Gemini, put that entire JSON object in the final structured_output.summary string with actions empty; use ordinary file action continuations first as needed. Do not emit the final decision until file work is finished.
