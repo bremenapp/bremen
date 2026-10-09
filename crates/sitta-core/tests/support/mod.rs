@@ -144,7 +144,11 @@ impl Discovery {
                         continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
-                        max_age_ms: 60_000,
+                        max_age_ms: if client.provider == Provider::Gemini {
+                            2_000
+                        } else {
+                            60_000
+                        },
                     })
                     .collect(),
             }],
@@ -176,14 +180,12 @@ impl Discovery {
     pub fn connect(&self, store: &mut Store, attempt: i64) -> Result<Session> {
         match self {
             Self::Codex(d) => {
-                CodexAttempt::connect(store, attempt, d).map(|s| Session::Codex(Box::new(s)))
+                CodexAttempt::connect_native(store, attempt, d).map(|s| Session::Codex(Box::new(s)))
             }
-            Self::Gemini(d) => {
-                GeminiAttempt::connect(store, attempt, d).map(|s| Session::Gemini(Box::new(s)))
-            }
-            Self::Claude(d) => {
-                ClaudeAttempt::connect(store, attempt, d).map(|s| Session::Claude(Box::new(s)))
-            }
+            Self::Gemini(d) => GeminiAttempt::connect_native(store, attempt, d)
+                .map(|s| Session::Gemini(Box::new(s))),
+            Self::Claude(d) => ClaudeAttempt::connect_native(store, attempt, d)
+                .map(|s| Session::Claude(Box::new(s))),
         }
     }
 }
@@ -202,19 +204,61 @@ pub enum Terminal {
     Failed,
 }
 impl Session {
-    pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
+    fn identity(&self) -> (i64, Option<String>) {
         match self {
             Self::Codex(s) => {
-                s.start_turn(store, prompt)?;
-            }
-            Self::Gemini(s) => {
-                s.start_turn(store, prompt)?;
+                assert!(s.state().native_tools);
+                (s.state().attempt_id, s.state().turn_id.clone())
             }
             Self::Claude(s) => {
-                s.start_turn(store, prompt)?;
+                assert!(s.state().native_tools);
+                (s.state().attempt_id, s.state().turn_id.clone())
+            }
+            Self::Gemini(s) => {
+                assert!(s.state().native_tools);
+                (s.state().attempt_id, s.state().turn_id.clone())
             }
         }
-        Ok(())
+    }
+    fn settle(&mut self, store: &mut Store) -> Result<()> {
+        let (id, Some(turn)) = self.identity() else {
+            return Ok(());
+        };
+        let tools = match self {
+            Self::Codex(s) => s.settle_native(store)?,
+            Self::Claude(s) => s.settle_native(store)?,
+            Self::Gemini(s) => s.settle_native(store)?,
+        };
+        ensure!(
+            tools.iter().all(|r| r.status == AgentToolStatus::Declined
+                || matches!(r.tool, AgentTool::FileChange { .. })),
+            "handoff fixture cannot confirm commands or child writers"
+        );
+        let receipt = AgentStop {attempt_id:id, turn_id:turn, external_writers_stopped:true,
+            detail:"native handoff fixture admitted only synchronous file tools; no commands or child agents executed".into()};
+        match self {
+            Self::Codex(s) => s.confirm_native_stop(store, &receipt),
+            Self::Claude(s) => s.confirm_native_stop(store, &receipt),
+            Self::Gemini(s) => s.confirm_native_stop(store, &receipt),
+        }
+    }
+    pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
+        if self.identity().1.is_some() {
+            self.settle(store)?;
+            let (id, _) = self.identity();
+            let attempt = store.attempt(id)?;
+            let progress = store
+                .handoff(attempt.task_id)?
+                .checkpoint
+                .context("missing native checkpoint")?
+                .progress;
+            store.save_checkpoint(id, attempt.last_seq + 1, progress)?;
+        }
+        match self {
+            Self::Codex(s) => s.start_turn(store, prompt).map(drop),
+            Self::Gemini(s) => s.start_turn(store, prompt).map(drop),
+            Self::Claude(s) => s.start_turn(store, prompt).map(drop),
+        }
     }
     pub fn wait(&mut self, store: &mut Store, timeout: Duration) -> Result<Terminal> {
         let deadline = Instant::now() + timeout;
@@ -224,44 +268,53 @@ impl Session {
                 "handoff fixture turn deadline reached"
             );
             let wait = Duration::from_millis(100);
-            let terminal = match self {
+            let status = match self {
                 Self::Codex(s) => match s.next_event(store, wait)? {
-                    Some(CodexEvent::Turn { status, .. }) => Some(match status {
-                        sitta_core::codex::TurnStatus::Completed => Terminal::Completed,
-                        sitta_core::codex::TurnStatus::Interrupted => Terminal::Interrupted,
-                        sitta_core::codex::TurnStatus::Failed => Terminal::Failed,
-                        sitta_core::codex::TurnStatus::Running => continue,
-                    }),
+                    Some(CodexEvent::Turn { status, .. }) => Some(status),
+                    Some(CodexEvent::Approval(r)) => {
+                        s.answer_approval(store, &r, ApprovalDecision::Decline)?;
+                        None
+                    }
                     _ => None,
                 },
                 Self::Claude(s) => match s.next_event(store, wait)? {
-                    Some(ClaudeEvent::Turn { status, .. }) => Some(match status {
-                        sitta_core::claude::TurnStatus::Completed => Terminal::Completed,
-                        sitta_core::claude::TurnStatus::Interrupted => Terminal::Interrupted,
-                        sitta_core::claude::TurnStatus::Failed => Terminal::Failed,
-                        sitta_core::claude::TurnStatus::Running => continue,
-                    }),
+                    Some(ClaudeEvent::Turn { status, .. }) => Some(status),
+                    Some(ClaudeEvent::Approval(r)) => {
+                        let decision = file_permission(store, r.attempt_id, &r.params, false)?;
+                        s.answer_approval(store, &r, decision)?;
+                        None
+                    }
                     _ => None,
                 },
                 Self::Gemini(s) => match s.next_event(store, wait)? {
                     Some(GeminiEvent::Turn {
-                        needs_continuation: true,
+                        status,
+                        needs_continuation,
                         ..
                     }) => {
-                        s.continue_turn(store)?;
+                        ensure!(
+                            !needs_continuation,
+                            "native turn requested legacy file continuation"
+                        );
+                        Some(status)
+                    }
+                    Some(GeminiEvent::Approval(r)) => {
+                        let decision = file_permission(store, r.attempt_id, &r.params, true)?;
+                        s.answer_approval(store, &r, decision)?;
                         None
                     }
-                    Some(GeminiEvent::Turn { status, .. }) => Some(match status {
-                        sitta_core::gemini::TurnStatus::Completed => Terminal::Completed,
-                        sitta_core::gemini::TurnStatus::Interrupted => Terminal::Interrupted,
-                        sitta_core::gemini::TurnStatus::Failed => Terminal::Failed,
-                        sitta_core::gemini::TurnStatus::Running => continue,
-                    }),
                     _ => None,
                 },
             };
-            if let Some(terminal) = terminal {
-                return Ok(terminal);
+            match status {
+                Some(sitta_core::providers::TurnStatus::Completed) => {
+                    return Ok(Terminal::Completed)
+                }
+                Some(sitta_core::providers::TurnStatus::Interrupted) => {
+                    return Ok(Terminal::Interrupted)
+                }
+                Some(sitta_core::providers::TurnStatus::Failed) => return Ok(Terminal::Failed),
+                _ => {}
             }
         }
     }
@@ -273,6 +326,9 @@ impl Session {
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        // Failure to settle must still stop the owned process, retaining unknown
+        // cleanup evidence and the workspace lease in the adapter's close path.
+        let _ = self.settle(store);
         match self {
             Self::Codex(s) => s.close(store),
             Self::Gemini(s) => s.close(store),
@@ -286,6 +342,37 @@ impl Session {
             Self::Claude(s) => s.abort(store, Outcome::Failed),
         }
     }
+}
+
+fn file_permission(
+    store: &Store,
+    id: i64,
+    params: &serde_json::Value,
+    gemini: bool,
+) -> Result<ApprovalDecision> {
+    let attempt = store.attempt(id)?;
+    if attempt.stop_requested.is_some() {
+        return Ok(ApprovalDecision::Cancel);
+    }
+    let name = params["tool_name"].as_str().unwrap_or_default();
+    let key = match (gemini, name) {
+        (false, "Read" | "Write" | "Edit") => "file_path",
+        (true, "view_file") => "AbsolutePath",
+        (true, "write_to_file" | "replace_file_content" | "multi_replace_file_content") => {
+            "TargetFile"
+        }
+        _ => return Ok(ApprovalDecision::Decline),
+    };
+    let workspace = store.task(attempt.task_id)?.workspace;
+    let path = params["input"][key].as_str().map(Path::new);
+    let allowed = ["result.txt", "pipeline.py"]
+        .iter()
+        .any(|name| path == Some(workspace.join(name).as_path()));
+    Ok(if allowed {
+        ApprovalDecision::Approve
+    } else {
+        ApprovalDecision::Decline
+    })
 }
 
 pub struct Project {

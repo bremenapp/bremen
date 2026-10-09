@@ -351,8 +351,8 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
     assert_eq!(edges.len(), 6);
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 7);
-    assert_eq!(report.tokens.input_tokens, Some(1020));
-    assert_eq!(report.tokens.output_tokens, Some(100));
+    assert_eq!(report.tokens.input_tokens, Some(620));
+    assert_eq!(report.tokens.output_tokens, Some(60));
     assert!(!report.tokens.incomplete);
     assert!(report
         .attempts
@@ -652,9 +652,9 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
             let instruction = if stage == 0 {
                 "Create pipeline.py with exactly one function transform(x) returning x + 1. Use normal Python formatting.".to_string()
             } else {
-                format!("Read pipeline.py with sitta_read_file. In transform(x), wrap the existing return expression in parentheses, then apply {operator} {number}. Preserve the existing expression exactly inside the parentheses. Use the returned SHA-256 when replacing the file.")
+                format!("Read pipeline.py with the native file reader. In transform(x), wrap the existing return expression in parentheses, then apply {operator} {number}. Preserve the existing expression exactly inside the parentheses. Use the native file editor to replace the file.")
             };
-            let prompt = format!("Continue Sitta task {} at stage {stage}. Saved handoff: {}\n{instruction}\nUse only Sitta file tools, or structured file actions through finish when required by this adapter. Do not run commands, delegate, create tests or other files. Keep the final summary brief.", p.task.id, serde_json::to_string(&before)?);
+            let prompt = format!("Continue Sitta task {} at stage {stage}. Saved handoff: {}\n{instruction}\nUse only native synchronous file tools; finish with an empty actions array when required by this adapter. Do not run commands, delegate, create tests or other files. Keep the final summary brief.", p.task.id, serde_json::to_string(&before)?);
             session.start(&mut p.store, &prompt)?;
             assert_eq!(
                 session.wait(&mut p.store, Duration::from_secs(180))?,

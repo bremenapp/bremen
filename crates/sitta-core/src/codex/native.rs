@@ -11,15 +11,6 @@ pub struct CodexApproval {
     pub params: Value,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ApprovalDecision {
-    /// Accept the request with its provider-defined scope. Permission requests
-    /// are limited to the current turn; file grants can cover a requested root.
-    Approve,
-    Decline,
-    Cancel,
-}
-
 pub(super) fn approval_method(method: &str) -> bool {
     matches!(
         method,

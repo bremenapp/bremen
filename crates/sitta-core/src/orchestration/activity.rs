@@ -36,13 +36,3 @@ pub enum Activity<'a> {
         status: &'a Status,
     },
 }
-
-/// Preserve provider identities and text/terminal distinctions at the transport
-/// boundary. A UI can map these into shared presentation cards without losing
-/// provider-specific fields or confusing a text delta with a final decision.
-#[derive(Debug)]
-pub enum ProviderEvent<'a> {
-    Codex(&'a crate::codex::CodexEvent),
-    Claude(&'a crate::claude::ClaudeEvent),
-    Gemini(&'a crate::gemini::GeminiEvent),
-}

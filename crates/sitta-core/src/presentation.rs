@@ -134,12 +134,6 @@ pub struct WorkspaceChanges {
 impl Store {
     /// Read the latest saved observations; never opens a CLI or refreshes a meter.
     pub fn usage_windows(&self) -> anyhow::Result<Vec<ProviderUsage>> {
-        #[derive(Deserialize)]
-        struct Saved {
-            observations: Vec<QuotaObservation>,
-            #[serde(default)]
-            display_windows: Option<Vec<UsageWindow>>,
-        }
         let mut query = self.db.prepare(
             "SELECT provider,account,data FROM provider_snapshots ORDER BY provider,account",
         )?;
@@ -153,28 +147,9 @@ impl Store {
         let mut usage = Vec::new();
         for row in rows {
             let (provider, account, raw) = row?;
-            if !matches!(
-                provider.as_str(),
-                "openai" | "anthropic" | "google:antigravity-cli"
-            ) {
-                continue;
+            if let Some(value) = crate::providers::saved_usage(&provider, account, &raw)? {
+                usage.push(value);
             }
-            let saved: Saved = crate::store::decode(raw)?;
-            usage.push(ProviderUsage {
-                provider: if provider == "google:antigravity-cli" {
-                    "google".into()
-                } else {
-                    provider
-                },
-                account,
-                windows: saved.display_windows.unwrap_or_else(|| {
-                    saved
-                        .observations
-                        .iter()
-                        .map(UsageWindow::from_observation)
-                        .collect()
-                }),
-            });
         }
         Ok(usage)
     }

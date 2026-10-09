@@ -4,7 +4,7 @@ mod display;
 mod native;
 mod session;
 mod subagents;
-use crate::codex::ApprovalDecision;
+use crate::providers::ApprovalDecision;
 pub use native::ClaudeApproval;
 mod protocol;
 mod wire;
@@ -358,6 +358,9 @@ impl ClaudeAttempt {
     pub fn state(&self) -> &ClaudeState {
         &self.state
     }
+    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
+    /// implement native approval and termination confirmation.
+    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
     pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         Self::connect_mode(store, id, d, false)
     }
@@ -979,6 +982,10 @@ impl ClaudeAttempt {
         if r.get("subtype").and_then(Value::as_str) == Some("mcp_message")
             && r.get("server_name").and_then(Value::as_str) == Some("sitta")
         {
+            ensure!(
+                !self.state.native_tools,
+                "Claude 네이티브 세션에서는 파일 프록시를 사용할 수 없습니다"
+            );
             let msg = r.get("message").context("Claude MCP 메시지가 없습니다")?;
             if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
                 return wire::metadata(&mut self.wire, v);
@@ -1127,7 +1134,7 @@ impl ClaudeAttempt {
                 .turn_id
                 .clone()
                 .context("Claude 턴 번호가 없습니다")?,
-            status: self.state.turn_status.clone().unwrap(),
+            status: self.state.turn_status.unwrap(),
         })?;
         Ok(())
     }
@@ -1259,3 +1266,8 @@ impl ClaudeAttempt {
 }
 #[cfg(test)]
 mod tests;
+
+/// Instructions for the native tools enabled by this adapter.
+pub(crate) fn tool_instructions() -> &'static str {
+    "Use Claude's native Read, Write, Edit, Glob, Grep and Bash tools as available to inspect, implement and test within your role and workspace. Sitta asks its host to authorize each call. Keep commands in the foreground; read-only and review roles cannot run Bash or write files. Record actual checks in your final evidence; use a Check action for a separate host-supervised check when useful. For bounded read-only exploration or review within your current role, you may use Agent with subagent_type sitta-reader. It uses your assigned model and effort; omit overrides, resumption and background options. Its findings return to this conversation and do not count as another team role's contribution. Delegate only when useful. External integrations are not connected."
+}

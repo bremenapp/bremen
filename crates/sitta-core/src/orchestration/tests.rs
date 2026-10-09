@@ -348,9 +348,9 @@ impl CompletedCheck {
             role: "orchestrator".into(),
             function: None,
             model: ModelId {
-                provider: "fixture".into(),
+                provider: "google".into(),
                 account: "local".into(),
-                product: "fixture".into(),
+                product: "antigravity-cli".into(),
                 model: "fixture-model".into(),
             },
             effort: Effort::ModelDefined,
@@ -1232,5 +1232,30 @@ fn cancelling_publication_also_cancels_queued_intent_before_any_record_exists() 
     assert_eq!(f.store.task(id)?.state, TaskState::Completed);
     f.flow = f.store.workflow(id)?.unwrap();
     assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    Ok(())
+}
+
+#[test]
+fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Result<()> {
+    let fixture = CompletedCheck::new()?;
+    let mut request = fixture.flow.source.clone();
+    for (provider, product, expected) in [
+        ("openai", "codex", "native"),
+        ("anthropic", "claude-code", "native"),
+        ("google", "antigravity-cli", "run_command"),
+    ] {
+        request.model.provider = provider.into();
+        request.model.product = product.into();
+        let (text, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
+        assert!(text.contains(expected));
+        assert!(!text.contains("Do not invoke native shell"));
+        if provider == "google" {
+            assert!(text.contains("sitta-reader"));
+            assert!(text.contains("Cwd"));
+            assert!(text.contains("manage_task"));
+        }
+        request.model.product = "unsupported-product".into();
+        assert!(prompt(&fixture.store, &fixture.flow, &request).is_err());
+    }
     Ok(())
 }

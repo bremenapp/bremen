@@ -721,13 +721,7 @@ pub(super) fn usage(session: &str, v: &Value) -> Result<Vec<Usage>> {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnStatus {
-    Running,
-    Completed,
-    Interrupted,
-    Failed,
-}
+pub use crate::providers::TurnStatus;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClaudeState {
     pub attempt_id: i64,
@@ -763,7 +757,7 @@ pub enum ClaudeEvent {
     Approval(super::ClaudeApproval),
     ApprovalResolved {
         request: super::ClaudeApproval,
-        decision: Option<crate::codex::ApprovalDecision>,
+        decision: Option<crate::providers::ApprovalDecision>,
     },
     Tool(crate::AgentToolRun),
     SubagentProgress {

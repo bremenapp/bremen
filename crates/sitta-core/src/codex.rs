@@ -9,12 +9,13 @@ mod protocol;
 mod runtime;
 mod wire;
 
+pub use crate::providers::ApprovalDecision;
 use crate::{
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
     *,
 };
 use anyhow::{ensure, Context, Result};
-pub use native::{ApprovalDecision, CodexApproval};
+pub use native::CodexApproval;
 use protocol::text;
 pub use protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus};
 use serde_json::{json, Value};
@@ -336,6 +337,9 @@ impl CodexAttempt {
         &self.state
     }
 
+    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
+    /// implement native approval and termination confirmation.
+    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
     pub fn connect(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         Self::connect_with_tools(store, id, discovery, false)
     }
@@ -911,7 +915,7 @@ impl CodexAttempt {
                         (method == "turn/started") == (status == TurnStatus::Running),
                         "inconsistent Codex turn event"
                     );
-                    self.state.turn_status = Some(status.clone());
+                    self.state.turn_status = Some(status);
                     state_changed = true;
                     self.emit(CodexEvent::Turn {
                         id: id.into(),
@@ -983,7 +987,7 @@ impl CodexAttempt {
                             let step = text(v, "step")?;
                             ensure!(step.len() <= 4096, "Codex plan step exceeds size limit");
                             let status = text(v, "status")?;
-                            crate::NativePlanStep::codex(step, status)?;
+                            protocol::native_plan_step(step, status)?;
                             Ok((step.to_owned(), status.to_owned()))
                         })
                         .collect::<Result<_>>()?;
@@ -1429,3 +1433,36 @@ impl CodexAttempt {
 
 #[cfg(test)]
 mod tests;
+
+/// Instructions for the native tools enabled by this adapter.
+pub(crate) fn tool_instructions() -> &'static str {
+    "Use Codex's native file, search and command tools to inspect, implement and test within your role and workspace. Ordinary tool calls do not need another orchestration decision. Record actual checks in your final evidence; a Check action is available when a separate host-supervised check is useful. Delegation and external integrations are not yet connected."
+}
+
+/// Project only the saved plan fields; historical provider states remain intact.
+pub(crate) fn saved_native_plan(attempt: &Attempt, raw: &str) -> Result<Option<NativePlan>> {
+    #[derive(serde::Deserialize)]
+    struct Plan {
+        turn_status: Option<TurnStatus>,
+        turn_id: Option<String>,
+        #[serde(default)]
+        plan: Vec<(String, String)>,
+    }
+    let saved: Plan = serde_json::from_str(raw)?;
+    if saved.turn_status != Some(TurnStatus::Running) || saved.plan.is_empty() {
+        return Ok(None);
+    }
+    let Some(turn_id) = saved.turn_id else {
+        return Ok(None);
+    };
+    Ok(Some(NativePlan {
+        attempt_id: attempt.id,
+        role: attempt.assignment.role.clone(),
+        turn_id,
+        steps: saved
+            .plan
+            .iter()
+            .map(|(step, status)| protocol::native_plan_step(step, status))
+            .collect::<Result<_>>()?,
+    }))
+}

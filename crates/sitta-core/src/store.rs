@@ -276,9 +276,12 @@ fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn put_provider_state(db: &Connection, value: &Attempt, data: &impl Serialize) -> Result<()> {
+fn put_provider_state<S: crate::providers::State>(
+    db: &Connection,
+    value: &Attempt,
+    data: &S,
+) -> Result<()> {
     let id = value.id;
-    let next = serde_json::to_value(data)?;
     let previous: Option<String> = db
         .query_row(
             "SELECT data FROM provider_states WHERE attempt_id=?1",
@@ -286,28 +289,10 @@ fn put_provider_state(db: &Connection, value: &Attempt, data: &impl Serialize) -
             |r| r.get(0),
         )
         .optional()?;
-    let previous: serde_json::Value = previous.map(decode).transpose()?.unwrap_or_default();
-    let fields = [
-        "thread_id",
-        "turn_id",
-        "turn_status",
-        "protocol_failed",
-        "external_writers_possible",
-    ];
-    if fields
-        .iter()
-        .any(|field| previous.get(field) != next.get(field))
-    {
-        let summary: serde_json::Map<String, serde_json::Value> = fields
-            .into_iter()
-            .map(|field| {
-                (
-                    field.to_owned(),
-                    next.get(field).cloned().unwrap_or_default(),
-                )
-            })
-            .collect();
-        audit(db, value.task_id, Some(id), "provider_transition", &summary)?;
+    let previous: Option<S> = previous.map(decode).transpose()?;
+    let next = data.transition();
+    if previous.as_ref().map(|s| s.transition()).as_ref() != Some(&next) {
+        audit(db, value.task_id, Some(id), "provider_transition", &next)?;
     }
     db.execute(
         "INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)
@@ -671,7 +656,11 @@ impl Store {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn save_provider_state(&mut self, id: i64, data: &impl Serialize) -> Result<()> {
+    pub(crate) fn save_provider_state(
+        &mut self,
+        id: i64,
+        data: &impl crate::providers::State,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -807,7 +796,7 @@ impl Store {
     pub(crate) fn activate_provider_turn<T>(
         &mut self,
         id: i64,
-        data: &impl Serialize,
+        data: &impl crate::providers::State,
         policy: &Policy,
         observations: &[QuotaObservation],
         submit: impl FnOnce() -> Result<T>,
@@ -819,7 +808,7 @@ impl Store {
     pub(crate) fn activate_provider_action<T>(
         &mut self,
         id: i64,
-        data: &impl Serialize,
+        data: &impl crate::providers::State,
         policy: &Policy,
         observations: &[QuotaObservation],
         check_artifacts: bool,

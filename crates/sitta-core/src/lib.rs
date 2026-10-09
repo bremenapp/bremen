@@ -51,6 +51,8 @@ mod proposal;
 #[cfg(target_os = "macos")]
 mod provider_io;
 #[cfg(target_os = "macos")]
+pub mod providers;
+#[cfg(target_os = "macos")]
 pub mod publication;
 mod roles;
 mod selection;

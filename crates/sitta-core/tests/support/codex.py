@@ -105,7 +105,7 @@ def native_work(plan):
     if plan.get('wait_before_complete'):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
-    usage(count*100)
+    if mode() != 'no-usage': usage(count*100)
     if plan.get('text') is not None:
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
     complete('completed')
@@ -250,6 +250,9 @@ for line in sys.stdin:
         notify('turn/plan/updated', {'threadId':thread_id,'turnId':turn,'plan':[{'step':'Change fixture file','status':'completed'}]})
         path = Path('owned.txt' if mode()=='file-tool' else 'result.txt')
         expected = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+        if native:
+            native_work({'write': {'path':str(path), 'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else str(count)}})
+            continue
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
         send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':{'path':str(path),'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else ('product tool' if mode()=='file-tool' else str(count)),'expected_sha256':expected}}})
     elif method == 'turn/interrupt':

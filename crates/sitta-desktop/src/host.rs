@@ -344,27 +344,14 @@ impl AppHost {
             }
         };
         ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
-        let (catalog, observations) = match client.provider {
-            Provider::Codex => {
-                let d =
-                    codex::CodexDiscovery::read(&mut self.store, &client.executable, &workspace)?;
-                (d.capabilities(), d.quota.observations)
-            }
-            Provider::Claude => {
-                let d =
-                    claude::ClaudeDiscovery::read(&mut self.store, &client.executable, &workspace)?;
-                (d.capabilities(), d.quota.observations)
-            }
-            Provider::Gemini => {
-                let d = gemini::GeminiDiscovery::read(&mut self.store, &client.executable)?;
-                (d.capabilities(), d.quota.observations)
-            }
-        };
+        let discovery = client.discover(&mut self.store, &workspace)?;
+        let catalog = discovery.capabilities();
+        let observations = discovery.observations();
         ensure!(
             !catalog.is_empty(),
             "연결된 계정에서 지원 모델을 확인하지 못했습니다"
         );
-        let provider = provider_name(client.provider);
+        let provider = client.provider.identity().0;
         let mut next = self.settings.clone();
         next.runtime
             .clients
@@ -378,7 +365,7 @@ impl AppHost {
             .retain(|p| p.model.provider != provider);
         for entry in catalog {
             let mut limits = vec![];
-            for observation in &observations {
+            for observation in observations {
                 let bucket = &observation.bucket;
                 if bucket.provider == entry.model.provider
                     && bucket.product == entry.model.product
@@ -422,7 +409,7 @@ impl AppHost {
     /// Change saved ceilings without rediscovery. Running tasks keep working
     /// and admit their next model call or command under the new limits.
     fn set_limits(&mut self, provider: Provider, limits: &BTreeMap<String, f64>) -> Result<Value> {
-        let provider = provider_name(provider);
+        let provider = provider.identity().0;
         let mut next = self.settings.clone();
         let mut found = Vec::new();
         for model in &mut next.runtime.policy.models {
@@ -837,14 +824,6 @@ impl AppHost {
                 )?)
             }
         }
-    }
-}
-
-fn provider_name(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Codex => "openai",
-        Provider::Claude => "anthropic",
-        Provider::Gemini => "google",
     }
 }
 

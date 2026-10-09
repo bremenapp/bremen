@@ -1,3 +1,5 @@
+// These tests retain the legacy file-tool compatibility contract.
+#![allow(deprecated)]
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
@@ -1572,4 +1574,23 @@ fn screen_partial_claude_limit_rows_fill_missing_canonical_windows_without_dupli
             (Some(15.), None, 300)
         );
     }
+}
+
+#[test]
+fn native_session_rejects_legacy_mcp_metadata_and_file_calls() -> Result<()> {
+    let mut p = Project::new();
+    let mut run = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    for (id, method) in [("metadata", "tools/list"), ("call", "tools/call")] {
+        assert!(run
+            .control_request(
+                &mut p.store,
+                json!({
+                    "request_id":id,"request":{"subtype":"mcp_message","server_name":"sitta",
+                    "message":{"method":method,"params":{"name":"sitta_write_file","arguments":{}}}}
+                })
+            )
+            .is_err());
+    }
+    assert!(run.close(&mut p.store)?.confirmed());
+    Ok(())
 }

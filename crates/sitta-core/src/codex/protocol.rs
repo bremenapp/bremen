@@ -472,13 +472,7 @@ pub(super) fn usage(thread: &str, model: &str, value: &Value) -> Result<Usage> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnStatus {
-    Running,
-    Completed,
-    Interrupted,
-    Failed,
-}
+pub use crate::providers::TurnStatus;
 pub(super) fn turn_status(value: &str) -> Result<TurnStatus> {
     Ok(match value {
         "inProgress" => TurnStatus::Running,
@@ -541,7 +535,7 @@ pub enum CodexEvent {
     Approval(super::native::CodexApproval),
     ApprovalResolved {
         request_id: Value,
-        decision: super::native::ApprovalDecision,
+        decision: crate::providers::ApprovalDecision,
     },
     Tool(crate::AgentToolRun),
     Message {
@@ -563,4 +557,18 @@ pub enum CodexEvent {
     RequestDenied {
         method: String,
     },
+}
+
+pub(crate) fn native_plan_step(step: &str, status: &str) -> Result<NativePlanStep> {
+    ensure!(step.len() <= 4096, "Codex plan step exceeds size limit");
+    let status = match status {
+        "pending" => NativePlanStatus::Pending,
+        "inProgress" | "in_progress" => NativePlanStatus::InProgress,
+        "completed" => NativePlanStatus::Completed,
+        _ => anyhow::bail!("unknown Codex plan status"),
+    };
+    Ok(NativePlanStep {
+        step: step.into(),
+        status,
+    })
 }
