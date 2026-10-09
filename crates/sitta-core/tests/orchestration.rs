@@ -263,22 +263,6 @@ fn start(
     p.store.start_workflow(p.task.id, initial)
 }
 
-// Persist contract 1 exactly as an existing installation would have saved it.
-// These tests retain its direct specialist handoff/completion semantics.
-fn start_legacy(
-    p: &mut Project,
-    initial: flow::ModelRequest,
-    roles: &[flow::ModelRequest],
-) -> Result<flow::Workflow> {
-    let mut value = start(p, initial, roles)?;
-    value.contract = 1;
-    rusqlite::Connection::open(&p.db)?.execute(
-        "UPDATE orchestrations SET data=?1 WHERE task_id=?2",
-        rusqlite::params![serde_json::to_string(&value)?, p.task.id],
-    )?;
-    Ok(value)
-}
-
 fn decision(p: &Project, action: flow::Action) -> String {
     let flow = p.store.workflow(p.task.id).unwrap().unwrap();
     let active = match &flow.action {
@@ -398,7 +382,7 @@ fn git(p: &Project, args: &[&str]) -> Result<()> {
 }
 
 #[test]
-fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Result<()> {
+fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Result<()> {
     for (index, writer) in PROVIDERS.into_iter().enumerate() {
         let reviewer = PROVIDERS[(index + 1) % PROVIDERS.len()];
         let mut p = Project::new()?;
@@ -429,9 +413,30 @@ fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() 
             "verification",
             flow::Purpose::Review,
         );
-        start_legacy(&mut p, initial, &[repair.clone(), review.clone()])?;
+        start(&mut p, initial, &[repair.clone(), review.clone()])?;
         let mut host = Host::new();
         for contents in [BAD, GOOD] {
+            if contents == GOOD {
+                response(
+                    &p,
+                    writer,
+                    &decision(
+                        &p,
+                        flow::Action::Model {
+                            request: repair.clone(),
+                        },
+                    ),
+                    None,
+                )?;
+                assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+                response(
+                    &p,
+                    writer,
+                    &decision(&p, lead_supervision::complete()),
+                    Some(GOOD),
+                )?;
+                assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+            }
             response(
                 &p,
                 writer,
@@ -441,7 +446,7 @@ fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() 
                         request: review.clone(),
                     },
                 ),
-                Some(contents),
+                (contents == BAD).then_some(BAD),
             )?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
@@ -464,21 +469,22 @@ fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() 
             )?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             p.reopen()?;
-            let status = models.advance(&mut p, &mut host)?;
-            assert_eq!(
-                status,
-                if contents == GOOD {
-                    flow::Status::Completed
-                } else {
-                    flow::Status::Advanced
-                }
-            );
+            assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+            assert_eq!(lead_supervision::next_role(&p), "orchestrator");
             p.reopen()?;
         }
+        response(
+            &p,
+            writer,
+            &decision(&p, lead_supervision::complete()),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         assert_eq!(host.calls, 3);
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.task.state, TaskState::Completed);
-        assert_eq!(report.attempts.len(), 4);
+        assert_eq!(report.attempts.len(), 7);
         assert!(report
             .attempts
             .iter()
@@ -489,7 +495,7 @@ fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() 
                 .iter()
                 .map(|a| a.attempt.assignment.writes_workspace)
                 .collect::<Vec<_>>(),
-            [true, false, true, false]
+            [true, false, true, true, true, false, true]
         );
         assert!(report.tokens.input_tokens.unwrap() > 0);
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
@@ -1351,7 +1357,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
 }
 
 #[test]
-fn legacy_crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
+fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
     let mut p = Project::new()?;
     fs::write(
         p.workspace.join("api.py"),
@@ -1370,7 +1376,7 @@ fn legacy_crashed_check_returns_saved_signal_evidence_to_repair_model() -> Resul
         "implementation",
         flow::Purpose::Work,
     );
-    start_legacy(&mut p, review, std::slice::from_ref(&repair))?;
+    start(&mut p, review, std::slice::from_ref(&repair))?;
     response(
         &p,
         Provider::Codex,
@@ -1408,10 +1414,8 @@ fn legacy_crashed_check_returns_saved_signal_evidence_to_repair_model() -> Resul
         ),
         Some(GOOD),
     )?;
-    assert_eq!(
-        models.advance(&mut p, &mut host)?,
-        flow::Status::AwaitingInput("repaired".into())
-    );
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(lead_supervision::next_role(&p), "orchestrator");
     let submitted: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(p.root.path().join("claude/submitted"))?)?;
     let prompt = submitted
@@ -1510,7 +1514,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
 }
 
 #[test]
-fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() -> Result<()> {
+fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result<()> {
     for (index, reviewer) in PROVIDERS.into_iter().enumerate() {
         let writer = PROVIDERS[(index + 1) % PROVIDERS.len()];
         let mut p = Project::new()?;
@@ -1528,7 +1532,7 @@ fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() ->
             "verification",
             flow::Purpose::Review,
         );
-        start_legacy(&mut p, initial, &[implementation.clone(), review.clone()])?;
+        start(&mut p, initial, &[implementation.clone(), review.clone()])?;
         let mut host = Host::new();
         response(
             &p,
@@ -1563,16 +1567,23 @@ fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() ->
             p.store.verification(p.task.id, checks)?.checks[0].exit_code,
             0
         );
-        let error = p.store.complete_task(p.task.id, checks).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("responsibility is unfinished: verification"),
-            "{error:#}"
-        );
+        assert!(p.store.complete_task(p.task.id, checks).is_err());
+        assert_eq!(lead_supervision::next_role(&p), "orchestrator");
         assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
         assert_eq!(p.store.task_plan(p.task.id)?.unwrap().evidence.len(), 2);
         p.reopen()?;
+        response(
+            &p,
+            writer,
+            &decision(
+                &p,
+                flow::Action::Model {
+                    request: review.clone(),
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         response(&p, reviewer, &decision(&p, flow::Action::Complete { assessment: Assessment {
             summary: "Verified API change".into(), evidence: "Inspected API source against the greeting requirement and the saved passing check".into(), limitations: vec![],
         } }), None)?;
@@ -1594,13 +1605,17 @@ fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() ->
                 "submitted"
             };
             let submitted = fs::read_to_string(p.root.path().join(reviewer.name()).join(file))?;
-            assert!(
-                submitted.contains("verified_checks")
-                    && submitted.contains("supervised development checks")
-            );
+            assert!(submitted.contains("commands") && submitted.contains("exit_code"));
         }
+        response(
+            &p,
+            writer,
+            &decision(&p, lead_supervision::complete()),
+            None,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 5);
         assert_eq!(p.store.commands(p.task.id)?.len(), 1);
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     }
@@ -1608,7 +1623,7 @@ fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() ->
 }
 
 #[test]
-fn legacy_implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
+fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
     for mode in ["replan", "finish", "model", "effort", "unassigned"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
@@ -1630,7 +1645,7 @@ fn legacy_implementation_cannot_reassign_skip_or_override_team_roles() -> Result
             "verification",
             flow::Purpose::Review,
         );
-        start_legacy(
+        start(
             &mut p,
             initial.clone(),
             &[implementation.clone(), review.clone()],
@@ -1683,23 +1698,18 @@ fn legacy_implementation_cannot_reassign_skip_or_override_team_roles() -> Result
         let status = models.advance(&mut p, &mut host)?;
         if mode == "finish" {
             assert_eq!(status, flow::Status::Advanced);
-            assert!(p
-                .store
-                .workflow(p.task.id)?
-                .unwrap()
-                .decision_repair
-                .is_some());
-        } else {
-            assert!(
-                matches!(status, flow::Status::Paused(_)),
-                "{mode}: {status:?}"
-            );
+            assert_eq!(lead_supervision::next_role(&p), "orchestrator");
             assert!(p
                 .store
                 .workflow(p.task.id)?
                 .unwrap()
                 .decision_repair
                 .is_none());
+        } else {
+            assert!(
+                matches!(status, flow::Status::Paused(_)),
+                "{mode}: {status:?}"
+            );
         }
         let after = p.store.task_plan(p.task.id)?.unwrap();
         assert_eq!(before.plan, after.plan);
@@ -1739,7 +1749,7 @@ fn independent_command(p: &mut Project, program: &str) -> Result<CommandRun> {
 }
 
 #[test]
-fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()> {
+fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()> {
     for mode in ["files", "failed-check", "native-command"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
@@ -1755,7 +1765,7 @@ fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Res
             "verification",
             flow::Purpose::Review,
         );
-        start_legacy(&mut p, initial.clone(), std::slice::from_ref(&review))?;
+        start(&mut p, initial.clone(), std::slice::from_ref(&review))?;
         let mut host = Host::new();
         response(
             &p,
@@ -1801,12 +1811,12 @@ fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Res
                 .reconcile_workspace(p.task.id, Progress::default())?;
         } else if mode == "native-command" {
             p.store
-                .replan_workflow(p.task.id, initial, "run another native command")?;
+                .replan_workflow(p.task.id, initial.clone(), "run another native command")?;
             fs::write(
                 p.root.path().join("codex/workflow.json"),
                 serde_json::to_vec(&json!({
                     "text":decision(&p, flow::Action::Ask { question:"native command settled".into() }),
-                    "native_commands":[["/usr/bin/true"]]
+                    "native_commands":[["/usr/bin/false"]]
                 }))?,
             )?;
             assert_eq!(
@@ -1826,14 +1836,30 @@ fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Res
             "independent fixture command",
         )?;
         p.reopen()?;
-        let error = p.store.complete_task(p.task.id, verified).unwrap_err();
-        assert!(error.to_string().contains("review"), "{mode}: {error:#}");
+        assert!(
+            p.store.complete_task(p.task.id, verified).is_err(),
+            "{mode}"
+        );
+        p.store
+            .replan_workflow(p.task.id, initial, "lead inspects the changed evidence")?;
+        response(&p, Provider::Codex, &decision(&p, completion.clone()), None)?;
+        let status = models.advance(&mut p, &mut host)?;
+        assert!(
+            matches!(status, flow::Status::Paused(ref reason) if reason.contains("review")),
+            "{mode}: {status:?}"
+        );
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         p.store.replan_workflow(
             p.task.id,
             review,
             "review the current files and all later check results",
         )?;
-        response(&p, Provider::Claude, &decision(&p, completion), None)?;
+        response(
+            &p,
+            Provider::Claude,
+            &decision(&p, completion.clone()),
+            None,
+        )?;
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let new_review = p
             .store
@@ -1845,6 +1871,8 @@ fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Res
             .unwrap()
             .attempt_id;
         assert_ne!(old_review, new_review);
+        response(&p, Provider::Codex, &decision(&p, completion), None)?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
     }
     Ok(())
@@ -1913,7 +1941,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 1);
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 2);
     Ok(())
 }
 
@@ -2511,8 +2539,7 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
 }
 
 #[test]
-fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it(
-) -> Result<()> {
+fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it() -> Result<()> {
     for (provider, succeeds) in [
         (Provider::Codex, true),
         (Provider::Codex, false),
@@ -2551,7 +2578,7 @@ fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_inval
             flow::Purpose::Review,
         );
         let security = request(&models.catalog, provider, "security", flow::Purpose::Review);
-        start_legacy(&mut p, first, &[review.clone(), security.clone()])?;
+        start(&mut p, first, &[review.clone(), security.clone()])?;
         let mut host = Host::new();
         host.allow_children = true;
         response(
@@ -2576,9 +2603,16 @@ fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_inval
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, flow::Action::Model { request: security }),
+                "text": decision(&p, flow::Action::Model { request: security.clone() }),
                 "native_commands": [["/bin/cat", "api.py"]]
             }))?,
+        )?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        response(
+            &p,
+            provider,
+            &decision(&p, flow::Action::Model { request: security }),
+            None,
         )?;
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let before = p
@@ -2590,7 +2624,7 @@ fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_inval
         fs::write(
             root.join("workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, complete), "native_child": provider == Provider::Claude, "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
+                "text": decision(&p, complete.clone()), "native_child": provider == Provider::Claude, "native_commands": if succeeds { vec![vec!["/bin/cat", "api.py"]] } else { vec![vec!["/usr/bin/false"]] }
             }))?,
         )?;
         let status = models.advance(&mut p, &mut host)?;
@@ -2602,13 +2636,9 @@ fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_inval
                 .workspace_revision,
             before
         );
-        assert!(p
-            .store
-            .report(p.task.id)?
-            .attempts
-            .iter()
-            .skip(1)
-            .all(|a| !a.attempt.assignment.writes_workspace));
+        assert_eq!(status, flow::Status::Advanced);
+        response(&p, provider, &decision(&p, complete), None)?;
+        let status = models.advance(&mut p, &mut host)?;
         if succeeds {
             assert_eq!(
                 status,

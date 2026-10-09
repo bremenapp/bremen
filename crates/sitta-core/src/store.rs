@@ -1497,9 +1497,7 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
         "verification failed"
     );
     crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
-    if let Some(flow) =
-        crate::orchestration::storage::read(db, task.id)?.filter(|f| f.contract >= 2)
-    {
+    if let Some(flow) = crate::orchestration::storage::read(db, task.id)? {
         let team = crate::teams::revision(db, flow.team)?;
         ensure!(
             team.config.orchestrator.as_deref() == Some(flow.source.role.as_str())

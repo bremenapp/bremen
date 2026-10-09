@@ -616,6 +616,10 @@ pub fn advance_at(
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
     }
+    if flow.contract < 2 {
+        store.adopt_lead_contract(&mut flow)?;
+        return Ok(Status::Advanced);
+    }
     if let Action::Ask { question } = &flow.action {
         return Ok(Status::AwaitingInput(question.clone()));
     }
@@ -1223,7 +1227,7 @@ fn prompt(
         "Publish and reply actions are reserved for completed follow-ups."
     };
     let lead_instruction = if flow.contract >= 2 {
-        "This task uses the lead supervision contract. The configured orchestrator is always the lead and must have a responsibility in the plan. The lead plans, assigns, verifies delegated results and owns the final answer; it may also perform the work itself in this call. Other roles work autonomously within their assignment, then return concrete artifacts, recorded checks and remaining issues to the lead. A worker's complete means its assigned result is ready for lead verification; ask or a request for another role also returns to the lead. Worker check outcomes return to the lead. Under per_call permissions, the lead returns in read_only to inspect evidence without invalidating independent review. Request a work call explicitly if edits are needed. Only the lead may finish the task or ask the user. Verify specialist results against the user's requirements and that role's acceptance criteria, not personal stylistic preferences. Preserve explicitly assigned scopes and required roles even when skipping them would save calls. Do not periodically invoke the lead to monitor ongoing work."
+        "This task uses the lead supervision contract. The configured orchestrator is always the lead and must have a responsibility in the plan. The lead plans, assigns, verifies delegated results and owns the final answer; it may also perform the work itself in this call. Other roles work autonomously within their assignment, then return concrete artifacts, recorded checks and remaining issues to the lead. A worker's complete means its assigned result is ready for lead verification; ask or a request for another role also returns to the lead. Worker check outcomes return to the lead. The lead resumes with its saved call purpose and permissions. Choose read_only, work or review for subsequent calls according to the assigned scope. Successful inspection of unchanged artifacts preserves independent review; actual edits or failed checks require renewed review. Only the lead may finish the task or ask the user. Verify specialist results against the user's requirements and that role's acceptance criteria, not personal stylistic preferences. Preserve explicitly assigned scopes and required roles even when skipping them would save calls. Do not periodically invoke the lead to monitor ongoing work."
     } else {
         ""
     };

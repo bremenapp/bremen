@@ -214,7 +214,7 @@ fn apply_plan(
             "only the team's orchestration role may change responsibilities"
         );
         proposal.validate(&team.config)?;
-        if crate::orchestration::storage::read(db, task.id)?.is_some_and(|f| f.contract >= 2) {
+        if crate::orchestration::storage::read(db, task.id)?.is_some() {
             ensure!(
                 proposal
                     .responsibilities
@@ -394,7 +394,7 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         "task plan belongs to another team revision"
     );
     let team = crate::teams::revision(db, current.team)?;
-    if crate::orchestration::storage::read(db, task.id)?.is_some_and(|f| f.contract >= 2) {
+    if crate::orchestration::storage::read(db, task.id)?.is_some() {
         let lead = team
             .config
             .orchestrator
@@ -459,12 +459,12 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
                 let (tool, owner) = row?;
                 let tool: AgentToolRun = decode(tool)?;
                 let owner: Attempt = decode(owner)?;
-                // A later reviewer may inspect the same artifacts without
-                // invalidating an earlier independent review. Writes, failed
-                // tools and unconfirmed attempts still require renewed review.
+                // Judge actual tools and artifact revisions, not permission to
+                // write. A successful inspection can reuse review evidence in a
+                // Work call too. File changes, failed tools and unknown cleanup
+                // still require renewed review.
                 ensure!(
-                    !owner.assignment.writes_workspace
-                        && owner.outcome == Some(Outcome::Succeeded)
+                    owner.outcome == Some(Outcome::Succeeded)
                         && owner.stop.as_ref().is_some_and(StopEvidence::confirmed)
                         && tool.status == AgentToolStatus::Completed
                         && matches!(
