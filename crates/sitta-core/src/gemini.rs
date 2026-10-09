@@ -122,6 +122,7 @@ impl GeminiDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
+                unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "google".into(),
                     account: self.account.clone(),

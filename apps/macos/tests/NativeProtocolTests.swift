@@ -149,6 +149,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
     let crews = try decode(CrewsReply.self, "crews")
+    let capability = crews.models.first!
+    precondition(capability.unavailable_efforts == [.init(value: "ultra", reason: .uncontrolledDelegation)])
+    precondition(!capability.effort.supports(.level("ultra")))
+    precondition(capability.effort.supports(.level("high")))
+    precondition(!capability.unavailable_efforts[0].reason.message.isEmpty)
     precondition(Set(crews.crews.map(\.id)).count == crews.crews.count)
     precondition(crews.crews.contains { $0.id == .role(1) })
     precondition(crews.crews.contains { $0.id == .team(1) })

@@ -79,6 +79,24 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
   let effort: EffortSupport
+  // Reported by the provider, but display-only: never offer as executable choices.
+  let unavailable_efforts: [UnavailableEffort]
+}
+
+struct UnavailableEffort: Codable, Equatable, Sendable {
+  let value: String
+  let reason: EffortUnavailableReason
+}
+
+enum EffortUnavailableReason: String, Codable, Sendable {
+  case uncontrolledDelegation = "uncontrolled_delegation"
+
+  var message: String {
+    switch self {
+    case .uncontrolledDelegation:
+      return "Sitta가 하위 에이전트 위임을 통제할 수 없어 사용할 수 없습니다."
+    }
+  }
 }
 
 // New selections must contain Lead; selecting a specialist alone is rejected.

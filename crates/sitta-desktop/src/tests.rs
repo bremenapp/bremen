@@ -1910,3 +1910,58 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
     assert!(host.store.report(task.id)?.attempts.is_empty());
     Ok(())
 }
+
+#[test]
+fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let model = host.settings.catalog[0].model.clone();
+    let team = host.store.default_team()?;
+    let roles = host.store.roles()?;
+    let lead = roles.iter().find(|r| r.definition.name == "Lead").unwrap();
+    let home = host.dispatch(Request::Home { before: None })?;
+    let unavailable = &home["catalog"][0]["unavailable_efforts"][0];
+    assert_eq!(unavailable["value"], "ultra");
+    assert_eq!(unavailable["reason"], "uncontrolled_delegation");
+    for request in [
+        Request::ConfigureTeam {
+            expected: team.reference,
+            model: model.clone(),
+            effort: "ultra".into(),
+        },
+        Request::SetRoleExecution {
+            expected: team.reference,
+            role: lead.reference.id,
+            model: Some(model.clone()),
+            effort: Some("ultra".into()),
+        },
+        Request::CreateRole {
+            definition: RoleDefinition {
+                name: "Unsupported".into(),
+                model: Some(model.clone()),
+                effort: Some("ultra".into()),
+                ..lead.definition.clone()
+            },
+        },
+        Request::UpdateRole {
+            expected: lead.reference,
+            definition: RoleDefinition {
+                model: Some(model.clone()),
+                effort: Some("ultra".into()),
+                ..lead.definition.clone()
+            },
+        },
+    ] {
+        assert!(host.dispatch(request).is_err());
+        assert_eq!(host.store.default_team()?, team);
+        assert_eq!(host.store.roles()?, roles);
+    }
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.store.default_team()?, team);
+    assert_eq!(
+        reopened.settings.catalog[0].unavailable_efforts[0].value,
+        "ultra"
+    );
+    Ok(())
+}

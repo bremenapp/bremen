@@ -41,10 +41,12 @@ fn model(name: &str) -> ModelId {
 fn catalog() -> Vec<ModelCapabilities> {
     vec![
         ModelCapabilities {
+            unavailable_efforts: Vec::new(),
             model: model("a"),
             effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
         },
         ModelCapabilities {
+            unavailable_efforts: Vec::new(),
             model: model("b"),
             effort: EffortSupport::ModelDefined,
         },
@@ -1828,6 +1830,7 @@ fn compatible_model_change_retains_effort_and_reset_changes_only_requested_dimen
     let role = configured_lead(&mut p.store, "a");
     let mut catalog = catalog();
     catalog.push(ModelCapabilities {
+        unavailable_efforts: Vec::new(),
         model: model("c"),
         effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
     });

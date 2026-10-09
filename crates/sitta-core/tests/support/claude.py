@@ -21,7 +21,8 @@ model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
-settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
+settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
+settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
 def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):
@@ -160,7 +161,12 @@ for line in sys.stdin:
   reply(i,{'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
- elif name=='get_settings':reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':None,'ultracode':False}})
+ elif name=='get_settings':
+  advisor=None if os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL')=='1' else settings.get('advisorModel')
+  ultracode=settings.get('ultracode',False) and os.environ.get('CLAUDE_CODE_DISABLE_WORKFLOWS')!='1'
+  if mode()=='advisor-still-enabled':advisor='opus'
+  if mode()=='ultracode-still-enabled':ultracode=True
+  reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
  elif name=='get_usage':
   count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
   if active and mode()=='native-refresh-cancel':

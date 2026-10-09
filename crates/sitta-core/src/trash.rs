@@ -814,6 +814,7 @@ mod tests {
             model: "role-model".into(),
         };
         let catalog = [crate::ModelCapabilities {
+            unavailable_efforts: Vec::new(),
             model: model.clone(),
             effort: crate::EffortSupport::ModelDefined,
         }];
