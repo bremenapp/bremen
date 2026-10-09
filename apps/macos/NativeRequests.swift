@@ -238,7 +238,7 @@ enum NativeRequests {
   }
   struct Diff: NativeRequest {
     static let operation = "diff"
-    typealias Reply = JSON
+    typealias Reply = WorkspaceChanges
     let task_id: Int64
     let session: String
   }

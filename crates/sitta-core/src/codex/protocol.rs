@@ -21,6 +21,8 @@ pub struct CodexModel {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexQuota {
+    #[serde(default)]
+    pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
     /// Account-wide permission; bucket events cannot grant or restore it.
     #[serde(default)]
@@ -125,6 +127,10 @@ impl CodexQuota {
     /// Missing windows retain their original freshness and reset evidence.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         if let Some(old) = previous {
+            crate::presentation::merge_display_windows(
+                &mut self.display_windows,
+                old.display_windows.clone(),
+            );
             if old.rejection_expires_ms.is_none_or(|end| end > now) {
                 for product in &old.blocked_products {
                     if old.exhausted_products.contains(product) {
@@ -158,6 +164,12 @@ impl CodexQuota {
         let product = text(value, "limitId")?;
         let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
         let mut next = Self {
+            display_windows: Some(
+                observations
+                    .iter()
+                    .map(UsageWindow::from_observation)
+                    .collect(),
+            ),
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
             blocked_products: Vec::new(),
@@ -273,6 +285,7 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         "Codex usage belongs to another account"
     );
     let mut result = CodexQuota {
+        display_windows: None,
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
         blocked_products: Vec::new(),
@@ -310,6 +323,13 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
             }
         }
     }
+    result.display_windows = Some(
+        result
+            .observations
+            .iter()
+            .map(UsageWindow::from_observation)
+            .collect(),
+    );
     Ok(result)
 }
 

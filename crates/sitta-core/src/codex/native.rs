@@ -117,7 +117,52 @@ pub(super) fn tool(
         }
         _ => anyhow::bail!("unsupported Codex native tool record"),
     };
+    let mut display = crate::timeline::ToolMetadata::from_tool(&tool);
+    if display.kind == crate::timeline::ToolKind::Modify && status == AgentToolStatus::Completed {
+        for (target, change) in display
+            .targets
+            .iter_mut()
+            .zip(item["changes"].as_array().into_iter().flatten())
+        {
+            if let Some((add, del)) = change
+                .get("diff")
+                .and_then(Value::as_str)
+                .filter(|d| d.len() <= 1024 * 1024)
+                .and_then(crate::timeline::patch_counts)
+            {
+                target.additions = Some(add);
+                target.deletions = Some(del);
+            }
+        }
+    }
+    if let Some(actions) = item
+        .get("commandActions")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty() && a.len() <= 128)
+    {
+        let kind = match actions[0]["type"].as_str() {
+            Some("read") => Some(crate::timeline::ToolKind::Read),
+            Some("search") | Some("listFiles") => Some(crate::timeline::ToolKind::Search),
+            _ => None,
+        };
+        if let Some(kind) = kind.filter(|_| actions.iter().all(|a| a["type"] == actions[0]["type"]))
+        {
+            display.kind = kind;
+            display.targets = actions
+                .iter()
+                .filter_map(|a| a.get("path").and_then(Value::as_str))
+                .filter(|p| p.len() <= 8192)
+                .take(16)
+                .map(|p| crate::timeline::ToolTarget {
+                    path: p.into(),
+                    additions: None,
+                    deletions: None,
+                })
+                .collect();
+        }
+    }
     Ok(AgentToolRun {
+        display: Some(display),
         id: 0,
         attempt_id,
         turn_id: turn_id.into(),

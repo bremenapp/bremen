@@ -49,6 +49,7 @@ fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Re
         Err(error) => {
             if let Some(rejection) = error.downcast_ref::<GeminiQuotaRejection>() {
                 let rejected = GeminiQuota {
+                    display_windows: Some(protocol::display_windows(value, at)),
                     observations: Vec::new(),
                     credits_disabled_ms: at,
                     blocked_until_ms: None,

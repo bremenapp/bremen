@@ -580,7 +580,8 @@ fn model_step(
             }
         };
         let policy = &current_policy;
-        let (mut prompt, input_command) = prompt(store, flow, &candidate, catalog, policy)?;
+        let (mut prompt, input_command, mut message_ids) =
+            prompt(store, flow, &candidate, catalog, policy)?;
         let admitted = store.start_attempt_in_workflow(
             flow.task_id,
             assignment,
@@ -632,7 +633,7 @@ fn model_step(
             }
         };
         loop {
-            let response = run_model(store, &mut session, &attempt, &prompt, host);
+            let response = run_model(store, &mut session, &attempt, &prompt, &message_ids, host);
             let (terminal, text) = match response {
                 Ok(value) => value,
                 Err(error) => {
@@ -769,6 +770,7 @@ fn model_step(
                 // The active conversation already has the request, team and work.
                 // Send the changed instruction and durable allocation, not a copy
                 // of the full history or a new orchestration call per tool.
+                message_ids.clear();
                 prompt = format!("Continue your assigned work in this same conversation. The next requested scope is {}. Reason: {}. Current responsibility plan: {}. Your previous contribution, if any, was superseded by this continuation. Report contribution when your responsibility is finished; use the same Decision JSON contract.",
                     next.instructions, next.reason, serde_json::to_string(&store.task_plan(flow.task_id)?)?);
                 continue;
@@ -842,6 +844,7 @@ fn run_model(
     session: &mut Session,
     attempt: &Attempt,
     prompt: &str,
+    message_ids: &[i64],
     host: &mut impl Host,
 ) -> Result<(Terminal, String)> {
     let id = attempt.id;
@@ -850,7 +853,9 @@ fn run_model(
         return Ok((Terminal::Interrupted, String::new()));
     }
     store.begin_timeline_turn(attempt.task_id)?;
+    store.record_message_sending(attempt.task_id, attempt.id, message_ids)?;
     session.start(store, prompt)?;
+    store.record_message_delivery(attempt.task_id, attempt.id, message_ids)?;
     let mut final_text = String::new();
     let mut stopping = false;
     loop {
@@ -980,7 +985,7 @@ fn check_step(
         request: on_failure,
     };
     flow.active = None;
-    store.save_workflow(flow)?;
+    store.save_workflow_with_check_return(flow, &ids)?;
     Ok(Status::Advanced)
 }
 
@@ -990,7 +995,7 @@ fn prompt(
     request: &ModelRequest,
     catalog: &[ModelCapabilities],
     policy: &Policy,
-) -> Result<(String, Option<i64>)> {
+) -> Result<(String, Option<i64>, Vec<i64>)> {
     let mut handoff = store.handoff(flow.task_id)?;
     handoff.team = Some(store.task_execution_snapshot(flow.task_id)?);
     let (input_command, last_command) = store.last_workflow_command(flow.task_id)?;
@@ -1006,8 +1011,15 @@ fn prompt(
         entries.push(entry.file_name().to_string_lossy().into_owned());
     }
     entries.sort();
+    let user_messages = store.message_context(flow.task_id, flow.user_message)?;
+    let message_ids = user_messages["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_i64())
+        .collect();
     let mut context = json!({"handoff":handoff, "execution":request, "available_models":catalog, "model_policy":policy,
-        "user_messages":store.message_context(flow.task_id, flow.user_message)?, "previous_response":flow.last_response,
+        "user_messages":user_messages, "previous_response":flow.last_response,
         "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"publication":publication::context(store, flow)?,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
@@ -1056,5 +1068,6 @@ Task data:
 {context}"#
         ),
         input_command,
+        message_ids,
     ))
 }

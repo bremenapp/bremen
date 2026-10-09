@@ -363,6 +363,13 @@ impl Store {
     }
 
     pub(crate) fn save_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
+        self.save_workflow_with_check_return(flow, &[])
+    }
+    pub(crate) fn save_workflow_with_check_return(
+        &mut self,
+        flow: &mut Workflow,
+        ids: &[i64],
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -393,6 +400,9 @@ impl Store {
         }
         flow.checkpoint = saved.map(|c| c.id);
         update(&tx, flow)?;
+        if let Action::Model { request } = &flow.action {
+            crate::timeline::check_handoff(&tx, flow.task_id, ids, request, true)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -472,7 +482,7 @@ impl Store {
             flow.task_id,
             Some(attempt_id),
             "decision_accepted",
-            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response}),
+            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response,"contribution":decision.contribution}),
         )?;
         tx.commit()?;
         *flow = next;
@@ -619,7 +629,7 @@ impl Store {
             flow.task_id,
             Some(attempt_id),
             "decision_accepted",
-            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response}),
+            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response,"contribution":decision.contribution}),
         )?;
         tx.commit()?;
         *flow = next;
@@ -661,6 +671,9 @@ impl Store {
         next.verification = Some(verified);
         next.feedback = "Development checks passed. Perform the assigned responsibility; these checks do not replace independent review.".into();
         update(&tx, &mut next)?;
+        if let Action::Model { request } = &next.action {
+            crate::timeline::check_handoff(&tx, task.id, ids, request, false)?;
+        }
         tx.commit()?;
         *flow = next;
         Ok(())

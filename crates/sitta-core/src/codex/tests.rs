@@ -1670,3 +1670,67 @@ fn provider_submission_uses_and_records_current_policy_even_with_the_same_revisi
         *shared.read().unwrap()
     );
 }
+
+#[test]
+fn screen_windows_preserve_reported_values_without_weakening_high_water() {
+    let raw = json!({"accountId":"display","ordinaryUsageAllowed":true,"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":90,"resetsAt":1000},"secondary":null}}});
+    let mut q = protocol::quota("display", &raw, 100).unwrap();
+    assert_eq!(q.display_windows.as_ref().unwrap().len(), 1);
+    q.update_bucket("display",&json!({"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":1000},"secondary":{"windowDurationMins":10080,"usedPercent":30,"resetsAt":2000}}),200).unwrap();
+    assert_eq!(q.observations[0].used_percent, 90.);
+    let display = q.display_windows.as_ref().unwrap();
+    assert_eq!(display[0].used_percent, Some(20.));
+    assert_eq!(display[0].observed_ms, 200);
+    q.update_bucket("display",&json!({"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":1000},"secondary":null}),300).unwrap();
+    let display = q.display_windows.as_ref().unwrap();
+    assert_eq!(display.len(), 2);
+    assert_eq!(display[1].observed_ms, 200);
+    assert_eq!(display[1].duration_minutes, Some(10080));
+}
+#[test]
+fn screen_native_tools_use_structured_actions_and_complete_patch_counts() {
+    use crate::timeline::ToolKind;
+    let item = json!({"id":"edit","type":"fileChange","status":"completed","changes":[{"path":"a.txt","diff":"@@ -1,2 +1,3 @@\n-old\n+new\n kept\n+extra\n"}]});
+    let run = native::tool(1, "turn", &item, true).unwrap();
+    let display = run.display.unwrap();
+    assert_eq!(display.kind, ToolKind::Modify);
+    assert_eq!(
+        (display.targets[0].additions, display.targets[0].deletions),
+        (Some(2), Some(1))
+    );
+    let mut failed = item.clone();
+    failed["status"] = json!("failed");
+    assert_eq!(
+        native::tool(1, "turn", &failed, true)
+            .unwrap()
+            .display
+            .unwrap()
+            .targets[0]
+            .additions,
+        None
+    );
+    let read = json!({"id":"read","type":"commandExecution","status":"completed","command":"cat a.txt","cwd":"/work","exitCode":0,"commandActions":[{"type":"read","path":"a.txt"}]});
+    let display = native::tool(1, "turn", &read, true)
+        .unwrap()
+        .display
+        .unwrap();
+    assert_eq!(display.kind, ToolKind::Read);
+    assert_eq!(display.targets[0].path, "a.txt");
+    let mut opaque = read;
+    opaque.as_object_mut().unwrap().remove("commandActions");
+    assert_eq!(
+        native::tool(1, "turn", &opaque, true)
+            .unwrap()
+            .display
+            .unwrap()
+            .kind,
+        ToolKind::Command
+    );
+    for incomplete in [
+        "@@ -2 +2 @@\n-old",
+        "@@ -1 +1 @@\n-old\n+new\n+extra",
+        "+not a patch",
+    ] {
+        assert!(crate::timeline::patch_counts(incomplete).is_none());
+    }
+}

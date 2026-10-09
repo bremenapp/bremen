@@ -75,10 +75,19 @@ pub(crate) fn outstanding(db: &Connection, task_id: i64) -> Result<usize> {
 }
 
 pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
-    db.execute(
-        "UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND context_bytes>0 AND id>?2))",
-        params![task_id, consumed(db, task_id)?],
-    )?;
+    let mut query = db.prepare("UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND context_bytes>0 AND id>?2)) RETURNING id")?;
+    let ids = query
+        .query_map(params![task_id, consumed(db, task_id)?], |r| {
+            r.get::<_, i64>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(query);
+    if !ids.is_empty() {
+        let mut e =
+            crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 취소");
+        e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
+        crate::timeline::append(db, task_id, e)?;
+    }
     Ok(())
 }
 
@@ -95,6 +104,65 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessage> {
 }
 
 impl Store {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_message_sending(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        ids: &[i64],
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let mut changed = Vec::new();
+        for id in ids {
+            if tx.execute("UPDATE user_messages SET delivery='sending' WHERE task_id=?1 AND id=?2 AND context_bytes>0 AND delivery='pending'", params![task_id,id])? != 0 { changed.push(*id); }
+        }
+        if !changed.is_empty() {
+            let mut entry = crate::timeline::entry(
+                crate::timeline::TimelineKind::Task,
+                "사용자 메시지 전송 시작",
+            );
+            entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
+            entry.payload =
+                Some(crate::timeline::TimelinePayload::MessageDelivery { ids: changed });
+            crate::timeline::append(&tx, task_id, entry)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_message_delivery(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        ids: &[i64],
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let at = now()?;
+        let mut changed = Vec::new();
+        for id in ids {
+            // Only the exact prompt's messages are acknowledged. Re-sending
+            // prior context does not change the first receipt or its identity.
+            if tx.execute("UPDATE user_messages SET delivery='delivered',delivered_ms=?4,delivered_attempt_id=?3
+                WHERE task_id=?1 AND id=?2 AND context_bytes>0 AND delivery='sending'",
+                params![task_id, id, attempt_id, at])? != 0 { changed.push(*id); }
+        }
+        if !changed.is_empty() {
+            let mut entry =
+                crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 전달");
+            entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
+            entry.payload =
+                Some(crate::timeline::TimelinePayload::MessageDelivery { ids: changed });
+            crate::timeline::append(&tx, task_id, entry)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// Idempotent receipt. Reusing an ID with different text is rejected. The
     /// caller may show a saved receipt after a lost response without running it twice.
     pub fn send_message(&mut self, task_id: i64, client_id: &str, text: &str) -> Result<bool> {
@@ -188,7 +256,7 @@ impl Store {
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
             "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
         );
-        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
+        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
         let id = tx.last_insert_rowid();
         audit(
             &tx,
@@ -206,7 +274,7 @@ impl Store {
                 text,
             )?;
             tx.execute(
-                "UPDATE user_messages SET status='applied' WHERE id=?1",
+                "UPDATE user_messages SET status='applied',delivery='handled' WHERE id=?1",
                 [id],
             )?;
         }

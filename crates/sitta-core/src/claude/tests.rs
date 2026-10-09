@@ -1359,3 +1359,31 @@ fn dormant_quota_cannot_erase_an_unexpired_active_window() {
             .window_not_started
     );
 }
+
+#[test]
+fn screen_windows_include_extra_scopes_and_keep_unknown_values_missing() {
+    let raw = json!({"rate_limits_available":true,"subscription_type":"max","rate_limits":{
+        "five_hour":{"utilization":10,"resets_at":"2030-01-01T00:00:00Z"},
+        "seven_day":{"utilization":20,"resets_at":"2030-01-08T00:00:00Z"},
+        "seven_day_opus":{"utilization":30,"resets_at":"2030-01-08T00:00:00Z"},
+        "limits":[{"kind":"project_custom","group":"other","percent":null,"resets_at":null,"scope":"project"}],
+        "extra_usage":{"is_enabled":false}}});
+    let q = protocol::quota("display", &raw, 100).unwrap();
+    assert_eq!(q.observations.len(), 2);
+    assert!(q.unsupported.iter().any(|s| s == "seven_day_opus"));
+    let windows = q.display_windows.as_ref().unwrap();
+    assert_eq!(windows.len(), 4);
+    assert_eq!(windows[2].duration_minutes, Some(10080));
+    assert_eq!(windows[3].duration_minutes, None);
+    assert_eq!(windows[3].used_percent, None);
+    assert_eq!(windows[3].resets_ms, None);
+    let event = json!({"status":"allowed","rateLimitType":"five_hour","isUsingOverage":false,"unifiedWindows":{
+        "five_hour":{"utilization":0.05,"resetsAt":1893456000},"seven_day":{"utilization":0.1,"resetsAt":1894060800}}});
+    let next = protocol::rate_event("display", &event, 200)
+        .unwrap()
+        .merge(Some(q), 200);
+    let windows = next.display_windows.as_ref().unwrap();
+    assert_eq!(windows[0].used_percent, Some(5.));
+    assert_eq!(windows[2].observed_ms, 100);
+    assert_eq!(next.observations[0].used_percent, 10.);
+}

@@ -1,6 +1,6 @@
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Component;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -319,6 +319,13 @@ impl Store {
             [task_id],
         )?;
         let value = CommandRun {
+            after_attempt_id: tx
+                .query_row(
+                    "SELECT id FROM attempts WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+                    [task_id],
+                    |r| r.get(0),
+                )
+                .optional()?,
             id: tx.last_insert_rowid(),
             task_id,
             publication: publication.map(|(command, _)| command.clone()),

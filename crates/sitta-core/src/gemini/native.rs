@@ -223,6 +223,23 @@ impl GeminiAttempt {
                         decision: None,
                     })?;
                 }
+                if tool.run.is_none() {
+                    let status = if tool.permission != Some(true) {
+                        AgentToolStatus::Declined
+                    } else if failed {
+                        AgentToolStatus::Failed
+                    } else {
+                        AgentToolStatus::Completed
+                    };
+                    store.observe_native_tool(
+                        self.state.attempt_id,
+                        self.state.turn_id.as_deref().unwrap_or_default(),
+                        &index.to_string(),
+                        &tool.name,
+                        tool.input.as_ref().unwrap_or(&tool.parameters),
+                        status,
+                    )?;
+                }
                 if let Some(run) = &mut tool.run {
                     run.status = if tool.permission != Some(true) {
                         AgentToolStatus::Declined
@@ -400,6 +417,7 @@ impl GeminiAttempt {
             }
             .map(|tool| {
                 store.record_agent_tool(AgentToolRun {
+                    display: None,
                     id: 0,
                     attempt_id: self.state.attempt_id,
                     turn_id: self.state.turn_id.clone().unwrap(),
@@ -409,6 +427,16 @@ impl GeminiAttempt {
                 })
             })
             .transpose()?;
+            if run.is_none() {
+                store.observe_native_tool(
+                    self.state.attempt_id,
+                    self.state.turn_id.as_deref().unwrap_or_default(),
+                    &index.to_string(),
+                    name,
+                    input,
+                    AgentToolStatus::Running,
+                )?;
+            }
             tool.run = run.clone();
             let request = GeminiApproval {
                 identity: crate::identity::fresh()?,

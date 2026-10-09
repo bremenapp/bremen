@@ -100,9 +100,26 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ name: String) throws -> Value {
       try NativeResponse<Value>.decode(responseData(fixtures[name]!))
     }
+    let chapter = try decode(AttemptChapter.self, "chapter")
+    precondition(chapter.attempt_id == 42 && chapter.role_symbol == .eye && chapter.end_reason == .completed)
+    precondition(chapter.planned_work?.responsibility.requires_review == true && chapter.handoff?.to == "implementation")
+    let payloads = try decode([TimelinePayload].self, "payloads")
+    precondition(payloads.count == 4)
+    guard case .transition(.checksFailedReturn, _, let handoff, _) = payloads[1], handoff?.from == "review",
+      case .messageDelivery(let ids) = payloads[2], ids == [7], case .tool(let activity) = payloads[3],
+      activity.metadata.kind == .read && activity.metadata.targets[0].additions == nil
+    else { preconditionFailure("Structured timeline contract changed") }
+    let receipt = try decode(MessageDelivery.self, "receipt")
+    precondition(receipt.state == .delivered && receipt.attempt_id == 42)
+    let usage = try decode([ProviderUsage].self, "usage")
+    precondition(usage[0].windows.count == 1 && usage[0].windows[0].duration_minutes == 10080 && usage[0].windows[0].resets_ms == nil)
+    try rejects(TimelinePayload.self, fixtureJSON(#"{"kind":"invented"}"#))
     let changes = try decode(CurrentFolderChangesReply.self, "changes")
     precondition(changes.baseline != nil && !changes.changes.isEmpty)
     try rejects(CurrentFolderChangesReply.self, changing(fixtures["changes"]!, "baseline", to: nil))
+    let diff = try decode(WorkspaceChanges.self, "diff")
+    precondition(diff.location.mode == .current && diff.files[0].additions == 1)
+    precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     let home = try decode(HomeReply.self, "home")
     let view = try decode(TaskViewReply.self, "view")
     let state = try decode(StateReply.self, "state")
@@ -119,7 +136,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(ProjectInfoReply.self, .object([:]))
     try rejects(CreatedTaskReply.self, changing(fixtures["created"]!, "run_error", to: nil))
     let stream = try decode(TimelineStream.self, "stream")
-    precondition(stream.status == .complete)
+    precondition(stream.status == .complete && stream.started_ms == 100 && stream.ended_ms == 200)
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
     let crews = try decode(CrewsReply.self, "crews")

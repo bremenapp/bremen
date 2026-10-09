@@ -11,9 +11,11 @@ use std::{path::Path, time::Duration};
 
 #[cfg(target_os = "macos")]
 mod capture;
+mod presentation;
 mod projection;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::Capture;
+pub use presentation::*;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +67,10 @@ pub enum TimelineReference {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineStream {
+    #[serde(default)]
+    pub started_ms: Option<i64>,
+    #[serde(default)]
+    pub ended_ms: Option<i64>,
     pub turn_id: String,
     pub item_id: String,
     pub part: u32,
@@ -73,6 +79,8 @@ pub struct TimelineStream {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<TimelinePayload>,
     pub seq: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<TimelineStream>,
@@ -94,6 +102,12 @@ pub struct TimelineTask {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelinePage {
+    #[serde(default)]
+    pub chapters: Vec<AttemptChapter>,
+    #[serde(default)]
+    pub checks: Vec<TimelineCheck>,
+    #[serde(default)]
+    pub messages: Vec<MessageDelivery>,
     pub cursor: TimelineCursor,
     pub entries: Vec<TimelineEntry>,
     pub has_more: bool,
@@ -117,6 +131,7 @@ pub(crate) fn clip(value: &str, limit: usize) -> (String, bool) {
 pub(crate) fn entry(kind: TimelineKind, text: impl Into<String>) -> TimelineEntry {
     TimelineEntry {
         seq: 0,
+        payload: None,
         stream: None,
         at_ms: 0,
         source: None,
@@ -263,8 +278,12 @@ fn read_page(
         .collect::<Result<Vec<TimelineEntry>>>()?;
     let next = entries.last().map_or(after.max(omitted), |e| e.seq);
     drop(query);
+    let (chapters, checks, messages) = presentation::page_facts(&tx, task_id, &entries, version)?;
     tx.commit()?;
     Ok(TimelinePage {
+        chapters,
+        checks,
+        messages,
         cursor: TimelineCursor {
             journal: identity,
             task_id,
@@ -301,8 +320,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=23).contains(&version),
-            "timeline requires a Sitta schema v14 through v23 database"
+            app == 0x53495454 && (14..=24).contains(&version),
+            "timeline requires a Sitta schema v14 through v24 database"
         );
         Ok(Self { db })
     }

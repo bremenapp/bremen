@@ -300,24 +300,16 @@ impl AppHost {
     }
 
     fn home(&self, before: Option<i64>) -> Result<Value> {
-        let tasks = self
-            .store
-            .tasks(before, 50)?
-            .into_iter()
-            .map(|task| -> Result<Value> {
-                Ok(json!({
-                    "id": task.id, "request": task.request.chars().take(180).collect::<String>(),
-                    "workspace": task.workspace, "state": task.state, "team": task.team,
-                    "prepared": self.store.workflow(task.id)?.is_some(),
-                }))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(json!({ "tasks": tasks, "teams": self.store.teams()?,
+        let overview = self.runtime.overview(before, 50)?;
+        let usage = self.store.usage_windows()?;
+        Ok(
+            json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
             "projects": self.settings.projects, "project_modes": self.settings.project_modes,
             "policy": self.settings.runtime.policy,
-            "directory": self.directory, "closing": self.closing, "storage": self.maintenance.as_ref().map(|m|m.status()) }))
+            "directory": self.directory, "closing": self.closing, "storage": self.maintenance.as_ref().map(|m|m.status()) }),
+        )
     }
 
     fn connect(
@@ -580,7 +572,7 @@ impl AppHost {
     fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("작업을 선택하세요")?;
         Ok(
-            json!({ "control": controller.snapshot()?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
+            json!({ "control": controller.snapshot()?, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
         )
     }
 
@@ -840,13 +832,9 @@ impl AppHost {
             }
             Request::Diff { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                if self.store.git_workspace(task_id)?.is_some() {
-                    Ok(serde_json::to_value(self.store.git_diff(task_id)?)?)
-                } else {
-                    Ok(serde_json::to_value(
-                        self.store.current_folder_changes(task_id)?,
-                    )?)
-                }
+                Ok(serde_json::to_value(
+                    self.store.workspace_changes(task_id)?,
+                )?)
             }
         }
     }

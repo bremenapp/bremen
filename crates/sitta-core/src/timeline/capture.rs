@@ -47,6 +47,7 @@ fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
         let stream = e.stream.as_mut().unwrap();
         stream.operation = ContentOperation::End;
         stream.status = ContentStatus::Interrupted;
+        stream.ended_ms = Some(store::now()?);
         append(db, task_id, e)?;
     }
     Ok(())
@@ -170,7 +171,17 @@ impl Store {
         };
         let identity =
             serde_json::to_string(&(a.id, &content.turn_id, &content.item_id, content.kind))?;
+        let observed = store::now()?;
+        let started_ms = self
+            .capture
+            .active
+            .get(&identity)
+            .and_then(|(_, e)| e.stream.as_ref())
+            .and_then(|s| s.started_ms)
+            .or_else(|| (content.operation == ContentOperation::Start).then_some(observed));
         let stream = TimelineStream {
+            started_ms,
+            ended_ms: (content.status != ContentStatus::Streaming).then_some(observed),
             turn_id: content.turn_id.clone(),
             item_id: content.item_id.clone(),
             part: content.part,
@@ -186,6 +197,7 @@ impl Store {
             model: a.assignment.model.model.clone(),
         });
         e.stream = Some(stream.clone());
+        e.at_ms = observed;
         if content.operation == ContentOperation::Start
             && self.capture.active.contains_key(&identity)
         {
@@ -262,6 +274,8 @@ impl Store {
             let stream = e.stream.as_mut().unwrap();
             stream.operation = ContentOperation::End;
             stream.status = status;
+            e.at_ms = store::now()?;
+            stream.ended_ms = Some(e.at_ms);
             append(&tx, task_id, e)?;
         }
         tx.commit()?;

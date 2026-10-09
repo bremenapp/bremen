@@ -83,6 +83,9 @@ pub struct OverageEvidence {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ClaudeQuota {
+    /// Display-only meters; never consulted by authorization.
+    #[serde(default)]
+    pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
     pub overage: Option<OverageEvidence>,
     pub blocked: bool,
@@ -229,6 +232,10 @@ impl ClaudeQuota {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
             let old_expiry = old.rejection_expiry();
+            crate::presentation::merge_display_windows(
+                &mut self.display_windows,
+                old.display_windows.clone(),
+            );
             let rejection_active = old_expiry.is_some_and(|expires| expires > now);
             if rejection_active {
                 if old.blocked {
@@ -459,6 +466,60 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             observed_ms: now,
         });
     }
+    let mut windows: Vec<_> = result
+        .observations
+        .iter()
+        .map(UsageWindow::from_observation)
+        .collect();
+    let timestamp = |v: &Value| -> Option<i64> {
+        (OffsetDateTime::parse(v.as_str()?, &Rfc3339)
+            .ok()?
+            .unix_timestamp_nanos()
+            / 1_000_000)
+            .try_into()
+            .ok()
+    };
+    for (name, value) in q {
+        if !matches!(name.as_str(), "five_hour" | "seven_day") && value.get("utilization").is_some()
+        {
+            windows.push(UsageWindow::observed(
+                "claude-code",
+                name.clone(),
+                match name.as_str() {
+                    "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+                    _ => None,
+                },
+                value.get("utilization").and_then(Value::as_f64),
+                value.get("resets_at").and_then(timestamp),
+                now,
+            ));
+        }
+    }
+    for (index, row) in q
+        .get("limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let kind = row.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        if matches!(kind, "session" | "weekly_all") && row.get("scope").is_none_or(Value::is_null) {
+            continue;
+        }
+        windows.push(UsageWindow::observed(
+            "claude-code",
+            format!("limits.{kind}.{index}"),
+            match row.get("group").and_then(Value::as_str) {
+                Some("weekly") => Some(10080),
+                Some("session") => Some(300),
+                _ => None,
+            },
+            row.get("percent").and_then(Value::as_f64),
+            row.get("resets_at").and_then(timestamp),
+            now,
+        ));
+    }
+    result.display_windows = Some(windows);
     Ok(result)
 }
 pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
@@ -504,6 +565,34 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
             .cloned(),
     );
+    let mut display: Vec<_> = result
+        .observations
+        .iter()
+        .map(UsageWindow::from_observation)
+        .collect();
+    for (name, window) in windows
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "five_hour" | "seven_day"))
+    {
+        display.push(UsageWindow::observed(
+            "claude-code",
+            name.clone(),
+            match name.as_str() {
+                "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+                _ => None,
+            },
+            window
+                .get("utilization")
+                .and_then(Value::as_f64)
+                .map(|n| n * 100.0),
+            window
+                .get("resetsAt")
+                .and_then(Value::as_i64)
+                .and_then(|n| n.checked_mul(1000)),
+            now,
+        ));
+    }
+    result.display_windows = Some(display);
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)
         && v.get("overageInUse")
             .is_none_or(|v| v.as_bool() == Some(false));

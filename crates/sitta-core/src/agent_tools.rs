@@ -43,6 +43,8 @@ pub enum AgentTool {
 /// final artifacts. Native tools run inside their owning model attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentToolRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<crate::timeline::ToolMetadata>,
     pub id: i64,
     pub attempt_id: i64,
     pub turn_id: String,
@@ -71,6 +73,7 @@ impl Store {
         )?;
         let mut runs = self.agent_tools(task_id, after, 4)?;
         for run in &mut runs {
+            run.display = None;
             match &mut run.tool {
                 AgentTool::Command {
                     command,

@@ -417,13 +417,16 @@ fn native_contract_matches_swift() -> Result<()> {
             session: "stale".into()
         })
         .is_err());
+    let diff = host.dispatch(Request::Diff {
+        task_id: p.task.id,
+        session: initial.session,
+    })?;
+    assert_eq!(diff["location"]["mode"], "current");
     assert_eq!(
-        host.dispatch(Request::Diff {
-            task_id: p.task.id,
-            session: initial.session
-        })?,
-        changes
+        diff["files"][0]["display_path"],
+        changes["changes"][0]["display_path"]
     );
+    assert_eq!(diff["files"][0]["additions"], 1);
     fs::remove_file(p.workspace.join("baseline-fixture"))?;
     command(&p, &host, "print('must not execute without approval')")?;
     let s = snapshot(&host)?;
@@ -437,6 +440,107 @@ fn native_contract_matches_swift() -> Result<()> {
     )?;
     let pending = wait(&host, |s| s.pending.is_some())?;
     let mut replies = serde_json::Map::new();
+    use sitta_core::timeline::{
+        AssignedWork, AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState,
+        RoleHandoff, TimelinePayload, TimelineSource, ToolActivity, ToolKind, ToolMetadata,
+        ToolTarget,
+    };
+    let work = AssignedWork {
+        plan_revision: 1,
+        responsibility: RoleResponsibility {
+            role: "review".into(),
+            scope: "Inspect changes".into(),
+            acceptance: "Recorded evidence".into(),
+            requires_review: true,
+        },
+    };
+    let assessment = Assessment {
+        summary: "Reviewed".into(),
+        evidence: "Inspected changed files".into(),
+        limitations: vec!["No live CLI run".into()],
+    };
+    let handoff = RoleHandoff {
+        from: "review".into(),
+        to: "implementation".into(),
+        reason: "Apply findings".into(),
+    };
+    replies.insert(
+        "chapter".into(),
+        serde_json::to_value(AttemptChapter {
+            attempt_id: 42,
+            source: TimelineSource {
+                attempt_id: 42,
+                role: "review".into(),
+                provider: "openai".into(),
+                model: "fixture".into(),
+            },
+            role_name: Some("Review".into()),
+            role_symbol: Some(RoleSymbol::Eye),
+            planned_work: Some(work.clone()),
+            started_ms: 100,
+            ended_ms: Some(200),
+            end_reason: Some(AttemptEndReason::Completed),
+            assessment: Some(assessment.clone()),
+            handoff: Some(handoff.clone()),
+        })?,
+    );
+    replies.insert(
+        "payloads".into(),
+        serde_json::to_value(vec![
+            TimelinePayload::Assignment {
+                planned_work: Some(work),
+            },
+            TimelinePayload::Transition {
+                end_reason: AttemptEndReason::ChecksFailedReturn,
+                assessment: Some(assessment),
+                handoff: Some(handoff),
+                planned_work: None,
+            },
+            TimelinePayload::MessageDelivery { ids: vec![7] },
+            TimelinePayload::Tool {
+                activity: ToolActivity {
+                    turn_id: "turn".into(),
+                    item_id: "read".into(),
+                    status: AgentToolStatus::Completed,
+                    metadata: ToolMetadata {
+                        kind: ToolKind::Read,
+                        targets: vec![ToolTarget {
+                            path: "file".into(),
+                            additions: None,
+                            deletions: None,
+                        }],
+                        working_directory: None,
+                        command: None,
+                    },
+                },
+            },
+        ])?,
+    );
+    replies.insert(
+        "receipt".into(),
+        serde_json::to_value(MessageDelivery {
+            message_id: 7,
+            state: Some(MessageDeliveryState::Delivered),
+            delivered_ms: Some(150),
+            attempt_id: Some(42),
+        })?,
+    );
+    replies.insert(
+        "usage".into(),
+        serde_json::to_value(vec![ProviderUsage {
+            provider: "google".into(),
+            account: "fixture".into(),
+            windows: vec![UsageWindow {
+                product: "antigravity-cli".into(),
+                window: "gemini-weekly".into(),
+                duration_minutes: Some(10080),
+                used_percent: Some(25.),
+                resets_ms: None,
+                observed_ms: 100,
+            }],
+        }])?,
+    );
+
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             symbol: RoleSymbol::Sparkles,
@@ -502,6 +606,7 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("overridden_role_team".into(), override_value);
     replies.insert("inherited_role_team".into(), inherited_value);
     replies.insert("changes".into(), changes);
+    replies.insert("diff".into(), diff);
     replies.insert("home".into(), host.home(None)?);
     replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
@@ -526,6 +631,8 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert(
         "stream".into(),
         serde_json::to_value(sitta_core::timeline::TimelineStream {
+            started_ms: Some(100),
+            ended_ms: Some(200),
             turn_id: "turn".into(),
             item_id: "item".into(),
             part: 0,

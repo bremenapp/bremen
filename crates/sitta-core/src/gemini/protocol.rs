@@ -145,6 +145,9 @@ impl std::error::Error for GeminiQuotaRejection {}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GeminiQuota {
+    /// All known meter groups, separate from execution quota mapping.
+    #[serde(default)]
+    pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
     pub credits_disabled_ms: i64,
     pub blocked_until_ms: Option<i64>,
@@ -185,6 +188,10 @@ impl GeminiQuota {
     }
     pub(super) fn merge(mut self, old: Option<Self>, at: i64) -> Self {
         if let Some(old) = old {
+            crate::presentation::merge_display_windows(
+                &mut self.display_windows,
+                old.display_windows.clone(),
+            );
             if let Some(previous) = old.unsupported.filter(|r| r.active(at)) {
                 self.unsupported = Some(match self.unsupported.take() {
                     Some(next) => GeminiQuotaRejection {
@@ -219,12 +226,48 @@ impl GeminiQuota {
         self
     }
 }
+pub(super) fn display_windows(value: &Value, at: i64) -> Vec<UsageWindow> {
+    value["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| {
+            group["buckets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|meter| {
+                    let id = meter.get("id").and_then(Value::as_str)?;
+                    let reset = meter
+                        .get("reset_time")
+                        .and_then(Value::as_str)
+                        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                        .and_then(|t| (t.unix_timestamp_nanos() / 1_000_000).try_into().ok());
+                    Some(UsageWindow::observed(
+                        "antigravity-cli",
+                        id.into(),
+                        match meter.get("window").and_then(Value::as_str) {
+                            Some("weekly") => Some(10080),
+                            _ => None,
+                        },
+                        meter
+                            .get("remaining_fraction")
+                            .and_then(Value::as_f64)
+                            .map(|n| (1.0 - n) * 100.0),
+                        reset,
+                        at,
+                    ))
+                })
+        })
+        .collect()
+}
 pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
     let groups = v["groups"]
         .as_array()
         .context("Gemini 계정 한도가 없습니다")?;
     let mut observation = None;
     let mut third_party = false;
+    let display_windows = display_windows(v, at);
     for group in groups {
         let (expected, relevant) = match text(group, "name")? {
             "Gemini Models" => ("gemini-weekly", true),
@@ -275,6 +318,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         });
     }
     Ok(GeminiQuota {
+        display_windows: Some(display_windows),
         observations: vec![observation.context("Gemini 주간 한도가 없습니다")?],
         credits_disabled_ms: at,
         blocked_until_ms: None,

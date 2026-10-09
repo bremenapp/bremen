@@ -474,6 +474,8 @@ struct TimelineReference: Codable, Equatable, Sendable {
   let id: Int64
 }
 struct TimelineStream: Codable, Equatable, Sendable {
+  let started_ms: Int64?
+  let ended_ms: Int64?
   enum Operation: String, Codable, Sendable { case start, append, replace, end }
   enum Status: String, Codable, Sendable { case streaming, complete, interrupted }
   let turn_id: String
@@ -483,6 +485,7 @@ struct TimelineStream: Codable, Equatable, Sendable {
   let status: Status
 }
 struct TimelineEntry: Codable, Equatable, Sendable {
+  let payload: TimelinePayload?
   let seq: Int64
   let at_ms: Int64
   @RequiredNullable var source: TimelineSource?
@@ -501,6 +504,9 @@ struct TimelineTask: Codable, Equatable, Sendable {
   let state: String
 }
 struct TimelinePage: Codable, Equatable, Sendable {
+  let chapters: [AttemptChapter]
+  let checks: [TimelineCheck]
+  let messages: [MessageDelivery]
   let cursor: TimelineCursor
   let entries: [TimelineEntry]
   let has_more: Bool
@@ -511,6 +517,10 @@ struct TimelinePage: Codable, Equatable, Sendable {
 }
 
 struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
+  let project: String
+  let workspace: String
+  @RequiredNullable var status: TaskStatus?
+  @RequiredNullable var last_activity_ms: Int64?
   let id: Int64
   let request: String
   let prepared: Bool
@@ -526,6 +536,8 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   let executable: String
 }
 struct HomeReply: Decodable, Sendable {
+  let response_needed: UInt64
+  let usage: [ProviderUsage]
   let tasks: [TaskRow]
   let teams: [TeamRow]
   let default_team: ExecutionReference
@@ -591,6 +603,7 @@ struct TrashReply: Decodable, Sendable {
   let tasks: [Row]
 }
 struct TaskViewReply: Decodable, Sendable {
+  let workspace: WorkspaceLocation
   let control: ControlSnapshot
   let timeline: TimelinePage
   let storage: StorageStatus
@@ -658,5 +671,196 @@ struct CurrentFolderChangesReply: Decodable, Sendable {
     let fields = try decoder.container(keyedBy: Key.self)
     baseline = try fields.decode(WorkspaceBaseline?.self, forKey: .baseline)
     changes = try fields.decode([WorkspaceFileChange].self, forKey: .changes)
+  }
+}
+
+// Screen facts are observations. They never authorize execution or replace the
+// revisioned actions in ControlSnapshot.
+struct AssignedWork: Codable, Equatable, Sendable {
+  let plan_revision: Int64
+  let responsibility: TaskPlanState.Plan.Responsibility
+}
+enum AttemptEndReason: String, Codable, Sendable {
+  case completed, continuing, checksFailedReturn = "checks_failed_return"
+  case awaitingResponse = "awaiting_response", cancelled, error
+}
+struct RoleHandoff: Codable, Equatable, Sendable {
+  let from: String
+  let to: String
+  let reason: String
+}
+struct ToolMetadata: Codable, Equatable, Sendable {
+  enum Kind: String, Codable, Sendable { case read, modify, search, command, other }
+  struct Target: Codable, Equatable, Sendable {
+    let path: String
+    let additions: UInt64?
+    let deletions: UInt64?
+  }
+  let kind: Kind
+  let targets: [Target]
+  let working_directory: String?
+  let command: String?
+}
+struct ToolActivity: Codable, Equatable, Sendable {
+  enum Status: String, Codable, Sendable {
+    case running = "Running", completed = "Completed", failed = "Failed", declined = "Declined"
+  }
+  let turn_id: String
+  let item_id: String
+  let status: Status
+  let metadata: ToolMetadata
+}
+enum TimelinePayload: Codable, Equatable, Sendable {
+  case assignment(AssignedWork?)
+  case transition(AttemptEndReason, TaskPlanState.Evidence.Assessment?, RoleHandoff?, AssignedWork?)
+  case messageDelivery([Int64])
+  case tool(ToolActivity)
+  private enum Key: String, CodingKey {
+    case kind, planned_work, end_reason, assessment, handoff, ids, activity
+  }
+  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    switch try fields.decode(Kind.self, forKey: .kind) {
+    case .assignment:
+      self = .assignment(try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
+    case .transition:
+      self = .transition(
+        try fields.decode(AttemptEndReason.self, forKey: .end_reason),
+        try fields.decodeIfPresent(TaskPlanState.Evidence.Assessment.self, forKey: .assessment),
+        try fields.decodeIfPresent(RoleHandoff.self, forKey: .handoff),
+        try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
+    case .message_delivery:
+      self = .messageDelivery(try fields.decode([Int64].self, forKey: .ids))
+    case .tool:
+      self = .tool(try fields.decode(ToolActivity.self, forKey: .activity))
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .assignment(let work):
+      try fields.encode(Kind.assignment, forKey: .kind)
+      try fields.encode(work, forKey: .planned_work)
+    case .transition(let reason, let assessment, let handoff, let work):
+      try fields.encode(Kind.transition, forKey: .kind)
+      try fields.encode(reason, forKey: .end_reason)
+      try fields.encode(assessment, forKey: .assessment)
+      try fields.encode(handoff, forKey: .handoff)
+      try fields.encode(work, forKey: .planned_work)
+    case .messageDelivery(let ids):
+      try fields.encode(Kind.message_delivery, forKey: .kind)
+      try fields.encode(ids, forKey: .ids)
+    case .tool(let activity):
+      try fields.encode(Kind.tool, forKey: .kind)
+      try fields.encode(activity, forKey: .activity)
+    }
+  }
+}
+struct AttemptChapter: Codable, Equatable, Sendable {
+  let attempt_id: Int64
+  let source: TimelineSource
+  let role_name: String?
+  let role_symbol: RoleSymbol?
+  let planned_work: AssignedWork?
+  let started_ms: Int64
+  let ended_ms: Int64?
+  let end_reason: AttemptEndReason?
+  let assessment: TaskPlanState.Evidence.Assessment?
+  let handoff: RoleHandoff?
+}
+struct TimelineCheck: Codable, Equatable, Sendable {
+  enum State: String, Codable, Sendable { case running, passed, failed, cancelled }
+  struct Command: Codable, Equatable, Sendable {
+    let program: String
+    let args: [String]
+    let directory: String
+  }
+  struct Counts: Codable, Equatable, Sendable {
+    let passed: UInt64
+    let failed: UInt64
+    let skipped: UInt64
+  }
+  struct Output: Codable, Equatable, Sendable {
+    let text: String
+    let truncated: Bool
+  }
+  let command_id: Int64
+  let after_attempt_id: Int64?
+  let command: Command
+  let working_directory: String
+  let state: State
+  let counts: Counts?
+  let started_ms: Int64
+  let ended_ms: Int64?
+  let duration_ms: Int64?
+  let exit_code: Int32?
+  let stdout: Output
+  let stderr: Output
+}
+struct MessageDelivery: Codable, Equatable, Sendable {
+  enum State: String, Codable, Sendable { case pending, delivered, handled, cancelled }
+  let message_id: Int64
+  let state: State?
+  let delivered_ms: Int64?
+  let attempt_id: Int64?
+}
+struct TaskStatus: Codable, Equatable, Sendable {
+  enum Kind: String, Codable, Sendable {
+    case running, stopping, responseNeeded = "response_needed", waiting, stopped, done
+  }
+  enum Reason: String, Codable, Sendable {
+    case approval, question, limit, stopConfirmation = "stop_confirmation", recovery, reset
+    case interrupted, error, completed, pullRequestOpen = "pull_request_open"
+  }
+  let kind: Kind
+  let reason: Reason?
+  let detail: String?
+  let resets_ms: Int64?
+  let pull_request_url: String?
+}
+struct ProviderUsage: Codable, Equatable, Sendable {
+  struct Window: Codable, Equatable, Sendable {
+    let product: String
+    let window: String
+    let duration_minutes: Int64?
+    let used_percent: Double?
+    let resets_ms: Int64?
+    let observed_ms: Int64
+  }
+  let provider: String
+  let account: String
+  let windows: [Window]
+}
+struct WorkspaceLocation: Codable, Equatable, Sendable {
+  enum Mode: String, Codable, Sendable { case current, gitWorktree = "git_worktree" }
+  let mode: Mode
+  let project: String
+  let path: String
+  let branch: String?
+  let base_branch: String?
+  let baseline_commit: String?
+}
+struct FileChange: Codable, Equatable, Sendable {
+  enum Status: String, Codable, Sendable {
+    case added, modified, deleted, typeChanged = "type_changed", modeChanged = "mode_changed"
+  }
+  let path: [UInt8]
+  let display_path: String
+  let status: Status
+  let additions: UInt64?
+  let deletions: UInt64?
+  let patch: String?
+  let patch_omitted: Bool
+}
+struct WorkspaceChanges: Codable, Equatable, Sendable {
+  let location: WorkspaceLocation
+  let baseline_available: Bool
+  let files: [FileChange]
+  // Preserve the current raw-detail viewer until the dedicated panel connects.
+  var pretty: String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
   }
 }

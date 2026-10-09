@@ -921,3 +921,33 @@ fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race()
     }
     Ok(())
 }
+
+#[test]
+fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_it() {
+    let mut raw = quota_value(0.75);
+    let q = protocol::quota("display", &raw, 100).unwrap();
+    assert_eq!(q.display_windows.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        q.display_windows.as_ref().unwrap()[0].used_percent,
+        Some(25.)
+    );
+    raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
+    let next = protocol::quota("display", &raw, 200).unwrap();
+    assert_eq!(next.observations.len(), 1);
+    assert_eq!(next.display_windows.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        next.display_windows.as_ref().unwrap()[1].used_percent,
+        Some(50.)
+    );
+    let sparse = q.merge(Some(next), 300);
+    assert_eq!(sparse.display_windows.as_ref().unwrap()[1].observed_ms, 200);
+    // Unsupported topology is still rejected; its observed display fields need
+    // not disappear just because the execution path cannot authorize them.
+    raw["groups"][1]["name"] = json!("unknown");
+    raw["groups"][1]["buckets"][0]["window"] = json!("custom");
+    raw["groups"][1]["buckets"][0]["remaining_fraction"] = json!(2.0);
+    assert!(protocol::quota("display", &raw, 300).is_err());
+    let display = protocol::display_windows(&raw, 300);
+    assert_eq!(display[1].duration_minutes, None);
+    assert_eq!(display[1].used_percent, None);
+}

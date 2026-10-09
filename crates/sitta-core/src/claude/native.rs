@@ -252,9 +252,20 @@ impl ClaudeAttempt {
                 "Agent" | "Task" => Some(self.subagent_tool(input)),
                 _ => None,
             };
+            if tool.is_none() {
+                store.observe_native_tool(
+                    self.state.attempt_id,
+                    self.state.turn_id.as_deref().unwrap_or_default(),
+                    id,
+                    name,
+                    input,
+                    AgentToolStatus::Running,
+                )?;
+            }
             let run = tool
                 .map(|tool| {
                     store.record_agent_tool(AgentToolRun {
+                        display: None,
                         id: 0,
                         attempt_id: self.state.attempt_id,
                         turn_id: self
@@ -539,6 +550,23 @@ impl ClaudeAttempt {
                 tool.permission == Some(true) || (tool.permission == Some(false) && failed),
                 "승인 없이 Claude 도구가 실행됐습니다"
             );
+            if tool.run.is_none() {
+                let status = if tool.permission != Some(true) {
+                    AgentToolStatus::Declined
+                } else if failed {
+                    AgentToolStatus::Failed
+                } else {
+                    AgentToolStatus::Completed
+                };
+                store.observe_native_tool(
+                    self.state.attempt_id,
+                    self.state.turn_id.as_deref().unwrap_or_default(),
+                    key,
+                    &tool.name,
+                    &tool.input,
+                    status,
+                )?;
+            }
             let output = value.get("tool_use_result");
             if output.is_some_and(|o| o.get("backgroundTaskId").is_some_and(|v| !v.is_null())) {
                 self.state.external_writers_possible = true;
