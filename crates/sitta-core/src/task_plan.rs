@@ -526,6 +526,7 @@ mod tests {
                 effort: Effort::ModelDefined,
             }],
             &[ModelCapabilities {
+                unavailable_efforts: Vec::new(),
                 model,
                 effort: EffortSupport::ModelDefined,
             }],

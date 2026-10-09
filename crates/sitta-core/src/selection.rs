@@ -76,16 +76,31 @@ pub enum EffortSupport {
 pub struct ModelCapabilities {
     pub model: ModelId,
     pub effort: EffortSupport,
+    /// Provider-advertised values excluded by Sitta; never selection candidates.
+    #[serde(default)]
+    pub unavailable_efforts: Vec<UnavailableEffort>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnavailableEffort {
+    pub value: String,
+    pub reason: EffortUnavailableReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortUnavailableReason {
+    UncontrolledDelegation,
 }
 
 /// Aliases and overlapping catalog pages can describe the same concrete model.
-/// Keep the first display order and retain conflicting rows for validation.
+/// Merge display-only exclusions, but retain conflicting executable capabilities.
 pub(crate) fn normalize_capabilities(
     catalog: impl IntoIterator<Item = ModelCapabilities>,
 ) -> Vec<ModelCapabilities> {
     let mut result: Vec<ModelCapabilities> = Vec::new();
     for entry in catalog {
-        let equivalent = result.iter().any(|existing| {
+        let equivalent = result.iter_mut().find(|existing| {
             existing.model == entry.model
                 && match (&existing.effort, &entry.effort) {
                     (EffortSupport::ModelDefined, EffortSupport::ModelDefined) => true,
@@ -99,7 +114,13 @@ pub(crate) fn normalize_capabilities(
                     _ => false,
                 }
         });
-        if !equivalent {
+        if let Some(existing) = equivalent {
+            for unavailable in entry.unavailable_efforts {
+                if !existing.unavailable_efforts.contains(&unavailable) {
+                    existing.unavailable_efforts.push(unavailable);
+                }
+            }
+        } else {
             result.push(entry);
         }
     }
@@ -182,6 +203,15 @@ impl ExecutionSelection {
             matches.next().is_none(),
             "selected model has ambiguous capabilities"
         );
+        if let Effort::Level(level) = &self.effort {
+            ensure!(
+                !capability
+                    .unavailable_efforts
+                    .iter()
+                    .any(|v| &v.value == level),
+                "이 effort는 Sitta가 하위 에이전트 위임을 통제할 수 없어 사용할 수 없습니다"
+            );
+        }
         match (&capability.effort, &self.effort) {
             (EffortSupport::Levels(levels), Effort::Level(level)) => {
                 let unique: HashSet<_> = levels.iter().collect();
@@ -197,5 +227,53 @@ impl ExecutionSelection {
             _ => anyhow::bail!("selected effort is incompatible with this model adapter"),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_merge_unavailable_efforts_without_blocking_supported_levels() {
+        let model = ModelId {
+            provider: "openai".into(),
+            account: "fixture".into(),
+            product: "codex".into(),
+            model: "fixture-model".into(),
+        };
+        let plain = ModelCapabilities {
+            model: model.clone(),
+            effort: EffortSupport::Levels(vec!["high".into()]),
+            unavailable_efforts: vec![],
+        };
+        let mut advertised = plain.clone();
+        advertised.unavailable_efforts.push(UnavailableEffort {
+            value: "ultra".into(),
+            reason: EffortUnavailableReason::UncontrolledDelegation,
+        });
+        for rows in [
+            vec![plain.clone(), advertised.clone()],
+            vec![advertised.clone(), plain],
+        ] {
+            let catalog = normalize_capabilities(rows);
+            assert_eq!(catalog, vec![advertised.clone()]);
+            assert!(ExecutionSelection::resolve(
+                ExecutionPreferences::default(),
+                &model,
+                "high".into(),
+                "supported selection",
+                &catalog
+            )
+            .is_ok());
+            assert!(ExecutionSelection::resolve(
+                ExecutionPreferences::default(),
+                &model,
+                "ultra".into(),
+                "unsupported selection",
+                &catalog
+            )
+            .is_err());
+        }
     }
 }

@@ -74,7 +74,7 @@ fn command(
         "--mcp-config",
         "{\"mcpServers\":{}}",
         "--settings",
-        "{\"disableAllHooks\":true,\"fastMode\":false,\"switchModelsOnFlag\":false,\"fallbackModel\":[],\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
+        "{\"ultracode\":false,\"disableAllHooks\":true,\"fastMode\":false,\"switchModelsOnFlag\":false,\"fallbackModel\":[],\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
         "--system-prompt",
         "Sitta owns this task, permissions, usage and verification. Use only the supplied sitta_read_file and sitta_write_file tools. Read before replacement and use the returned SHA-256. Do not run commands, delegate, modify configuration, or claim independent checks you did not run.",
     ]
@@ -104,9 +104,12 @@ fn command(
         "DISABLE_AUTOUPDATER",
         "DISABLE_ERROR_REPORTING",
         "DISABLE_TELEMETRY",
+        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS",
     ] {
         s.env.insert(name.into(), "1".into());
     }
+    s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }
 struct MetadataProcess(Option<Child>);
@@ -166,9 +169,12 @@ fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
         "Claude 관리 설정이 인증·실행 환경을 변경합니다"
     );
     ensure!(
-        v.pointer("/applied/advisor").is_some_and(Value::is_null)
-            && v.pointer("/applied/ultracode").and_then(Value::as_bool) == Some(false),
-        "Claude 추가 모델 실행이 활성화됐습니다"
+        v.pointer("/applied/advisor").is_some_and(Value::is_null),
+        "Claude advisor를 비활성화하지 못했습니다. Claude의 advisorModel 설정이나 --advisor 실행 옵션을 확인하세요"
+    );
+    ensure!(
+        v.pointer("/applied/ultracode").and_then(Value::as_bool) == Some(false),
+        "Claude ultracode를 비활성화하지 못했습니다. Claude의 ultracode 설정이나 --effort ultracode 실행 옵션을 확인하세요"
     );
     if let Some((model, effort)) = model {
         ensure!(
@@ -276,6 +282,7 @@ impl ClaudeDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
+                unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "anthropic".into(),
                     account: self.account.clone(),

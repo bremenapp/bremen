@@ -178,6 +178,26 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
         catalog[0].effort,
         EffortSupport::Levels(vec!["low".into(), "high".into()])
     );
+    assert_eq!(
+        catalog[0].unavailable_efforts,
+        vec![UnavailableEffort {
+            value: "ultra".into(),
+            reason: EffortUnavailableReason::UncontrolledDelegation
+        }]
+    );
+    let display = serde_json::to_value(&catalog[0]).unwrap();
+    assert_eq!(
+        display["unavailable_efforts"][0]["reason"],
+        "uncontrolled_delegation"
+    );
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &catalog[0].model,
+        "ultra".into(),
+        "unsupported proposal",
+        &catalog
+    )
+    .is_err());
     let mut reopened = Store::open(&p.store.path).unwrap();
     let mut session = CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).unwrap();
     for _ in 0..2 {

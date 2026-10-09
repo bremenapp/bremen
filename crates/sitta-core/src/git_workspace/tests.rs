@@ -1828,6 +1828,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         model: "role-model".into(),
     };
     let catalog = [ModelCapabilities {
+        unavailable_efforts: Vec::new(),
         model: model.clone(),
         effort: EffortSupport::ModelDefined,
     }];

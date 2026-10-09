@@ -105,6 +105,7 @@ fn tokens<'a>(report: &'a TaskReport, provider: &str) -> &'a TokenSubtotal {
 fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinations() {
     let selected = model("primary");
     let catalog = vec![ModelCapabilities {
+        unavailable_efforts: Vec::new(),
         model: selected.clone(),
         effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
     }];
@@ -153,6 +154,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         );
     }
     let model_defined = vec![ModelCapabilities {
+        unavailable_efforts: Vec::new(),
         model: selected.clone(),
         effort: EffortSupport::ModelDefined,
     }];
@@ -184,6 +186,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         vec![],
         vec![catalog[0].clone(), catalog[0].clone()],
         vec![ModelCapabilities {
+            unavailable_efforts: Vec::new(),
             model: selected.clone(),
             effort: EffortSupport::Levels(vec!["high".into(), "high".into()]),
         }],
@@ -210,6 +213,7 @@ fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
             Effort::Level("high".into()),
             "Sitta selected high effort for the requested diagnosis",
             &[ModelCapabilities {
+                unavailable_efforts: Vec::new(),
                 model: a.model.clone(),
                 effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
             }],
@@ -1140,4 +1144,35 @@ fn cancellation_while_blocked_survives_later_stop_reconciliation() {
             "automatic retry"
         )
         .is_err());
+}
+
+#[test]
+fn unavailable_effort_metadata_is_compatible_and_never_authorizes_a_selection() {
+    let selected = model("primary");
+    let legacy =
+        serde_json::json!({"model": selected, "effort": {"kind":"levels","values":["high"]}});
+    let mut capability: ModelCapabilities = serde_json::from_value(legacy).unwrap();
+    assert!(capability.unavailable_efforts.is_empty());
+    capability.unavailable_efforts.push(UnavailableEffort {
+        value: "ultra".into(),
+        reason: EffortUnavailableReason::UncontrolledDelegation,
+    });
+    // An inconsistent caller catalog cannot promote a display-only value.
+    capability.effort = EffortSupport::Levels(vec!["high".into(), "ultra".into()]);
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &selected,
+        "ultra".into(),
+        "unsupported proposal",
+        &[capability.clone()]
+    )
+    .is_err());
+    assert!(ExecutionSelection::resolve(
+        ExecutionPreferences::default(),
+        &selected,
+        "high".into(),
+        "supported proposal",
+        &[capability]
+    )
+    .is_ok());
 }

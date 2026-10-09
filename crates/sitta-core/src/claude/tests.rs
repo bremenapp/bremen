@@ -1598,3 +1598,67 @@ fn native_session_rejects_legacy_mcp_metadata_and_file_calls() -> Result<()> {
     assert!(run.close(&mut p.store)?.confirmed());
     Ok(())
 }
+
+#[test]
+fn additional_models_are_disabled_per_call_without_changing_user_settings() {
+    for native in [false, true] {
+        let mut p = Project::new();
+        let settings = p.root.path().join("user-settings.json");
+        let original = br#"{"advisorModel":"opus","ultracode":true}"#;
+        fs::write(&settings, original).unwrap();
+        let discovery =
+            ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
+                .unwrap();
+        p.mode("workflow");
+        fs::write(p.root.path().join("workflow.json"), r#"{"text":"done"}"#).unwrap();
+        let mut session = if native {
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &discovery)
+        } else {
+            ClaudeAttempt::connect(&mut p.store, p.attempt.id, &discovery)
+        }
+        .unwrap();
+        session
+            .start_turn(&mut p.store, "local protocol fixture")
+            .unwrap();
+        completed(&mut session, &mut p.store);
+        if native {
+            assert!(session.settle_native(&mut p.store).unwrap().is_empty());
+            session
+                .confirm_native_stop(
+                    &mut p.store,
+                    &AgentStop {
+                        attempt_id: p.attempt.id,
+                        turn_id: session.state.turn_id.clone().unwrap(),
+                        external_writers_stopped: true,
+                        detail: "the local fixture returned text without running tools".into(),
+                    },
+                )
+                .unwrap();
+        }
+        assert!(
+            session.close(&mut p.store).unwrap().confirmed(),
+            "native={native}"
+        );
+        assert_eq!(fs::read(&settings).unwrap(), original);
+    }
+}
+
+#[test]
+fn additional_models_still_enabled_are_rejected_with_feature_specific_errors() {
+    for (mode, feature) in [
+        ("advisor-still-enabled", "advisorModel"),
+        ("ultracode-still-enabled", "ultracode"),
+    ] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let error = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
+            .unwrap_err();
+        assert!(error.to_string().contains(feature), "{error:#}");
+        let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(feature), "{error:#}");
+        assert!(!p.root.path().join("submitted").exists());
+        assert!(!p.task.workspace.join("result.txt").exists());
+    }
+}

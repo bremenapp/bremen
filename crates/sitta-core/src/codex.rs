@@ -219,13 +219,21 @@ impl CodexDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
+                unavailable_efforts: if model.efforts.iter().any(|v| v == "ultra") {
+                    vec![UnavailableEffort {
+                        value: "ultra".into(),
+                        reason: EffortUnavailableReason::UncontrolledDelegation,
+                    }]
+                } else {
+                    Vec::new()
+                },
                 model: ModelId {
                     provider: "openai".into(),
                     account: self.account.clone(),
                     product: "codex".into(),
                     model: model.model.clone(),
                 },
-                // The current file adapter cannot supervise ultra's delegation.
+                // MVP excludes ultra because Sitta cannot control its subagent delegation.
                 effort: EffortSupport::Levels(
                     model
                         .efforts

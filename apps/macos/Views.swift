@@ -447,6 +447,14 @@ private struct SettingsView: View {
                 ForEach(chosen["effort"]["values"].items.map(\.text), id: \.self) {
                   Text($0).tag($0)
                 }
+                ForEach(Array(chosen["unavailable_efforts"].items.enumerated()), id: \.offset) { _, item in
+                  Text(item["value"].text + " · "
+                    + (EffortUnavailableReason(rawValue: item["reason"].text)?.message
+                      ?? "Sitta에서 사용할 수 없습니다."))
+                    .foregroundStyle(.secondary)
+                    .tag(item["value"].text)
+                    .disabled(true)
+                }
               }
             } else if chosen != .null {
               Text("이 모델은 별도의 effort 설정을 제공하지 않습니다.").font(.caption)
@@ -460,7 +468,8 @@ private struct SettingsView: View {
                 if let team { model.configureTeam(team, model: chosen["model"], effort: value) }
               }.disabled(
                 model.busy || chosen == .null
-                  || (chosen["effort"]["kind"].text == "levels" && effort.isEmpty))
+                  || (chosen["effort"]["kind"].text == "levels"
+                    && !chosen["effort"]["values"].items.map(\.text).contains(effort)))
               Button("기본 팀으로 지정") { model.defaultTeam(teamID) }.disabled(
                 model.busy || team == nil)
             }
