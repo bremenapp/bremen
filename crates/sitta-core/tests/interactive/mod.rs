@@ -92,9 +92,14 @@ fn fixture() -> Result<(Project, Models, flow::ModelRequest)> {
         flow::Purpose::Work,
     );
     start(&mut p, first.clone(), &[])?;
+    p.use_legacy_permissions()?;
     Ok((p, models, first))
 }
 fn controller(p: &Project, models: &Models) -> Result<TaskController> {
+    p.use_legacy_permissions()?;
+    controller_with_saved_contract(p, models)
+}
+fn controller_with_saved_contract(p: &Project, models: &Models) -> Result<TaskController> {
     TaskController::new(
         &p.db,
         p.task.id,
@@ -138,6 +143,196 @@ fn respond(c: &mut TaskController, _p: &mut Project, s: &Snapshot, accept: bool)
         accept,
     })
 }
+
+fn delegated_fixture(
+    provider: Provider,
+    purpose: flow::Purpose,
+) -> Result<(Project, Models, flow::ModelRequest)> {
+    let mut p = Project::new()?;
+    fs::write(p.workspace.join("api.py"), GOOD)?;
+    let models = setup(&mut p, &[provider])?;
+    let team = p.store.default_team()?;
+    let mut config = team.config;
+    config.permission_contract = PermissionContract::PerCall;
+    p.store.update_team(team.reference, config)?;
+    let first = request(&models.catalog, provider, "orchestrator", purpose);
+    start(&mut p, first.clone(), &[])?;
+    Ok((p, models, first))
+}
+
+fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
+    response(
+        p,
+        provider,
+        &decision(
+            p,
+            flow::Action::Ask {
+                question: "Next?".into(),
+            },
+        ),
+        None,
+    )?;
+    if provider == Provider::Gemini {
+        fs::write(
+            p.root.path().join("gemini/workflow-native-command"),
+            "touch delegated-marker",
+        )?;
+    } else {
+        let path = p.root.path().join(provider.name()).join("workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        if provider == Provider::Codex {
+            payload["native_commands"] = json!([["/usr/bin/touch", "delegated-marker"]]);
+            payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+        } else {
+            payload["native_command"] = json!("touch delegated-marker");
+        }
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn delegated_native_tools_execute_without_reapproval_but_require_writer_cleanup() -> Result<()> {
+    for provider in PROVIDERS {
+        for confirm_cleanup in [false, true] {
+            let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::Work)?;
+            delegated_native_command(&p, provider)?;
+            let mut c = controller_with_saved_contract(&p, &models)?;
+            run(&mut c, &mut p)?;
+            // Stop at the first input boundary: a native approval prompt fails
+            // this assertion instead of being answered by the fixture.
+            let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+            assert_eq!(
+                cleanup.pending.as_ref().map(|r| r.kind),
+                Some("agent_cleanup"),
+                "{provider:?}: {cleanup:?}"
+            );
+            assert!(p.workspace.join("delegated-marker").exists());
+            let tools = p.store.agent_tools(p.task.id, 0, 10)?;
+            assert!(tools
+                .iter()
+                .any(|tool| tool.status == AgentToolStatus::Completed
+                    && matches!(tool.tool, AgentTool::Command { .. })));
+            assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+            respond(&mut c, &mut p, &cleanup, confirm_cleanup)?;
+            let stopped = wait(&c, &p, |s| !s.running)?;
+            assert!(stopped.pending.is_none());
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts.len(), 1);
+            assert_eq!(
+                report.attempts[0]
+                    .attempt
+                    .stop
+                    .as_ref()
+                    .unwrap()
+                    .confirmed(),
+                confirm_cleanup
+            );
+            if confirm_cleanup {
+                assert_eq!(stopped.question.as_deref(), Some("Next?"));
+            } else {
+                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn delegated_native_approval_cannot_elevate_read_only_calls() -> Result<()> {
+    for provider in PROVIDERS {
+        let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::ReadOnly)?;
+        delegated_native_command(&p, provider)?;
+        let mut c = controller_with_saved_contract(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let stopped = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+        assert!(
+            !stopped.running && stopped.pending.is_none(),
+            "{provider:?}: {stopped:?}"
+        );
+        assert!(!p.workspace.join("delegated-marker").exists());
+        let tools = p.store.agent_tools(p.task.id, 0, 10)?;
+        assert!(tools
+            .iter()
+            .any(|tool| tool.status == AgentToolStatus::Declined
+                && matches!(tool.tool, AgentTool::Command { .. })));
+        assert!(p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .iter()
+            .all(|run| !run.attempt.assignment.writes_workspace));
+    }
+    Ok(())
+}
+
+#[test]
+fn delegated_check_executes_without_reapproval_and_keeps_cleanup_boundary() -> Result<()> {
+    let (mut p, models, first) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Check {
+                commands: vec![check()],
+                on_success: None,
+                on_failure: first,
+            },
+        ),
+        None,
+    )?;
+    let mut c = controller_with_saved_contract(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+    assert_eq!(
+        cleanup.pending.as_ref().map(|r| r.kind),
+        Some("command_cleanup")
+    );
+    assert_eq!(p.store.commands(p.task.id)?.len(), 1);
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    respond(&mut c, &mut p, &cleanup, true)?;
+    wait(&c, &p, |s| !s.running)?;
+    let command = &p.store.commands(p.task.id)?[0];
+    assert_eq!(command.outcome, Some(Outcome::Succeeded));
+    assert!(command.stop.as_ref().unwrap().confirmed());
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    Ok(())
+}
+
+#[test]
+fn delegated_approval_cannot_overtake_queued_quota_terminal_or_disconnect() -> Result<()> {
+    for event in ["quota", "terminal", "disconnect"] {
+        let (mut p, models, _) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
+        delegated_native_command(&p, Provider::Codex)?;
+        let root = p.root.path().join("codex");
+        let path = root.join("workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        payload["during_approval"] = json!(event);
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+        // Queue the provider event immediately after the approval request,
+        // without a human prompt delaying the host's authorization.
+        fs::write(root.join("release-approval-event"), "release")?;
+        let mut c = controller_with_saved_contract(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let stopped = wait(&c, &p, |s| !s.running || s.pending.is_some())?;
+        assert!(
+            !stopped.running && stopped.pending.is_none(),
+            "{event}: {stopped:?}"
+        );
+        assert!(!p.workspace.join("delegated-marker").exists());
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts[0].attempt;
+        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
+        assert_ne!(report.task.state, TaskState::Completed);
+        if event == "quota" {
+            assert!(stopped.question.is_some());
+            assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
     for outcome in [

@@ -158,27 +158,9 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
             ),
         )?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let state = control()?["state"].clone();
-            if !state["pending"].is_null() {
-                assert_eq!(state["pending"]["kind"], "command_permission");
-                exchange(
-                    host,
-                    Some(page),
-                    Some(token),
-                    Some(
-                        json!({"action":"respond","session":state["session"],"revision":state["revision"],"request_id":state["pending"]["id"],"accept":true}),
-                    ),
-                )?;
-                break;
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "command approval did not arrive: {state}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
         while !workspace.join("started").exists() {
+            // Per-call tasks reuse delegation; no command approval is needed.
+            assert!(control()?["state"]["pending"].is_null());
             ensure!(
                 Instant::now() < deadline,
                 "writer did not start: {}; commands: {:?}",

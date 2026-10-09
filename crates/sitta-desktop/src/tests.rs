@@ -23,6 +23,9 @@ fn fixture() -> Result<(Project, AppHost)> {
         effort: "high".into(),
     })?;
     p.pin_fixture_team(host.store.default_team()?.reference)?;
+    // These fixtures exercise retained approval prompts and stale UI receipts
+    // on historical tasks. New delegated execution is covered in core control tests.
+    p.use_legacy_permissions()?;
     host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     Ok((p, host))
 }

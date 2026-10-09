@@ -168,6 +168,7 @@ fn recover(
     let host = InteractiveHost {
         shared: shared.clone(),
         policy_revision: String::new(),
+        delegated_tools: false,
         input_request: None,
     };
     if !host.ask("recovery_cleanup", json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}))? {

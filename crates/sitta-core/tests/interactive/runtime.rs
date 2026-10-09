@@ -252,6 +252,7 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             flow::Purpose::Work,
         );
         start(&mut p, first, &[])?;
+        p.use_legacy_permissions()?;
         response(
             &p,
             provider,

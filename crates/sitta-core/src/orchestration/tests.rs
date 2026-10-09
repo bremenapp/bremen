@@ -1653,6 +1653,8 @@ fn legacy_completed_publish_is_readable_but_resumes_through_the_lead() -> Result
     )
     .unwrap_err()
     .is::<Rejected>());
+    assert_cancelled_legacy_publish_stays_completed(&mut f)?;
+    f.flow = f.store.workflow(id)?.unwrap();
     f.store.adopt_lead_contract(&mut f.flow)?;
     let Action::Model { request } = &f.flow.action else {
         unreachable!()
@@ -1664,6 +1666,42 @@ fn legacy_completed_publish_is_readable_but_resumes_through_the_lead() -> Result
     assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
     assert_eq!(f.store.commands(id)?.len(), 1);
     assert!(f.store.publications(id)?.is_empty());
+    Ok(())
+}
+
+fn assert_cancelled_legacy_publish_stays_completed(f: &mut CompletedCheck) -> Result<()> {
+    struct CancelledHost;
+    impl Host for CancelledHost {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            panic!("cancelled migration must not request command permission")
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            panic!("migration must not infer writer cleanup")
+        }
+        fn cancelled(&mut self, _: Active) -> Result<bool> {
+            Ok(true)
+        }
+    }
+    let id = f.flow.task_id;
+    let before = f.store.report(id)?.attempts.len();
+    let proof = f.flow.verification;
+    let status = advance(
+        &mut f.store,
+        id,
+        &[],
+        &[],
+        &Policy {
+            revision: "cancelled-migration".into(),
+            models: vec![],
+        },
+        &mut CancelledHost,
+    )?;
+    assert_eq!(status, Status::Interrupted);
+    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
+    let saved = f.store.workflow(id)?.unwrap();
+    assert!(matches!(saved.action, Action::Publish { .. }));
+    assert_eq!(saved.verification, proof);
+    assert_eq!(f.store.report(id)?.attempts.len(), before);
     Ok(())
 }
 
@@ -1731,6 +1769,14 @@ fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_clea
         "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
         rusqlite::params![run.working_directory.to_str(), id, run.id],
     )?;
+    f.flow.action = Action::Publish {
+        request: value.request,
+    };
+    f.flow.publication = Some(value.id);
+    f.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        rusqlite::params![id, encode(&f.flow)?],
+    )?;
     f.store.db.pragma_update(None, "user_version", 26)?;
     let path = f.store.path.clone();
     f.store = Store::open(&path)?;
@@ -1742,6 +1788,7 @@ fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_clea
         Some(Outcome::Cancelled)
     );
     assert!(workspace_free(&f.store.db, &f.store.task(id)?.workspace).is_err());
+    assert!(f.store.adopt_lead_contract(&mut f.flow).is_err());
     let mut stop = run.stop.unwrap();
     stop.external_writers_stopped = true;
     stop.detail = "fresh fixture cleanup receipt".into();
@@ -1749,6 +1796,7 @@ fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_clea
     workspace_free(&f.store.db, &f.store.task(id)?.workspace)?;
     assert_eq!(f.store.command(run.id)?.outcome, Some(Outcome::Cancelled));
     assert!(f.store.publication(value.id)?.cancelled);
+    assert_cancelled_legacy_publish_stays_completed(&mut f)?;
     Ok(())
 }
 

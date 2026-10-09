@@ -677,6 +677,11 @@ fn run(
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
+        delegated_tools: store
+            .task_execution_snapshot(task_id)?
+            .config
+            .permission_contract
+            == PermissionContract::PerCall,
         input_request: None,
     };
     let mut saved = store
@@ -697,8 +702,8 @@ fn run(
     }
     let mut catalog = None;
     loop {
-        // Publication retries do not require a provider. A later message can
-        // return to the orchestrator and discover its configured clients then.
+        // Discover only when the current action needs a model. Migrating a
+        // historical proposal can first return a new lead request.
         let pending = {
             let state = host.shared.state.lock().unwrap();
             if state.closed {
@@ -771,6 +776,9 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
+    // New tasks delegate tool choice to the model. Historical tasks retain
+    // their saved host permission behavior; this is not a user setting.
+    delegated_tools: bool,
     input_request: Option<InputRequest>,
 }
 struct InputRequest {
@@ -780,6 +788,16 @@ struct InputRequest {
 }
 impl InteractiveHost {
     fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
+        if self.delegated_tools {
+            let state = self.shared.state.lock().unwrap();
+            return Ok(Some(if state.closed || state.cancelling {
+                ApprovalDecision::Cancel
+            } else {
+                // The adapter still validates this exact live request, admitted
+                // call purpose, quota, pending messages and cancellation.
+                ApprovalDecision::Approve
+            }));
+        }
         ensure!(
             self.input_request
                 .as_ref()
@@ -924,6 +942,14 @@ impl flow::Host for InteractiveHost {
         &mut self,
         request: &CommandRequest,
     ) -> Result<Option<CommandPermission>> {
+        if self.delegated_tools {
+            let state = self.shared.state.lock().unwrap();
+            return Ok(Some(CommandPermission {
+                policy_revision: self.policy_revision.clone(),
+                allowed: !state.closed && !state.cancelling,
+                reason: "작업에 위임된 검사 실행입니다. 현재 권한·한도·취소 상태를 실행 직전에 다시 확인합니다".into(),
+            }));
+        }
         let Some(allowed) = self.poll_request("command_permission", || {
             serde_json::to_value(request).map_err(Into::into)
         })?
