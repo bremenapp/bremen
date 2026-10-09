@@ -499,6 +499,13 @@ impl GeminiAttempt {
         wait: Duration,
         drain: bool,
     ) -> Result<(Option<GeminiEvent>, bool)> {
+        // An accepted approval must not overtake a partially received terminal
+        // or account event. Wait only for unfinished transport input.
+        let wait = if drain && !self.wire.has_partial_frame() {
+            Duration::ZERO
+        } else {
+            wait
+        };
         let deadline = Instant::now() + wait;
         loop {
             if let Some(event) = self.events.pop_front() {
@@ -507,15 +514,11 @@ impl GeminiAttempt {
             let result = (|| {
                 self.refresh_native_quota(store)?;
                 let fds = self.native.as_mut().map(|n| n.bridge.fds()).unwrap_or(&[]);
-                let v = self.wire.next_with_fds(
-                    if drain {
-                        Duration::ZERO
-                    } else {
-                        deadline.saturating_duration_since(Instant::now())
-                    },
-                    fds,
-                )?;
-                let idle = v.is_none();
+                let v = self
+                    .wire
+                    .next_with_fds(deadline.saturating_duration_since(Instant::now()), fds)?;
+                let idle =
+                    v.is_none() && !self.wire.has_partial_frame() && !self.wire.output_closed();
                 if let Some(v) = v {
                     self.handle(store, v)?;
                 }

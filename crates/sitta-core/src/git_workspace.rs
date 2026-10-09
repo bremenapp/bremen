@@ -899,14 +899,29 @@ impl Store {
         });
         let truncated = branches.len() > BRANCH_LIMIT;
         branches.truncate(BRANCH_LIMIT);
-        let status = metadata(
+        let mut status_args = without_filters(&lock, &source, false)?;
+        status_args.extend(args(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ]));
+        let status = git_in(
             &lock,
             &source,
-            false,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            GitContext::CurrentFolder,
+            &status_args,
+            None,
+            None,
+            METADATA_LIMIT,
         )?;
+        ensure!(
+            status.total <= METADATA_LIMIT as u64,
+            "Git status exceeds the supported size"
+        );
         let mut uncommitted = 0;
-        let mut records = status.split(|b| *b == 0).filter(|r| !r.is_empty());
+        let mut records = status.bytes.split(|b| *b == 0).filter(|r| !r.is_empty());
         while let Some(record) = records.next() {
             uncommitted += 1;
             // Renames and copies carry their original path as a second record.
@@ -1232,11 +1247,11 @@ impl Store {
     /// task's index or applies changes to the original project.
     pub fn git_diff(&mut self, task_id: i64) -> Result<GitDiff> {
         let lock = Lock::acquire(self)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.unchecked_transaction()?;
         let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
-        workspace_free(&tx, &value.directory)?;
+        let observed = WorkspaceRead::observe(&tx, task_id)?;
+        #[cfg(test)]
+        tests::during_diff();
         let revision =
             crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
         let baseline = &value.source_head;
@@ -1332,6 +1347,11 @@ impl Store {
                 == revision,
             "workspace changed while reading its diff"
         );
+        tx.commit()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        observed.validate(&tx)?;
         tx.commit()?;
         Ok(GitDiff {
             files,

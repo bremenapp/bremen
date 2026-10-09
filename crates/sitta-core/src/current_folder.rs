@@ -244,11 +244,9 @@ pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> 
 }
 impl Store {
     /// Compare a current-folder task with its immutable creation baseline.
-    /// Reads are refused while Sitta has an active or unconfirmed writer.
+    /// Reject reads that overlap a Sitta execution without blocking other tasks.
     pub fn current_folder_changes(&mut self, id: i64) -> Result<CurrentFolderChanges> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.unchecked_transaction()?;
         let task = task(&tx, id)?;
         let managed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM git_workspaces WHERE task_id=?1)",
@@ -256,7 +254,7 @@ impl Store {
             |r| r.get(0),
         )?;
         ensure!(!managed, "use git_diff for a managed worktree");
-        workspace_free(&tx, &task.workspace)?;
+        let observed = WorkspaceRead::observe(&tx, id)?;
         let baseline: Option<String> = tx
             .query_row(
                 "SELECT data FROM workspace_baselines WHERE task_id=?1",
@@ -271,6 +269,8 @@ impl Store {
             });
         };
         let baseline: WorkspaceBaseline = decode(baseline)?;
+        #[cfg(test)]
+        tests::during_scan();
         let before: Manifest = {
             let mut query =
                 tx.prepare("SELECT path,data FROM workspace_files WHERE task_id=?1 ORDER BY path")?;
@@ -339,6 +339,11 @@ impl Store {
         );
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         tx.commit()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        observed.validate(&tx)?;
+        tx.commit()?;
         Ok(CurrentFolderChanges {
             baseline: Some(baseline),
             changes,
@@ -350,6 +355,47 @@ impl Store {
 mod tests {
     use super::*;
     use std::{os::unix::fs::symlink, process::Command};
+    thread_local! {
+        static SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+    pub(super) fn during_scan() {
+        if let Some(hook) = SCAN.with_borrow_mut(Option::take) {
+            hook();
+        }
+    }
+    struct ScanHook;
+    impl ScanHook {
+        fn install(hook: impl FnOnce() + 'static) -> Self {
+            SCAN.with_borrow_mut(|slot| {
+                assert!(slot.is_none());
+                *slot = Some(Box::new(hook));
+            });
+            Self
+        }
+    }
+    impl Drop for ScanHook {
+        fn drop(&mut self) {
+            SCAN.with_borrow_mut(|slot| *slot = None);
+        }
+    }
+    fn admit(store: &mut Store, task: i64) -> crate::CommandRun {
+        store
+            .admit_command(
+                task,
+                crate::CommandRequest {
+                    program: "/usr/bin/true".into(),
+                    args: vec![],
+                    directory: ".".into(),
+                },
+                &crate::CommandPermission {
+                    policy_revision: "fixture".into(),
+                    allowed: true,
+                    reason: "Storage fixture does not launch a process".into(),
+                },
+                None,
+            )
+            .unwrap()
+    }
     fn fixture() -> Result<(tempfile::TempDir, Store, PathBuf)> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("project");
@@ -368,6 +414,85 @@ mod tests {
                 .success(),
             "fixture Git failed"
         );
+        Ok(())
+    }
+    #[test]
+    fn changes_scan_allows_other_workspace_cancellation() -> Result<()> {
+        let (temp, mut store, root) = fixture()?;
+        let task = store.create_task("inspect", &root)?;
+        let other_root = temp.path().join("other");
+        fs::create_dir(&other_root)?;
+        let other_task = store.create_task("other", &other_root)?;
+        let command = admit(&mut store, other_task.id);
+        let mut other = Store::open(&store.path)?;
+        other.db.busy_timeout(std::time::Duration::ZERO)?;
+        let _hook = ScanHook::install(move || {
+            other
+                .request_command_stop(command.id, crate::Outcome::Cancelled)
+                .unwrap();
+        });
+        assert!(store.current_folder_changes(task.id)?.changes.is_empty());
+        assert_eq!(
+            store.command(command.id)?.stop_requested,
+            Some(crate::Outcome::Cancelled)
+        );
+        Ok(())
+    }
+    #[test]
+    fn changes_scan_rejects_overlapping_execution_even_after_it_finishes() -> Result<()> {
+        for finish in [false, true] {
+            let (_temp, mut store, root) = fixture()?;
+            let nested = root.join("nested");
+            fs::create_dir(&nested)?;
+            let task = store.create_task("inspect", &root)?;
+            let borrower = store.create_task("nested writer", &nested)?;
+            let mut other = Store::open(&store.path)?;
+            other.db.busy_timeout(std::time::Duration::ZERO)?;
+            let _hook = ScanHook::install(move || {
+                let command = admit(&mut other, borrower.id);
+                if finish {
+                    other
+                        .finish_command(
+                            command.id,
+                            crate::Outcome::Succeeded,
+                            crate::StopEvidence {
+                                provider_finished: true,
+                                owned_processes_stopped: true,
+                                external_writers_stopped: true,
+                                detail: "Storage fixture never launched a process".into(),
+                            },
+                        )
+                        .unwrap();
+                }
+            });
+            assert!(store.current_folder_changes(task.id).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn changes_scan_rejects_replaced_directory_with_identical_contents() -> Result<()> {
+        let (temp, mut store, root) = fixture()?;
+        let task = store.create_task("inspect", &root)?;
+        let moved = temp.path().join("moved");
+        let _hook = ScanHook::install(move || {
+            fs::rename(&root, moved).unwrap();
+            fs::create_dir(&root).unwrap();
+        });
+        assert!(store.current_folder_changes(task.id).is_err());
+        Ok(())
+    }
+    #[test]
+    fn changes_scan_rejects_a_new_checkpoint_without_file_changes() -> Result<()> {
+        let (_temp, mut store, root) = fixture()?;
+        let task = store.create_task("inspect", &root)?;
+        let mut other = Store::open(&store.path)?;
+        other.db.busy_timeout(std::time::Duration::ZERO)?;
+        let _hook = ScanHook::install(move || {
+            other
+                .reconcile_workspace(task.id, crate::Progress::default())
+                .unwrap();
+        });
+        assert!(store.current_folder_changes(task.id).is_err());
         Ok(())
     }
     #[test]

@@ -10,6 +10,15 @@ use support::*;
 
 const LOCAL_WAIT: Duration = Duration::from_secs(10);
 
+fn tokens<'a>(report: &'a TaskReport, provider: &str) -> &'a TokenSubtotal {
+    &report
+        .tokens
+        .iter()
+        .find(|value| value.provider == provider)
+        .unwrap()
+        .tokens
+}
+
 fn capabilities(d: &Discovery) -> Vec<ModelCapabilities> {
     match d {
         Discovery::Codex(d) => d.capabilities(),
@@ -351,9 +360,17 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
     assert_eq!(edges.len(), 6);
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 7);
-    assert_eq!(report.tokens.input_tokens, Some(620));
-    assert_eq!(report.tokens.output_tokens, Some(60));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens.len(), 3);
+    for (provider, input, output) in [
+        ("openai", 300, 30),
+        ("anthropic", 120, 10),
+        ("google", 200, 20),
+    ] {
+        let subtotal = tokens(&report, provider);
+        assert_eq!(subtotal.input_tokens, Some(input));
+        assert_eq!(subtotal.output_tokens, Some(output));
+        assert!(!subtotal.incomplete);
+    }
     assert!(report
         .attempts
         .iter()
@@ -415,13 +432,16 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
         assert_eq!(first.attempt.outcome, Some(Outcome::Fallback));
         assert!(first.usage[0].input_tokens >= initial_usage.input_tokens);
         assert!(first.usage[0].output_tokens >= initial_usage.output_tokens);
-        let sum = report
-            .attempts
-            .iter()
-            .flat_map(|r| &r.usage)
-            .filter_map(|u| u.input_tokens)
-            .sum::<i64>();
-        assert_eq!(report.tokens.input_tokens, Some(sum));
+        for subtotal in &report.tokens {
+            let sum = report
+                .attempts
+                .iter()
+                .filter(|r| r.attempt.assignment.model.provider == subtotal.provider)
+                .flat_map(|r| &r.usage)
+                .filter_map(|u| u.input_tokens)
+                .sum::<i64>();
+            assert_eq!(subtotal.tokens.input_tokens, Some(sum));
+        }
     }
     Ok(())
 }
@@ -465,8 +485,19 @@ fn cancellation_blocks_other_providers_until_cleanup_and_explicit_resume() -> Re
         assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Cancelled));
         assert!(!report.attempts[0].usage.is_empty());
         assert!(
-            report.tokens.incomplete,
+            tokens(
+                &report,
+                &report.attempts[0].attempt.assignment.model.provider
+            )
+            .incomplete,
             "new work cannot fill missing cancellation usage"
+        );
+        assert!(
+            !tokens(
+                &report,
+                &report.attempts[1].attempt.assignment.model.provider
+            )
+            .incomplete
         );
     }
     Ok(())
@@ -503,7 +534,7 @@ fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.attempts.len(), 1);
         assert!(!report.attempts[0].usage.is_empty());
-        assert!(report.tokens.incomplete);
+        assert!(report.tokens[0].tokens.incomplete);
     }
     Ok(())
 }
@@ -541,7 +572,7 @@ fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> 
             assert_eq!(report.attempts.len(), 1);
             assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Failed));
             assert_eq!(report.attempts[0].usage, usage);
-            assert!(report.tokens.incomplete);
+            assert!(report.tokens[0].tokens.incomplete);
             let next_d = next.discover(&mut p.store, &p.workspace)?;
             assert!(next_d.admit(&mut p.store, p.task.id, &next).is_err());
             assert!(p.store.resume_task(p.task.id).is_err());
@@ -573,10 +604,19 @@ fn missing_final_usage_preserves_unknown_or_prior_totals_for_every_adapter() -> 
 
             let report = p.store.report(p.task.id)?;
             assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Succeeded));
-            assert_eq!(report.tokens.input_tokens, before.tokens.input_tokens);
-            assert_eq!(report.tokens.output_tokens, before.tokens.output_tokens);
+            assert_eq!(
+                report.tokens[0].tokens.input_tokens,
+                before.tokens[0].tokens.input_tokens
+            );
+            assert_eq!(
+                report.tokens[0].tokens.output_tokens,
+                before.tokens[0].tokens.output_tokens
+            );
             assert_eq!(report.attempts[0].usage, before.attempts[0].usage);
-            assert!(report.tokens.incomplete, "{source:?} prior={prior_usage}");
+            assert!(
+                report.tokens[0].tokens.incomplete,
+                "{source:?} prior={prior_usage}"
+            );
             assert!(report.attempts[0].usage.iter().all(|u| !u.is_final));
         }
     }
@@ -707,7 +747,10 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.task.state, TaskState::Completed);
         assert_eq!(report.attempts.len(), 7);
-        assert!(!report.tokens.incomplete);
+        assert!(report
+            .tokens
+            .iter()
+            .all(|subtotal| !subtotal.tokens.incomplete));
         Ok(())
     })();
     // Include partial reported usage on failure; do not present it as zero.

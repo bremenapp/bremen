@@ -66,7 +66,12 @@ impl Session {
                     ensure!(receipt == &request, "pending native approval changed");
                     if *decision != ApprovalDecision::Approve || (had_answer && idle) {
                         if let Err(error) = self.run.answer_approval(store, receipt, *decision) {
-                            if error.is::<PendingUserMessages>() {
+                            if error.is::<crate::providers::ApprovalPendingInput>() {
+                                // The same accepted receipt survives another poll.
+                                // Host cancellation and new messages are checked
+                                // before any subsequent approval retry.
+                                return Ok(event.map_or((None, None), |e| e.result()));
+                            } else if error.is::<PendingUserMessages>() {
                                 self.run.interrupt(store, Outcome::Fallback)?;
                                 self.message_superseded = true;
                                 self.run.answer_approval(

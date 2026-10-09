@@ -62,7 +62,14 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       _ = try NativeResponse<ActionReply>.decode(Data(#"{"ok":false,"error":"Denied"}"#.utf8))
       preconditionFailure("Operation error was accepted")
     } catch let failure as NativeFailure {
-      precondition(failure.message == "Denied" && !failure.invalidResponse)
+      precondition(failure.message == "Denied" && !failure.invalidResponse && !failure.staleQuestion)
+    }
+    do {
+      _ = try NativeResponse<ActionReply>.decode(
+        Data(#"{"ok":false,"error":"Question changed","stale_question":true}"#.utf8))
+      preconditionFailure("Rejected question was accepted")
+    } catch let failure as NativeFailure {
+      precondition(failure.staleQuestion && !failure.invalidResponse)
     }
     // Unknown additive fields do not break the typed contract. Legitimate nulls
     // remain distinct from missing fields; non-stream records omit stream.

@@ -497,7 +497,10 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 .collect::<Vec<_>>(),
             [true, false, true, true, true, false, true]
         );
-        assert!(report.tokens.input_tokens.unwrap() > 0);
+        assert!(report
+            .tokens
+            .iter()
+            .all(|subtotal| subtotal.tokens.input_tokens.unwrap() > 0));
         assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
         assert!(!fs::read_to_string(source.join("api.py"))?.contains("strip"));
         let diff = p.store.git_diff(p.task.id)?;
@@ -2006,7 +2009,7 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
         .contains("same conversation"));
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 1);
-    assert_eq!(report.tokens.input_tokens, Some(200));
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
     let tools = p.store.agent_tools(p.task.id, 0, 100)?;
     assert_eq!(tools.len(), 4);
     assert_eq!(tools[1].status, AgentToolStatus::Failed);
@@ -2074,8 +2077,8 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     assert_eq!(starts[0]["thread"], starts[1]["thread"]);
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
-    assert_eq!(report.tokens.input_tokens, Some(300));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(report.attempts[1].usage[0].input_tokens, Some(100));
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     let page = p.store.timeline(p.task.id, None, 200)?;
@@ -2755,6 +2758,102 @@ fn accepted_native_approval_processes_queued_policy_events_before_submission() -
 }
 
 #[test]
+fn approval_metadata_tail_preserves_the_host_decision_and_delivers_progress() -> Result<()> {
+    struct ApprovalHost {
+        root: std::path::PathBuf,
+        calls: usize,
+        saw_plan: bool,
+    }
+    impl flow::Host for ApprovalHost {
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn codex_approval(
+            &mut self,
+            _: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            self.calls += 1;
+            // Expire the configured one-second evidence while the host is deciding.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            fs::write(self.root.join("mode"), "approval-refresh-tail-partial")?;
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            if self.root.join("approval-tail-ready").exists() {
+                fs::write(self.root.join("approval-tail-release"), "release")?;
+            }
+            Ok(false)
+        }
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if let flow::Activity::Provider {
+                event: flow::ProviderEvent::Codex(codex::CodexEvent::Plan(plan)),
+                ..
+            } = event
+            {
+                self.saw_plan |= plan.iter().any(|(step, _)| step == "observe metadata tail");
+            }
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn_id: &str,
+            _: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            Ok(Some(AgentStop {
+                attempt_id: attempt.id,
+                turn_id: turn_id.into(),
+                external_writers_stopped: true,
+                detail: "the fixed touch command creates no detached or remote writers".into(),
+            }))
+        }
+    }
+    let mut p = Project::new()?;
+    let mut models = setup(&mut p, &[Provider::Codex])?;
+    for rule in &mut models.policy.models {
+        for limit in &mut rule.limits {
+            limit.max_age_ms = 1000;
+        }
+    }
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Next?".into(),
+            },
+        ),
+        None,
+    )?;
+    let root = p.root.path().join("codex");
+    let path = root.join("workflow.json");
+    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    plan["native_commands"] = json!([["/usr/bin/touch", "approved.txt"]]);
+    plan["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+    fs::write(path, serde_json::to_vec(&plan)?)?;
+    let mut host = ApprovalHost {
+        root,
+        calls: 0,
+        saw_plan: false,
+    };
+    models.advance(&mut p, &mut host)?;
+    assert_eq!(host.calls, 1);
+    assert!(host.saw_plan);
+    assert!(p.workspace.join("approved.txt").exists());
+    Ok(())
+}
+
+#[test]
 fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
     for provider in PROVIDERS {
         let mut p = Project::new()?;
@@ -3293,7 +3392,10 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
         .activity
         .iter()
         .any(|a| a.ends_with(":true") && a.starts_with("decision:")));
-    assert_eq!(p.store.report(p.task.id)?.tokens.input_tokens, Some(120));
+    assert_eq!(
+        p.store.report(p.task.id)?.tokens[0].tokens.input_tokens,
+        Some(120)
+    );
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     p.reopen()?;
     response(
@@ -3320,9 +3422,9 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     assert_eq!(starts[0]["session"], starts[1]["session"]);
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
-    assert_eq!(report.tokens.input_tokens, Some(180));
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(180));
     assert_eq!(report.attempts[1].usage[0].input_tokens, Some(60));
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
     Ok(())
@@ -3370,7 +3472,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     let before = gemini::GeminiAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
     assert_eq!(before.turns_started, 2);
     assert!(before.session_digest.is_some());
-    assert_eq!(report.tokens.input_tokens, Some(200));
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
     assert!(host
         .activity
         .iter()
@@ -3398,9 +3500,9 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     let after = gemini::GeminiAttempt::saved(&p.store, report.attempts[1].attempt.id)?.unwrap();
     assert_eq!(before.session_id, after.session_id);
     assert_eq!((after.turns_started, after.reported_turns), (1, 3));
-    assert_eq!(report.tokens.input_tokens, Some(300));
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));
     assert_eq!(report.attempts[1].usage[0].input_tokens, Some(100));
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
     let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(

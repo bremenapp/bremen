@@ -225,6 +225,69 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Display scans use a read transaction, then recheck this context in a short
+/// write transaction. An overlapping execution invalidates the read even if it
+/// finishes before the final check and leaves identical file contents.
+#[cfg(target_os = "macos")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorkspaceRead {
+    task_id: i64,
+    workspace: PathBuf,
+    state: TaskState,
+    team: Option<ExecutionRef>,
+    identity: FileIdentity,
+    checkpoint: Option<i64>,
+    activity: Vec<(i64, Option<i64>)>,
+    managed: Option<GitWorkspace>,
+}
+
+#[cfg(target_os = "macos")]
+impl WorkspaceRead {
+    pub(crate) fn observe(db: &Connection, id: i64) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let task = task(db, id)?;
+        workspace_free(db, &task.workspace)?;
+        let metadata = std::fs::symlink_metadata(&task.workspace)?;
+        ensure!(metadata.is_dir(), "workspace identity changed");
+        let checkpoint = db.query_row(
+            "SELECT max(id) FROM checkpoints WHERE task_id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let mut query = db.prepare(
+            "SELECT t.id,(SELECT max(id) FROM events WHERE task_id=t.id) FROM tasks t WHERE t.workspace=?1 OR t.workspace='/' OR ?1='/' OR substr(t.workspace,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(t.workspace)+1)=t.workspace||'/' ORDER BY t.id",
+        )?;
+        let activity = query
+            .query_map([task.workspace.to_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let managed = crate::git_workspace::for_workspace(db, &task.workspace)?;
+        Ok(Self {
+            task_id: id,
+            workspace: task.workspace,
+            state: task.state,
+            team: task.team,
+            identity: FileIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+            checkpoint,
+            activity,
+            managed,
+        })
+    }
+
+    pub(crate) fn validate(&self, db: &Connection) -> Result<()> {
+        ensure!(
+            *self == Self::observe(db, self.task_id)?,
+            "workspace context changed while reading its changes; retry"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
     let owner: Option<i64> = db
         .query_row(
@@ -1379,13 +1442,16 @@ impl Store {
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut attempts = Vec::new();
-        let mut tokens = TokenSubtotal {
-            input_tokens: None,
-            output_tokens: None,
-            incomplete: false,
-        };
+        let mut providers = std::collections::BTreeMap::new();
         for data in raw {
             let attempt: Attempt = decode(data)?;
+            let tokens = providers
+                .entry(attempt.assignment.model.provider.clone())
+                .or_insert(TokenSubtotal {
+                    input_tokens: None,
+                    output_tokens: None,
+                    incomplete: false,
+                });
             if attempt.ended_ms.is_none()
                 || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
             {
@@ -1425,7 +1491,10 @@ impl Store {
         Ok(TaskReport {
             task: task(&tx, id)?,
             attempts,
-            tokens,
+            tokens: providers
+                .into_iter()
+                .map(|(provider, tokens)| ProviderTokenSubtotal { provider, tokens })
+                .collect(),
         })
     }
 

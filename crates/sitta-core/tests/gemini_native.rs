@@ -191,8 +191,8 @@ fn native_continuation_and_reopen_preserve_context_without_replaying_usage_or_pe
     );
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
-    assert_eq!(report.tokens.input_tokens, Some(300));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 3);
     let saved = p.db.with_file_name("tasks.sqlite.gemini");
     assert_eq!(fs::read_dir(&saved)?.count(), 1); // Only the conversation DB survives.

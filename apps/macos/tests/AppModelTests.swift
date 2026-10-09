@@ -27,10 +27,14 @@ final class FakeNative: NativeCalling {
         }
       })
   }
-  @discardableResult func reply(_ op: String, _ value: JSON = .null, error: String? = nil) -> JSON {
+  @discardableResult func reply(
+    _ op: String, _ value: JSON = .null, error: String? = nil, staleQuestion: Bool = false
+  ) -> JSON {
     let index = pending.firstIndex { $0.request["op"].text == op }!
     let item = pending.remove(at: index)
-    item.completion(error.map { .failure(NativeFailure(message: $0)) } ?? .success(value))
+    item.completion(
+      error.map { .failure(NativeFailure(message: $0, staleQuestion: staleQuestion)) }
+        ?? .success(value))
     return item.request
   }
   func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
@@ -84,10 +88,111 @@ final class FakeNative: NativeCalling {
     checkTrashWhileDetached()
     checkHistoryBoundary()
     checkInvalidReplyPreservesState()
+    checkAnswerReceiptAfterQuestionChanges()
+    checkUnboundReceiptWhenQuestionAppears()
     try await checkChangeRefresh()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkUnboundReceiptWhenQuestionAppears() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  model.draft = "멈추기"
+  model.sendMessage()
+  let first = native.request("action")["action"]
+  precondition(first["reply_to"] == .null)
+  native.reply("action", error: "Database is locked")
+
+  guard case .object(var fields) = view("one"),
+    case .object(var control) = fields["control"]!
+  else { preconditionFailure() }
+  control["question"] = .string("Usage limit question")
+  control["workflow_revision"] = .integer(5)
+  fields["control"] = .object(control)
+  let question = JSON.object(fields)
+  model.poll()
+  native.reply("poll", question)
+  model.sendMessage()
+  let retry = native.request("action")["action"]
+  precondition(retry["message_id"] == first["message_id"] && retry["reply_to"] == .null)
+  native.reply("action", error: "Question appeared before receipt", staleQuestion: true)
+  native.reply("poll", question)
+  precondition(model.draft == "멈추기")
+  precondition(!native.pending.contains { $0.request["op"].text == "action" })
+  model.sendMessage()
+  let rebound = native.request("action")["action"]
+  precondition(rebound["message_id"] != first["message_id"] && rebound["reply_to"] == .integer(5))
+  native.reply("action", view("one"))
+  native.reply("poll", view("one"))
+  precondition(model.draft.isEmpty)
+  model.detached()
+  native.reply("detach", .object(["detached": .bool(true)]))
+}
+
+@MainActor
+private func checkAnswerReceiptAfterQuestionChanges() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  func question(_ text: String?, revision: Int64) -> JSON {
+    guard case .object(var fields) = view("one"),
+      case .object(var control) = fields["control"]!
+    else { preconditionFailure() }
+    control["question"] = text.map(JSON.string) ?? .null
+    control["workflow_revision"] = .integer(revision)
+    fields["control"] = .object(control)
+    return .object(fields)
+  }
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", question("First question", revision: 3))
+  model.draft = "yes"
+  model.sendMessage()
+  let first = native.request("action")["action"]
+  native.reply("action", error: "Snapshot failed after the answer was saved")
+  model.poll()
+  native.reply("poll", question(nil, revision: 4))
+
+  // Sending in another task must not discard this task's ambiguous receipt.
+  model.openTask(2)
+  native.reply("open_task", view("two"))
+  model.draft = "another task"
+  model.sendMessage()
+  native.reply("action", view("two"))
+  native.reply("poll", view("two"))
+  model.openTask(1)
+  native.reply("open_task", question(nil, revision: 4))
+  precondition(model.draft == "yes")
+  model.sendMessage()
+  let retry = native.request("action")["action"]
+  precondition(retry["message_id"] == first["message_id"] && retry["reply_to"] == .integer(3))
+  native.reply("action", question(nil, revision: 4))
+  native.reply("poll", question("Next question", revision: 5))
+  precondition(model.draft.isEmpty)
+
+  model.draft = "yes"
+  model.sendMessage()
+  let rejected = native.request("action")["action"]
+  precondition(rejected["message_id"] != first["message_id"])
+  native.reply("action", error: "Question changed before receipt", staleQuestion: true)
+  native.reply("poll", question("Current question", revision: 6))
+  precondition(model.draft == "yes")
+  model.sendMessage()
+  let rebound = native.request("action")["action"]
+  precondition(rebound["message_id"] != rejected["message_id"] && rebound["reply_to"] == .integer(6))
+  native.reply("action", question(nil, revision: 7))
+  model.detached()
+  native.reply("poll", question(nil, revision: 7))
+  native.reply("detach", .object(["detached": .bool(true)]))
 }
 
 @MainActor

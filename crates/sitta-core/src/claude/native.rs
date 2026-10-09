@@ -356,6 +356,8 @@ impl ClaudeAttempt {
         self.emit(ClaudeEvent::Approval(request))
     }
 
+    /// `ApprovalPendingInput` means no answer was sent: poll events, then retry
+    /// the same decision while this exact request remains pending.
     pub fn answer_approval(
         &mut self,
         store: &mut Store,
@@ -438,7 +440,10 @@ impl ClaudeAttempt {
                 &state,
                 &self.policy,
                 &state.quota.observations,
-                || self.wire.reply(&request.request_id, response),
+                || {
+                    self.wire.ensure_approval_idle()?;
+                    self.wire.reply(&request.request_id, response)
+                },
             )?;
         } else {
             self.wire.reply(&request.request_id, response)?;

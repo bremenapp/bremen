@@ -95,7 +95,7 @@ fn actual_exit_and_both_logs_survive_reopen_without_model_usage() {
     }
     let report = p.store.report(p.task.id).unwrap();
     assert!(report.attempts.is_empty());
-    assert_eq!(report.tokens.input_tokens, None);
+    assert!(report.tokens.is_empty());
     let verified = p.verify(&[run.id]).unwrap();
     p.store.complete_task(p.task.id, verified).unwrap();
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Completed);

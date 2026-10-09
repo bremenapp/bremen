@@ -65,9 +65,9 @@ fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage(
         );
     }
     let report = reopened.report(p.task.id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(120));
-    assert_eq!(report.tokens.output_tokens, Some(10));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(120));
+    assert_eq!(report.tokens[0].tokens.output_tokens, Some(10));
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(report.attempts.len(), 1);
     let timeline = reopened.timeline(p.task.id, None, 100).unwrap();
     assert!(timeline
@@ -166,7 +166,11 @@ fn cancellation_stops_children_and_never_replays_a_saved_spawn() {
         AgentToolStatus::Failed
     );
     assert!(ClaudeAttempt::connect_native(&mut reopened, p.attempt.id, &p.discovery).is_err());
-    assert!(reopened.report(p.task.id).unwrap().tokens.incomplete);
+    assert!(
+        reopened.report(p.task.id).unwrap().tokens[0]
+            .tokens
+            .incomplete
+    );
 }
 
 #[test]
@@ -368,7 +372,10 @@ fn live_native_child_result_survives_parent_resume() {
     assert_eq!(s.state.usage[0].input_tokens, Some(total - before));
     assert!(s.close(&mut store).unwrap().confirmed());
     assert_eq!(store.agent_tools(task, 0, 10).unwrap().len(), 1);
-    assert_eq!(store.report(task).unwrap().tokens.input_tokens, Some(total));
+    assert_eq!(
+        store.report(task).unwrap().tokens[0].tokens.input_tokens,
+        Some(total)
+    );
 }
 
 #[test]

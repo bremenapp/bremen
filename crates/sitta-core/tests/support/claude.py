@@ -24,7 +24,11 @@ def workflow():
 settings=json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {}
 def mode():return (root/'mode').read_text()
 def send(v):print(json.dumps(v),flush=True)
-def reply(i,v):send({'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}})
+def reply(i,v):
+ response={'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}}
+ if mode()=='native-refresh-tail-cancel' and 'rate_limits' in v:
+  os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
+ else:send(response)
 def quota():
  q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]

@@ -113,6 +113,17 @@ pub enum ApprovalDecision {
     Cancel,
 }
 
+/// No approval was sent. Poll provider events, then retry the same receipt and
+/// decision if the request remains pending. Cancellation need not wait.
+#[derive(Debug)]
+pub struct ApprovalPendingInput;
+impl std::fmt::Display for ApprovalPendingInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("provider input must be observed before approving this request")
+    }
+}
+impl std::error::Error for ApprovalPendingInput {}
+
 /// Retain connection-local identities and complete provider permission context.
 /// This type cannot be deserialized into execution authority.
 #[derive(Clone, Debug, PartialEq)]

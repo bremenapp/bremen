@@ -407,7 +407,11 @@ fn normal_exit_drains_both_streams_and_requires_independent_completion() {
         p.store.attempt(p.attempt.id).unwrap().outcome,
         Some(Outcome::Succeeded)
     );
-    assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
+    assert!(
+        p.store.report(p.task.id).unwrap().tokens[0]
+            .tokens
+            .incomplete
+    );
 }
 
 #[test]

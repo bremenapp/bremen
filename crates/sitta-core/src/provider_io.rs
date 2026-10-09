@@ -279,6 +279,20 @@ impl JsonLines {
         !self.bytes.is_empty() || !self.diagnostic_bytes.is_empty()
     }
 
+    /// Metadata requests can bring new input after the caller's last idle poll.
+    /// Preserve it for normal event delivery instead of consuming it here.
+    pub(crate) fn ensure_approval_idle(&mut self) -> Result<()> {
+        if self.frames.is_empty() {
+            self.drain(Duration::ZERO, false, &[])?;
+        }
+        ensure!(!self.output_closed(), "provider event stream closed");
+        ensure!(
+            self.frames.is_empty() && !self.has_partial_frame(),
+            crate::providers::ApprovalPendingInput
+        );
+        Ok(())
+    }
+
     pub fn close_input(&mut self) {
         self.stdin.take();
     }

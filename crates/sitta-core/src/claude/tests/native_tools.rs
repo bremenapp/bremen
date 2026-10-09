@@ -278,7 +278,7 @@ fn expire_native_quota(s: &mut ClaudeAttempt) {
 
 #[test]
 fn native_delayed_approval_refreshes_metadata_only_when_due() {
-    for mode in ["", "native-refresh-rate"] {
+    for mode in ["", "native-refresh-rate", "continued-window"] {
         let mut p = Project::new();
         let mut s = connect(&mut p);
         s.start_turn(&mut p.store, "write").unwrap();
@@ -293,7 +293,23 @@ fn native_delayed_approval_refreshes_metadata_only_when_due() {
         assert!(!s.refresh_native_quota(&mut p.store).unwrap());
         assert_eq!(reads(), before);
         expire_native_quota(&mut s);
-        p.mode(mode);
+        if mode == "continued-window" {
+            let observation = s
+                .state
+                .quota
+                .observations
+                .iter_mut()
+                .find(|o| o.bucket.window == "300m")
+                .unwrap();
+            observation.used_percent = 90.0;
+            p.store.db.execute(
+                "INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,'300m',?3)",
+                rusqlite::params![p.task.id, serde_json::to_string(&p.attempt.assignment.model).unwrap(), observation.resets_ms],
+            ).unwrap();
+            p.mode("high");
+        } else {
+            p.mode(mode);
+        }
         s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
             .unwrap();
         assert_eq!(reads(), before + 1);
@@ -308,6 +324,40 @@ fn native_delayed_approval_refreshes_metadata_only_when_due() {
             "1"
         );
     }
+}
+
+#[test]
+fn native_refresh_reply_cannot_overtake_a_queued_permission_cancellation() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "write").unwrap();
+    let request = approval(&mut s, &mut p.store);
+    expire_native_quota(&mut s);
+    p.mode("native-refresh-tail-cancel");
+    let error = s
+        .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .unwrap_err();
+    assert!(error.is::<crate::providers::ApprovalPendingInput>());
+    assert!(!p.root.path().join("native-reply").exists());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(ClaudeEvent::ApprovalResolved {
+            request: retired,
+            decision: None,
+        }) = s
+            .next_event(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+        {
+            assert_eq!(retired, request);
+            break;
+        }
+    }
+    assert!(s
+        .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .is_err());
+    assert!(!p.task.workspace.join("result.txt").exists());
+    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
 }
 
 #[test]
@@ -570,7 +620,7 @@ fn native_resume_preserves_context_identity_and_counts_only_new_usage() {
     assert_ne!(resumed.state.turn_id, first.state.turn_id);
     assert!(resumed.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(180));
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(180));
     assert_eq!(report.attempts[1].usage[0].input_tokens, Some(60));
     assert_eq!(
         report.attempts[1].usage[0].cache_creation_input_tokens,
@@ -580,7 +630,7 @@ fn native_resume_preserves_context_identity_and_counts_only_new_usage() {
         report.attempts[1].usage[0].cost.as_ref().unwrap().micros,
         10_000
     );
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(resumed.state.conversation_usage[0].input_tokens, Some(180));
     // A second restart must subtract the conversation total, not attempt two's delta.
     let assignment = p.attempt.assignment.clone();
@@ -589,7 +639,9 @@ fn native_resume_preserves_context_identity_and_counts_only_new_usage() {
     finish_native_turn(&mut p, &mut third);
     assert!(third.close(&mut p.store).unwrap().confirmed());
     assert_eq!(
-        p.store.report(p.task.id).unwrap().tokens.input_tokens,
+        p.store.report(p.task.id).unwrap().tokens[0]
+            .tokens
+            .input_tokens,
         Some(240)
     );
 }
@@ -760,8 +812,8 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
     assert_eq!(s.state.usage[0].input_tokens, Some(total - total_before));
     assert!(s.close(&mut store).unwrap().confirmed());
     let report = store.report(prior.task_id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(total));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(total));
+    assert!(!report.tokens[0].tokens.incomplete);
     eprintln!("Claude live context: same-connection turns=2, resumed turns=1, input before={total_before}, conversation total={total}, new attempt={}", total-total_before);
 }
 

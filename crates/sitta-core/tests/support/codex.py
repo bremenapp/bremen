@@ -16,7 +16,23 @@ def mode():
     p = root / 'mode'
     return p.read_text() if p.exists() else ''
 def send(v): print(json.dumps(v), flush=True)
-def reply(i, v): send({'id':i, 'result':v})
+def reply(i, v):
+    response = {'id':i, 'result':v}
+    if mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
+        kind = mode().removeprefix('approval-refresh-tail-')
+        event = {'method':'account/updated','params':{}}
+        if kind == 'terminal': event = {'method':'turn/completed','params':{'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[]}}}
+        if kind in ['partial', 'cancel']: event = {'method':'turn/plan/updated','params':{'threadId':thread_id,'turnId':turn,'plan':[{'step':'observe metadata tail','status':'inProgress'}]}}
+        tail = json.dumps(event)+'\n'
+        if kind in ['partial', 'cancel']:
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail[:9]).encode())
+            (root/'approval-tail-ready').touch()
+            while not (root/'approval-tail-release').exists(): time.sleep(.001)
+            os.write(sys.stdout.fileno(), tail[9:].encode())
+        else:
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+('' if kind == 'eof' else tail)).encode())
+            if kind == 'eof': os.close(sys.stdout.fileno())
+    else: send(response)
 def notify(method, params): send({'method':method, 'params':params})
 def usage(n, tid=None):
     notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
@@ -25,6 +41,22 @@ def complete(state):
     global status
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
+def metadata(method, i):
+    if method == 'account/read':
+        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
+    elif method == 'account/rateLimits/read':
+        with (root/'quota-reads').open('a') as log: log.write('read\n')
+        if mode() == 'cancel-before-submit':
+            (root/'quota-ready').touch()
+            while not (root/'quota-release').exists(): time.sleep(.001)
+        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
+        if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
+        if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
+        if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
+        allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
+        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+    else: return False
+    return True
 def native_work(plan):
     if plan.get("native_plan"):
         notify("turn/plan/updated", {"threadId":thread_id,"turnId":turn,"plan":plan["native_plan"]})
@@ -81,7 +113,15 @@ def native_work(plan):
                     complete('failed'); return
                 elif during_approval == 'disconnect': sys.exit(0)
                 (root/'approval-event-sent').write_text('sent')
-            answer = json.loads(next(sys.stdin))
+            while True:
+                answer = json.loads(next(sys.stdin))
+                if answer.get('method') == 'account/read' and mode() == 'approval-refresh-terminal':
+                    item['status'] = 'declined'
+                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+                    complete('failed')
+                if answer.get('method') == 'account/read' and mode() == 'approval-refresh-account-change':
+                    notify('account/updated', {})
+                if not metadata(answer.get('method'), answer.get('id')): break
             if answer.get('method') == 'turn/interrupt':
                 db = sqlite3.connect(root/'tasks.sqlite')
                 saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
@@ -142,18 +182,7 @@ for line in sys.stdin:
         # Report a real native process path, as app-server does behind a wrapper.
         runtime = subprocess.Popen([str(root/'native-runtime')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})
-    elif method == 'account/read':
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
-    elif method == 'account/rateLimits/read':
-        if mode() == 'cancel-before-submit':
-            (root/'quota-ready').touch()
-            while not (root/'quota-release').exists(): time.sleep(.001)
-        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
-        if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
-        if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
-        if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
-        allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
-        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+    elif metadata(method, i): pass
     elif method == 'model/list':
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
         if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):

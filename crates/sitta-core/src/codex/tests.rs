@@ -225,9 +225,9 @@ fn one_connection_handles_multiple_turns_without_double_counting() {
     assert_eq!(session.running.as_ref().unwrap().record().leader, pid);
     assert!(session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(200));
-    assert_eq!(report.tokens.output_tokens, Some(20));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
+    assert_eq!(report.tokens[0].tokens.output_tokens, Some(20));
+    assert!(!report.tokens[0].tokens.incomplete);
     assert_eq!(report.task.state, TaskState::Waiting);
     assert_eq!(
         fs::read_to_string(p.task.workspace.join("result.txt")).unwrap(),
@@ -351,8 +351,8 @@ fn missing_last_turn_usage_is_not_promoted_to_a_complete_total() {
     completed(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(100));
-    assert!(report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(100));
+    assert!(report.tokens[0].tokens.incomplete);
 }
 
 #[test]
@@ -371,8 +371,8 @@ fn cancellation_is_saved_before_rpc_and_partial_usage_survives() {
     assert!(session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
     assert_eq!(report.task.state, TaskState::Interrupted);
-    assert_eq!(report.tokens.input_tokens, Some(100));
-    assert!(report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(100));
+    assert!(report.tokens[0].tokens.incomplete);
 }
 
 #[test]
@@ -529,7 +529,9 @@ fn stderr_is_drained_and_usage_before_eof_is_included() {
         completed(&mut session, &mut p.store);
         assert!(session.close(&mut p.store).unwrap().confirmed());
         assert_eq!(
-            p.store.report(p.task.id).unwrap().tokens.input_tokens,
+            p.store.report(p.task.id).unwrap().tokens[0]
+                .tokens
+                .input_tokens,
             Some(if mode == "late-usage" { 350 } else { 100 })
         );
     }
@@ -764,7 +766,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
         let total = session.state.conversation_usage.as_ref().unwrap();
         let report = store.report(task.id).unwrap();
         assert_eq!(report.attempts.len(), 2);
-        assert_eq!(report.tokens.input_tokens, total.input_tokens);
+        assert_eq!(report.tokens[0].tokens.input_tokens, total.input_tokens);
         assert!(total.input_tokens.unwrap() > baseline.input_tokens.unwrap());
         assert!(store
             .agent_tools(task.id, 0, 100)
@@ -1916,4 +1918,216 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
     assert_eq!(usage[0].windows[1].window, "10080m");
     assert_eq!(usage[0].windows[1].observed_ms, 100);
     assert!(saved_screen_quota(&store).check_included_usage().is_err());
+}
+
+#[test]
+fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity() {
+    for mode in [
+        "fresh",
+        "expired",
+        "continued-window",
+        "quota-high",
+        "cancel",
+        "wrong-account",
+        "missing-reset",
+        "approval-refresh-terminal",
+        "approval-refresh-account-change",
+        "cancel-before-submit",
+    ] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
+            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('approved.txt').touch()"]]
+        })).unwrap()).unwrap();
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "check approval quota freshness")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::Approval(request)) = s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                break request;
+            }
+        };
+        let before = fs::read_to_string(p.root.path().join("quota-reads"))
+            .unwrap()
+            .lines()
+            .count();
+        if mode != "fresh" {
+            for observation in &mut s.state.quota.observations {
+                observation.observed_ms = now().unwrap() - 60_001;
+            }
+        }
+        if mode == "cancel" {
+            p.store
+                .request_stop(p.attempt.id, Outcome::Cancelled)
+                .unwrap();
+        }
+        if mode == "continued-window" {
+            let observation = s
+                .state
+                .quota
+                .observations
+                .iter_mut()
+                .find(|o| o.bucket.window == "300m")
+                .unwrap();
+            observation.used_percent = 90.0;
+            p.store.db.execute(
+                "INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,'300m',?3)",
+                rusqlite::params![p.task.id, serde_json::to_string(&p.attempt.assignment.model).unwrap(), observation.resets_ms],
+            ).unwrap();
+            fs::write(p.root.path().join("native-quota"), "90").unwrap();
+        }
+        p.mode(mode);
+        let cancel = if mode == "cancel-before-submit" {
+            let root = p.root.path().to_path_buf();
+            let attempt = p.attempt.id;
+            Some(thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !root.join("quota-ready").exists() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Store::open(&root.join("tasks.sqlite"))
+                    .unwrap()
+                    .request_stop(attempt, Outcome::Cancelled)
+                    .unwrap();
+                fs::write(root.join("quota-release"), "ready").unwrap();
+            }))
+        } else {
+            None
+        };
+        let result = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve);
+        if let Some(cancel) = cancel {
+            cancel.join().unwrap();
+        }
+        if matches!(
+            mode,
+            "wrong-account"
+                | "missing-reset"
+                | "approval-refresh-terminal"
+                | "approval-refresh-account-change"
+        ) {
+            assert!(result.is_err(), "{mode}");
+        } else {
+            result.unwrap();
+            completed(&mut s, &mut p.store);
+        }
+        assert_eq!(
+            p.task.workspace.join("approved.txt").exists(),
+            matches!(mode, "fresh" | "expired" | "continued-window"),
+            "{mode}"
+        );
+        let after = fs::read_to_string(p.root.path().join("quota-reads"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(
+            after - before,
+            usize::from(!matches!(mode, "fresh" | "cancel")),
+            "{mode}"
+        );
+        s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+#[test]
+fn approval_refresh_tail_is_observed_before_retrying_the_same_receipt() {
+    use crate::providers::ApprovalPendingInput;
+    for mode in ["account", "terminal", "partial", "cancel", "eof"] {
+        let mut p = Project::new("workflow");
+        fs::write(
+            p.root.path().join("workflow.json"),
+            serde_json::to_vec(&json!({
+                "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+                "native_commands":[["/usr/bin/touch", "approved.txt"]]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "observe metadata response tails")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::Approval(r)) = s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                break r;
+            }
+        };
+        for observation in &mut s.state.quota.observations {
+            observation.observed_ms = now().unwrap() - 60_001;
+        }
+        p.mode(&format!("approval-refresh-tail-{mode}"));
+        let error = s
+            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap_err();
+        assert!(
+            !p.root.path().join("native-approval-answer").exists(),
+            "{mode}"
+        );
+        assert!(!p.task.workspace.join("approved.txt").exists(), "{mode}");
+        if mode != "eof" {
+            assert!(error.is::<ApprovalPendingInput>(), "{mode}: {error:#}");
+            assert!(!s.state.protocol_failed);
+        }
+        if matches!(mode, "partial" | "cancel") {
+            // Repeating the direct API call cannot bypass the unfinished frame.
+            assert!(s
+                .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap_err()
+                .is::<ApprovalPendingInput>());
+            if mode == "cancel" {
+                p.store
+                    .request_stop(p.attempt.id, Outcome::Cancelled)
+                    .unwrap();
+                s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                    .unwrap();
+            }
+            fs::write(p.root.path().join("approval-tail-release"), "release").unwrap();
+            if mode == "partial" {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    assert!(Instant::now() < deadline);
+                    s.next_event(&mut p.store, Duration::from_millis(10))
+                        .unwrap();
+                    match s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve) {
+                        Ok(()) => break,
+                        Err(error) => assert!(error.is::<ApprovalPendingInput>(), "{error:#}"),
+                    }
+                }
+            }
+            completed(&mut s, &mut p.store);
+            assert_eq!(
+                p.task.workspace.join("approved.txt").exists(),
+                mode == "partial"
+            );
+        } else if mode != "eof" {
+            // Normal polling still receives the event; approval did not swallow it.
+            let event = s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap();
+            if mode == "terminal" {
+                assert!(matches!(
+                    event,
+                    Some(CodexEvent::Turn {
+                        status: TurnStatus::Failed,
+                        ..
+                    })
+                ));
+            } else {
+                assert!(s.state.protocol_failed);
+            }
+            assert!(s
+                .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .is_err());
+        }
+        s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
 }

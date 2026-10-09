@@ -428,7 +428,10 @@ impl GeminiAttempt {
                 &self.state,
                 &self.policy,
                 &self.state.quota.observations,
-                || native.bridge.reply(request.channel, bridge::ALLOW),
+                || {
+                    self.wire.ensure_approval_idle()?;
+                    native.bridge.reply(request.channel, bridge::ALLOW)
+                },
             )?;
             tool.permission = true;
         } else {

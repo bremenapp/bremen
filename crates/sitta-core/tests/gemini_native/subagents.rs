@@ -47,8 +47,8 @@ fn child_read_report_and_unknown_usage_survive_reopen_without_resuming_child() -
     settle(&mut s, &mut p.store)?;
     assert!(s.close(&mut p.store)?.confirmed());
     let report = p.store.report(p.task.id)?;
-    assert_eq!(report.tokens.input_tokens, Some(200));
-    assert!(report.tokens.incomplete);
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
+    assert!(report.tokens[0].tokens.incomplete);
     assert_eq!(
         fs::read_dir(p.db.with_file_name("tasks.sqlite.gemini"))?.count(),
         1
@@ -71,7 +71,7 @@ fn child_authority_cannot_be_widened_by_host_approval() -> Result<()> {
             AgentToolStatus::Declined
         );
         assert!(s.close(&mut p.store)?.confirmed());
-        assert!(!p.store.report(p.task.id)?.tokens.incomplete);
+        assert!(!p.store.report(p.task.id)?.tokens[0].tokens.incomplete);
     }
     for mode in [
         "native-child-write",
@@ -267,13 +267,14 @@ fn live_native_child_read_report_and_cancel() -> Result<()> {
         ensure!(s.close(&mut p.store)?.confirmed(), "parent stop missing");
         let report = p.store.report(p.task.id)?;
         ensure!(
-            report.tokens.incomplete && report.tokens.input_tokens.is_some_and(|v| v > 0),
+            report.tokens[0].tokens.incomplete
+                && report.tokens[0].tokens.input_tokens.is_some_and(|v| v > 0),
             "child unknown usage omitted"
         );
         eprintln!(
             "live child: report and idle verified; parent usage {:?}; total incomplete={}",
             s.state().usage,
-            report.tokens.incomplete
+            report.tokens[0].tokens.incomplete
         );
         drop(s);
         p.reopen()?;
@@ -310,7 +311,7 @@ fn optional_child_report_errors_do_not_invalidate_observed_read_and_idle() -> Re
             }
         ));
         assert!(s.close(&mut p.store)?.confirmed());
-        assert!(p.store.report(p.task.id)?.tokens.incomplete);
+        assert!(p.store.report(p.task.id)?.tokens[0].tokens.incomplete);
     }
     Ok(())
 }

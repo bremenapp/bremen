@@ -1147,6 +1147,96 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
 }
 
 #[test]
+fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let initial = snapshot(&host)?;
+    assert!(initial.question.is_none());
+    let unbound = |id: &str| Action::Message {
+        session: initial.session.clone(),
+        message_id: id.into(),
+        text: "멈추기".into(),
+        reply_to: None,
+    };
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute_batch("CREATE TRIGGER fail_message_receipt BEFORE INSERT ON user_messages BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;")?;
+    assert!(!apply(&mut host, unbound("unreceived"))
+        .unwrap_err()
+        .is::<StaleMessageQuestion>());
+    assert!(host.store.user_messages(p.task.id, 0, 100)?.is_empty());
+    db.execute_batch("DROP TRIGGER fail_message_receipt;")?;
+    // A different message was committed while the view still had no question.
+    host.store
+        .send_message_at(p.task.id, "saved", "멈추기", None)?;
+    run(&mut host)?;
+    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    apply(&mut host, unbound("saved"))?;
+    assert!(snapshot(&host)?.limit_question.is_some());
+    assert!(apply(&mut host, unbound("unreceived"))
+        .unwrap_err()
+        .is::<StaleMessageQuestion>());
+    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+    apply(
+        &mut host,
+        Action::Message {
+            session: question.session,
+            message_id: "current-question-answer".into(),
+            text: "멈추기".into(),
+            reply_to: Some(question.workflow_revision),
+        },
+    )?;
+    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 2);
+    assert!(snapshot(&host)?.question.is_none());
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn a_committed_answer_retries_once_after_the_response_snapshot_fails() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    // Fail the host's post-action snapshot, after the receipt and stop decision
+    // commit. The execution gate does not read this display plan on that path.
+    db.execute_batch("CREATE TRIGGER fail_answer_snapshot AFTER INSERT ON user_messages BEGIN INSERT OR REPLACE INTO task_plans(task_id,data) VALUES(NEW.task_id,'{'); END;")?;
+    let reply = || Action::Message {
+        session: question.session.clone(),
+        message_id: "answer-with-lost-response".into(),
+        text: "멈추기".into(),
+        reply_to: Some(question.workflow_revision),
+    };
+    let error = apply(&mut host, reply()).unwrap_err();
+    assert!(!error.is::<StaleMessageQuestion>());
+    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+    assert!(host.store.limit_question(p.task.id)?.is_none());
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    db.execute_batch("DROP TRIGGER fail_answer_snapshot; DELETE FROM task_plans;")?;
+    assert!(snapshot(&host)?.question.is_none());
+    apply(&mut host, reply())?;
+    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    assert!(!snapshot(&host)?.running);
+
+    let stale = apply(
+        &mut host,
+        Action::Message {
+            session: question.session,
+            message_id: "unreceived-answer".into(),
+            text: "멈추기".into(),
+            reply_to: Some(question.workflow_revision),
+        },
+    )
+    .unwrap_err();
+    assert!(stale.is::<StaleMessageQuestion>());
+    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
