@@ -246,18 +246,6 @@ impl Store {
         permission: &CommandPermission,
         boundary: Option<WorkflowBoundary>,
     ) -> Result<CommandRun> {
-        self.admit_command_for(task_id, request, permission, boundary, None)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn admit_command_for(
-        &mut self,
-        task_id: i64,
-        request: CommandRequest,
-        permission: &CommandPermission,
-        boundary: Option<WorkflowBoundary>,
-        publication: Option<(&PublicationCommand, &GitDeliveryStatus)>,
-    ) -> Result<CommandRun> {
         ensure!(permission.allowed, "command execution is not allowed");
         ensure!(
             !permission.policy_revision.trim().is_empty() && !permission.reason.trim().is_empty(),
@@ -284,14 +272,10 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, task_id)?;
-        if let Some((command, expected)) = publication {
-            crate::publication::admit(&tx, &self.path, task_id, command, expected)?;
-        } else {
-            ensure!(
-                matches!(task.state, TaskState::Ready | TaskState::Waiting),
-                "task cannot execute a command in this state"
-            );
-        }
+        ensure!(
+            matches!(task.state, TaskState::Ready | TaskState::Waiting),
+            "task cannot execute a command in this state"
+        );
         workspace_free(&tx, &task.workspace)?;
         let working_directory = task.workspace.join(&request.directory).canonicalize()?;
         ensure!(
@@ -328,7 +312,7 @@ impl Store {
                 .optional()?,
             id: tx.last_insert_rowid(),
             task_id,
-            publication: publication.map(|(command, _)| command.clone()),
+            publication: None,
             request,
             working_directory,
             policy_revision: permission.policy_revision.clone(),
@@ -355,13 +339,11 @@ impl Store {
             )?;
         }
         // A newer check, including a failed launch, must invalidate an earlier pass.
-        if publication.is_none() {
-            tx.execute(
-                "UPDATE verifications SET valid=0 WHERE task_id=?1",
-                [task_id],
-            )?;
-            state(&tx, task_id, TaskState::Running)?;
-        }
+        tx.execute(
+            "UPDATE verifications SET valid=0 WHERE task_id=?1",
+            [task_id],
+        )?;
+        state(&tx, task_id, TaskState::Running)?;
         audit(&tx, task_id, None, "command_admitted", &value)?;
         tx.commit()?;
         Ok(value)
@@ -451,9 +433,7 @@ impl Store {
         ready_to_activate(&value)?;
         let task = task(&tx, value.task_id)?;
         observed.validate(&tx, &task)?;
-        if let Some(publication) = &value.publication {
-            crate::publication::verify(&tx, publication.publication_id)?;
-        }
+        ensure!(value.publication.is_none(), "historical publication commands cannot restart; recover cleanup and let the lead inspect actual results");
         ensure!(
             task.workspace
                 .join(&value.request.directory)

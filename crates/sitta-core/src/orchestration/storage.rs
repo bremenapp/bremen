@@ -346,7 +346,7 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
-            contract: 2,
+            contract: 3,
             task_id,
             revision: 1,
             team: team.reference,
@@ -365,6 +365,7 @@ impl Store {
             decision_repair: None,
             completed_followup: None,
             publication: None,
+            pull_request: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -398,7 +399,13 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = writable(&tx, flow.task_id)?;
+        let task = task(&tx, flow.task_id)?;
+        ensure!(
+            matches!(task.state, TaskState::Ready | TaskState::Waiting)
+                || (task.state == TaskState::Completed
+                    && matches!(flow.action, Action::Publish { .. })),
+            "stop and reconcile work before resuming the lead"
+        );
         workspace_free(&tx, &task.workspace)?;
         ensure!(
             flow.active.is_none(),
@@ -411,11 +418,11 @@ impl Store {
         );
         let mut request = lead_request(&tx, &team, flow,
             "Review the saved responsibility plan, artifacts, actual checks and pending proposal. Include the lead responsibility, preserve still-valid evidence and decide the next action. Do not replay an earlier action on assumption.")?;
-        if flow.completed_followup.is_some() {
-            request.purpose = Purpose::FollowUp;
+        if flow.completed_followup.is_some() || task.state == TaskState::Completed {
+            request.purpose = team.config.initial_purpose(&request.role)?;
         }
         let mut next = flow.clone();
-        next.contract = 2;
+        next.contract = 3;
         next.feedback = format!(
             "Resuming under lead supervision. The previous proposal was not executed: {}",
             serde_json::to_string(&flow.action)?
@@ -426,7 +433,13 @@ impl Store {
         next.source = request.clone();
         next.orchestration_request = Some(request);
         next.decision_repair = None;
-        next.verification = flow.completed_followup;
+        next.completed_followup = flow.completed_followup.or_else(|| {
+            (task.state == TaskState::Completed)
+                .then_some(flow.verification)
+                .flatten()
+        });
+        next.verification = next.completed_followup;
+        state(&tx, task.id, TaskState::Waiting)?;
         update(&tx, &mut next)?;
         audit(
             &tx,
@@ -516,14 +529,27 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (task, saved) = decision_boundary(&tx, flow, attempt_id, input_command)?;
-        if flow.completed_followup.is_some() {
-            return super::publication::accept(tx, flow, &task, &saved, attempt_id, decision);
+        if let Some(verification) = flow.completed_followup {
+            let preserve = match &decision.action {
+                Action::Reply => true, // Invalid completed replies receive repair feedback.
+                Action::Ask { .. } if decision.plan.is_none() && decision.contribution.is_none() => {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM verifications WHERE id=?1 AND task_id=?2 AND valid=1 AND json_extract(data,'$.workspace_revision')=?3)",
+                        params![verification, task.id, saved.workspace_revision], |r| r.get::<_, bool>(0))?
+                }
+                _ => false,
+            };
+            if preserve {
+                return super::followup::accept(tx, flow, &task, &saved, attempt_id, decision);
+            }
+            // Changed artifacts or requirements return to normal validation,
+            // including a question asked after editing the completed result.
+            crate::task_plan::invalidate_evidence(&tx, task.id)?;
         }
         ensure!(
             !matches!(decision.action, Action::Publish { .. } | Action::Reply),
             Rejected::new(
                 Issue::Format,
-                "publish/reply requires a completed follow-up"
+                "use native tools for publication; reply requires an unchanged completed follow-up"
             )
         );
         let mut result_feedback = None;
@@ -614,6 +640,14 @@ impl Store {
         if team.config.orchestrator.as_deref() == Some(flow.source.role.as_str()) {
             next.orchestration_request = Some(flow.source.clone());
         }
+        next.completed_followup = None;
+        crate::publication::accept_observation(
+            &tx,
+            &mut next,
+            attempt_id,
+            decision.pull_request.as_deref(),
+        )
+        .map_err(|e| Rejected::new(Issue::Format, e))?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
@@ -762,6 +796,14 @@ impl Store {
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         let mut next = flow.clone();
         next.source = request.clone();
+        next.completed_followup = None;
+        crate::publication::accept_observation(
+            &tx,
+            &mut next,
+            attempt_id,
+            decision.pull_request.as_deref(),
+        )
+        .map_err(|e| Rejected::new(Issue::Format, e))?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
@@ -928,7 +970,7 @@ impl Store {
             flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
-        flow.contract = 2;
+        flow.contract = 3;
         flow.decision_repair = None;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
@@ -1010,11 +1052,7 @@ impl Store {
         } else {
             None
         };
-        request.purpose = if completion.is_some() {
-            Purpose::FollowUp
-        } else {
-            team.config.initial_purpose(orchestrator)?
-        };
+        request.purpose = team.config.initial_purpose(orchestrator)?;
         request.instructions = instructions.into();
         request.reason = reason.into();
         request.validate(&team)?;
@@ -1024,7 +1062,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut next = flow.clone();
-        next.contract = 2;
+        next.contract = 3;
         next.decision_repair = None;
         next.team = team.reference;
         next.checkpoint = Some(saved.id);

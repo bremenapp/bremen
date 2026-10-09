@@ -1,6 +1,5 @@
 // Included by orchestration.rs to exercise the real adapter, store and Git runner.
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
 pub(super) fn fixture() -> Result<(Project, Models)> {
     let mut p = Project::new()?;
@@ -65,326 +64,133 @@ pub(super) fn fixture() -> Result<(Project, Models)> {
     Ok((p, models))
 }
 
-pub(super) fn publication_response(p: &Project) -> Result<()> {
-    response(
-        p,
-        Provider::Codex,
-        &serde_json::to_string(&flow::Decision {
-            response: Some("PR 게시를 준비했습니다".into()),
-            plan: None,
-            contribution: None,
-            progress: Progress::default(),
-            action: flow::Action::Publish {
-                request: PublicationRequest {
-                    remote: "origin".into(),
-                    base: "main".into(),
-                    commit_message: "feat: deliver verified result".into(),
-                    title: "Deliver verified result".into(),
-                    body: "The result was inspected in the task workspace.\n".into(),
-                },
-            },
-        })?,
-        None,
-    )
-}
-
-struct PublicationHost {
-    workspace: PathBuf,
-    remote: PathBuf,
-    gh: PathBuf,
-    approvals: usize,
-}
-impl flow::Host for PublicationHost {
-    fn publication_permission(
-        &mut self,
-        value: &GitPublication,
-    ) -> Result<Option<CommandPermission>> {
-        if let Some(permission) = &value.permission {
-            return Ok(Some(permission.clone()));
-        }
-        self.approvals += 1;
-        let status = Command::new("/usr/bin/git")
-            .arg("-C")
-            .arg(&self.workspace)
-            .args([
-                "config",
-                &format!("url.{}.insteadOf", self.remote.display()),
-                "https://github.com/fixture/project.git",
-            ])
-            .status()?;
-        ensure!(status.success(), "failed local network substitution");
-        Ok(Some(CommandPermission {
-            policy_revision: "fixture".into(),
-            allowed: true,
-            reason: "Test authorizes this exact publication into a private bare repository".into(),
-        }))
-    }
-    fn github_executable(&self) -> Result<PathBuf> {
-        Ok(self.gh.clone())
-    }
-    fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
-        anyhow::bail!("publication must use its scoped grant, not arbitrary command permission")
-    }
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        Ok(CommandStop {
-            command_id: Some(command.id),
-            external_writers_stopped: true,
-            detail: "Synchronous fixture Git and API processes have no external writers".into(),
-        })
-    }
-    fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-        Ok(false)
-    }
-}
-
 #[test]
-fn chat_publishes_verified_result_and_reuses_grant_after_lost_pr_receipt() -> Result<()> {
+fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> Result<()> {
     let (mut p, models) = fixture()?;
     let original = p.store.workflow(p.task.id)?.unwrap().verification;
-    let remote = p.root.path().join("remote.git");
-    git(&p, &["init", "--bare", "--quiet", remote.to_str().unwrap()])?;
-    git(&p, &["push", remote.to_str().unwrap(), "main"])?;
-    let gh = p.root.path().join("github-peer");
-    let state = p.root.path().join("pr-created");
-    let branch = p.store.git_delivery_status(p.task.id)?.task_branch;
+    let url = "https://github.com/fixture/project/pull/1";
+    let observed = json!({"url":url,"number":1,"state":"OPEN","headRefOid":"a".repeat(40),"baseRefName":"main"});
+    let reply = json!({"response":"PR created", "pull_request":url,"progress":Progress::default(),"action":{"kind":"reply"}});
+    p.mode(Provider::Codex, "workflow")?;
     fs::write(
-        &gh,
-        format!(
-            r#"#!/usr/bin/python3
-import json, pathlib, subprocess, sys
-remote = {remote}
-branch = {branch}
-state = pathlib.Path({state})
-args = sys.argv[1:]
-method = args[args.index('--method')+1]
-endpoint = args[args.index('--method')+2]
-if method == 'GET' and not state.exists():
-    print('[]'); sys.exit(0)
-sha = subprocess.check_output(['/usr/bin/git','--git-dir',remote,'rev-parse','refs/heads/'+branch],text=True).strip()
-pr = {{'number':1,'html_url':'https://github.com/fixture/project/pull/1','state':'open','merged_at':None,'head':{{'ref':branch,'sha':sha,'repo':{{'full_name':'fixture/project'}}}},'base':{{'ref':'main','repo':{{'full_name':'fixture/project'}}}}}}
-if method == 'POST':
-    assert not state.exists(), 'duplicate PR'
-    state.write_text('created once')
-    sys.exit(1) # GitHub created the PR, but the response was lost.
-print(json.dumps(pr if endpoint.endswith('/1') else [pr]))
-"#,
-            remote = serde_json::to_string(remote.to_str().unwrap())?,
-            branch = serde_json::to_string(&branch)?,
-            state = serde_json::to_string(state.to_str().unwrap())?
-        ),
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([{
+            "text":reply.to_string(),"native_commands":[
+                ["/usr/bin/git","add","result.txt"],
+                ["/usr/bin/git","-c","core.hooksPath=/dev/null","-c","commit.gpgSign=false","commit","-qm","verified result"],
+                ["/usr/bin/printf","%s",observed.to_string()]
+            ]
+        }]))?,
     )?;
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))?;
-    publication_response(&p)?;
     p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Advanced
-    );
+    let mut host = Host::new();
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(saved.verification, original);
+    assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().verification, original);
-    let mut host = PublicationHost {
-        workspace: p.workspace.clone(),
-        remote,
-        gh,
-        approvals: 0,
+    assert!(p.store.publications(p.task.id)?.is_empty());
+    let git_state = p.store.git_delivery_status(p.task.id)?;
+    assert!(git_state.changes.is_empty());
+    assert_ne!(git_state.head_commit, git_state.baseline_commit);
+    assert!(!p
+        .store
+        .git_workspace(p.task.id)?
+        .unwrap()
+        .source
+        .join("result.txt")
+        .exists());
+    assert!(p.store.commands(p.task.id)?.is_empty());
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    let config = sitta_core::interactive::RuntimeConfig {
+        clients: models.clients.clone(),
+        policy: models.policy.clone(),
     };
-    let status = models.advance(&mut p, &mut host)?;
-    assert!(matches!(status, flow::Status::Paused(_)));
-    assert!(state.exists(), "{status:?}");
-    let value = p.store.publications(p.task.id)?.pop().unwrap();
-    assert!(value.permission.is_some());
+    let runtime = sitta_core::interactive::TaskRuntime::new(&p.db, config.clone())?;
+    let listing = runtime.overview(None, 100)?;
+    let status = listing
+        .tasks
+        .iter()
+        .find(|t| t.id == p.task.id)
+        .unwrap()
+        .status
+        .as_ref()
+        .unwrap();
+    assert_eq!(status.pull_request_url.as_deref(), Some(url));
+    assert_eq!(
+        status.reason,
+        Some(sitta_core::interactive::TaskStatusReason::PullRequestOpen)
+    );
+    let controller = sitta_core::interactive::TaskController::new(&p.db, p.task.id, config)?;
+    assert_eq!(controller.snapshot()?.pull_request.unwrap().pr.url, url);
+    assert!(!controller.snapshot()?.running);
+    let timeline = p.store.timeline(p.task.id, None, 200)?;
+    assert!(timeline.entries.iter().any(|e| e.detail.contains(url)
+        && matches!(
+            e.reference,
+            Some(sitta_core::timeline::TimelineReference::Tool(_))
+        )));
     p.reopen()?;
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-    let restored = p.store.publication(value.id)?;
-    assert_eq!(
-        restored.pull_request.unwrap().url,
-        "https://github.com/fixture/project/pull/1"
-    );
-    assert_eq!(host.approvals, 1);
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
-    assert_eq!(p.store.publications(p.task.id)?.len(), 1);
     assert_eq!(
         p.store
-            .commands(p.task.id)?
-            .iter()
-            .filter(|c| c
-                .publication
-                .as_ref()
-                .is_some_and(|v| v.step == PublicationStep::CreatePullRequest))
-            .count(),
-        1
+            .workflow(p.task.id)?
+            .unwrap()
+            .pull_request
+            .unwrap()
+            .pr
+            .url,
+        url
     );
-    let flow = p.store.workflow(p.task.id)?.unwrap();
-    assert!(matches!(flow.action, flow::Action::Reply));
-    assert!(flow.last_response.unwrap().contains("/pull/1"));
     Ok(())
 }
 
 #[test]
-fn another_controller_can_supersede_publication_without_accepting_stale_authority() -> Result<()> {
-    struct SupersedingHost<'a> {
-        db: PathBuf,
-        task_id: i64,
-        models: &'a Models,
-        revise: bool,
-    }
-    impl flow::Host for SupersedingHost<'_> {
-        fn publication_permission(
-            &mut self,
-            _: &GitPublication,
-        ) -> Result<Option<CommandPermission>> {
-            let mut other = Store::open(&self.db)?;
-            other.send_message(
-                self.task_id,
-                "new-intent",
-                "Do not publish; just explain the result",
-            )?;
-            let status = flow::advance(
-                &mut other,
-                self.task_id,
-                &self.models.clients,
-                &self.models.catalog,
-                &self.models.policy,
-                &mut Host::new(),
-            )?;
-            assert_eq!(status, flow::Status::Advanced);
-            assert_eq!(other.task(self.task_id)?.state, TaskState::Completed);
-            if self.revise {
-                // Prepare the changed scope on the second controller while the
-                // first still holds its old approval prompt.
-                let error = flow::advance(
-                    &mut other,
-                    self.task_id,
-                    &self.models.clients,
-                    &self.models.catalog,
-                    &self.models.policy,
-                    &mut Host::new(),
-                )
-                .unwrap_err();
-                assert!(
-                    error.to_string().contains("host must authorize"),
-                    "{error:#}"
-                );
-                assert_eq!(
-                    other.publications(self.task_id)?[0].request.title,
-                    "Corrected title"
-                );
-            } else {
-                assert!(matches!(
-                    other.workflow(self.task_id)?.unwrap().action,
-                    flow::Action::Reply
-                ));
-            }
-            Ok(Some(CommandPermission {
-                policy_revision: "fixture".into(),
-                allowed: true,
-                reason: "Stale answer from the first controller".into(),
-            }))
-        }
-        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
-            anyhow::bail!("must not execute")
-        }
-        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
-            anyhow::bail!("must not execute")
-        }
-        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-            Ok(false)
-        }
-    }
-    for revise in [false, true] {
+fn prose_alone_cannot_attach_a_pr_or_complete_changed_followup() -> Result<()> {
+    for changed in [false, true] {
         let (mut p, models) = fixture()?;
-        publication_response(&p)?;
-        p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
-        assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Advanced
-        );
-        let mut changed = match p.store.workflow(p.task.id)?.unwrap().action {
-            flow::Action::Publish { request } => request,
-            _ => unreachable!(),
-        };
-        changed.title = "Corrected title".into();
-        response(
-            &p,
-            Provider::Codex,
-            &serde_json::to_string(&flow::Decision {
-                response: Some("Result explained without publishing".into()),
-                plan: None,
-                contribution: None,
-                progress: Progress::default(),
-                action: if revise {
-                    flow::Action::Publish { request: changed }
-                } else {
-                    flow::Action::Reply
-                },
-            })?,
-            None,
+        p.mode(Provider::Codex, "workflow")?;
+        let mut step = json!({"text":json!({"response":"PR created","pull_request":"https://github.com/fixture/project/pull/1","progress":Progress::default(),"action":{"kind":"reply"}}).to_string()});
+        if changed {
+            let mut reply: serde_json::Value =
+                serde_json::from_str(step["text"].as_str().unwrap())?;
+            reply.as_object_mut().unwrap().remove("pull_request");
+            step["text"] = json!(reply.to_string());
+            step["write"] = json!({"path":"result.txt","content":"Changed result"});
+        }
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!([step]))?,
         )?;
-        let mut host = SupersedingHost {
-            db: p.db.clone(),
-            task_id: p.task.id,
-            models: &models,
-            revise,
-        };
-        let error = models.advance(&mut p, &mut host).unwrap_err();
-        assert!(
-            error.to_string().contains(if revise {
-                "scope changed"
-            } else {
-                "no longer the requested"
-            }),
-            "{error:#}"
-        );
-        assert!(p.store.commands(p.task.id)?.is_empty());
-        assert!(p
-            .store
-            .publications(p.task.id)?
-            .iter()
-            .all(|p| p.permission.is_none()));
+        p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_ne!(status, flow::Status::Completed);
+        assert!(p.store.workflow(p.task.id)?.unwrap().pull_request.is_none());
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
     }
     Ok(())
 }
 
 #[test]
-fn durable_publication_cancellation_revokes_a_waiting_controller() -> Result<()> {
-    struct CancellingHost {
-        db: PathBuf,
-    }
-    impl flow::Host for CancellingHost {
-        fn publication_permission(
-            &mut self,
-            value: &GitPublication,
-        ) -> Result<Option<CommandPermission>> {
-            Store::open(&self.db)?.cancel_publication(value.id)?;
-            Ok(None)
-        }
-        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
-            anyhow::bail!("must not execute")
-        }
-        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
-            anyhow::bail!("must not execute")
-        }
-        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-            Ok(false)
-        }
-    }
+fn editing_a_completed_result_can_ask_a_question_without_reusing_completion() -> Result<()> {
     let (mut p, models) = fixture()?;
-    publication_response(&p)?;
-    p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Advanced
-    );
-    let mut host = CancellingHost { db: p.db.clone() };
-    assert_eq!(
-        models.advance(&mut p, &mut host)?,
-        flow::Status::Interrupted
-    );
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    assert!(p
-        .store
-        .publications(p.task.id)?
-        .iter()
-        .all(|p| p.cancelled && p.permission.is_none()));
+    p.mode(Provider::Codex, "workflow")?;
+    let reply = json!({"response":"Updated the result; one detail remains", "progress":Progress::default(),"action":{"kind":"ask","question":"Which target branch?"}});
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([{
+            "text":reply.to_string(),"write":{"path":"result.txt","content":"Updated result"}
+        }]))?,
+    )?;
+    p.store
+        .send_message(p.task.id, "change", "Update the result before delivery")?;
+    models.advance(&mut p, &mut Host::new())?;
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert!(matches!(saved.action, flow::Action::Ask { .. }));
+    assert!(saved.verification.is_none());
+    assert!(saved.completed_followup.is_none());
+    assert!(saved.decision_repair.is_none());
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+    assert!(p.store.task_plan(p.task.id)?.unwrap().evidence.is_empty());
     Ok(())
 }

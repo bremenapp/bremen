@@ -309,6 +309,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     let mut proposal = serde_json::to_value(&flow::Decision {
+        pull_request: None,
         response: Some("사용자에게 전달할 응답입니다.".into()),
         plan,
         contribution,
@@ -1206,7 +1207,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        26
+        27
     );
     Ok(())
 }
@@ -1944,7 +1945,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::AwaitingInput("Which endpoint?".into())
     );
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 2);
+    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 3);
     Ok(())
 }
 
@@ -2892,6 +2893,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                     &p,
                     provider,
                     &serde_json::to_string(&flow::Decision {
+                        pull_request: None,
                         response: Some("Completed result explained".into()),
                         plan: None,
                         contribution: None,
@@ -3973,6 +3975,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
                 &p,
                 Provider::Gemini,
                 &serde_json::to_string(&flow::Decision {
+                    pull_request: None,
                     response: Some("Completed result explained".into()),
                     plan: None,
                     contribution: None,

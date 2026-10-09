@@ -102,6 +102,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
             reason: "Local app host test".into(),
         });
     let text = serde_json::to_string(&flow::Decision {
+        pull_request: None,
         response: Some("로컬 앱 실행 확인".into()),
         plan,
         contribution: Some(Assessment {

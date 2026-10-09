@@ -483,7 +483,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 26, "database requires a newer Sitta version");
+            ensure!(version <= 27, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -504,7 +504,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 26, "database requires a newer Sitta version");
+        ensure!(version <= 27, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -646,6 +646,9 @@ impl Store {
                 )?;
             }
             tx.pragma_update(None, "user_version", 26)?;
+        }
+        if version < 27 {
+            tx.pragma_update(None, "user_version", 27)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1164,7 +1167,7 @@ impl Store {
         };
         save_attempt(&tx, &value)?;
         #[cfg(target_os = "macos")]
-        let preserve_role = crate::orchestration::publication::preserves_completion(
+        let preserve_role = crate::orchestration::followup::preserves_completion(
             &tx,
             task_id,
             &value.assignment,

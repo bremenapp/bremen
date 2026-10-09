@@ -405,6 +405,7 @@ impl CompletedCheck {
             attempt_id,
             None,
             Decision {
+                pull_request: None,
                 response: None,
                 plan: Some(plan),
                 contribution: Some(Assessment {
@@ -524,10 +525,10 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
     assert!(data.get("model_policy").is_none());
     assert!(data["handoff"]["team"].get("preferences").is_none());
     assert!(!text.contains("Do not perform edits or checks in follow_up."));
-    fixture.flow.source.purpose = Purpose::FollowUp;
+    fixture.flow.completed_followup = Some(1);
     let (followup, _, _) = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?;
-    assert!(followup.contains("Do not perform edits or checks in follow_up."));
-    assert!(followup.contains("the host separately authorizes the proposed scope"));
+    assert!(followup.contains("including Git and GitHub tools"));
+    assert!(followup.contains("Existing user instructions authorize their scope"));
     Ok(())
 }
 
@@ -650,6 +651,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     proposal.reason = "Updated scope requires a fresh decision".into();
     proposal.responsibilities[0].scope = "New fixture scope".into();
     let decision = Decision {
+        pull_request: None,
         response: None,
         plan: Some(proposal),
         contribution: Some(Assessment {
@@ -736,6 +738,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             failed_check(&mut f.store, task_id)?;
         }
         let decision = Decision {
+            pull_request: None,
             response: None,
             plan: None,
             contribution: Some(Assessment {
@@ -935,6 +938,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
     let request = f.flow.source.clone();
     let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
     let decision = Decision {
+        pull_request: None,
         response: None,
         plan: None,
         contribution: None,
@@ -1051,17 +1055,8 @@ fn legacy_unacknowledged_history_cannot_be_silently_truncated() -> Result<()> {
 }
 
 #[test]
-fn completed_followup_preserves_proof_only_for_publish_reply_and_questions() -> Result<()> {
+fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
     for action in [
-        Action::Publish {
-            request: PublicationRequest {
-                remote: "origin".into(),
-                base: "main".into(),
-                commit_message: "feat: finish task".into(),
-                title: "Finish task".into(),
-                body: "Verified result".into(),
-            },
-        },
         Action::Reply,
         Action::Ask {
             question: "Which branch?".into(),
@@ -1079,8 +1074,8 @@ fn completed_followup_preserves_proof_only_for_publish_reply_and_questions() -> 
         let Action::Model { request } = f.flow.action.clone() else {
             unreachable!()
         };
-        assert_eq!(request.purpose, Purpose::FollowUp);
-        assert!(!request.assignment(f.flow.team).writes_workspace);
+        assert_eq!(request.purpose, Purpose::Work);
+        assert!(request.assignment(f.flow.team).writes_workspace);
         let (input_command, _) = f.store.last_workflow_command(id)?;
         let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
         assert_eq!(serde_json::to_value(f.store.task_plan(id)?)?, proof);
@@ -1090,6 +1085,7 @@ fn completed_followup_preserves_proof_only_for_publish_reply_and_questions() -> 
             attempt,
             input_command,
             Decision {
+                pull_request: None,
                 response: Some("Prepared the requested response".into()),
                 plan: None,
                 contribution: None,
@@ -1134,6 +1130,7 @@ fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
         attempt,
         input,
         Decision {
+            pull_request: None,
             response: None,
             plan: None,
             contribution: None,
@@ -1176,6 +1173,7 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
                 attempt,
                 input,
                 Decision {
+                    pull_request: None,
                     response: None,
                     plan,
                     contribution: None,
@@ -1186,52 +1184,6 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
             .is_err());
         assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
     }
-    Ok(())
-}
-
-#[test]
-fn cancelling_publication_also_cancels_queued_intent_before_any_record_exists() -> Result<()> {
-    let mut f = CompletedCheck::new()?;
-    let id = f.flow.task_id;
-    f.store
-        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
-    f.store.send_message(id, "publish", "Publish this result")?;
-    f.store.apply_pending_messages(&mut f.flow)?;
-    let Action::Model { request } = f.flow.action.clone() else {
-        unreachable!()
-    };
-    let (input, _) = f.store.last_workflow_command(id)?;
-    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
-    f.store.accept_workflow_decision(
-        &mut f.flow,
-        attempt,
-        input,
-        Decision {
-            response: None,
-            plan: None,
-            contribution: None,
-            progress: Progress::default(),
-            action: Action::Publish {
-                request: PublicationRequest {
-                    remote: "origin".into(),
-                    base: "main".into(),
-                    commit_message: "feat: deliver".into(),
-                    title: "Deliver".into(),
-                    body: String::new(),
-                },
-            },
-        },
-    )?;
-    f.store
-        .send_message(id, "queued", "Change the destination")?;
-    let stale_revision = f.flow.revision;
-    f.store.cancel_task(id)?;
-    assert!(super::publication::check_revision(&f.store.db, id, stale_revision).is_err());
-    assert_eq!(f.store.user_messages(id, 0, 10)?[1].status, "cancelled");
-    assert_eq!(f.store.pending_messages(id)?, 0);
-    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
-    f.flow = f.store.workflow(id)?.unwrap();
-    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
     Ok(())
 }
 
@@ -1418,7 +1370,7 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
 }
 
 #[test]
-fn historical_completed_followup_adoption_preserves_read_only_purpose_and_proof() -> Result<()> {
+fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Result<()> {
     let mut f = CompletedCheck::new()?;
     let id = f.flow.task_id;
     f.store
@@ -1438,6 +1390,7 @@ fn historical_completed_followup_adoption_preserves_read_only_purpose_and_proof(
         attempt,
         input_command,
         Decision {
+            pull_request: None,
             response: None,
             plan: None,
             contribution: None,
@@ -1453,7 +1406,7 @@ fn historical_completed_followup_adoption_preserves_read_only_purpose_and_proof(
     let Action::Model { request } = f.flow.action.clone() else {
         unreachable!()
     };
-    assert_eq!(request.purpose, Purpose::FollowUp);
+    assert_eq!(request.purpose, Purpose::Work);
     assert_eq!(f.flow.verification, original);
     assert_eq!(f.flow.completed_followup, original);
     let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
@@ -1462,6 +1415,7 @@ fn historical_completed_followup_adoption_preserves_read_only_purpose_and_proof(
         attempt,
         input_command,
         Decision {
+            pull_request: None,
             response: Some("The result remains verified".into()),
             plan: None,
             contribution: None,
@@ -1506,5 +1460,343 @@ fn explicit_replan_of_a_historical_completed_followup_starts_new_work() -> Resul
     assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
     finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
     assert_ne!(f.store.task(id)?.state, TaskState::Completed);
+    Ok(())
+}
+
+fn observed_pr_tool(
+    f: &CompletedCheck,
+    attempt_id: i64,
+    status: AgentToolStatus,
+    code: Option<i32>,
+    truncated: bool,
+    raw: &str,
+) -> Result<i64> {
+    let run = AgentToolRun {
+        id: 0,
+        display: None,
+        attempt_id,
+        turn_id: "observed".into(),
+        item_id: "pr".into(),
+        status,
+        tool: AgentTool::Command {
+            command: "gh pr view --json url,number,state,headRefOid,baseRefName".into(),
+            directory: ".".into(),
+            exit_code: code,
+            output: Some(raw.into()),
+            output_truncated: truncated,
+        },
+    };
+    f.store.db.execute(
+        "INSERT INTO agent_tools(task_id,attempt_id,turn_id,item_id,data) VALUES(?1,?2,?3,?4,?5)",
+        rusqlite::params![
+            f.flow.task_id,
+            attempt_id,
+            run.turn_id,
+            run.item_id,
+            encode(&run)?
+        ],
+    )?;
+    Ok(f.store.db.last_insert_rowid())
+}
+
+#[test]
+fn pr_observation_requires_complete_error_free_output_from_the_selected_lead_attempt() -> Result<()>
+{
+    let url = "https://github.com/fixture/project/pull/42";
+    for case in [
+        "valid",
+        "unknown_exit",
+        "failed",
+        "exit",
+        "truncated",
+        "prose",
+        "mismatch",
+        "number",
+        "head",
+        "state",
+        "foreign_attempt",
+        "worker",
+    ] {
+        let mut f = CompletedCheck::new()?;
+        let request = f.flow.source.clone();
+        // Use the finished lead attempt whose checkpoint produced the current check.
+        let attempt_id = f.store.report(f.flow.task_id)?.attempts[0].attempt.id;
+        let mut observed = json!({"url":url,"number":42,"state":"OPEN","headRefOid":"a".repeat(40),"baseRefName":"main"});
+        match case {
+            "mismatch" => observed["url"] = json!("https://github.com/fixture/project/pull/43"),
+            "number" => observed["number"] = json!(43),
+            "head" => observed["headRefOid"] = json!("unknown"),
+            "state" => observed["state"] = json!("unknown"),
+            _ => {}
+        }
+        let raw = if case == "prose" {
+            format!("PR created: {url}")
+        } else {
+            observed.to_string()
+        };
+        let tool_id = observed_pr_tool(
+            &f,
+            attempt_id,
+            if case == "failed" {
+                AgentToolStatus::Failed
+            } else {
+                AgentToolStatus::Completed
+            },
+            if case == "unknown_exit" {
+                None
+            } else {
+                Some(if case == "exit" { 1 } else { 0 })
+            },
+            case == "truncated",
+            &raw,
+        )?;
+        if case == "worker" {
+            f.store.db.execute("UPDATE attempts SET data=json_set(data,'$.assignment.role','implementation') WHERE id=?1", [attempt_id])?;
+        }
+        let selected = if case == "foreign_attempt" {
+            finish_fixture_model(&mut f.store, &mut f.flow, &request)?
+        } else {
+            attempt_id
+        };
+        let result =
+            crate::publication::accept_observation(&f.store.db, &mut f.flow, selected, Some(url));
+        if matches!(case, "valid" | "unknown_exit") {
+            result?;
+            assert_eq!(f.flow.pull_request.as_ref().unwrap().tool_id, tool_id);
+            assert_eq!(f.flow.pull_request.as_ref().unwrap().pr.state, "open");
+            crate::publication::accept_observation(&f.store.db, &mut f.flow, selected, None)?;
+            assert!(
+                f.flow.pull_request.is_some(),
+                "omission preserves the last observation"
+            );
+        } else {
+            assert!(result.is_err(), "{case}");
+            assert!(f.flow.pull_request.is_none(), "{case}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    f.store
+        .send_message(id, "check", "Check the completed result")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    observed_pr_tool(
+        &f,
+        attempt,
+        AgentToolStatus::Failed,
+        Some(1),
+        false,
+        "failed check",
+    )?;
+    let error = f
+        .store
+        .accept_workflow_decision(
+            &mut f.flow,
+            attempt,
+            Some(f.command),
+            Decision {
+                pull_request: None,
+                response: Some("Done".into()),
+                plan: None,
+                contribution: None,
+                progress: Progress::default(),
+                action: Action::Reply,
+            },
+        )
+        .unwrap_err();
+    assert!(error.is::<Rejected>());
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    Ok(())
+}
+
+#[test]
+fn legacy_completed_publish_is_readable_but_resumes_through_the_lead() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let proof = f.flow.verification;
+    f.flow.contract = 2;
+    f.flow.action = Action::Publish {
+        request: PublicationRequest {
+            remote: "origin".into(),
+            base: "main".into(),
+            commit_message: "feat: result".into(),
+            title: "Result".into(),
+            body: "Verified".into(),
+        },
+    };
+    // Simulate an intact v26 record, without invoking a retired executor.
+    f.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        rusqlite::params![id, encode(&f.flow)?],
+    )?;
+    f.store.db.pragma_update(None, "user_version", 26)?;
+    let path = f.store.path.clone();
+    f.store = Store::open(&path)?;
+    f.flow = f.store.workflow(id)?.unwrap();
+    assert!(matches!(f.flow.action, Action::Publish { .. }));
+    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
+    assert!(Decision::parse(
+        &json!({"progress":Progress::default(),"action":f.flow.action}).to_string(),
+        &f.store.task_execution_snapshot(id)?
+    )
+    .unwrap_err()
+    .is::<Rejected>());
+    f.store.adopt_lead_contract(&mut f.flow)?;
+    let Action::Model { request } = &f.flow.action else {
+        unreachable!()
+    };
+    assert_eq!(request.purpose, Purpose::Work);
+    assert_eq!(f.flow.verification, proof);
+    assert_eq!(f.flow.completed_followup, proof);
+    assert_eq!(f.flow.contract, 3);
+    assert_eq!(f.store.task(id)?.state, TaskState::Waiting);
+    assert_eq!(f.store.commands(id)?.len(), 1);
+    assert!(f.store.publications(id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_cleanup() -> Result<()>
+{
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let task = f.store.task(id)?;
+    let revision = latest_checkpoint(&f.store.db, id)?
+        .unwrap()
+        .workspace_revision;
+    let value = GitPublication {
+        id: 1,
+        task_id: id,
+        verification_id: f.flow.verification.unwrap(),
+        request: PublicationRequest {
+            remote: "origin".into(),
+            base: "main".into(),
+            commit_message: "result".into(),
+            title: "result".into(),
+            body: String::new(),
+        },
+        review: GitDeliveryStatus {
+            task_id: id,
+            workspace: task.workspace,
+            task_branch: "task".into(),
+            branch: Some("task".into()),
+            head_commit: "a".repeat(40),
+            baseline_commit: "a".repeat(40),
+            workspace_revision: revision,
+            git_revision: "historical".into(),
+            changes: vec![],
+            operation_in_progress: false,
+        },
+        tree: "b".repeat(40),
+        remote_url: "https://github.com/fixture/project.git".into(),
+        repository: "fixture/project".into(),
+        commit: None,
+        committed_review: None,
+        pull_request: None,
+        cancelled: false,
+        last_error: None,
+        permission: None,
+    };
+    f.store.db.execute(
+        "INSERT INTO publications(id,task_id,verification_id,data) VALUES(?1,?2,?3,?4)",
+        rusqlite::params![value.id, id, value.verification_id, encode(&value)?],
+    )?;
+    // A saved publication whose local process stopped but external writers were
+    // never confirmed. Migration must not infer cleanup from process exit.
+    let mut run = f.store.command(f.command)?;
+    run.publication = Some(PublicationCommand {
+        publication_id: value.id,
+        step: PublicationStep::Push,
+    });
+    run.stop.as_mut().unwrap().external_writers_stopped = false;
+    f.store.db.execute(
+        "UPDATE commands SET data=?2 WHERE id=?1",
+        rusqlite::params![run.id, encode(&run)?],
+    )?;
+    f.store.db.execute(
+        "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
+        rusqlite::params![run.working_directory.to_str(), id, run.id],
+    )?;
+    f.store.db.pragma_update(None, "user_version", 26)?;
+    let path = f.store.path.clone();
+    f.store = Store::open(&path)?;
+    assert_eq!(f.store.publications(id)?.len(), 1);
+    f.store.cancel_publication(value.id)?;
+    assert!(f.store.publication(value.id)?.cancelled);
+    assert_eq!(
+        f.store.command(run.id)?.stop_requested,
+        Some(Outcome::Cancelled)
+    );
+    assert!(workspace_free(&f.store.db, &f.store.task(id)?.workspace).is_err());
+    let mut stop = run.stop.unwrap();
+    stop.external_writers_stopped = true;
+    stop.detail = "fresh fixture cleanup receipt".into();
+    f.store.finish_command(run.id, Outcome::Succeeded, stop)?;
+    workspace_free(&f.store.db, &f.store.task(id)?.workspace)?;
+    assert_eq!(f.store.command(run.id)?.outcome, Some(Outcome::Cancelled));
+    assert!(f.store.publication(value.id)?.cancelled);
+    Ok(())
+}
+
+#[test]
+fn legacy_review_lead_stays_read_only_for_completed_followup() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store
+        .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    let mut team = f.store.task_execution_snapshot(id)?;
+    team.config.permission_contract = PermissionContract::LegacyRoles;
+    team.config
+        .roles
+        .iter_mut()
+        .find(|r| r.id == "orchestrator")
+        .unwrap()
+        .kind = Some(RoleKind::Review);
+    f.store.db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![
+            team.reference.id,
+            team.reference.revision,
+            encode(&team.config)?
+        ],
+    )?;
+    f.store
+        .send_message(id, "explain", "Explain the completed result")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let Action::Model { request } = f.flow.action.clone() else {
+        unreachable!()
+    };
+    assert_eq!(request.purpose, Purpose::Review);
+    assert!(!request.assignment(f.flow.team).writes_workspace);
+    let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
+    f.store.accept_workflow_decision(
+        &mut f.flow,
+        attempt,
+        Some(f.command),
+        Decision {
+            pull_request: None,
+            response: Some("The saved result remains unchanged".into()),
+            plan: None,
+            contribution: None,
+            progress: Progress::default(),
+            action: Action::Reply,
+        },
+    )?;
+    assert_eq!(f.store.task(id)?.state, TaskState::Completed);
+    assert_eq!(f.store.task_execution_snapshot(id)?.config, team.config);
     Ok(())
 }

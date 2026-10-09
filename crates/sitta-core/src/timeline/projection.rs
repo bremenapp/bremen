@@ -34,6 +34,7 @@ pub(crate) fn audit(
             | "agent_tool"
             | "workspace_reconciled"
             | "publication"
+            | "pull_request_observed"
             | "limit_question"
             | "quota_stop"
             | "limit_answered"
@@ -218,6 +219,13 @@ pub(crate) fn audit(
             );
             e.reference = Some(TimelineReference::Command(run.id));
             e.detail = run.request.program.to_string_lossy().into_owned();
+            e
+        }
+        "pull_request_observed" => {
+            let value: PullRequestObservation = serde_json::from_value(raw.clone())?;
+            let mut e = entry(TimelineKind::Task, "PR 상태 확인");
+            e.detail = format!("{} · {}", value.pr.state, value.pr.url);
+            e.reference = Some(TimelineReference::Tool(value.tool_id));
             e
         }
         "publication" => {

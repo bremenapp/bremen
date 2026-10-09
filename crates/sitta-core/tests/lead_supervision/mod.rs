@@ -40,7 +40,7 @@ fn delegated_completion_returns_to_lead_across_all_provider_pairs() -> Result<()
                 flow::Purpose::Work,
             );
             let initial = start(&mut p, lead.clone(), std::slice::from_ref(&worker))?;
-            assert_eq!(initial.contract, 2);
+            assert_eq!(initial.contract, 3);
             let mut host = Host::new();
             response(
                 &p,
@@ -372,7 +372,7 @@ fn historical_permission_snapshot_requires_lead_verification_without_changing_pe
     )?;
     p.reopen()?;
     let started = p.store.start_workflow(p.task.id, lead)?;
-    assert_eq!(started.contract, 2);
+    assert_eq!(started.contract, 3);
     let mut host = Host::new();
     response(
         &p,
@@ -472,7 +472,7 @@ fn saved_worker_proposals_resume_through_lead_without_replay_or_completion_bypas
         let commands = p.store.commands(p.task.id)?.len();
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let resumed = p.store.workflow(p.task.id)?.unwrap();
-        assert_eq!(resumed.contract, 2);
+        assert_eq!(resumed.contract, 3);
         assert_eq!(next_role(&p), "orchestrator");
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), attempts);
         assert_eq!(p.store.commands(p.task.id)?.len(), commands);

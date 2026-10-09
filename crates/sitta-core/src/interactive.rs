@@ -82,6 +82,7 @@ pub struct Snapshot {
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
+    pub pull_request: Option<PullRequestObservation>,
     /// While set, the worker waits for this reported quota reset (ms) and then
     /// retries in this app session. Closing the app abandons the wait.
     pub waiting_until: Option<i64>,
@@ -318,6 +319,7 @@ impl TaskController {
                 None
             },
             pending_messages,
+            pull_request: flow.pull_request.clone(),
             publication: flow
                 .publication
                 .map(|id| store.publication(id))
@@ -918,37 +920,6 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
-    fn publication_permission(
-        &mut self,
-        publication: &GitPublication,
-    ) -> Result<Option<CommandPermission>> {
-        if let Some(permission) = &publication.permission {
-            if permission.allowed && permission.policy_revision == self.policy_revision {
-                return Ok(Some(permission.clone()));
-            }
-        }
-        let Some(allowed) = self.poll_request("publication_permission", || {
-            Ok(serde_json::to_value(publication)?)
-        })?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(CommandPermission {
-            policy_revision: self.policy_revision.clone(),
-            allowed,
-            reason:
-                "사용자가 검증된 파일과 표시된 저장소·브랜치의 커밋·푸시·PR 게시를 승인했습니다"
-                    .into(),
-        }))
-    }
-    fn github_executable(&self) -> Result<std::path::PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("gh"))
-            .find(|p| p.is_file())
-            .context("GitHub CLI(gh)를 PATH에서 찾을 수 없습니다")
-    }
-
     fn command_permission(
         &mut self,
         request: &CommandRequest,

@@ -800,6 +800,7 @@ fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result
             let next: serde_json::Value =
                 serde_json::from_slice(&fs::read(p.root.path().join("codex/workflow.json"))?)?;
             let handoff = serde_json::to_string(&flow::Decision {
+                pull_request: None,
                 response: None,
                 plan: None,
                 contribution: None,
@@ -840,7 +841,7 @@ fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result
             assert!(threads.contains("thread/resume"));
         } else {
             assert!(
-                !p.store.report(p.task.id)?.attempts[1]
+                p.store.report(p.task.id)?.attempts[1]
                     .attempt
                     .assignment
                     .writes_workspace
@@ -1485,87 +1486,6 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
     wait(&c, &p, |s| !s.running)?;
     assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?, tools);
-    Ok(())
-}
-
-#[test]
-fn chat_publication_scope_can_be_cancelled_and_resumed_after_controller_restart() -> Result<()> {
-    let (mut p, models) = conversational_publication::fixture()?;
-    conversational_publication::publication_response(&p)?;
-    let mut c = controller(&p, &models)?;
-    send_message(&mut c, "publish", "PR 만들어줘")?;
-    let pending = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|v| v.kind == "publication_permission")
-    })?;
-    let id = pending.publication.as_ref().unwrap().id;
-    assert_eq!(
-        pending.publication.as_ref().unwrap().repository,
-        "fixture/project"
-    );
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    c.apply(Action::Cancel {
-        session: pending.session,
-        revision: pending.revision,
-    })?;
-    let cancelled = wait(&c, &p, |s| !s.running)?;
-    assert!(cancelled.can_run);
-    assert!(p.store.publication(id)?.cancelled);
-    drop(c);
-    p.reopen()?;
-    let mut c = controller(&p, &models)?;
-    assert!(!c.snapshot()?.running);
-    assert!(c.snapshot()?.can_run);
-    run(&mut c, &mut p)?;
-    let pending = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|v| v.kind == "publication_permission")
-    })?;
-    assert_eq!(pending.publication.unwrap().id, id);
-    let snapshot = c.snapshot()?;
-    respond(&mut c, &mut p, &snapshot, false)?;
-    wait(&c, &p, |s| !s.running)?;
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    assert_eq!(p.store.publications(p.task.id)?.len(), 1);
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
-    Ok(())
-}
-
-#[test]
-fn new_message_supersedes_pending_publication_permission() -> Result<()> {
-    let (p, models) = conversational_publication::fixture()?;
-    conversational_publication::publication_response(&p)?;
-    let mut c = controller(&p, &models)?;
-    send_message(&mut c, "publish", "PR 만들어줘")?;
-    wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|v| v.kind == "publication_permission")
-    })?;
-    response(
-        &p,
-        Provider::Codex,
-        &serde_json::to_string(&flow::Decision {
-            response: Some("게시 대신 완료 내용을 설명합니다".into()),
-            plan: None,
-            contribution: None,
-            progress: Progress::default(),
-            action: flow::Action::Reply,
-        })?,
-        None,
-    )?;
-    send_message(&mut c, "instead", "게시하지 말고 완료 내용만 설명해")?;
-    let settled = wait(&c, &p, |s| !s.running)?;
-    assert!(settled.pending.is_none());
-    assert_eq!(settled.pending_messages, 0);
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
-    assert!(matches!(
-        p.store.workflow(p.task.id)?.unwrap().action,
-        flow::Action::Reply
-    ));
     Ok(())
 }
 
