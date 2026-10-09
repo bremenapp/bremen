@@ -233,6 +233,12 @@ fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     ensure!(config.orchestrator.is_some(), "a team requires a lead role");
+    normalize_definitions(db, config)
+}
+
+// Historical configurations may lack a lead. Import their definitions without
+// turning a new-write requirement into a database-open requirement.
+fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     config.per_call_permissions();
     config.validate()?;
     ensure!(
@@ -343,7 +349,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
             role.inherits_role_model = false;
             role.inherits_role_effort = false;
         }
-        normalize(db, &mut config)?;
+        normalize_definitions(db, &mut config)?;
         if fresh {
             for member in &mut config.roles {
                 member.inherits_role_model = true;

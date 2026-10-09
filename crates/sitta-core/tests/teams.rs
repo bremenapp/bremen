@@ -1114,7 +1114,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
 }
 
 #[test]
-fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() {
+fn v18_role_migration_preserves_leadless_history_and_distinct_definitions() {
     let mut p = Project::new();
     let first = p.store.create_team(config("First", "a")).unwrap();
     let mut second = config("Second", "b");
@@ -1136,6 +1136,7 @@ fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() 
         )
         .unwrap();
     let mut legacy: serde_json::Value = serde_json::from_str(&original).unwrap();
+    legacy["orchestrator"] = serde_json::Value::Null;
     legacy["fallbacks"] = serde_json::json!([{"id":"old", "model":model("b"), "effort":{"mode":"fixed","value":{"kind":"model_defined"}}}]);
     for role in legacy["roles"].as_array_mut().unwrap() {
         role.as_object_mut().unwrap().remove("definition");
@@ -1178,6 +1179,15 @@ fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() 
         .iter()
         .find(|t| t.reference.id == second.reference.id)
         .unwrap();
+    assert!(a.config.orchestrator.is_none());
+    assert!(p
+        .store
+        .create_task_with_team(
+            "New work needs a lead",
+            &task.workspace,
+            Some(a.reference.id)
+        )
+        .is_err());
     assert_ne!(a.config.roles[0].definition, b.config.roles[0].definition);
     assert_ne!(
         a.config.roles[0].instructions,

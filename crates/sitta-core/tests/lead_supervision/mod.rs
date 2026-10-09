@@ -60,6 +60,14 @@ fn delegated_completion_returns_to_lead_across_all_provider_pairs() -> Result<()
             response(&p, worker_provider, &decision(&p, complete()), Some(GOOD))?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
             assert_eq!(next_role(&p), "orchestrator");
+            let flow::Action::Model { request: returned } =
+                p.store.workflow(p.task.id)?.unwrap().action
+            else {
+                unreachable!()
+            };
+            assert_eq!(returned.purpose, flow::Purpose::ReadOnly);
+            assert_eq!(returned.model, lead.model);
+            assert_eq!(returned.effort, lead.effort);
             assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
             assert!(p
                 .store
@@ -262,7 +270,137 @@ fn independent_review_returns_to_lead_and_remains_required_for_completion() -> R
             .writes_workspace
     );
     response(&p, Provider::Codex, &decision(&p, complete()), None)?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({
+            "text": decision(&p, complete()),
+            "native_commands": [["/bin/cat", "api.py"]]
+        }))?,
+    )?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+    let report = p.store.report(p.task.id)?;
+    let final_lead = &report.attempts.last().unwrap().attempt;
+    assert_eq!(final_lead.assignment.purpose, Some(flow::Purpose::ReadOnly));
+    assert!(!final_lead.assignment.writes_workspace);
+    assert!(p
+        .store
+        .agent_tools(p.task.id, 0, 100)?
+        .iter()
+        .any(|tool| tool.attempt_id == final_lead.id && tool.status == AgentToolStatus::Completed));
+    Ok(())
+}
+
+#[test]
+fn lead_can_explicitly_request_work_after_read_only_result_inspection() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+    let lead = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let worker = request(
+        &models.catalog,
+        Provider::Claude,
+        "implementation",
+        flow::Purpose::Work,
+    );
+    start(&mut p, lead.clone(), std::slice::from_ref(&worker))?;
+    let mut host = Host::new();
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: worker }),
+        None,
+    )?;
+    models.advance(&mut p, &mut host)?;
+    response(&p, Provider::Claude, &decision(&p, complete()), Some(BAD))?;
+    models.advance(&mut p, &mut host)?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: lead }),
+        None,
+    )?;
+    models.advance(&mut p, &mut host)?;
+    response(&p, Provider::Codex, &decision(&p, complete()), Some(GOOD))?;
     models.advance(&mut p, &mut host)?;
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(
+        report.attempts[2].attempt.assignment.purpose,
+        Some(flow::Purpose::ReadOnly)
+    );
+    assert_eq!(
+        report.attempts[3].attempt.assignment.purpose,
+        Some(flow::Purpose::Work)
+    );
+    assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
+    Ok(())
+}
+
+#[test]
+fn starting_a_historical_permission_snapshot_keeps_the_legacy_workflow() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let lead = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let reviewer = request(
+        &models.catalog,
+        Provider::Codex,
+        "verification",
+        flow::Purpose::Review,
+    );
+    let team = p.store.task_execution_snapshot(p.task.id)?;
+    let mut historical = team.config;
+    historical.permission_contract = PermissionContract::LegacyRoles;
+    historical.preferences = ExecutionPreferences {
+        model: Preference::Fixed(lead.model.clone()),
+        effort: Preference::Fixed(lead.effort.clone()),
+    };
+    for role in &mut historical.roles {
+        role.execution = ExecutionOverrides::default();
+        role.kind = Some(if role.id == "verification" {
+            RoleKind::Review
+        } else {
+            RoleKind::Work
+        });
+        role.required = matches!(role.id.as_str(), "orchestrator" | "verification");
+    }
+    let db = rusqlite::Connection::open(&p.db)?;
+    let original = serde_json::to_string(&historical)?;
+    db.execute(
+        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+        rusqlite::params![team.reference.id, team.reference.revision, original],
+    )?;
+    p.reopen()?;
+    let started = p.store.start_workflow(p.task.id, lead)?;
+    assert_eq!(started.contract, 1);
+    let mut host = Host::new();
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: reviewer }),
+        Some(GOOD),
+    )?;
+    models.advance(&mut p, &mut host)?;
+    response(&p, Provider::Codex, &decision(&p, complete()), None)?;
+    models.advance(&mut p, &mut host)?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    assert_eq!(
+        db.query_row(
+            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![team.reference.id, team.reference.revision],
+            |r| r.get::<_, String>(0)
+        )?,
+        original
+    );
     Ok(())
 }

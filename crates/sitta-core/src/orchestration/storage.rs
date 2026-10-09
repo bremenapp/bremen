@@ -295,7 +295,13 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
-            contract: 2,
+            // An old, not-yet-started task still owns its fixed role permissions.
+            // Its Work lead cannot enter the new read-only verification return.
+            contract: if team.config.permission_contract == PermissionContract::PerCall {
+                2
+            } else {
+                1
+            },
             task_id,
             revision: 1,
             team: team.reference,
@@ -439,13 +445,19 @@ impl Store {
                 .context("a task requires a lead")?;
             let owner = attempt(&tx, attempt_id)?;
             if owner.assignment.role != lead {
-                let return_to_lead = ModelRequest::configured(
+                let mut return_to_lead = ModelRequest::configured(
                     &team,
                     lead,
                     flow.orchestration_request.as_ref().and_then(|r| r.function.as_deref()),
                     "Inspect the delegated result against its assigned scope and acceptance criteria, actual artifacts and recorded checks. Decide whether to request a focused repair, assign remaining work, ask the user or finish. Preserve valid evidence and the existing plan unless requirements change.",
                     "delegated result requires lead verification",
                 )?;
+                if team.config.permission_contract == PermissionContract::PerCall {
+                    // Inspection must not invalidate an independent review by
+                    // running tools under writing authority. The lead can
+                    // explicitly request work if the result needs repairs.
+                    return_to_lead.purpose = Purpose::ReadOnly;
+                }
                 match &decision.action {
                     Action::Model { request } if request.role == owner.assignment.role => {}
                     Action::Check { .. } => {
