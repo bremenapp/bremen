@@ -295,7 +295,7 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
-            contract: 1,
+            contract: 2,
             task_id,
             revision: 1,
             team: team.reference,
@@ -413,7 +413,7 @@ impl Store {
         flow: &mut Workflow,
         attempt_id: i64,
         input_command: Option<i64>,
-        decision: Decision,
+        mut decision: Decision,
     ) -> Result<()> {
         let tx = self
             .db
@@ -429,6 +429,55 @@ impl Store {
                 "publish/reply requires a completed follow-up"
             )
         );
+        let mut result_feedback = None;
+        if flow.contract >= 2 {
+            let team = crate::limits::effective_execution(&tx, task.id)?;
+            let lead = team
+                .config
+                .orchestrator
+                .as_deref()
+                .context("a task requires a lead")?;
+            let owner = attempt(&tx, attempt_id)?;
+            if owner.assignment.role != lead {
+                let return_to_lead = ModelRequest::configured(
+                    &team,
+                    lead,
+                    flow.orchestration_request.as_ref().and_then(|r| r.function.as_deref()),
+                    "Inspect the delegated result against its assigned scope and acceptance criteria, actual artifacts and recorded checks. Decide whether to request a focused repair, assign remaining work, ask the user or finish. Preserve valid evidence and the existing plan unless requirements change.",
+                    "delegated result requires lead verification",
+                )?;
+                match &decision.action {
+                    Action::Model { request } if request.role == owner.assignment.role => {}
+                    Action::Check { .. } => {
+                        // Both outcomes return to the lead; a worker cannot choose
+                        // another specialist or finish the task through checks.
+                        if let Action::Check {
+                            on_failure,
+                            on_success,
+                            ..
+                        } = &mut decision.action
+                        {
+                            *on_failure = return_to_lead.clone();
+                            *on_success = Some(Box::new(return_to_lead));
+                        }
+                    }
+                    _ => {
+                        result_feedback = Some(format!(
+                            "Delegated role {} returned this proposal: {}. Treat its claims as unverified until you inspect the referenced artifacts and recorded results.",
+                            owner.assignment.role, serde_json::to_string(&decision.action)?
+                        ));
+                        if let Action::Complete { assessment } = &decision.action {
+                            if decision.contribution.is_none() {
+                                decision.contribution = Some(assessment.clone());
+                            }
+                        }
+                        decision.action = Action::Model {
+                            request: return_to_lead,
+                        };
+                    }
+                }
+            }
+        }
         crate::task_plan::accept(
             &tx,
             &task,
@@ -472,7 +521,7 @@ impl Store {
             next.last_response = decision.response.clone();
         }
         next.active = None;
-        next.feedback.clear();
+        next.feedback = result_feedback.unwrap_or_default();
         next.decision_repair = None;
         next.verification = None;
         next.checkpoint = Some(saved.id);
@@ -770,7 +819,7 @@ impl Store {
             flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
-        flow.contract = 1;
+        flow.contract = flow.contract.max(1);
         flow.decision_repair = None;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
@@ -883,7 +932,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut next = flow.clone();
-        next.contract = 1;
+        next.contract = next.contract.max(1);
         next.decision_repair = None;
         next.team = team.reference;
         next.checkpoint = Some(saved.id);

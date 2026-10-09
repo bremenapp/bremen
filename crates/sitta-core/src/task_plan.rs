@@ -214,6 +214,21 @@ fn apply_plan(
             "only the team's orchestration role may change responsibilities"
         );
         proposal.validate(&team.config)?;
+        if crate::orchestration::storage::read(db, task.id)?.is_some_and(|f| f.contract >= 2) {
+            ensure!(
+                proposal
+                    .responsibilities
+                    .iter()
+                    .any(|d| Some(d.role.as_str()) == team.config.orchestrator.as_deref()),
+                Rejected::new(Issue::Plan, "the lead responsibility cannot be omitted")
+            );
+        }
+        if current
+            .as_ref()
+            .is_some_and(|p| p.team == team.reference && p.plan == *proposal)
+        {
+            return Ok(current);
+        }
         let revision = current
             .as_ref()
             .map_or(0, |p| p.revision)
@@ -379,6 +394,26 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         "task plan belongs to another team revision"
     );
     let team = crate::teams::revision(db, current.team)?;
+    if crate::orchestration::storage::read(db, task.id)?.is_some_and(|f| f.contract >= 2) {
+        let lead = team
+            .config
+            .orchestrator
+            .as_deref()
+            .context("a task requires a lead")?;
+        let saved = latest_checkpoint(db, task.id)?.context("missing lead checkpoint")?;
+        let owner = saved.attempt_id.map(|id| attempt(db, id)).transpose()?;
+        ensure!(
+            saved.workspace_revision == revision
+                && owner.as_ref().is_some_and(|a| a.assignment.role == lead
+                    && a.outcome == Some(Outcome::Succeeded)
+                    && a.stop.as_ref().is_some_and(StopEvidence::confirmed))
+                && current.plan.responsibilities.iter().any(|d| d.role == lead),
+            Rejected::new(
+                Issue::UnfinishedRole,
+                "the lead must inspect the delegated results before completion"
+            )
+        );
+    }
     for duty in &current.plan.responsibilities {
         let result = current
             .evidence

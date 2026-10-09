@@ -232,6 +232,7 @@ fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 }
 
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
+    ensure!(config.orchestrator.is_some(), "a team requires a lead role");
     config.per_call_permissions();
     config.validate()?;
     ensure!(
@@ -426,6 +427,27 @@ fn compose(
     catalog: &[ModelCapabilities],
 ) -> Result<ExecutionConfig> {
     ensure!(!selected.is_empty(), "select at least one role");
+    let planner = match planner {
+        Some(id) => id,
+        None => {
+            let default = crate::teams::revision(db, crate::teams::choose(db, None)?)?;
+            let id = default
+                .config
+                .orchestrator
+                .as_deref()
+                .context("the default team requires a lead")?;
+            default
+                .config
+                .role(id)?
+                .definition
+                .context("the lead role definition is missing")?
+                .id
+        }
+    };
+    ensure!(
+        selected.iter().any(|r| r.id == planner),
+        "include the lead role or explicitly designate a selected role as lead"
+    );
     let mut config = ExecutionConfig::recommended(name, &[], &[])?;
     config.roles.clear();
     config.functions.clear();
@@ -455,7 +477,7 @@ fn compose(
             );
         }
         let id = format!("role-{}", reference.id);
-        if planner == Some(reference.id) || (planner.is_none() && config.orchestrator.is_none()) {
+        if planner == reference.id {
             config.orchestrator = Some(id.clone());
         }
         let mut functions = Vec::new();

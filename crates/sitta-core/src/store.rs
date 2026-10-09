@@ -1497,6 +1497,24 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
         "verification failed"
     );
     crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
+    if let Some(flow) =
+        crate::orchestration::storage::read(db, task.id)?.filter(|f| f.contract >= 2)
+    {
+        let team = crate::teams::revision(db, flow.team)?;
+        ensure!(
+            team.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
+                && flow.checkpoint == Some(saved.id)
+                && matches!(
+                    flow.action,
+                    crate::orchestration::Action::Complete { .. }
+                        | crate::orchestration::Action::Check {
+                            on_success: None,
+                            ..
+                        }
+                ),
+            "completion requires an accepted lead decision for the current checkpoint"
+        );
+    }
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
     Ok(())

@@ -14,6 +14,8 @@ const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.st
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
+#[path = "lead_supervision/mod.rs"]
+mod lead_supervision;
 fn check() -> CommandRequest {
     CommandRequest {
         program: "/usr/bin/python3".into(),
@@ -261,6 +263,22 @@ fn start(
     p.store.start_workflow(p.task.id, initial)
 }
 
+// Persist contract 1 exactly as an existing installation would have saved it.
+// These tests retain its direct specialist handoff/completion semantics.
+fn start_legacy(
+    p: &mut Project,
+    initial: flow::ModelRequest,
+    roles: &[flow::ModelRequest],
+) -> Result<flow::Workflow> {
+    let mut value = start(p, initial, roles)?;
+    value.contract = 1;
+    rusqlite::Connection::open(&p.db)?.execute(
+        "UPDATE orchestrations SET data=?1 WHERE task_id=?2",
+        rusqlite::params![serde_json::to_string(&value)?, p.task.id],
+    )?;
+    Ok(value)
+}
+
 fn decision(p: &Project, action: flow::Action) -> String {
     let flow = p.store.workflow(p.task.id).unwrap().unwrap();
     let active = match &flow.action {
@@ -380,7 +398,7 @@ fn git(p: &Project, args: &[&str]) -> Result<()> {
 }
 
 #[test]
-fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Result<()> {
+fn legacy_all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Result<()> {
     for (index, writer) in PROVIDERS.into_iter().enumerate() {
         let reviewer = PROVIDERS[(index + 1) % PROVIDERS.len()];
         let mut p = Project::new()?;
@@ -411,7 +429,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
             "verification",
             flow::Purpose::Review,
         );
-        start(&mut p, initial, &[repair.clone(), review.clone()])?;
+        start_legacy(&mut p, initial, &[repair.clone(), review.clone()])?;
         let mut host = Host::new();
         for contents in [BAD, GOOD] {
             response(
@@ -1333,7 +1351,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
 }
 
 #[test]
-fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
+fn legacy_crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
     let mut p = Project::new()?;
     fs::write(
         p.workspace.join("api.py"),
@@ -1352,7 +1370,7 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         "implementation",
         flow::Purpose::Work,
     );
-    start(&mut p, review, std::slice::from_ref(&repair))?;
+    start_legacy(&mut p, review, std::slice::from_ref(&repair))?;
     response(
         &p,
         Provider::Codex,
@@ -1492,7 +1510,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
 }
 
 #[test]
-fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result<()> {
+fn legacy_development_checks_handoff_to_the_configured_independent_reviewer() -> Result<()> {
     for (index, reviewer) in PROVIDERS.into_iter().enumerate() {
         let writer = PROVIDERS[(index + 1) % PROVIDERS.len()];
         let mut p = Project::new()?;
@@ -1510,7 +1528,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
             "verification",
             flow::Purpose::Review,
         );
-        start(&mut p, initial, &[implementation.clone(), review.clone()])?;
+        start_legacy(&mut p, initial, &[implementation.clone(), review.clone()])?;
         let mut host = Host::new();
         response(
             &p,
@@ -1590,7 +1608,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
 }
 
 #[test]
-fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
+fn legacy_implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
     for mode in ["replan", "finish", "model", "effort", "unassigned"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
@@ -1612,7 +1630,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             "verification",
             flow::Purpose::Review,
         );
-        start(
+        start_legacy(
             &mut p,
             initial.clone(),
             &[implementation.clone(), review.clone()],
@@ -1721,7 +1739,7 @@ fn independent_command(p: &mut Project, program: &str) -> Result<CommandRun> {
 }
 
 #[test]
-fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()> {
+fn legacy_assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()> {
     for mode in ["files", "failed-check", "native-command"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
@@ -1737,7 +1755,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
             "verification",
             flow::Purpose::Review,
         );
-        start(&mut p, initial.clone(), std::slice::from_ref(&review))?;
+        start_legacy(&mut p, initial.clone(), std::slice::from_ref(&review))?;
         let mut host = Host::new();
         response(
             &p,
@@ -2493,7 +2511,8 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
 }
 
 #[test]
-fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it() -> Result<()> {
+fn legacy_independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_it(
+) -> Result<()> {
     for (provider, succeeds) in [
         (Provider::Codex, true),
         (Provider::Codex, false),
@@ -2532,7 +2551,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
             flow::Purpose::Review,
         );
         let security = request(&models.catalog, provider, "security", flow::Purpose::Review);
-        start(&mut p, first, &[review.clone(), security.clone()])?;
+        start_legacy(&mut p, first, &[review.clone(), security.clone()])?;
         let mut host = Host::new();
         host.allow_children = true;
         response(
@@ -4039,7 +4058,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
             model: None,
             required: false,
         }],
-        None,
+        Some(role.reference.id),
         &models.catalog,
     )?;
     p.pin_fixture_team(team.reference)?;

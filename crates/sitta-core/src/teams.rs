@@ -827,12 +827,14 @@ pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<ExecutionRef>
 }
 
 pub(crate) fn attach(db: &Connection, task: i64, team: ExecutionRef) -> Result<()> {
+    let config = revision(db, team)?.config;
+    let lead = config
+        .orchestrator
+        .as_deref()
+        .context("a new task requires a lead role")?;
+    config.role(lead)?;
     ensure!(
-        revision(db, team)?
-            .config
-            .roles
-            .iter()
-            .all(|r| !r.effort_requires_selection),
+        config.roles.iter().all(|r| !r.effort_requires_selection),
         "choose a supported effort for each role before creating a task"
     );
     db.execute("INSERT INTO task_teams VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision", params![task, team.id, team.revision])?;

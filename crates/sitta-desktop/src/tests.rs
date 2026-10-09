@@ -568,7 +568,7 @@ fn native_contract_matches_swift() -> Result<()> {
             model: None,
             required: true,
         }],
-        planner: None,
+        planner: Some(role.reference.id),
     })?;
     let team: ExecutionSnapshot = serde_json::from_value(team_value.clone())?;
     let override_value = host.dispatch(Request::SetRoleModel {
@@ -1217,7 +1217,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
                 model: None,
                 required: true,
             }],
-            planner: None,
+            planner: Some(role.reference.id),
         })?)?;
     assert!(team.config.roles[0].inherits_role_model);
     assert_eq!(team.config.roles[0].kind, None);
@@ -1369,7 +1369,24 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                 );
             }
         }
-        let first = create_host_role(&mut host, "General")?;
+        let first = if kind == "role" {
+            let team = host.store.default_team()?;
+            let lead = team
+                .config
+                .roles
+                .iter()
+                .find(|r| Some(r.id.as_str()) == team.config.orchestrator.as_deref())
+                .unwrap()
+                .definition
+                .unwrap();
+            let mut definition = host.store.role_revision(lead)?.definition;
+            definition.model = Some(host.settings.catalog[0].model.clone());
+            definition.effort = Some(Effort::Level("low".into()));
+            host.store
+                .update_role(lead, definition, &host.settings.catalog)?
+        } else {
+            create_host_role(&mut host, "General")?
+        };
         let mut roles = vec![first.reference];
         if kind == "ad_hoc" || (kind == "legacy" && mode == WorkspaceMode::GitWorktree) {
             roles.push(create_host_role(&mut host, "Explore")?.reference);
@@ -1386,7 +1403,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                             effort: None,
                             required: false,
                         }],
-                        None,
+                        Some(first.reference.id),
                         &host.settings.catalog,
                     )?
                     .reference,

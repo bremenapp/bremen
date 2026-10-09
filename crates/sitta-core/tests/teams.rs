@@ -893,7 +893,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     }];
     let a = p
         .store
-        .create_role_team("A", &bindings, None, &catalog())
+        .create_role_team("A", &bindings, Some(role.reference.id), &catalog())
         .unwrap();
     let b = p.store.copy_team(a.reference, "B").unwrap();
     let b = p
@@ -987,7 +987,12 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
     fs::create_dir(&workspace).unwrap();
     let task = p
         .store
-        .create_task_with_roles("One role", &workspace, &[general.reference], None)
+        .create_task_with_roles(
+            "One role",
+            &workspace,
+            &[general.reference],
+            Some(general.reference.id),
+        )
         .unwrap();
     let snapshot = p.store.execution_snapshot(task.team.unwrap()).unwrap();
     assert_eq!(snapshot.config.composition, CompositionKind::AdHoc);
@@ -1223,7 +1228,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
                 model: None,
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog(),
         )
         .unwrap();
@@ -1239,7 +1244,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
                 model: Some(model("a")),
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog(),
         )
         .unwrap();
@@ -1381,7 +1386,12 @@ fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_t
     let b = user_role(&mut p.store, "Second", "b");
     let task = p
         .store
-        .create_task_with_roles("both", &workspace, &[a.reference, b.reference], None)
+        .create_task_with_roles(
+            "both",
+            &workspace,
+            &[a.reference, b.reference],
+            Some(a.reference.id),
+        )
         .unwrap();
     let pinned = p.store.task_execution_snapshot(task.id).unwrap();
     for (member, expected) in pinned.config.roles.iter().zip(["a", "b"]) {
@@ -1418,7 +1428,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
                 model: Some(model("a")),
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog(),
         )
         .unwrap();
@@ -1639,7 +1649,7 @@ fn effort_inheritance_is_independent_and_incompatible_crews_wait_for_user_select
                         effort,
                         required: false,
                     }],
-                    None,
+                    Some(role.reference.id),
                     &catalog(),
                 )
                 .unwrap(),
@@ -1779,7 +1789,7 @@ fn compatible_model_change_retains_effort_and_reset_changes_only_requested_dimen
                 effort: Some("high".into()),
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog,
         )
         .unwrap();
@@ -1835,7 +1845,7 @@ fn v21_effort_and_inheritance_project_without_rewriting_task_or_role_json() {
                 effort: None,
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog(),
         )
         .unwrap();
@@ -1915,7 +1925,19 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert!(initial
         .iter()
         .any(|crew| matches!(crew, Crew::Team(team) if team.reference.id == 1)));
-    let role = user_role(&mut p.store, "Single crew", "a");
+    let initial = p.store.default_team().unwrap();
+    let lead = initial
+        .config
+        .roles
+        .iter()
+        .find(|r| Some(r.id.as_str()) == initial.config.orchestrator.as_deref())
+        .unwrap()
+        .definition
+        .unwrap();
+    let mut definition = p.store.role_revision(lead).unwrap().definition;
+    definition.model = Some(model("a"));
+    definition.effort = Some("low".into());
+    let role = p.store.update_role(lead, definition, &catalog()).unwrap();
     let before = p.store.crews().unwrap();
     let workspace = p.root.path().join("crew-role");
     fs::create_dir(&workspace).unwrap();
@@ -1989,7 +2011,7 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
                 effort: None,
                 required: false,
             }],
-            None,
+            Some(role.reference.id),
             &catalog(),
         )
         .unwrap();
@@ -2206,5 +2228,53 @@ fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams()
             .unwrap()
             .reference,
         current.reference
+    );
+}
+
+#[test]
+fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
+    let mut p = Project::new();
+    let original = p.store.default_team().unwrap();
+    let mut config = original.config.clone();
+    config.orchestrator = None;
+    assert!(p.store.update_team(original.reference, config).is_err());
+    let mut config = original.config.clone();
+    config
+        .roles
+        .retain(|r| Some(&r.id) != config.orchestrator.as_ref());
+    assert!(p.store.update_team(original.reference, config).is_err());
+    assert_eq!(p.store.default_team().unwrap(), original);
+    let specialist = user_role(&mut p.store, "Designer", "a");
+    let workspace = p.root.path().join("missing-lead");
+    fs::create_dir(&workspace).unwrap();
+    assert!(p
+        .store
+        .create_task_with_crew(
+            "Design",
+            &workspace,
+            &CrewSelection::Role {
+                role: specialist.reference
+            }
+        )
+        .is_err());
+    assert!(p
+        .store
+        .create_task_with_roles("Design", &workspace, &[specialist.reference], None)
+        .is_err());
+    // A user can deliberately designate a configured role as lead; the core
+    // does not infer responsibilities from display names or model providers.
+    let task = p
+        .store
+        .create_task_with_roles(
+            "Lead design",
+            &workspace,
+            &[specialist.reference],
+            Some(specialist.reference.id),
+        )
+        .unwrap();
+    let saved = p.store.task_execution_snapshot(task.id).unwrap();
+    assert_eq!(
+        saved.config.orchestrator.as_deref(),
+        Some(saved.config.roles[0].id.as_str())
     );
 }

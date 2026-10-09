@@ -1644,7 +1644,13 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         .unwrap();
     let task = p
         .store
-        .create_git_task_with_roles("one role", &p.source, "HEAD", &[role.reference], None)
+        .create_git_task_with_roles(
+            "one role",
+            &p.source,
+            "HEAD",
+            &[role.reference],
+            Some(role.reference.id),
+        )
         .unwrap();
     let config = p.store.execution_snapshot(task.team.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
