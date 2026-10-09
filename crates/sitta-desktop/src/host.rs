@@ -69,6 +69,14 @@ pub(super) enum Request {
         expected: RoleRef,
         definition: RoleDefinition,
     },
+    DeleteRole {
+        expected: RoleRef,
+    },
+    UpdateRoleTeam {
+        expected: ExecutionRef,
+        bindings: Vec<RoleBinding>,
+        planner: Option<i64>,
+    },
     CreateRoleTeam {
         name: String,
         bindings: Vec<RoleBinding>,
@@ -645,6 +653,20 @@ impl AppHost {
             } => Ok(serde_json::to_value(self.store.update_role(
                 expected,
                 definition,
+                &self.settings.catalog,
+            )?)?),
+            Request::DeleteRole { expected } => {
+                self.store.delete_role(expected)?;
+                Ok(json!({ "crews": self.store.crews()?, "models": self.settings.catalog }))
+            }
+            Request::UpdateRoleTeam {
+                expected,
+                bindings,
+                planner,
+            } => Ok(serde_json::to_value(self.store.update_role_team(
+                expected,
+                &bindings,
+                planner,
                 &self.settings.catalog,
             )?)?),
             Request::CreateRoleTeam {

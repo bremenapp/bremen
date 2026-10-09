@@ -589,6 +589,27 @@ fn native_contract_matches_swift() -> Result<()> {
         model: None,
         effort: Some("high".into()),
     })?;
+    let configured: ExecutionSnapshot = serde_json::from_value(effort_override.clone())?;
+    replies.insert(
+        "updated_team".into(),
+        host.dispatch(Request::UpdateRoleTeam {
+            expected: configured.reference,
+            bindings: vec![RoleBinding {
+                role: role.reference,
+                model: None,
+                effort: Some("high".into()),
+                required: true,
+            }],
+            planner: Some(role.reference.id),
+        })?,
+    );
+    let removed = create_host_role(&mut host, "Removed role")?;
+    replies.insert(
+        "deleted_role".into(),
+        host.dispatch(Request::DeleteRole {
+            expected: removed.reference,
+        })?,
+    );
     replies.insert("effort_override".into(), effort_override);
     replies.insert(
         "task_execution".into(),
@@ -703,7 +724,11 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 49);
+    assert_eq!(requests.len(), 51);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::DeleteRole { .. })));
+    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRoleTeam { bindings, planner: Some(_), .. } if bindings.len() == 1 && bindings[0].effort == Some("high".into()))));
     assert!(requests.iter().any(|r| matches!(
         r,
         Request::Action {
@@ -1645,5 +1670,116 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let lead = create_host_role(&mut host, "Lead")?;
+    let specialist = create_host_role(&mut host, "Designer")?;
+    let team: ExecutionSnapshot = serde_json::from_value(
+        host.dispatch(Request::CreateRoleTeam {
+            name: "Design".into(),
+            bindings: [lead.reference, specialist.reference]
+                .into_iter()
+                .map(|role| RoleBinding {
+                    role,
+                    model: None,
+                    effort: None,
+                    required: false,
+                })
+                .collect(),
+            planner: Some(lead.reference.id),
+        })?,
+    )?;
+    let task =
+        host.store
+            .create_task_with_team("Pinned design", &p.workspace, Some(team.reference.id))?;
+    assert!(host
+        .dispatch(Request::DeleteRole {
+            expected: specialist.reference
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::DeleteRole {
+            expected: lead.reference
+        })
+        .is_err());
+    let binding = |role| RoleBinding {
+        role,
+        model: None,
+        effort: None,
+        required: false,
+    };
+    assert!(host
+        .dispatch(Request::UpdateRoleTeam {
+            expected: team.reference,
+            bindings: vec![binding(specialist.reference)],
+            planner: None,
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::UpdateRoleTeam {
+            expected: team.reference,
+            bindings: vec![RoleBinding {
+                effort: Some("unsupported".into()),
+                ..binding(lead.reference)
+            }],
+            planner: None,
+        })
+        .is_err());
+    let updated: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::UpdateRoleTeam {
+            expected: team.reference,
+            bindings: vec![binding(lead.reference)],
+            planner: None,
+        })?)?;
+    assert_eq!(updated.config.name, team.config.name);
+    assert_eq!(updated.config.orchestrator, team.config.orchestrator);
+    assert_eq!(updated.config.instructions, team.config.instructions);
+    assert!(host
+        .dispatch(Request::UpdateRoleTeam {
+            expected: team.reference,
+            bindings: vec![binding(lead.reference)],
+            planner: None,
+        })
+        .is_err());
+    let added: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::UpdateRoleTeam {
+            expected: updated.reference,
+            bindings: vec![binding(lead.reference), binding(specialist.reference)],
+            planner: None,
+        })?)?;
+    assert_eq!(added.config.roles.len(), 2);
+    let removed: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::UpdateRoleTeam {
+            expected: added.reference,
+            bindings: vec![binding(lead.reference)],
+            planner: None,
+        })?)?;
+    let crews = host.dispatch(Request::DeleteRole {
+        expected: specialist.reference,
+    })?;
+    assert!(!crews["crews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["kind"] == "role" && c["value"]["reference"]["id"] == specialist.reference.id));
+    assert_eq!(host.store.task_execution_snapshot(task.id)?, team);
+    assert!(host
+        .dispatch(Request::UpdateRoleTeam {
+            expected: removed.reference,
+            bindings: vec![binding(lead.reference), binding(specialist.reference)],
+            planner: None,
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::UpdateRole {
+            expected: specialist.reference,
+            definition: specialist.definition
+        })
+        .is_err());
+    assert!(host.store.report(task.id)?.attempts.is_empty());
     Ok(())
 }

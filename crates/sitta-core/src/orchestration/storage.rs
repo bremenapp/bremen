@@ -192,14 +192,25 @@ fn lead_request(
         .as_deref()
         .context("a task requires a lead")?;
     let previous = if flow.team == team.reference {
-        match flow
+        let saved = flow
             .orchestration_request
             .as_ref()
-            .filter(|r| r.role == lead)
-            .or_else(|| (flow.source.role == lead).then_some(&flow.source))
-        {
-            Some(request) => Some(request.clone()),
-            None => previous_orchestration_request(db, flow.task_id, team, lead)?,
+            .filter(|r| r.role == lead);
+        let source = (flow.source.role == lead).then_some(&flow.source);
+        if flow.contract < 2 {
+            // Contract 1 kept the bootstrap in orchestration_request even after
+            // a later lead call changed purpose or function. Prefer that later
+            // source/admitted call before falling back to the initial binding.
+            match source {
+                Some(request) => Some(request.clone()),
+                None => previous_orchestration_request(db, flow.task_id, team, lead)?
+                    .or_else(|| saved.cloned()),
+            }
+        } else {
+            match saved.or(source) {
+                Some(request) => Some(request.clone()),
+                None => previous_orchestration_request(db, flow.task_id, team, lead)?,
+            }
         }
     } else {
         None

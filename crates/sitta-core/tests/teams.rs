@@ -1495,7 +1495,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        25
+        26
     );
     assert_eq!(
         p.store
@@ -1997,7 +1997,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        25
+        26
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2287,4 +2287,347 @@ fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
         saved.config.orchestrator.as_deref(),
         Some(saved.config.roles[0].id.as_str())
     );
+}
+
+#[test]
+fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team() {
+    let mut p = Project::new();
+    let lead = user_role(&mut p.store, "Lead", "a");
+    let specialist = user_role(&mut p.store, "Designer", "a");
+    let bindings: Vec<_> = [lead.reference, specialist.reference]
+        .into_iter()
+        .map(|role| RoleBinding {
+            role,
+            model: None,
+            effort: None,
+            required: false,
+        })
+        .collect();
+    let team = p
+        .store
+        .create_role_team("Design", &bindings, Some(lead.reference.id), &catalog())
+        .unwrap();
+    let copy = p.store.copy_team(team.reference, "Design copy").unwrap();
+    let task = p.task("saved-role-history", Some(team.reference.id));
+    let workspace = p.root.path().join("ad-hoc-role-history");
+    fs::create_dir(&workspace).unwrap();
+    let ad_hoc = p
+        .store
+        .create_task_with_roles(
+            "Design",
+            &workspace,
+            &[lead.reference, specialist.reference],
+            Some(lead.reference.id),
+        )
+        .unwrap();
+    let pinned_ad_hoc = p.store.task_execution_snapshot(ad_hoc.id).unwrap();
+    assert!(p.store.delete_role(specialist.reference).is_err());
+    assert!(p.store.delete_role(lead.reference).is_err());
+    let mut invalid = team.config.clone();
+    invalid
+        .roles
+        .retain(|r| r.definition != Some(lead.reference));
+    assert!(p.store.update_team(team.reference, invalid).is_err());
+    for (index, saved) in [team.clone(), copy].into_iter().enumerate() {
+        let mut config = saved.config;
+        config
+            .roles
+            .retain(|r| r.definition != Some(specialist.reference));
+        p.store.update_team(saved.reference, config).unwrap();
+        if index == 0 {
+            assert!(p.store.delete_role(specialist.reference).is_err());
+        }
+    }
+    let mut definition = specialist.definition.clone();
+    definition.instructions = "Inspect the requested design".into();
+    let latest = p
+        .store
+        .update_role(specialist.reference, definition, &catalog())
+        .unwrap();
+    assert!(p.store.delete_role(specialist.reference).is_err());
+    p.store.delete_role(latest.reference).unwrap();
+    p.reopen();
+    assert!(!p
+        .store
+        .roles()
+        .unwrap()
+        .iter()
+        .any(|r| r.reference.id == specialist.reference.id));
+    assert!(!p
+        .store
+        .crews()
+        .unwrap()
+        .iter()
+        .any(|c| matches!(c, Crew::Role(r) if r.reference.id == specialist.reference.id)));
+    assert_eq!(
+        p.store
+            .role_revision(specialist.reference)
+            .unwrap()
+            .definition,
+        specialist.definition
+    );
+    assert_eq!(
+        p.store.role_revision(latest.reference).unwrap().definition,
+        latest.definition
+    );
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    assert_eq!(
+        p.store.task_execution_snapshot(ad_hoc.id).unwrap(),
+        pinned_ad_hoc
+    );
+    assert!(p
+        .store
+        .update_role(latest.reference, latest.definition.clone(), &catalog())
+        .is_err());
+    assert!(p.store.delete_role(latest.reference).is_err());
+    assert!(p
+        .store
+        .create_task_with_roles(
+            "Deleted",
+            &workspace,
+            &[latest.reference],
+            Some(latest.reference.id)
+        )
+        .is_err());
+    assert!(p
+        .store
+        .create_role_team(
+            "Deleted",
+            &[RoleBinding {
+                role: latest.reference,
+                model: None,
+                effort: None,
+                required: false
+            }],
+            Some(latest.reference.id),
+            &catalog()
+        )
+        .is_err());
+    assert!(p
+        .store
+        .copy_team(team.reference, "Revive deleted role")
+        .is_err());
+    let current = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    assert!(p.store.update_team(current.reference, team.config).is_err());
+    assert!(p.store.report(task.id).unwrap().attempts.is_empty());
+}
+
+#[test]
+fn v25_role_deletion_migration_preserves_saved_json() {
+    let mut p = Project::new();
+    let role = user_role(&mut p.store, "Archived design", "a");
+    let workspace = p.root.path().join("v25-role-history");
+    fs::create_dir(&workspace).unwrap();
+    let task = p
+        .store
+        .create_task_with_roles(
+            "Design",
+            &workspace,
+            &[role.reference],
+            Some(role.reference.id),
+        )
+        .unwrap();
+    let pinned = p.store.task_execution_snapshot(task.id).unwrap();
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    let before: String = db
+        .query_row(
+            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+            rusqlite::params![role.reference.id, role.reference.revision],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute_batch("ALTER TABLE roles DROP COLUMN deleted; PRAGMA user_version=25;")
+        .unwrap();
+    p.reopen();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        26
+    );
+    assert!(p
+        .store
+        .roles()
+        .unwrap()
+        .iter()
+        .any(|r| r.reference == role.reference));
+    p.store.delete_role(role.reference).unwrap();
+    p.reopen();
+    let after: String = db
+        .query_row(
+            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+            rusqlite::params![role.reference.id, role.reference.revision],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(before, after);
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), pinned);
+}
+
+#[test]
+fn editing_a_team_keeps_its_lead_unless_the_user_replaces_it() {
+    let mut p = Project::new();
+    let default_lead = user_role(&mut p.store, "Default lead", "a");
+    let lead = user_role(&mut p.store, "Design lead", "a");
+    let binding = |role| RoleBinding {
+        role,
+        model: None,
+        effort: None,
+        required: false,
+    };
+    let default = p
+        .store
+        .create_role_team(
+            "Default",
+            &[binding(default_lead.reference)],
+            Some(default_lead.reference.id),
+            &catalog(),
+        )
+        .unwrap();
+    p.store.set_default_team(default.reference.id).unwrap();
+    let bindings = [binding(default_lead.reference), binding(lead.reference)];
+    let team = p
+        .store
+        .create_role_team("Design", &bindings, Some(lead.reference.id), &catalog())
+        .unwrap();
+    let task = p.task("team-lead-history", Some(team.reference.id));
+    let updated = p
+        .store
+        .update_role_team(team.reference, &bindings, None, &catalog())
+        .unwrap();
+    assert_eq!(updated.config.orchestrator, team.config.orchestrator);
+    assert!(p
+        .store
+        .update_role_team(
+            updated.reference,
+            &[binding(default_lead.reference)],
+            None,
+            &catalog()
+        )
+        .is_err());
+    let replaced = p
+        .store
+        .update_role_team(
+            updated.reference,
+            &[binding(default_lead.reference)],
+            Some(default_lead.reference.id),
+            &catalog(),
+        )
+        .unwrap();
+    assert_eq!(replaced.config.orchestrator, default.config.orchestrator);
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+}
+
+#[test]
+fn membership_edits_preserve_function_execution_until_its_role_settings_change() {
+    for change in [
+        "membership",
+        "namespace",
+        "model",
+        "effort",
+        "model_inheritance",
+        "effort_inheritance",
+    ] {
+        let mut p = Project::new();
+        let role = user_role(&mut p.store, "Lead with function", "a");
+        let mut definition = role.definition;
+        definition.functions.push(RoleFunction {
+            id: "design".into(),
+            name: "Design".into(),
+            instructions: "Inspect design".into(),
+            calls_model: true,
+        });
+        let role = p
+            .store
+            .update_role(role.reference, definition, &catalog())
+            .unwrap();
+        let extra = user_role(&mut p.store, "Additional role", "a");
+        let mut binding = RoleBinding {
+            role: role.reference,
+            model: Some(model("a")),
+            effort: Some("high".into()),
+            required: false,
+        };
+        let team = p
+            .store
+            .create_role_team(
+                "Design",
+                &[binding.clone()],
+                Some(role.reference.id),
+                &catalog(),
+            )
+            .unwrap();
+        let mut config = team.config;
+        config.functions[0].execution = Some(ExecutionOverrides {
+            model: Some(Preference::Fixed(model("b"))),
+            effort: Some(Preference::Fixed(Effort::ModelDefined)),
+        });
+        if change == "namespace" {
+            config.orchestrator = Some("saved-lead".into());
+            config.roles[0].id = "saved-lead".into();
+            config.functions[0].id = "saved-lead/design".into();
+            config.roles[0].functions = vec![config.functions[0].id.clone()];
+        }
+        let team = p.store.update_team(team.reference, config).unwrap();
+        let task = p.task("function-history", Some(team.reference.id));
+        match change {
+            "model" => {
+                binding.model = Some(model("b"));
+                binding.effort = Some(Effort::ModelDefined);
+            }
+            "effort" => binding.effort = Some("low".into()),
+            "model_inheritance" => binding.model = None,
+            "effort_inheritance" => binding.effort = None,
+            _ => {}
+        }
+        let updated = p
+            .store
+            .update_role_team(
+                team.reference,
+                &[
+                    binding,
+                    RoleBinding {
+                        role: extra.reference,
+                        model: None,
+                        effort: None,
+                        required: false,
+                    },
+                ],
+                None,
+                &catalog(),
+            )
+            .unwrap();
+        let member = updated
+            .config
+            .roles
+            .iter()
+            .find(|r| r.definition == Some(role.reference))
+            .unwrap();
+        let actual = updated
+            .config
+            .configured_execution(&member.id, Some(&member.functions[0]))
+            .unwrap();
+        let expected = match change {
+            "membership" | "namespace" | "model" => (model("b"), Effort::ModelDefined),
+            "model_inheritance" => (model("a"), "high".into()),
+            _ => (model("a"), "low".into()),
+        };
+        assert_eq!(actual, expected, "{change}");
+        if !matches!(change, "membership" | "namespace") {
+            assert_eq!(
+                updated.config.functions[0].execution,
+                Some(ExecutionOverrides::default())
+            );
+        }
+        // The normal team writer also rejects invalid inherited function overrides.
+        p.store
+            .update_team(updated.reference, updated.config)
+            .unwrap();
+        assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    }
 }

@@ -1262,7 +1262,9 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
 
 #[test]
 fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -> Result<()> {
-    for use_source in [true, false] {
+    for (use_source, stale_bootstrap) in
+        [(true, false), (true, true), (false, false), (false, true)]
+    {
         let mut f = CompletedCheck::new()?;
         let mut team = f.store.task_execution_snapshot(f.flow.task_id)?;
         let lead = team.config.orchestrator.clone().unwrap();
@@ -1311,7 +1313,15 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
         )?;
         f.flow.contract = 1;
         f.flow.active = None;
-        f.flow.orchestration_request = None;
+        // Contract 1 retained its initial bootstrap even after a later lead
+        // call changed purpose or function. A present field may still be stale.
+        f.flow.orchestration_request = if stale_bootstrap {
+            let mut bootstrap = f.flow.source.clone();
+            bootstrap.purpose = Purpose::Work;
+            Some(bootstrap)
+        } else {
+            None
+        };
         f.flow.source = ModelRequest::configured(
             &team,
             &lead,
