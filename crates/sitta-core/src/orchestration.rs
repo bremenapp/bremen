@@ -239,7 +239,8 @@ pub trait Host {
     fn command_permission(&mut self, request: &CommandRequest)
         -> Result<Option<CommandPermission>>;
     /// Called only after local process cleanup, with the workspace still leased.
-    /// This may wait for fresh evidence about detached/remote writers.
+    /// New tasks call this only when process/output observations cannot confirm
+    /// cleanup. Historical tasks retain the host receipt for every command.
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
     /// Authorize the exact live request, preserving its provider-defined scope.
@@ -303,7 +304,8 @@ pub trait Host {
         Ok(())
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal
-    /// cleanup, asked once at handoff. `tools` covers every unconfirmed turn of
+    /// cleanup, asked for historical tasks or uncertain observations at handoff.
+    /// `tools` covers every unconfirmed turn of
     /// the attempt; `turn_id` is the latest. Return promptly with None while
     /// user input is pending: the core
     /// must remain able to cancel the live provider and its owned processes.
@@ -773,7 +775,7 @@ fn model_step(
                         store.end_timeline_turn(flow.task_id)?;
                         settle_or_abort(store, &mut session, host)?;
                         store.request_stop(attempt.id, Outcome::Cancelled)?;
-                        let evidence = session.close_for_messages(store)?;
+                        let evidence = session.close_for_messages(store, host)?;
                         observe(
                             store,
                             host,
@@ -794,7 +796,7 @@ fn model_step(
                         // turns close normally before asking about the limit.
                         settle_or_abort(store, &mut session, host)?;
                         store.request_stop(attempt.id, Outcome::Fallback)?;
-                        let evidence = session.close(store)?;
+                        let evidence = session.close(store, host)?;
                         observe(
                             store,
                             host,
@@ -870,7 +872,7 @@ fn model_step(
                     store.continue_workflow_decision(flow, attempt.id, input_command, decision?)
                 {
                     settle_or_abort(store, &mut session, host)?;
-                    let evidence = session.close(store)?;
+                    let evidence = session.close(store, host)?;
                     observe(
                         store,
                         host,
@@ -911,7 +913,7 @@ fn model_step(
                 continue;
             }
             settle_or_abort(store, &mut session, host)?;
-            let evidence = session.close(store)?;
+            let evidence = session.close(store, host)?;
             observe(
                 store,
                 host,
@@ -1072,7 +1074,10 @@ fn check_step(
                 // Persist before asking for cleanup evidence or sending signals.
                 store.request_command_stop(id, Outcome::Cancelled)?;
                 let stopped = running.settle(store)?;
-                let evidence = host.command_stop(&stopped)?;
+                let evidence = match running.observed_stop(store, &stopped)? {
+                    Some(proof) => proof,
+                    None => host.command_stop(&stopped)?,
+                };
                 let run = running.cancel(store, evidence)?;
                 observe(store, host, Activity::CheckFinished(&run))?;
                 ensure!(
@@ -1086,7 +1091,10 @@ fn check_step(
             }
         }
         let stopped = running.settle(store)?;
-        let external = host.command_stop(&stopped)?;
+        let external = match running.observed_stop(store, &stopped)? {
+            Some(proof) => proof,
+            None => host.command_stop(&stopped)?,
+        };
         let run = running.finish(store, external)?;
         observe(store, host, Activity::CheckFinished(&run))?;
         ensure!(

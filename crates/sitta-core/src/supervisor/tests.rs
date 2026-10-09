@@ -811,7 +811,7 @@ fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=1;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=1;")
         .unwrap();
     let mut migrated = p.reopen();
     assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);
@@ -1167,4 +1167,19 @@ fn simultaneous_launches_only_execute_one_command() {
     release.send(()).unwrap();
     owner.join().unwrap();
     assert!(!p.marker("duplicate").exists());
+}
+
+#[test]
+fn process_query_failure_never_confirms_observed_writers() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).unwrap();
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    let denied = ObservationFailure::install(std::process::id() as i32);
+    assert!(running.observed_writers_stopped(&mut p.store).is_err());
+    drop(denied);
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
 }

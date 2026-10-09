@@ -184,7 +184,7 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
             .as_ref()
             .is_some_and(|s| s.owned_processes_stopped));
         assert!(command.ended_ms.is_some());
-        assert!(!command.stop.unwrap().external_writers_stopped);
+        assert!(command.stop.unwrap().confirmed());
         std::thread::sleep(Duration::from_millis(2200));
         assert!(!workspace.join("late-write").exists());
     }

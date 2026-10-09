@@ -175,8 +175,8 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
     assert_eq!(commands.len(), 1);
     let stop = commands[0].stop.as_ref().unwrap();
     assert!(stop.owned_processes_stopped);
-    assert!(!stop.confirmed());
-    assert!(second_view.snapshot()?.recovery.is_some());
+    assert!(stop.confirmed());
+    assert!(second_view.snapshot()?.recovery.is_none());
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!other_workspace.join("late-write").exists());
     Ok(())

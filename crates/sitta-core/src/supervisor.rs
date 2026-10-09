@@ -1,7 +1,7 @@
 //! macOS ownership and bounded cleanup for local process groups.
 //!
-//! This is not a sandbox. Processes can detach or delegate remote work. Only a
-//! trusted provider adapter can supply evidence for those writers. PID/start-time
+//! Local endpoint observations can detect surviving escapes; existing daemons
+//! and remote work remain outside this boundary. This is not a sandbox. PID/start-time
 //! checks reduce accidental signalling after PID reuse; macOS has no pidfd here,
 //! so recovered-process lookup and signalling are not one atomic kernel operation.
 use crate::*;
@@ -129,6 +129,7 @@ impl Claim {
 struct Observed {
     identity: ProcessIdentity,
     pgid: i32,
+    parent: i32,
     zombie: bool,
 }
 fn observe(pid: i32) -> Result<Option<Observed>> {
@@ -166,6 +167,7 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
             started_microseconds: info.pbi_start_tvusec,
         },
         pgid: info.pbi_pgid as i32,
+        parent: info.pbi_ppid as i32,
         zombie: info.pbi_status == libc::SZOMB,
     }))
 }
@@ -173,6 +175,9 @@ fn group_pids(pgid: i32) -> Result<Vec<i32>> {
     ensure!(pgid > 1, "invalid process group");
     // PROC_PGRP_ONLY=2 from Apple's public proc_info.h. Grow until the kernel
     // returns spare capacity; a truncated enumeration is not termination proof.
+    list_pids(2, pgid as u32)
+}
+fn list_pids(kind: u32, value: u32) -> Result<Vec<i32>> {
     let mut capacity = 64usize;
     loop {
         let mut pids = vec![0i32; capacity];
@@ -180,8 +185,8 @@ fn group_pids(pgid: i32) -> Result<Vec<i32>> {
         let bytes = unsafe {
             *libc::__error() = 0;
             libc::proc_listpids(
-                2,
-                pgid as u32,
+                kind,
+                value,
                 pids.as_mut_ptr().cast(),
                 (pids.len() * size_of::<i32>()) as i32,
             )
@@ -208,10 +213,75 @@ fn group_pids(pgid: i32) -> Result<Vec<i32>> {
         pids.truncate(bytes as usize / size_of::<i32>());
         pids.retain(|pid| *pid > 1);
         #[cfg(test)]
-        tests::after_group_snapshot();
+        if kind == 2 {
+            tests::after_group_snapshot();
+        }
         return Ok(pids);
     }
 }
+// Endpoint snapshots detect surviving local escapes, including orphaned double
+// forks. They cannot observe work sent to an existing daemon or remote machine.
+fn user_processes() -> Result<Vec<Observed>> {
+    let mut observed = Vec::new();
+    for pid in list_pids(4, unsafe { libc::getuid() })? {
+        if let Some(process) = observe(pid)? {
+            observed.push(process);
+        }
+    }
+    ensure!(
+        observed
+            .iter()
+            .any(|p| p.identity.pid == std::process::id() as i32),
+        "process enumeration omitted the supervisor"
+    );
+    Ok(observed)
+}
+fn unexplained_processes(baseline: &[Observed], current: &[Observed]) -> bool {
+    current.iter().filter(|p| !p.zombie).any(|process| {
+        let mut ancestor = process;
+        for _ in 0..=current.len() {
+            if baseline.iter().any(|p| p.identity == ancestor.identity) {
+                return false;
+            }
+            // Reparenting to launchd loses ancestry. Never classify that as safe.
+            if ancestor.parent <= 1 {
+                return true;
+            }
+            let Some(parent) = current
+                .iter()
+                .find(|p| p.identity.pid == ancestor.parent && !p.zombie)
+            else {
+                return true;
+            };
+            if (
+                parent.identity.started_seconds,
+                parent.identity.started_microseconds,
+            ) > (
+                ancestor.identity.started_seconds,
+                ancestor.identity.started_microseconds,
+            ) {
+                return true;
+            }
+            ancestor = parent;
+        }
+        true
+    })
+}
+
+/// Negative evidence only: these hints never establish that a command stopped.
+/// Opaque scripts still need process observations; remote work hidden within one
+/// is outside the local observation boundary.
+pub(crate) fn external_execution_hint(command: &str) -> bool {
+    command
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .any(|word| {
+            matches!(
+                word,
+                "ssh" | "mosh" | "nohup" | "setsid" | "disown" | "launchctl" | "daemonize"
+            )
+        })
+}
+
 fn group(pgid: i32) -> Result<Vec<Observed>> {
     let mut result = Vec::new();
     for pid in group_pids(pgid)? {
@@ -513,6 +583,7 @@ pub struct RunningProcess {
     record: ProcessRecord,
     child: Option<Child>,
     claim: Option<Claim>,
+    baseline: Option<Vec<Observed>>,
 }
 impl RunningProcess {
     fn attempt_id(&self) -> Result<i64> {
@@ -575,6 +646,11 @@ impl RunningProcess {
                 store.prepare_command_process(command_id)?,
                 store.command(command_id)?.task_id,
             ),
+        };
+        let baseline = if store.observed_cleanup(task_id)? {
+            user_processes().ok()
+        } else {
+            None
         };
         let workspace = store.task(task_id)?.workspace;
         ensure!(
@@ -683,6 +759,7 @@ impl RunningProcess {
                     record,
                     child: Some(child),
                     claim: Some(claim),
+                    baseline,
                 };
                 activation?; // Drop cleans a child even if the activation commit failed.
                 running.record = match owner {
@@ -716,6 +793,13 @@ impl RunningProcess {
     /// Adapter-driven polling; callers must drain both output pipes while running.
     /// Observes descendants before reaping the leader so their identities survive.
     pub fn poll(&mut self, store: &mut Store) -> Result<Option<ExitStatus>> {
+        if self.record.phase == ProcessPhase::GroupStopped {
+            return Ok(self
+                .record
+                .exit_code
+                .map(|code| ExitStatus::from_raw(code << 8))
+                .or_else(|| self.record.exit_signal.map(ExitStatus::from_raw)));
+        }
         refresh(store, &mut self.record, self.child.as_ref())?;
         let status = peek_exit(self.child.as_ref().context("missing process handle")?)?;
         if let Some(status) = status {
@@ -724,6 +808,47 @@ impl RunningProcess {
             }
         }
         Ok(status)
+    }
+
+    /// Terminate owned children without releasing either ownership claim.
+    pub(crate) fn cleanup_owned(&mut self, store: &mut Store) -> Result<bool> {
+        cleanup(store, &mut self.record, self.child.as_mut())
+    }
+
+    /// Keep both claims while checking. Missing observations never become proof.
+    pub(crate) fn observed_writers_stopped(&mut self, store: &mut Store) -> Result<bool> {
+        if !self.cleanup_owned(store)? {
+            return Ok(false);
+        }
+        let Some(baseline) = &self.baseline else {
+            return Ok(false);
+        };
+        let current = user_processes()?;
+        if unexplained_processes(baseline, &current) {
+            return Ok(false);
+        }
+        // As with group_stopped, a second enumerate-then-inspect loop can miss
+        // successive fork/exit generations. Every PID in this later raw list
+        // must already have a classified identity; disappearance is uncertain.
+        let final_pids = list_pids(4, unsafe { libc::getuid() })?;
+        ensure!(
+            final_pids.contains(&(std::process::id() as i32)),
+            "process enumeration omitted the supervisor"
+        );
+        for pid in final_pids {
+            let Some(previous) = current.iter().find(|p| p.identity.pid == pid) else {
+                return Ok(false);
+            };
+            if !observe(pid)?.is_some_and(|p| {
+                p.identity == previous.identity
+                    && p.parent == previous.parent
+                    && p.pgid == previous.pgid
+                    && (!previous.zombie || p.zombie)
+            }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Normal command exit is not task completion. Remaining group members are

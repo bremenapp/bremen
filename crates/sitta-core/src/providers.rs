@@ -348,6 +348,23 @@ impl NativeSession {
             Self::Gemini(s) => s.close(store),
         }
     }
+    pub(crate) fn close_observed(
+        &mut self,
+        store: &mut Store,
+        for_messages: bool,
+        cleanup: &mut WriterCleanup<'_>,
+    ) -> Result<StopEvidence> {
+        match self {
+            Self::Codex(s) => s.close_with_cleanup(store, Some(cleanup)),
+            Self::Claude(s) => s.close_with_cleanup(store, Some(cleanup)),
+            Self::Gemini(s) => {
+                if for_messages {
+                    s.discard_continuation()?;
+                }
+                s.close_with_cleanup(store, Some(cleanup))
+            }
+        }
+    }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex(s) => s.abort(store, Outcome::Failed),
@@ -379,3 +396,6 @@ pub(crate) fn native_plan(attempt: &Attempt, raw: &str) -> Result<Option<NativeP
         _ => Ok(None),
     }
 }
+
+pub(crate) type WriterCleanup<'a> =
+    dyn FnMut(&mut Store, &mut crate::supervisor::RunningProcess) -> Result<AgentStop> + 'a;

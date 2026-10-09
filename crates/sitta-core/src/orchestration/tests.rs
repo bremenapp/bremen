@@ -901,7 +901,7 @@ fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
         |r| r.get(0),
     )?;
     f.store.db.execute_batch(
-        "ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=14;",
+        "ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=14;",
     )?;
     f.store = Store::open(&f.store.path)?;
     assert_eq!(serde_json::to_value(f.store.workflow(id)?)?, original);
@@ -1641,6 +1641,9 @@ fn legacy_completed_publish_is_readable_but_resumes_through_the_lead() -> Result
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![id, encode(&f.flow)?],
     )?;
+    f.store
+        .db
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup;")?;
     f.store.db.pragma_update(None, "user_version", 26)?;
     let path = f.store.path.clone();
     f.store = Store::open(&path)?;
@@ -1777,6 +1780,9 @@ fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_clea
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![id, encode(&f.flow)?],
     )?;
+    f.store
+        .db
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup;")?;
     f.store.db.pragma_update(None, "user_version", 26)?;
     let path = f.store.path.clone();
     f.store = Store::open(&path)?;

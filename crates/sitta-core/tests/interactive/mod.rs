@@ -192,10 +192,13 @@ fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
 }
 
 #[test]
-fn delegated_native_tools_execute_without_reapproval_but_require_writer_cleanup() -> Result<()> {
+fn delegated_native_tools_auto_confirm_new_tasks_and_preserve_legacy_cleanup() -> Result<()> {
     for provider in PROVIDERS {
-        for confirm_cleanup in [false, true] {
+        for (observed, confirm_cleanup) in [(true, true), (false, false), (false, true)] {
             let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::Work)?;
+            if !observed {
+                p.use_legacy_cleanup()?;
+            }
             delegated_native_command(&p, provider)?;
             let mut c = controller_with_saved_contract(&p, &models)?;
             run(&mut c, &mut p)?;
@@ -204,7 +207,11 @@ fn delegated_native_tools_execute_without_reapproval_but_require_writer_cleanup(
             let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
             assert_eq!(
                 cleanup.pending.as_ref().map(|r| r.kind),
-                Some("agent_cleanup"),
+                if observed {
+                    None
+                } else {
+                    Some("agent_cleanup")
+                },
                 "{provider:?}: {cleanup:?}"
             );
             assert!(p.workspace.join("delegated-marker").exists());
@@ -214,7 +221,11 @@ fn delegated_native_tools_execute_without_reapproval_but_require_writer_cleanup(
                 .any(|tool| tool.status == AgentToolStatus::Completed
                     && matches!(tool.tool, AgentTool::Command { .. })));
             assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-            respond(&mut c, &mut p, &cleanup, confirm_cleanup)?;
+            if observed {
+                assert!(!cleanup.running);
+            } else {
+                respond(&mut c, &mut p, &cleanup, confirm_cleanup)?;
+            }
             let stopped = wait(&c, &p, |s| !s.running)?;
             assert!(stopped.pending.is_none());
             let report = p.store.report(p.task.id)?;
@@ -267,7 +278,7 @@ fn delegated_native_approval_cannot_elevate_read_only_calls() -> Result<()> {
 }
 
 #[test]
-fn delegated_check_executes_without_reapproval_and_keeps_cleanup_boundary() -> Result<()> {
+fn delegated_check_auto_confirms_observed_process_and_output() -> Result<()> {
     let (mut p, models, first) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
     response(
         &p,
@@ -285,14 +296,8 @@ fn delegated_check_executes_without_reapproval_and_keeps_cleanup_boundary() -> R
     let mut c = controller_with_saved_contract(&p, &models)?;
     run(&mut c, &mut p)?;
     let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-    assert_eq!(
-        cleanup.pending.as_ref().map(|r| r.kind),
-        Some("command_cleanup")
-    );
+    assert!(cleanup.pending.is_none() && !cleanup.running, "{cleanup:?}");
     assert_eq!(p.store.commands(p.task.id)?.len(), 1);
-    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    respond(&mut c, &mut p, &cleanup, true)?;
-    wait(&c, &p, |s| !s.running)?;
     let command = &p.store.commands(p.task.id)?[0];
     assert_eq!(command.outcome, Some(Outcome::Succeeded));
     assert!(command.stop.as_ref().unwrap().confirmed());
@@ -1686,7 +1691,7 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
 
 #[test]
 fn ordinary_script_with_detached_writer_requires_external_cleanup_evidence() -> Result<()> {
-    let (mut p, models, first) = fixture()?;
+    let (mut p, models, first) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
     let script = p.root.path().join("check.py");
     fs::write(
         &script,
@@ -1714,15 +1719,9 @@ Path('writer-pid').write_text(str(child.pid))
         ),
         None,
     )?;
-    let mut c = controller(&p, &models)?;
+    let mut c = controller_with_saved_contract(&p, &models)?;
     let result = (|| -> Result<()> {
         run(&mut c, &mut p)?;
-        let approval = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "command_permission")
-        })?;
-        respond(&mut c, &mut p, &approval, true)?;
         let cleanup = wait(&c, &p, |s| {
             s.pending
                 .as_ref()
@@ -1799,5 +1798,68 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
         assert_eq!(receipts[0].status, "applied");
         assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn new_task_asks_only_when_a_hidden_detached_writer_survives() -> Result<()> {
+    let (mut p, models, _) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
+    let script = p.root.path().join("worker.py");
+    fs::write(
+        &script,
+        r#"
+import os, time
+from pathlib import Path
+if os.fork() == 0:
+    os.setsid()
+    os.close(1)
+    os.close(2)
+    Path('escaped-ready').touch()
+    deadline = time.monotonic() + 20
+    while not Path('release-escaped').exists() and time.monotonic() < deadline: time.sleep(.01)
+    os._exit(0)
+while not Path('escaped-ready').exists(): time.sleep(.01)
+"#,
+    )?;
+    struct Release(std::path::PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.0, "release");
+        }
+    }
+    let _release = Release(p.workspace.join("release-escaped"));
+    delegated_native_command(&p, Provider::Codex)?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    payload["native_commands"] = json!([["/usr/bin/python3", script]]);
+    fs::write(path, serde_json::to_vec(&payload)?)?;
+    let mut c = controller_with_saved_contract(&p, &models)?;
+    run(&mut c, &mut p)?;
+    let prompt = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+    assert_eq!(
+        prompt.pending.as_ref().map(|r| r.kind),
+        Some("agent_cleanup"),
+        "{prompt:?}"
+    );
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+    assert!(sitta_core::commands::RunningCommand::start(
+        &mut p.store,
+        p.task.id,
+        CommandRequest {
+            program: "/usr/bin/true".into(),
+            args: vec![],
+            directory: ".".into()
+        },
+        &CommandPermission {
+            allowed: true,
+            policy_revision: "fixture".into(),
+            reason: "must remain locked".into()
+        }
+    )
+    .is_err());
+    respond(&mut c, &mut p, &prompt, false)?;
+    let stopped = wait(&c, &p, |s| !s.running)?;
+    assert!(stopped.recovery.is_some());
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
     Ok(())
 }

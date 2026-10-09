@@ -129,7 +129,7 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    store.db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
+    store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
     let store = Store::open(&path).unwrap();
@@ -964,7 +964,7 @@ fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_
         .unwrap();
     store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; PRAGMA user_version=24;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; PRAGMA user_version=24;")
         .unwrap();
     let reader = TimelineReader::open(&path).unwrap();
     assert!(reader

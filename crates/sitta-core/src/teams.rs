@@ -828,11 +828,7 @@ pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<ExecutionRef>
 
 pub(crate) fn attach(db: &Connection, task: i64, team: ExecutionRef) -> Result<()> {
     let config = revision(db, team)?.config;
-    let lead = config
-        .orchestrator
-        .as_deref()
-        .context("a new task requires a lead role")?;
-    config.role(lead)?;
+    crate::roles::require_lead(&config)?;
     ensure!(
         config.roles.iter().all(|r| !r.effort_requires_selection),
         "choose a supported effort for each role before creating a task"

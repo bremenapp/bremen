@@ -1177,6 +1177,13 @@ impl ClaudeAttempt {
         Ok(())
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        self.close_with_cleanup(store, None)
+    }
+    pub(crate) fn close_with_cleanup(
+        &mut self,
+        store: &mut Store,
+        cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
+    ) -> Result<StopEvidence> {
         ensure!(
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "Claude 턴이 종료된 뒤 연결을 닫아야 합니다"
@@ -1194,14 +1201,13 @@ impl ClaudeAttempt {
         self.wire.close_input();
         let deadline = Instant::now() + RPC_WAIT;
         loop {
-            if self
-                .running
-                .as_mut()
-                .context("Claude 프로세스가 없습니다")?
-                .poll(store)?
-                .is_some()
-                && self.wire.output_closed()
-            {
+            let running = self.running.as_mut().context("missing provider process")?;
+            let exited = running.poll(store)?.is_some();
+            // Owned children can keep output pipes open after the provider exits.
+            if exited && cleanup.is_some() {
+                running.cleanup_owned(store)?;
+            }
+            if exited && self.wire.output_closed() {
                 break;
             }
             if Instant::now() >= deadline {
@@ -1223,6 +1229,13 @@ impl ClaudeAttempt {
                     return Err(e);
                 }
             }
+        }
+        if let Some(cleanup) = cleanup {
+            let receipt = cleanup(
+                store,
+                self.running.as_mut().context("missing provider process")?,
+            )?;
+            self.confirm_native_stop(store, &receipt)?;
         }
         let provider = ProviderStop {
             attempt_id: Some(self.state.attempt_id),

@@ -1295,6 +1295,13 @@ impl CodexAttempt {
     /// Ends this attempt after an observed terminal turn. Closing does not mark
     /// the task complete; the core still requires independent verification.
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        self.close_with_cleanup(store, None)
+    }
+    pub(crate) fn close_with_cleanup(
+        &mut self,
+        store: &mut Store,
+        cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
+    ) -> Result<StopEvidence> {
         ensure!(
             self.state.turn_status != Some(TurnStatus::Running),
             "Codex turn is still active; interrupt and observe completion first"
@@ -1332,15 +1339,6 @@ impl CodexAttempt {
                 v.pointer("/thread/id").and_then(Value::as_str) == Some(&thread)
                     && v.pointer("/thread/status/type").and_then(Value::as_str) == Some("idle")
             });
-        let mut provider = ProviderStop { attempt_id:Some(self.state.attempt_id),
-            provider_finished:idle && !self.state.protocol_failed,
-            external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
-                && !self.state.external_writers_possible
-                && (!self.state.native_tools || self.state.turns_started == 0
-                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id))
-                && self.state.deferred_turns.is_empty(),
-            detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
-                else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
         if (self.state.turns_started == 0
             || self.state.protocol_failed
             || matches!(
@@ -1358,19 +1356,29 @@ impl CodexAttempt {
         self.wire.close_input();
         let deadline = Instant::now() + RPC_WAIT;
         while Instant::now() < deadline {
-            if self
-                .running
-                .as_mut()
-                .context("missing Codex process")?
-                .poll(store)?
-                .is_some()
-                && self.wire.output_closed()
-            {
-                provider.provider_finished &= !self.state.protocol_failed
-                    && self.state.turn_status != Some(TurnStatus::Running);
-                provider.external_writers_stopped &= !self.state.external_writers_possible
-                    && (!self.state.native_tools || self.state.settled_turn == self.state.turn_id)
-                    && self.state.deferred_turns.is_empty();
+            let running = self.running.as_mut().context("missing provider process")?;
+            let exited = running.poll(store)?.is_some();
+            // Owned children can keep output pipes open after the provider exits.
+            if exited && cleanup.is_some() {
+                running.cleanup_owned(store)?;
+            }
+            if exited && self.wire.output_closed() {
+                if let Some(cleanup) = cleanup {
+                    let receipt = cleanup(
+                        store,
+                        self.running.as_mut().context("missing provider process")?,
+                    )?;
+                    self.confirm_native_stop(store, &receipt)?;
+                }
+                let provider = ProviderStop { attempt_id:Some(self.state.attempt_id),
+            provider_finished:idle && !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
+            external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
+                && !self.state.external_writers_possible
+                && (!self.state.native_tools || self.state.turns_started == 0
+                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id))
+                && self.state.deferred_turns.is_empty(),
+            detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
+                else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id
                     && provider.provider_finished

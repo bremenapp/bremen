@@ -85,6 +85,10 @@ fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> R
     p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
     let mut host = Host::new();
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(
+        host.cleanup_requests, 0,
+        "observed Git delivery must not ask for cleanup"
+    );
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(saved.verification, original);
     assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);

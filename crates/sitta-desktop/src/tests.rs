@@ -545,6 +545,7 @@ fn native_contract_matches_swift() -> Result<()> {
         }])?,
     );
 
+    let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             symbol: RoleSymbol::Sparkles,
@@ -566,13 +567,16 @@ fn native_contract_matches_swift() -> Result<()> {
     let role: RoleRevision = serde_json::from_value(updated_role.clone())?;
     let team_value = host.dispatch(Request::CreateRoleTeam {
         name: "Protocol team".into(),
-        bindings: vec![RoleBinding {
-            effort: None,
-            role: role.reference,
-            model: None,
-            required: true,
-        }],
-        planner: Some(role.reference.id),
+        bindings: vec![
+            RoleBinding {
+                effort: None,
+                role: role.reference,
+                model: None,
+                required: true,
+            },
+            host_lead_binding(lead.reference),
+        ],
+        planner: None,
     })?;
     let team: ExecutionSnapshot = serde_json::from_value(team_value.clone())?;
     let override_value = host.dispatch(Request::SetRoleModel {
@@ -598,13 +602,16 @@ fn native_contract_matches_swift() -> Result<()> {
         "updated_team".into(),
         host.dispatch(Request::UpdateRoleTeam {
             expected: configured.reference,
-            bindings: vec![RoleBinding {
-                role: role.reference,
-                model: None,
-                effort: Some("high".into()),
-                required: true,
-            }],
-            planner: Some(role.reference.id),
+            bindings: vec![
+                RoleBinding {
+                    role: role.reference,
+                    model: None,
+                    effort: Some("high".into()),
+                    required: true,
+                },
+                host_lead_binding(lead.reference),
+            ],
+            planner: None,
         })?,
     );
     let removed = create_host_role(&mut host, "Removed role")?;
@@ -732,7 +739,7 @@ fn native_contract_matches_swift() -> Result<()> {
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::DeleteRole { .. })));
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRoleTeam { bindings, planner: Some(_), .. } if bindings.len() == 1 && bindings[0].effort == Some("high".into()))));
+    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRoleTeam { bindings, planner: None, .. } if bindings.len() == 1 && bindings[0].effort == Some("high".into()))));
     assert!(requests.iter().any(|r| matches!(
         r,
         Request::Action {
@@ -1302,6 +1309,28 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     Ok(())
 }
 
+fn configured_host_lead(host: &mut AppHost) -> Result<RoleRevision> {
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut definition = lead.definition;
+    definition.model = Some(host.settings.catalog[0].model.clone());
+    definition.effort = Some(Effort::Level("low".into()));
+    host.store
+        .update_role(lead.reference, definition, &host.settings.catalog)
+}
+fn host_lead_binding(role: RoleRef) -> RoleBinding {
+    RoleBinding {
+        role,
+        model: None,
+        effort: None,
+        required: true,
+    }
+}
+
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
         symbol: RoleSymbol::Sparkles,
@@ -1320,6 +1349,7 @@ fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
 fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result<()> {
     let (p, mut host) = fixture()?;
     let role = create_host_role(&mut host, "Inspect")?;
+    let lead = configured_host_lead(&mut host)?;
     let listed = host.dispatch(Request::Roles {})?;
     assert!(listed["roles"]
         .as_array()
@@ -1330,13 +1360,16 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     let team: ExecutionSnapshot =
         serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
             name: "Read only".into(),
-            bindings: vec![RoleBinding {
-                effort: None,
-                role: role.reference,
-                model: None,
-                required: true,
-            }],
-            planner: Some(role.reference.id),
+            bindings: vec![
+                RoleBinding {
+                    effort: None,
+                    role: role.reference,
+                    model: None,
+                    required: true,
+                },
+                host_lead_binding(lead.reference),
+            ],
+            planner: None,
         })?)?;
     assert!(team.config.roles[0].inherits_role_model);
     assert_eq!(team.config.roles[0].kind, None);
@@ -1504,7 +1537,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
             host.store
                 .update_role(lead, definition, &host.settings.catalog)?
         } else {
-            create_host_role(&mut host, "General")?
+            configured_host_lead(&mut host)?
         };
         let mut roles = vec![first.reference];
         if kind == "ad_hoc" || (kind == "legacy" && mode == WorkspaceMode::GitWorktree) {
@@ -1770,7 +1803,7 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
 #[test]
 fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let lead = create_host_role(&mut host, "Lead")?;
+    let lead = configured_host_lead(&mut host)?;
     let specialist = create_host_role(&mut host, "Designer")?;
     let team: ExecutionSnapshot = serde_json::from_value(
         host.dispatch(Request::CreateRoleTeam {
