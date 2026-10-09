@@ -32,6 +32,7 @@ struct Host {
     allow_children: bool,
     cancel: bool,
     calls: usize,
+    cleanup_requests: usize,
     command: CommandRequest,
     activity: Vec<String>,
 }
@@ -42,6 +43,7 @@ impl Host {
             allow_children: false,
             cancel: false,
             calls: 0,
+            cleanup_requests: 0,
             command: check(),
             activity: Vec::new(),
         }
@@ -125,6 +127,7 @@ impl flow::Host for Host {
         ))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+        self.cleanup_requests += 1;
         Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
             detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
     }
@@ -134,6 +137,7 @@ impl flow::Host for Host {
         turn_id: &str,
         _: &[AgentToolRun],
     ) -> Result<Option<AgentStop>> {
+        self.cleanup_requests += 1;
         Ok(Some(AgentStop { attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
             detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
     }
@@ -1135,6 +1139,7 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
         }
     }
     let mut p = Project::new()?;
+    p.use_legacy_cleanup()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let review = request(
@@ -1191,7 +1196,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1207,7 +1212,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        27
+        28
     );
     Ok(())
 }
@@ -1898,7 +1903,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
         [p.task.id],
@@ -2232,6 +2237,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
             (false, true, false),
         ] {
             let mut p = Project::new()?;
+            p.use_legacy_cleanup()?;
             let models = setup(&mut p, &[which])?;
             let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
             start(&mut p, first.clone(), &[])?;
@@ -2338,6 +2344,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
     }
     for which in PROVIDERS {
         let mut p = Project::new()?;
+        p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first.clone(), &[])?;
@@ -3629,6 +3636,126 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
 }
 
 #[test]
+fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Handoff {
+        db: std::path::PathBuf,
+        task: i64,
+        boundary: &'static str,
+        cleanup_requests: usize,
+    }
+    impl flow::Host for Handoff {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if matches!(
+                event,
+                flow::Activity::Decision {
+                    continuing: true,
+                    ..
+                }
+            ) {
+                let mut store = Store::open(&self.db).unwrap();
+                match self.boundary {
+                    "message" => {
+                        store
+                            .send_message(self.task, "handoff-message", "Inspect the next case")
+                            .unwrap();
+                    }
+                    "cancel" => store.cancel_task(self.task).unwrap(),
+                    _ => {}
+                }
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn_id: &str,
+            tools: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            self.cleanup_requests += 1;
+            let store = Store::open(&self.db)?;
+            assert_eq!(store.task(self.task)?.state, TaskState::Blocked);
+            assert_eq!(
+                store.process(attempt.id)?.unwrap().phase,
+                ProcessPhase::GroupStopped
+            );
+            assert!(store.attempt(attempt.id)?.ended_ms.is_none());
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].status, AgentToolStatus::Completed);
+            Ok(Some(AgentStop {
+                attempt_id: attempt.id,
+                turn_id: turn_id.into(),
+                external_writers_stopped: true,
+                detail: "fixture observed completed command and stopped writers".into(),
+            }))
+        }
+    }
+    for boundary in ["quota", "message", "cancel"] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        p.mode(Provider::Codex, "workflow")?;
+        // A harmless executable peer for a remote client, never a real connection.
+        let remote_client = p.root.path().join("ssh");
+        fs::write(&remote_client, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&remote_client, fs::Permissions::from_mode(0o700))?;
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, flow::Action::Model { request: first }),
+                "next_quota": if boundary == "quota" { 95 } else { 10 },
+                "native_commands": [[remote_client]]
+            }))?,
+        )?;
+        let mut host = Handoff {
+            db: p.db.clone(),
+            task: p.task.id,
+            boundary,
+            cleanup_requests: 0,
+        };
+        let status = models.advance(&mut p, &mut host)?;
+        if boundary == "cancel" {
+            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+            assert_eq!(host.cleanup_requests, 0);
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+            assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+            assert!(!attempt.stop.as_ref().is_some_and(StopEvidence::confirmed));
+        } else {
+            assert_eq!(host.cleanup_requests, 1, "{boundary}: {status:?}");
+            if boundary == "quota" {
+                assert!(
+                    matches!(status, flow::Status::AwaitingInput(_)),
+                    "{status:?}"
+                );
+            } else {
+                assert_eq!(status, flow::Status::Advanced);
+                assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+            }
+            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+            assert!(attempt.stop.as_ref().unwrap().confirmed());
+            assert_eq!(attempt.outcome, Some(Outcome::Fallback));
+            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
     for (confirmed, next_quota) in [(true, 95), (false, 95), (true, 101)] {
         struct Cleanup {
@@ -3662,6 +3789,7 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
             }
         }
         let mut p = Project::new()?;
+        p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let first = request(
             &models.catalog,
@@ -3951,7 +4079,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
             "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
             rusqlite::params![p.task.id, raw],
         )?;
-        db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+        db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
         p.reopen()?;
         assert_eq!(
             db.query_row(
@@ -4050,7 +4178,7 @@ fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_auth
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![p.task.id, raw],
     )?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
     p.reopen()?;
     let restored = p
         .store
@@ -4174,17 +4302,18 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         flow::Purpose::Work,
     )
     .model;
-    let role = p.store.create_role(
-        RoleDefinition {
-            symbol: RoleSymbol::Sparkles,
-            effort: Some(Effort::Level("low".into())),
-            model: Some(original_model.clone()),
-            name: "General".into(),
-            instructions: "Handle the fixture request".into(),
-            functions: vec![],
-        },
-        &models.catalog,
-    )?;
+    let lead = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut definition = lead.definition;
+    definition.model = Some(original_model.clone());
+    definition.effort = Some(Effort::Level("low".into()));
+    let role = p
+        .store
+        .update_role(lead.reference, definition, &models.catalog)?;
     let team = p.store.create_role_team(
         "Inherited",
         &[RoleBinding {

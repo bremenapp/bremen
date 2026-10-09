@@ -1096,7 +1096,7 @@ impl Store {
             .context("invalid workspace name")?
             .to_owned();
         tx.execute(
-            "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
+            "INSERT INTO tasks(id,request,workspace,state,observed_cleanup,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,1,'{\"state\":\"pending\"}')",
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();

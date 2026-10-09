@@ -828,11 +828,7 @@ pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<ExecutionRef>
 
 pub(crate) fn attach(db: &Connection, task: i64, team: ExecutionRef) -> Result<()> {
     let config = revision(db, team)?.config;
-    let lead = config
-        .orchestrator
-        .as_deref()
-        .context("a new task requires a lead role")?;
-    config.role(lead)?;
+    crate::roles::require_lead(&config)?;
     ensure!(
         config.roles.iter().all(|r| !r.effort_requires_selection),
         "choose a supported effort for each role before creating a task"
@@ -1026,7 +1022,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        active(&tx, id)?;
+        crate::roles::require_lead(&revision(&tx, active(&tx, id)?)?.config)?;
         tx.execute("UPDATE team_default SET team_id=?1 WHERE singleton=1", [id])?;
         tx.commit()?;
         Ok(())
@@ -1059,7 +1055,7 @@ impl Store {
                 next != expected.id,
                 "replacement default must be another team"
             );
-            active(&tx, next)?;
+            crate::roles::require_lead(&revision(&tx, active(&tx, next)?)?.config)?;
             tx.execute(
                 "UPDATE team_default SET team_id=?1 WHERE singleton=1",
                 [next],

@@ -53,9 +53,9 @@ pub struct AgentToolRun {
     pub tool: AgentTool,
 }
 
-/// The host covers detached/remote writers that provider terminal cleanup and
-/// the local process supervisor cannot establish. Never deserialize model text
-/// into this receipt. It applies to one settled turn only.
+/// Trusted handoff evidence from provider terminal results and local process
+/// observations, or a host receipt when those cannot establish cleanup. Never
+/// deserialize model text into it. It covers the named turn and deferred turns.
 #[derive(Clone, Debug)]
 pub struct AgentStop {
     pub attempt_id: i64,

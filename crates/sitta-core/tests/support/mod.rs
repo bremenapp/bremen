@@ -422,10 +422,22 @@ impl Project {
         Ok(())
     }
 
+    /// Simulate the creation-time cleanup contract of a pre-v28 task.
+    #[allow(dead_code)]
+    pub fn use_legacy_cleanup(&self) -> Result<()> {
+        let db = rusqlite::Connection::open(&self.db)?;
+        db.execute(
+            "UPDATE tasks SET observed_cleanup=0 WHERE id=?1",
+            [self.task.id],
+        )?;
+        Ok(())
+    }
+
     /// Model a saved historical task before execution, without changing the
     /// product's new-task defaults or widening already-running permissions.
     #[allow(dead_code)] // Shared by test binaries that do not all load historical tasks.
     pub fn use_legacy_permissions(&self) -> Result<()> {
+        self.use_legacy_cleanup()?;
         let team = self.store.task_execution_snapshot(self.task.id)?;
         if team.config.permission_contract == PermissionContract::LegacyRoles {
             return Ok(());

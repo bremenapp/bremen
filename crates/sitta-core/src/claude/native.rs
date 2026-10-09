@@ -617,7 +617,8 @@ impl ClaudeAttempt {
     }
 
     /// Terminal result plus all admitted tools settled; physical cleanup still
-    /// happens in close. Arbitrary commands additionally require a host receipt.
+    /// happens in close, where new-task process observations can establish a
+    /// writer receipt. Historical or uncertain executions require the host.
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         ensure!(
             self.state.native_tools

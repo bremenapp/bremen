@@ -1,7 +1,8 @@
 //! Local command execution, independent of any model/provider session.
 //!
-//! The trusted execution layer approves each invocation and supplies fresh
-//! evidence for detached/remote writers. Commands inherit the host environment
+//! The trusted execution layer authorizes each invocation. New tasks combine
+//! terminal output and local process observations before asking the host about
+//! writers that remain uncertain. Commands inherit the host environment
 //! and are not sandboxed. A process-group exit cannot prove external cleanup.
 //! Call `poll` while active to drain both pipes; there is no idle worker thread
 //! or task-duration limit. Output is a bounded, durable tail of raw bytes.
@@ -213,6 +214,31 @@ impl RunningCommand {
             self.drain(store, POLL_SLICE)?;
         }
         store.command(self.id)
+    }
+
+    pub(crate) fn observed_stop(
+        &mut self,
+        store: &mut Store,
+        run: &CommandRun,
+    ) -> Result<Option<CommandStop>> {
+        if !store.observed_cleanup(run.task_id)? {
+            return Ok(None);
+        }
+        if self.stdout.reader.is_some()
+            || self.stderr.reader.is_some()
+            || self.process.record().exit_code.is_none()
+                && self.process.record().exit_signal.is_none()
+            || supervisor::command_execution_hint(&run.request.program, &run.request.args)
+            || !self
+                .process
+                .observed_writers_stopped(store)
+                .unwrap_or(false)
+        {
+            crate::store::state(&store.db, run.task_id, TaskState::Blocked)?;
+            return Ok(None);
+        }
+        Ok(Some(CommandStop { command_id: Some(self.id), external_writers_stopped: true,
+            detail: "owned process group terminated, output reached EOF, and two local process observations found no unexplained surviving writers".into() }))
     }
 
     fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {

@@ -4,14 +4,16 @@ use crate::providers::{ApprovalDecision, NativeApproval, NativeSession, Terminal
 pub(super) struct Session {
     run: NativeSession,
     answer: Option<(NativeApproval, ApprovalDecision)>,
-    message_superseded: bool,
+    handoff_requested: bool,
+    cleanup: Option<(String, Vec<String>)>,
 }
 impl Session {
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
         Ok(Self {
             run: discovery.connect(store, id)?,
             answer: None,
-            message_superseded: false,
+            handoff_requested: false,
+            cleanup: None,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -55,7 +57,7 @@ impl Session {
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if store.pending_messages(attempt.task_id)? != 0 {
                     self.run.interrupt(store, Outcome::Fallback)?;
-                    self.message_superseded = true;
+                    self.handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if self.answer.is_none() {
                     self.answer = host
@@ -73,7 +75,7 @@ impl Session {
                                 return Ok(event.map_or((None, None), |e| e.result()));
                             } else if error.is::<PendingUserMessages>() {
                                 self.run.interrupt(store, Outcome::Fallback)?;
-                                self.message_superseded = true;
+                                self.handoff_requested = true;
                                 self.run.answer_approval(
                                     store,
                                     receipt,
@@ -146,10 +148,18 @@ impl Session {
                 detail:"only synchronous native file tools or no native tools executed in any unconfirmed turn; no commands or external integrations ran".into() }
         } else {
             let attempt = store.attempt(id)?;
+            if store.observed_cleanup(attempt.task_id)? {
+                let mut turns = deferred;
+                if !turns.contains(&turn) {
+                    turns.push(turn.clone());
+                }
+                self.cleanup = Some((turn, turns));
+                return Ok(());
+            }
             loop {
                 let cancelled = host.cancelled(Active::Model(id))?;
                 let stop = store.attempt(id)?.stop_requested;
-                let superseded = (self.message_superseded || store.quota_stop(id)?.is_some())
+                let superseded = (self.handoff_requested || store.quota_stop(id)?.is_some())
                     && stop == Some(Outcome::Fallback);
                 if cancelled || (stop.is_some() && !superseded) {
                     self.run
@@ -169,11 +179,69 @@ impl Session {
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
     }
-    pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
-        self.run.close(store)
+    /// An unsent continuation closes for handoff, while a real user cancellation
+    /// remains sticky and still prevents a new cleanup prompt.
+    pub fn request_handoff(&mut self, store: &mut Store) -> Result<()> {
+        store.request_stop(self.run.attempt_id(), Outcome::Fallback)?;
+        self.handoff_requested = true;
+        Ok(())
     }
-    pub fn close_for_messages(&mut self, store: &mut Store) -> Result<StopEvidence> {
-        self.run.close_for_messages(store)
+    pub fn close(&mut self, store: &mut Store, host: &mut impl Host) -> Result<StopEvidence> {
+        self.close_inner(store, host, false)
+    }
+    pub fn close_for_messages(
+        &mut self,
+        store: &mut Store,
+        host: &mut impl Host,
+    ) -> Result<StopEvidence> {
+        self.close_inner(store, host, true)
+    }
+    fn close_inner(
+        &mut self,
+        store: &mut Store,
+        host: &mut impl Host,
+        for_messages: bool,
+    ) -> Result<StopEvidence> {
+        let Some((turn, turns)) = self.cleanup.as_ref() else {
+            return if for_messages {
+                self.run.close_for_messages(store)
+            } else {
+                self.run.close(store)
+            };
+        };
+        let id = self.run.attempt_id();
+        let superseded = self.handoff_requested;
+        self.run.close_observed(store, for_messages, &mut |store, process| {
+            let attempt = store.attempt(id)?;
+            let mut tools = Vec::new();
+            for turn in turns { tools.extend(store.agent_turn_tools(id, turn)?); }
+            let terminal = tools.iter().all(|run| {
+                if run.status == AgentToolStatus::Declined { return true; }
+                match &run.tool {
+                    AgentTool::Command { command, .. } =>
+                        matches!(run.status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                        && !crate::supervisor::external_execution_hint(command),
+                    _ => run.status != AgentToolStatus::Running,
+                }
+            });
+            // Completed/Failed records require the adapter's final tool event.
+            // Claude/Gemini can omit both exit code and output on a valid result.
+            let observed = process.observed_writers_stopped(store).unwrap_or(false);
+            if terminal && observed {
+                return Ok(AgentStop { attempt_id: id, turn_id: turn.clone(), external_writers_stopped: true,
+                    detail: "provider output closed, all command results are terminal, owned processes terminated, and two local process observations found no unexplained surviving writers".into() });
+            }
+            crate::store::state(&store.db, attempt.task_id, TaskState::Blocked)?;
+            loop {
+                let stop = store.attempt(id)?.stop_requested;
+                let fallback = (superseded || store.quota_stop(id)?.is_some()) && stop == Some(Outcome::Fallback);
+                if host.cancelled(Active::Model(id))? || stop.is_some() && !fallback {
+                    anyhow::bail!("native cleanup cancelled; writer termination remains unconfirmed");
+                }
+                if let Some(receipt) = host.agent_stop(&attempt, turn, &tools)? { return Ok(receipt); }
+                std::thread::sleep(POLL);
+            }
+        })
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         self.run.abort(store)

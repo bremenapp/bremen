@@ -483,7 +483,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 27, "database requires a newer Sitta version");
+            ensure!(version <= 28, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -504,7 +504,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 27, "database requires a newer Sitta version");
+        ensure!(version <= 28, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -649,6 +649,10 @@ impl Store {
         }
         if version < 27 {
             tx.pragma_update(None, "user_version", 27)?;
+        }
+        if version < 28 {
+            tx.execute_batch("ALTER TABLE tasks ADD COLUMN observed_cleanup INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=28;")?;
+            crate::roles::migrate_lead(&tx)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1622,7 +1626,7 @@ pub(crate) fn create_task_in(
     );
     let path = workspace.to_str().context("workspace path is not UTF-8")?;
     crate::trash::ensure_workspace_available(db, &workspace)?;
-    db.execute("INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state,observed_cleanup,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,1,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
     #[cfg(target_os = "macos")]
@@ -1630,4 +1634,15 @@ pub(crate) fn create_task_in(
     let value = task(db, id)?;
     audit(db, id, None, "created", &value)?;
     Ok(value)
+}
+
+impl Store {
+    /// This creation-time contract is independent of saved tool permissions.
+    pub(crate) fn observed_cleanup(&self, task_id: i64) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT observed_cleanup FROM tasks WHERE id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?)
+    }
 }

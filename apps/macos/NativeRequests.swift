@@ -169,14 +169,12 @@ enum NativeRequests {
     typealias Reply = ExecutionSnapshot
     let expected: ExecutionReference
     let bindings: [RoleBinding]
-    var planner: Int64? = nil
   }
   struct CreateRoleTeam: NativeRequest {
     static let operation = "create_role_team"
     typealias Reply = ExecutionSnapshot
     let name: String
     let bindings: [RoleBinding]
-    var planner: Int64? = nil
   }
   struct SetRoleModel: NativeRequest {
     static let operation = "set_role_model"
@@ -208,7 +206,6 @@ enum NativeRequests {
     let mode: String
     let base: String
     let roles: [RoleReference]
-    var planner: Int64? = nil
     let request: String
   }
   struct ConfigureTeam: NativeRequest {

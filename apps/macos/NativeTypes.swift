@@ -81,11 +81,13 @@ struct ModelCapability: Codable, Equatable, Sendable {
   let effort: EffortSupport
 }
 
+// New selections must contain Lead; selecting a specialist alone is rejected.
+// References are optimistic revisions, so stale selections must be reloaded.
 enum CrewSelection: Encodable, Sendable {
   case role(RoleReference)
   case team(ExecutionReference)
-  case adHoc(roles: [RoleReference], planner: Int64? = nil)
-  private enum Key: String, CodingKey { case kind, role, team, roles, planner }
+  case adHoc(roles: [RoleReference])
+  private enum Key: String, CodingKey { case kind, role, team, roles }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
@@ -95,10 +97,9 @@ enum CrewSelection: Encodable, Sendable {
     case .team(let team):
       try fields.encode("team", forKey: .kind)
       try fields.encode(team, forKey: .team)
-    case .adHoc(let roles, let planner):
+    case .adHoc(let roles):
       try fields.encode("ad_hoc", forKey: .kind)
       try fields.encode(roles, forKey: .roles)
-      try fields.encodeIfPresent(planner, forKey: .planner)
     }
   }
 }
@@ -148,6 +149,7 @@ struct RolesReply: Decodable, Sendable {
   let models: [ModelCapability]
 }
 
+// Each nil independently inherits that role default, including on override reset.
 struct RoleBinding: Encodable, Sendable {
   let role: RoleReference
   var model: ModelIdentity? = nil
@@ -294,16 +296,19 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let required: Bool
       let inherits_role_model: Bool
       let inherits_role_effort: Bool
+      // A model/effort mismatch blocks new tasks until the user selects a supported value.
       let effort_requires_selection: Bool
       let execution: Execution
     }
     let name: String
     let instructions: String
     let permission_contract: PermissionContract
+    // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
     let orchestrator: String?
     let preferences: Preferences
     let roles: [Member]
     let composition: Composition
+    // Explicit limit-answer changes for this task; the original configuration stays pinned.
     let runtime_models: [String: Preferences]?
     func model(for member: Member) -> ModelIdentity? {
       (runtime_models?[member.id]?.model ?? member.execution.model ?? preferences.model).model
@@ -318,6 +323,8 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
   var id: Int64 { reference.id }
 }
 
+// Continue-to-100 needs a known window/reset and applies only to this task/model/window/reset.
+// waiting describes an explicit wait in the current app session; restart does not resume it.
 struct LimitQuestion: Codable, Equatable, Sendable {
   var window: String? = nil
   var can_continue: Bool = false
@@ -378,6 +385,9 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
   let detail: JSON
 }
 
+// Provider-observed steps only. Codex resets the list each turn; Claude and Gemini
+// currently return nil. Stopped/inactive attempts, restart without a live worker,
+// and recovery also return nil; reattaching to a live worker retains its list.
 struct NativePlan: Codable, Equatable, Sendable {
   struct Step: Codable, Equatable, Sendable {
     enum Status: String, Codable, Sendable {
@@ -426,9 +436,12 @@ struct TaskPlanState: Codable, Equatable, Sendable {
   let team: ExecutionReference
   let revision: Int64
   let plan: Plan
+  // Attributed role observations; presence alone does not prove semantic sufficiency.
   let evidence: [Evidence]
 }
 
+// Revisions identify accepted actions. Display evidence cannot authorize execution.
+// Store-backed fields share a read transaction; runtime state comes from the live worker.
 struct ControlSnapshot: Codable, Equatable, Sendable {
   let session: String
   let revision: UInt64
@@ -451,6 +464,9 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var publication: JSON?
 }
 
+// Last successful allocated-byte measurement of Sitta-owned data, including trash.
+// Failure retains the previous bytes and timestamp with an error; before any
+// successful measurement they are nil, never an inferred zero.
 struct StorageStatus: Codable, Equatable, Sendable {
   @RequiredNullable var bytes: UInt64?
   @RequiredNullable var measured_ms: UInt64?
@@ -473,6 +489,10 @@ struct TimelineReference: Codable, Equatable, Sendable {
   let kind: Kind
   let id: Int64
 }
+// Times describe observed boundaries. A completed Gemini snapshot can have an end
+// without a known start; never invent its elapsed thinking time.
+// Fold by source attempt, turn_id, item_id and part: append extends the block,
+// replace supersedes its text, and end records completion or interruption.
 struct TimelineStream: Codable, Equatable, Sendable {
   let started_ms: Int64?
   let ended_ms: Int64?
@@ -504,6 +524,9 @@ struct TimelineTask: Codable, Equatable, Sendable {
   let request_truncated: Bool
   let state: String
 }
+// Incremental pages can update chapters/checks without new text. Merge by
+// attempt_id/command_id/message_id; array position is not identity. Absent
+// historical facts stay absent instead of being inferred from the current plan.
 struct TimelinePage: Codable, Equatable, Sendable {
   let chapters: [AttemptChapter]
   let checks: [TimelineCheck]
@@ -511,8 +534,12 @@ struct TimelinePage: Codable, Equatable, Sendable {
   let cursor: TimelineCursor
   let entries: [TimelineEntry]
   let has_more: Bool
+  // The requested cursor predates retained entries; this is a visible history gap.
   @RequiredNullable var omitted_through: Int64?
+  // The task predates presentation journaling, so earlier progress is unavailable.
   let prior_history_unavailable: Bool
+  // Capture has no clean end; buffered text may be missing after abnormal exit.
+  // This flag does not establish that a provider is still running.
   let capture_unfinished: Bool
   let task: TimelineTask
 }
@@ -537,6 +564,7 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   let executable: String
 }
 struct HomeReply: Decodable, Sendable {
+  // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
   let usage: [ProviderUsage]
   let tasks: [TaskRow]
@@ -655,6 +683,8 @@ struct WorkspaceBaseline: Decodable, Sendable {
   let git: Bool
   let preexisting_git_changes: [PreexistingGitChange]
 }
+// Raw path bytes preserve non-UTF-8 names; display_path can contain replacements.
+// Missing/omitted text does not imply missing metadata or no change.
 struct WorkspaceFileChange: Decodable, Sendable {
   let path: [UInt8]
   let display_path: String
@@ -664,6 +694,9 @@ struct WorkspaceFileChange: Decodable, Sendable {
   let after_text: String?
   let text_omitted: Bool
 }
+// A nil baseline means no saved starting state for an older task. Preexisting Git
+// changes are separate from actual byte/mode changes since task creation. Reads
+// require a current view session and confirmed cleanup of overlapping writers.
 struct CurrentFolderChangesReply: Decodable, Sendable {
   let baseline: WorkspaceBaseline?
   let changes: [WorkspaceFileChange]
@@ -681,6 +714,8 @@ struct AssignedWork: Codable, Equatable, Sendable {
   let plan_revision: Int64
   let responsibility: TaskPlanState.Plan.Responsibility
 }
+// completed requires an attributed assessment. A successful handoff without that
+// assessment is continuing; a provider exit code alone does not certify completion.
 enum AttemptEndReason: String, Codable, Sendable {
   case completed, continuing, checksFailedReturn = "checks_failed_return"
   case awaitingResponse = "awaiting_response", cancelled, error
@@ -694,6 +729,7 @@ struct ToolMetadata: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable { case read, modify, search, command, other }
   struct Target: Codable, Equatable, Sendable {
     let path: String
+    // Codex counts complete successful patches; Claude/Gemini file counts stay nil.
     let additions: UInt64?
     let deletions: UInt64?
   }
@@ -763,6 +799,7 @@ struct AttemptChapter: Codable, Equatable, Sendable {
   let source: TimelineSource
   let role_name: String?
   let role_symbol: RoleSymbol?
+  // Captured at admission or an accepted decision; later plans do not rewrite it.
   let planned_work: AssignedWork?
   let started_ms: Int64
   let ended_ms: Int64?
@@ -791,19 +828,27 @@ struct TimelineCheck: Codable, Equatable, Sendable {
   let command: Command
   let working_directory: String
   let state: State
+  // Always nil until a structured test-count source exists. Command output is not parsed.
   let counts: Counts?
   let started_ms: Int64
   let ended_ms: Int64?
   let duration_ms: Int64?
   let exit_code: Int32?
+  // Each stream is a bounded 4 KiB tail; publication commands are not verification checks.
   let stdout: Output
   let stderr: Output
 }
+// Delivery is separate from workflow acceptance: pending before submission,
+// delivered after provider start succeeds, handled for a direct core answer, or
+// cancelled. In-flight/uncertain and historical receipts have nil state. A start
+// proven not sent restores only its newly pending receipts; first delivery is retained.
 struct MessageReceipt: Codable, Equatable, Sendable {
   let state: MessageDelivery.State?
   let delivered_ms: Int64?
   let attempt_id: Int64?
 }
+// Uses MessageReceipt semantics. IDs let later pages update earlier follow-ups;
+// the initial request receipt refreshes through TimelineTask on every page.
 struct MessageDelivery: Codable, Equatable, Sendable {
   enum State: String, Codable, Sendable { case pending, delivered, handled, cancelled }
   let message_id: Int64
@@ -811,6 +856,10 @@ struct MessageDelivery: Codable, Equatable, Sendable {
   let delivered_ms: Int64?
   let attempt_id: Int64?
 }
+// Listing does not reconstruct workers. A saved lease after restart needs recovery;
+// a saved limit is a question until explicitly answered. Unknown history gives nil
+// status. stop_confirmation and recovery remain actionable exceptions. done with
+// pull_request_open records an observed PR, not CI success or verified completion.
 struct TaskStatus: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable {
     case running, stopping, responseNeeded = "response_needed", waiting, stopped, done
@@ -825,6 +874,9 @@ struct TaskStatus: Codable, Equatable, Sendable {
   let resets_ms: Int64?
   let pull_request_url: String?
 }
+// Saved display observations, including unsupported scopes. Sparse updates retain
+// other windows and their timestamps. Missing values stay nil. Admission uses
+// separate conservative quota evidence; these display values do not authorize calls.
 struct ProviderUsage: Codable, Equatable, Sendable {
   struct Window: Codable, Equatable, Sendable {
     let product: String
@@ -844,9 +896,13 @@ struct WorkspaceLocation: Codable, Equatable, Sendable {
   let project: String
   let path: String
   let branch: String?
+  // Older records and commit-only bases have no base branch.
   let base_branch: String?
   let baseline_commit: String?
 }
+// Both workspace modes share this shape. path preserves raw bytes; display_path
+// may replace invalid UTF-8. Binary, large or unavailable text keeps metadata and
+// marks patch_omitted. Nil line counts are unknown, not zero.
 struct FileChange: Codable, Equatable, Sendable {
   enum Status: String, Codable, Sendable {
     case added, modified, deleted, typeChanged = "type_changed", modeChanged = "mode_changed"

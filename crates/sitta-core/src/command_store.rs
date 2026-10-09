@@ -128,7 +128,7 @@ fn ready_to_finish(value: &CommandRun) -> Result<()> {
     Ok(())
 }
 
-fn run(db: &Connection, id: i64) -> Result<CommandRun> {
+pub(crate) fn run(db: &Connection, id: i64) -> Result<CommandRun> {
     decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)
 }
 
@@ -140,7 +140,7 @@ fn save(db: &Connection, value: &CommandRun) -> Result<()> {
     Ok(())
 }
 
-fn owns(db: &Connection, value: &CommandRun) -> Result<()> {
+pub(crate) fn owns(db: &Connection, value: &CommandRun) -> Result<()> {
     let owner: i64 = db.query_row(
         "SELECT command_id FROM command_leases WHERE task_id=?1",
         [value.task_id],

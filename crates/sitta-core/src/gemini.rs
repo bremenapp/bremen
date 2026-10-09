@@ -789,14 +789,25 @@ impl GeminiAttempt {
     /// New intent may supersede a file-result submission at a terminal boundary.
     /// Discard only that unsent input; close still verifies isolation and output.
     pub(crate) fn close_without_continuation(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        self.discard_continuation()?;
+        self.close(store)
+    }
+    pub(crate) fn discard_continuation(&mut self) -> Result<()> {
         ensure!(
             self.state.turn_status != Some(TurnStatus::Running) && !self.state.protocol_failed,
             "Gemini file exchange has not reached a safe boundary"
         );
         self.continuation.take();
-        self.close(store)
+        Ok(())
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        self.close_with_cleanup(store, None)
+    }
+    pub(crate) fn close_with_cleanup(
+        &mut self,
+        store: &mut Store,
+        cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
+    ) -> Result<StopEvidence> {
         ensure!(
             self.running.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running)
@@ -814,7 +825,13 @@ impl GeminiAttempt {
         self.wire.close_input();
         let deadline = Instant::now() + RPC_WAIT;
         loop {
-            if self.running.as_mut().unwrap().poll(store)?.is_some() && self.wire.output_closed() {
+            let running = self.running.as_mut().context("missing provider process")?;
+            let exited = running.poll(store)?.is_some();
+            // Owned children can keep output pipes open after the provider exits.
+            if exited && cleanup.is_some() {
+                running.cleanup_owned(store)?;
+            }
+            if exited && self.wire.output_closed() {
                 break;
             }
             if Instant::now() >= deadline {
@@ -834,6 +851,13 @@ impl GeminiAttempt {
                     return Err(error);
                 }
             }
+        }
+        if let Some(cleanup) = cleanup {
+            let receipt = cleanup(
+                store,
+                self.running.as_mut().context("missing provider process")?,
+            )?;
+            self.confirm_native_stop(store, &receipt)?;
         }
         let provider = ProviderStop {
             attempt_id: Some(self.state.attempt_id),

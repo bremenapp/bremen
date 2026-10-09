@@ -338,7 +338,7 @@ fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
         )
         .unwrap();
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=4;").unwrap();
+    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=4;").unwrap();
     p.reopen();
     assert!(p.store.commands(p.task.id).unwrap().is_empty());
     p.store.complete_task(p.task.id, verified).unwrap();
@@ -471,7 +471,7 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
         p.store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,?2,?3,0,?3,8,?4)",
             rusqlite::params![id,task,format!("message-{id}"),status]).unwrap();
     }
-    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
+    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
     p.reopen();
     assert_eq!(
         serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap(),
@@ -511,4 +511,308 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
         .unwrap();
     p.reopen();
     assert_eq!(p.store.user_messages(p.task.id, 0, 10).unwrap().len(), 3);
+}
+
+#[test]
+fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
+    for legacy in [false, true] {
+        let mut p = Project::new();
+        if legacy {
+            p.store
+                .db
+                .execute(
+                    "UPDATE tasks SET observed_cleanup=0 WHERE id=?1",
+                    [p.task.id],
+                )
+                .unwrap();
+        }
+        let mut running = p.start("print('finished')");
+        until(|| {
+            running
+                .poll(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+        });
+        let stopped = running.settle(&mut p.store).unwrap();
+        let observed = running.observed_stop(&mut p.store, &stopped).unwrap();
+        assert_eq!(observed.is_some(), !legacy);
+        if let Some(receipt) = observed {
+            assert!(running
+                .finish(&mut p.store, receipt)
+                .unwrap()
+                .stop
+                .unwrap()
+                .confirmed());
+        } else {
+            let run = running
+                .finish(&mut p.store, CommandStop::default())
+                .unwrap();
+            assert!(!run.stop.unwrap().confirmed());
+            assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+        }
+    }
+}
+
+#[test]
+fn observed_cleanup_stops_owned_children_before_allowing_later_writes() {
+    let mut p = Project::new();
+    let mut running = p.start(
+        r#"
+import os, time
+from pathlib import Path
+if os.fork() == 0:
+    Path('child-ready').touch()
+    while not Path('write-now').exists(): time.sleep(.01)
+    Path('late-write').touch()
+    os._exit(0)
+while not Path('child-ready').exists(): time.sleep(.01)
+"#,
+    );
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let stopped = running.settle(&mut p.store).unwrap();
+    let receipt = running
+        .observed_stop(&mut p.store, &stopped)
+        .unwrap()
+        .expect("owned children must be stopped");
+    let finished = running.finish(&mut p.store, receipt).unwrap();
+    assert!(finished.stop.unwrap().confirmed());
+    fs::write(p.task.workspace.join("write-now"), "").unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert!(!p.task.workspace.join("late-write").exists());
+}
+
+#[test]
+fn hidden_detached_child_keeps_the_workspace_blocked() {
+    let mut p = Project::new();
+    fs::write(
+        p.task.workspace.join("worker.py"),
+        r#"
+import os, time
+from pathlib import Path
+if os.fork() == 0:
+    os.setsid()
+    os.close(1)
+    os.close(2)
+    Path('escaped-pid').write_text(str(os.getpid()))
+    while not Path('escaped-write').exists(): time.sleep(.01)
+    Path('late-write').touch()
+    os._exit(0)
+while not Path('escaped-pid').exists(): time.sleep(.01)
+"#,
+    )
+    .unwrap();
+    let mut running = p.start("exec(open('worker.py').read())");
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let stopped = running.settle(&mut p.store).unwrap();
+    let receipt = running.observed_stop(&mut p.store, &stopped).unwrap();
+    // Let the escaped process finish before assertions so fixture failures do not
+    // strand a detached process. Its write happened while the lease was retained.
+    fs::write(p.task.workspace.join("escaped-write"), "").unwrap();
+    until(|| p.task.workspace.join("late-write").exists());
+    assert!(receipt.is_none());
+    let run = running
+        .finish(&mut p.store, CommandStop::default())
+        .unwrap();
+    assert!(!run.stop.unwrap().confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(
+        RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
+    );
+}
+
+#[test]
+fn v27_tasks_keep_manual_cleanup_while_new_tasks_use_observations() {
+    let mut p = Project::new();
+    p.store
+        .db
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; PRAGMA user_version=27;")
+        .unwrap();
+    p.reopen();
+    assert!(!p.store.observed_cleanup(p.task.id).unwrap());
+    let new_task = p
+        .store
+        .create_task("new cleanup contract", &p.task.workspace)
+        .unwrap();
+    assert!(p.store.observed_cleanup(new_task.id).unwrap());
+    p.reopen();
+    assert!(!p.store.observed_cleanup(p.task.id).unwrap());
+    assert!(p.store.observed_cleanup(new_task.id).unwrap());
+}
+
+#[test]
+fn execution_hints_distinguish_invocations_from_literal_arguments() {
+    for command in [
+        "/usr/bin/ssh host",
+        "'/usr/bin/ssh' host",
+        "printf done; tmux new-session -d work",
+        "true && ssh host",
+        "cat file | ssh host",
+        "printf '%s' \"$(ssh host)\"",
+        "printf '%s' `ssh host`",
+        "env FOO=1 command exec /usr/bin/ssh host",
+        "/bin/sh -lc 'tmux new-session -d work'",
+        "env -S 'ssh host'",
+        "2>/dev/null ssh host",
+        "2>&1 ssh host",
+        ">out <in '/usr/bin/ssh' host",
+        "cat <(ssh host)",
+    ] {
+        assert!(supervisor::external_execution_hint(command), "{command}");
+    }
+    for command in [
+        "git add docs/screen.md docs/ssh.md",
+        "rg 'ssh' README.md",
+        "echo 'tmux; ssh host'",
+        "printf '%s' '$(ssh host)'",
+        "printf '%s' \"screen; ssh\"",
+        "command -v ssh",
+        "env -u ssh /usr/bin/true",
+        "env NAME=ssh /usr/bin/true",
+        "/bin/sh -lc 'git add docs/screen.md'",
+        "bash script.sh -c ssh",
+        "'' ssh",
+        "env -u",
+        "exec -a",
+        "env -S",
+        ">ssh /usr/bin/true",
+        "echo done >ssh",
+        "cat <(echo data) ssh",
+        "echo done # ssh host",
+    ] {
+        assert!(!supervisor::external_execution_hint(command), "{command}");
+    }
+    assert!(!supervisor::command_execution_hint(
+        std::path::Path::new("/usr/bin/true"),
+        &["ssh".into(), "docs/screen.md".into()],
+    ));
+    assert!(supervisor::command_execution_hint(
+        std::path::Path::new("/bin/sh"),
+        &["-lc".into(), "ssh host".into()],
+    ));
+}
+
+#[test]
+fn observed_cleanup_accepts_git_paths_and_literal_execution_names() {
+    let mut p = Project::new();
+    p.run("import subprocess\nfrom pathlib import Path\nsubprocess.run(['/usr/bin/git', 'init', '-q'], check=True)\nPath('docs').mkdir()\nPath('docs/screen.md').write_text('screen')\nPath('docs/ssh.md').write_text('ssh')");
+    for (program, args) in [
+        ("/usr/bin/git", vec!["add", "docs/screen.md", "docs/ssh.md"]),
+        ("/usr/bin/true", vec!["ssh", "tmux", "docs/screen.md"]),
+        ("/bin/sh", vec!["-lc", "printf '%s' 'ssh; tmux'"]),
+    ] {
+        let mut running = RunningCommand::start(
+            &mut p.store,
+            p.task.id,
+            CommandRequest {
+                program: program.into(),
+                args: args.into_iter().map(String::from).collect(),
+                directory: ".".into(),
+            },
+            &permission(),
+        )
+        .unwrap();
+        until(|| {
+            running
+                .poll(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+        });
+        let stopped = running.settle(&mut p.store).unwrap();
+        let receipt = running
+            .observed_stop(&mut p.store, &stopped)
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("literal arguments are not external execution evidence: {program}")
+            });
+        assert!(running
+            .finish(&mut p.store, receipt)
+            .unwrap()
+            .stop
+            .unwrap()
+            .confirmed());
+    }
+}
+
+#[test]
+fn explicit_daemon_delegation_cannot_confirm_a_preexisting_writer() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let mut p = Project::new();
+    let request = p._root.path().join("daemon-request");
+    let ready = p._root.path().join("daemon-ready");
+    let release = p._root.path().join("release-writer");
+    let written = p.task.workspace.join("delegated-write");
+    // The daemon exists before Sitta's observation baseline. The client below
+    // forwards work to it without leaving a new process in Sitta's group.
+    let daemon = Command::new("/usr/bin/python3")
+        .args([
+            "-B",
+            "-c",
+            r#"
+import sys, time
+from pathlib import Path
+request, ready, release, written = map(Path, sys.argv[1:])
+ready.touch()
+while not request.exists(): time.sleep(.01)
+while not release.exists(): time.sleep(.01)
+written.write_text('delegated after client exit')
+"#,
+        ])
+        .args([&request, &ready, &release, &written])
+        .spawn()
+        .unwrap();
+    struct Daemon(std::process::Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _daemon = Daemon(daemon);
+    until(|| ready.exists());
+    // A local protocol peer for a daemon client, avoiding an installed tmux
+    // dependency while exercising real process and filesystem observations.
+    let client = p._root.path().join("tmux");
+    fs::write(
+        &client,
+        "#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nPath(sys.argv[-1]).touch()\n",
+    )
+    .unwrap();
+    fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut running = RunningCommand::start(
+        &mut p.store,
+        p.task.id,
+        CommandRequest {
+            program: client,
+            args: vec![
+                "new-session".into(),
+                "-d".into(),
+                request.to_str().unwrap().into(),
+            ],
+            directory: ".".into(),
+        },
+        &permission(),
+    )
+    .unwrap();
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let stopped = running.settle(&mut p.store).unwrap();
+    let receipt = running.observed_stop(&mut p.store, &stopped).unwrap();
+    // Prove the preexisting daemon can still write after the owned client exits.
+    fs::write(&release, "").unwrap();
+    until(|| written.exists());
+    assert!(
+        receipt.is_none(),
+        "a daemon client's exit cannot prove its delegated writer stopped"
+    );
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
 }
