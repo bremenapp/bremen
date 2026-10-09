@@ -1,7 +1,9 @@
 //! Application-owned execution with detachable task views. Only an explicit
 //! client action starts a worker; pending permissions are never replayed.
+mod overview;
 mod recovery;
 mod runtime;
+pub use overview::{TaskListItem, TaskOverview, TaskStatus, TaskStatusKind, TaskStatusReason};
 #[cfg(test)]
 mod tests;
 pub use runtime::TaskRuntime;
@@ -158,6 +160,8 @@ impl Action {
 #[derive(Default)]
 struct State {
     changes: Option<Arc<crate::changes::Signal>>,
+    changed_ms: Option<i64>,
+    result_reason: Option<TaskStatusReason>,
     revision: u64,
     running: bool,
     cancelling: bool,
@@ -168,10 +172,12 @@ struct State {
     answer: Option<bool>,
     status: Option<String>,
     waiting_until: Option<i64>,
+    reset_ms: Option<i64>,
 }
 impl State {
     fn changed(&mut self) {
         self.revision += 1;
+        self.changed_ms = crate::store::now().ok();
         if let Some(changes) = &self.changes {
             changes.notify();
         }
@@ -486,6 +492,7 @@ impl TaskController {
         state.running = true;
         state.cancelling = false;
         state.status = None;
+        state.result_reason = None;
         state.answer = None;
         state.changed();
         let (path, task_id, config, shared, mut revision) = (
@@ -522,6 +529,13 @@ impl TaskController {
                         }
                     }
                 }
+                let mut result_reason = match &result {
+                    Ok(Ok(flow::Status::Paused(_))) | Ok(Err(_)) | Err(_) => {
+                        Some(TaskStatusReason::Error)
+                    }
+                    Ok(Ok(flow::Status::Interrupted)) => Some(TaskStatusReason::Interrupted),
+                    _ => None,
+                };
                 let mut status = match result {
                     Ok(Ok(status)) => match status {
                         flow::Status::Completed => "작업을 완료했습니다".into(),
@@ -561,6 +575,7 @@ impl TaskController {
                         }
                         Ok(None) => {}
                         Err(error) => {
+                            result_reason = Some(TaskStatusReason::Error);
                             status = format!(
                                 "메시지를 저장했습니다. 실행 전 확인이 필요합니다: {error:#}"
                             )
@@ -571,6 +586,7 @@ impl TaskController {
                 state.pending = None;
                 state.answer = None;
                 state.status = Some(status);
+                state.result_reason = result_reason;
                 state.changed();
                 shared.ready.notify_all();
                 break;
@@ -580,6 +596,7 @@ impl TaskController {
             Err(error) => {
                 state.running = false;
                 state.status = Some(error.to_string());
+                state.result_reason = Some(TaskStatusReason::Error);
                 state.changed();
                 return Err(error.into());
             }
@@ -621,6 +638,7 @@ fn wait_for_reset(
     }
     let messages = state.revision;
     state.waiting_until = Some(wake);
+    state.reset_ms = Some(resets_ms);
     state.status = Some(format!(
         "선택한 대로 리셋을 기다립니다. 앱을 닫으면 대기를 끝냅니다: {reason}"
     ));
@@ -638,6 +656,7 @@ fn wait_for_reset(
             .0;
     }
     state.waiting_until = None;
+    state.reset_ms = None;
     state.status = None;
     let resume = !state.closed;
     state.changed();

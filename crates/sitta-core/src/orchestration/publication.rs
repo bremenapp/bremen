@@ -152,7 +152,7 @@ pub(super) fn accept(
         task.id,
         Some(attempt_id),
         "decision_accepted",
-        &json!({"action":next.action,"continuing":false,"response":decision.response}),
+        &json!({"action":next.action,"continuing":false,"response":decision.response,"contribution":decision.contribution}),
     )?;
     tx.commit()?;
     *flow = next;

@@ -35,6 +35,7 @@ pub(crate) fn audit(
             | "workspace_reconciled"
             | "publication"
             | "limit_question"
+            | "quota_stop"
             | "limit_answered"
             | "task_model_changed"
     ) {
@@ -42,6 +43,7 @@ pub(crate) fn audit(
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
+        "quota_stop" => entry(TimelineKind::Waiting, "사용 한도에 도달해 응답 대기"),
         "limit_question" => {
             let question: crate::LimitQuestion = serde_json::from_value(raw.clone())?;
             let mut e = entry(TimelineKind::Waiting, "사용 한도 · 응답 필요");
@@ -266,6 +268,17 @@ pub(crate) fn audit(
                     }
                 ),
             );
+            e.payload = Some(TimelinePayload::Tool {
+                activity: ToolActivity {
+                    turn_id: run.turn_id.clone(),
+                    item_id: run.item_id.clone(),
+                    status: run.status.clone(),
+                    metadata: run
+                        .display
+                        .clone()
+                        .unwrap_or_else(|| ToolMetadata::from_tool(&run.tool)),
+                },
+            });
             e.reference = Some(TimelineReference::Tool(run.id));
             e
         }
@@ -319,6 +332,68 @@ pub(crate) fn audit(
     if let Some(id) = attempt_id {
         e.source = Some(source(db, id)?);
     }
+    if let Some(s) = &e.source {
+        if kind == "admitted" {
+            e.payload = Some(TimelinePayload::Assignment {
+                planned_work: presentation::assigned(db, task_id, &s.role)?,
+            });
+        } else if kind == "decision_accepted" {
+            let action = &raw["action"];
+            // Same-conversation continuation supersedes its contribution in
+            // task_plan; presentation must not revive discarded evidence.
+            let assessment = raw
+                .get("contribution")
+                .filter(|_| raw["continuing"] != true)
+                .filter(|v| !v.is_null())
+                .or_else(|| action.get("assessment"))
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?;
+            let end_reason = if action["kind"] == "ask" {
+                AttemptEndReason::AwaitingResponse
+            } else if assessment.is_some() {
+                AttemptEndReason::Completed
+            } else {
+                AttemptEndReason::Continuing
+            };
+            let handoff =
+                (action["kind"] == "model" && raw["continuing"] != true).then(|| RoleHandoff {
+                    from: s.role.clone(),
+                    to: action["request"]["role"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                    reason: action["request"]["reason"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                });
+            e.payload = Some(TimelinePayload::Transition {
+                end_reason,
+                assessment,
+                handoff,
+                planned_work: presentation::assigned(db, task_id, &s.role)?,
+            });
+        } else if kind == "quota_stop" {
+            e.payload = Some(TimelinePayload::Transition {
+                end_reason: AttemptEndReason::AwaitingResponse,
+                assessment: None,
+                handoff: None,
+                planned_work: presentation::assigned(db, task_id, &s.role)?,
+            });
+        } else if kind == "decision_rejected" {
+            e.payload = Some(TimelinePayload::Transition {
+                end_reason: if raw["repeated"] == true {
+                    AttemptEndReason::AwaitingResponse
+                } else {
+                    AttemptEndReason::Error
+                },
+                assessment: None,
+                handoff: None,
+                planned_work: presentation::assigned(db, task_id, &s.role)?,
+            });
+        }
+    }
     let response_source = e.source.clone();
     append(db, task_id, e)?;
     if kind == "decision_accepted" {
@@ -361,6 +436,8 @@ pub(crate) fn audit(
                 let mut answer = entry(TimelineKind::Answer, part);
                 answer.source = response_source.clone();
                 answer.stream = Some(TimelineStream {
+                    started_ms: None,
+                    ended_ms: None,
                     turn_id: format!("decision-{seq}"),
                     item_id: "response".into(),
                     part: 0,

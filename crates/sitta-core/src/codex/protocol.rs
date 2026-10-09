@@ -19,8 +19,10 @@ pub struct CodexModel {
     pub default_effort: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CodexQuota {
+    #[serde(default)]
+    pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
     /// Account-wide permission; bucket events cannot grant or restore it.
     #[serde(default)]
@@ -124,7 +126,15 @@ impl CodexQuota {
     /// Same-window usage cannot fall because a later response is cached.
     /// Missing windows retain their original freshness and reset evidence.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
-        if let Some(old) = previous {
+        if let Some(mut old) = previous {
+            let windows = self.display_windows.take().unwrap_or_else(|| {
+                self.observations
+                    .iter()
+                    .map(UsageWindow::from_observation)
+                    .collect()
+            });
+            self.display_windows = old.display_windows.take();
+            self.replace_display_windows(windows, &old.observations);
             if old.rejection_expires_ms.is_none_or(|end| end > now) {
                 for product in &old.blocked_products {
                     if old.exhausted_products.contains(product) {
@@ -154,10 +164,52 @@ impl CodexQuota {
         self
     }
 
+    /// Refresh display facts without granting or changing execution authority.
+    pub(super) fn update_display(&mut self, windows: Vec<UsageWindow>) {
+        if self.display_windows.is_none() {
+            self.display_windows = Some(
+                self.observations
+                    .iter()
+                    .map(UsageWindow::from_observation)
+                    .collect(),
+            );
+        }
+        self.replace_display_windows(windows, &[]);
+    }
+
+    fn replace_display_windows(
+        &mut self,
+        windows: Vec<UsageWindow>,
+        previous: &[QuotaObservation],
+    ) {
+        let mut old = self
+            .display_windows
+            .take()
+            .unwrap_or_else(|| previous.iter().map(UsageWindow::from_observation).collect());
+        // Older snapshots used duration as identity. Reconcile only when the
+        // new row supplies the same duration; a missing duration proves no match.
+        for saved in &mut old {
+            if saved
+                .duration_minutes
+                .is_some_and(|minutes| saved.window == format!("{minutes}m"))
+            {
+                let mut matches = windows.iter().filter(|w| {
+                    w.product == saved.product && w.duration_minutes == saved.duration_minutes
+                });
+                if let (Some(current), None) = (matches.next(), matches.next()) {
+                    saved.window = current.window.clone();
+                }
+            }
+        }
+        self.display_windows = Some(windows);
+        crate::presentation::merge_display_windows(&mut self.display_windows, &[], Some(old), &[]);
+    }
+
     pub(super) fn update_bucket(&mut self, account: &str, value: &Value, now: i64) -> Result<()> {
         let product = text(value, "limitId")?;
         let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
         let mut next = Self {
+            display_windows: Some(display_bucket(value, now)),
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
             blocked_products: Vec::new(),
@@ -273,6 +325,7 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         "Codex usage belongs to another account"
     );
     let mut result = CodexQuota {
+        display_windows: None,
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
         blocked_products: Vec::new(),
@@ -310,7 +363,62 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
             }
         }
     }
+    result.display_windows = Some(display_quota(account, value, now));
     Ok(result)
+}
+
+/// Independently collect nullable display fields from the same provider reply.
+/// Account and bucket identity still have to match before attributing usage.
+pub(super) fn display_quota(account: &str, value: &Value, now: i64) -> Vec<UsageWindow> {
+    if value.get("accountId").and_then(Value::as_str) != Some(account) {
+        return Vec::new();
+    }
+    if let Some(buckets) = value.get("rateLimitsByLimitId").filter(|v| !v.is_null()) {
+        buckets
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(product, bucket)| {
+                bucket.get("limitId").and_then(Value::as_str) == Some(product.as_str())
+            })
+            .flat_map(|(_, bucket)| display_bucket(bucket, now))
+            .collect()
+    } else {
+        value
+            .get("rateLimits")
+            .map(|bucket| display_bucket(bucket, now))
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn display_bucket(value: &Value, now: i64) -> Vec<UsageWindow> {
+    let Some(product) = value
+        .get("limitId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Vec::new();
+    };
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|slot| {
+            let window = value.get(slot)?.as_object()?;
+            Some(UsageWindow::observed(
+                product,
+                slot.into(),
+                window
+                    .get("windowDurationMins")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n > 0),
+                window.get("usedPercent").and_then(Value::as_f64),
+                window
+                    .get("resetsAt")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| n.checked_mul(1000)),
+                now,
+            ))
+        })
+        .collect()
 }
 
 pub(super) fn models(value: &Value) -> Result<Vec<CodexModel>> {

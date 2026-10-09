@@ -4,8 +4,8 @@ use std::collections::HashMap;
 #[cfg(test)]
 mod tests;
 
-struct Task {
-    execution: Arc<Execution>,
+pub(super) struct Task {
+    pub(super) execution: Arc<Execution>,
     cancel_pending: bool,
 }
 
@@ -13,9 +13,9 @@ struct Task {
 /// Workers and live approvals survive closing every view. This is not a daemon:
 /// call `shutdown` before application exit to observe persistence/join failures.
 pub struct TaskRuntime {
-    store: Store,
+    pub(super) store: Store,
     config: Arc<RuntimeSettings>,
-    tasks: HashMap<i64, Task>,
+    pub(super) tasks: HashMap<i64, Task>,
     closed: bool,
 }
 

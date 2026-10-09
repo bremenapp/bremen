@@ -127,6 +127,8 @@ pub struct GitWorkspace {
     pub source: PathBuf,
     pub directory: PathBuf,
     pub source_head: String,
+    #[serde(default)]
+    pub base_branch: Option<String>,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,
@@ -161,6 +163,7 @@ pub struct GitSourceSummary {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitDiff {
+    pub files: Vec<crate::FileChange>,
     pub baseline_commit: String,
     pub workspace_revision: String,
     pub patch: Vec<u8>,
@@ -426,6 +429,9 @@ pub struct CommandPermission {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRun {
+    /// Display attribution captured at admission; absent in older records.
+    #[serde(default)]
+    pub after_attempt_id: Option<i64>,
     pub id: i64,
     pub task_id: i64,
     /// Publication commands never count as artifact verification.

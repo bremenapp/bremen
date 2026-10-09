@@ -580,7 +580,7 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
-    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;
         UPDATE attempts SET data=json_remove(data,'$.assignment.team');
         UPDATE checkpoints SET data=json_remove(data,'$.team'); DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=8;").unwrap();
     let original: String = db
@@ -1122,7 +1122,7 @@ fn v18_role_migration_keeps_old_task_json_and_does_not_merge_same_named_roles() 
         .unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
     // Real v18 fields: nested role definitions and ad_hoc did not exist.
-    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;").unwrap();
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;").unwrap();
     let original: String = db
         .query_row(
             "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
@@ -1469,12 +1469,13 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
         "DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;",
     )
     .unwrap();
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id;").unwrap();
     db.pragma_update(None, "user_version", 19).unwrap();
     p.reopen();
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        23
+        25
     );
     assert_eq!(
         p.store
@@ -1869,6 +1870,7 @@ fn v21_effort_and_inheritance_project_without_rewriting_task_or_role_json() {
         rusqlite::params![team.reference.id, team.reference.revision, raw_team],
     )
     .unwrap();
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id;").unwrap();
     db.pragma_update(None, "user_version", 21).unwrap();
     p.reopen();
     assert_eq!(p.store.role_revision(role.reference).unwrap(), role);
@@ -1963,7 +1965,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        23
+        25
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2141,6 +2143,7 @@ fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams()
         rusqlite::params![original, saved.reference.id, saved.reference.revision],
     )
     .unwrap();
+    raw.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id;").unwrap();
     raw.pragma_update(None, "user_version", 22).unwrap();
     p.reopen();
     let historical = p.store.execution_snapshot(saved.reference).unwrap();

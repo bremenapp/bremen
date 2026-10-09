@@ -90,7 +90,7 @@ pub(crate) fn task_including_trash(db: &Connection, id: i64) -> Result<Task> {
 pub(crate) fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
     decode(db.query_row("SELECT data FROM attempts WHERE id=?1", [id], |r| r.get(0))?)
 }
-fn last_attempt(db: &Connection, task: i64) -> Result<Option<Attempt>> {
+pub(crate) fn last_attempt(db: &Connection, task: i64) -> Result<Option<Attempt>> {
     let raw: Option<String> = db
         .query_row(
             "SELECT data FROM attempts WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -435,7 +435,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 23, "database requires a newer Sitta version");
+            ensure!(version <= 25, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -456,7 +456,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 23, "database requires a newer Sitta version");
+        ensure!(version <= 25, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -569,6 +569,19 @@ impl Store {
         if version < 23 {
             tx.execute_batch("CREATE TABLE IF NOT EXISTS task_quota_grants(task_id INTEGER NOT NULL REFERENCES tasks(id),model TEXT NOT NULL,window TEXT NOT NULL,resets_ms INTEGER NOT NULL,PRIMARY KEY(task_id,model,window)); PRAGMA user_version=23;")?;
             crate::teams::migrate_permissions(&tx)?;
+        }
+        if version < 24 {
+            tx.execute_batch("ALTER TABLE user_messages ADD COLUMN delivery TEXT;
+                ALTER TABLE user_messages ADD COLUMN delivered_ms INTEGER;
+                ALTER TABLE user_messages ADD COLUMN delivered_attempt_id INTEGER;
+                CREATE INDEX timeline_chapters ON timeline_entries(task_id,json_extract(data,'$.source.attempt_id'),json_extract(data,'$.payload.kind'),seq)
+                WHERE json_extract(data,'$.payload.kind') IN ('assignment','transition');
+                PRAGMA user_version=24;")?;
+        }
+        if version < 25 {
+            tx.execute_batch(
+                "ALTER TABLE tasks ADD COLUMN initial_delivery TEXT; PRAGMA user_version=25;",
+            )?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1516,7 +1529,7 @@ pub(crate) fn create_task_in(
     );
     let path = workspace.to_str().context("workspace path is not UTF-8")?;
     crate::trash::ensure_workspace_available(db, &workspace)?;
-    db.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)", params![request,path,encode(&TaskState::Ready)?])?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
     #[cfg(target_os = "macos")]

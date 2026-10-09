@@ -1,0 +1,399 @@
+//! Sidebar projection over saved facts and this runtime's existing workers.
+//! Listing never attaches a controller, starts a worker or inspects project files.
+use super::*;
+use rusqlite::OptionalExtension;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusKind {
+    Running,
+    Stopping,
+    ResponseNeeded,
+    Waiting,
+    Stopped,
+    Done,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusReason {
+    Approval,
+    Question,
+    Limit,
+    StopConfirmation,
+    Recovery,
+    Reset,
+    Interrupted,
+    Error,
+    Completed,
+    PullRequestOpen,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskStatus {
+    pub kind: TaskStatusKind,
+    pub reason: Option<TaskStatusReason>,
+    pub detail: Option<String>,
+    pub resets_ms: Option<i64>,
+    pub pull_request_url: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct TaskListItem {
+    pub id: i64,
+    pub request: String,
+    pub workspace: std::path::PathBuf,
+    pub project: std::path::PathBuf,
+    pub state: TaskState,
+    pub team: Option<ExecutionRef>,
+    pub prepared: bool,
+    pub status: Option<TaskStatus>,
+    pub last_activity_ms: Option<i64>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct TaskOverview {
+    pub tasks: Vec<TaskListItem>,
+    /// All non-trashed projects and pages, including detached tasks.
+    pub response_needed: usize,
+}
+
+#[derive(Default)]
+struct Live {
+    running: bool,
+    stopping: bool,
+    pending: Option<Prompt>,
+    waiting_until: Option<i64>,
+    reset_ms: Option<i64>,
+    status: Option<String>,
+    changed_ms: Option<i64>,
+    result_reason: Option<TaskStatusReason>,
+}
+struct Saved {
+    state: TaskState,
+    prepared: bool,
+    action: Option<String>,
+    question: Option<String>,
+    active: bool,
+    repair: bool,
+    repair_reason: Option<String>,
+    owner: bool,
+    limit: bool,
+    pr_state: Option<String>,
+    pr_url: Option<String>,
+}
+fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
+    use TaskStatusKind as K;
+    use TaskStatusReason as R;
+    let idle = Live::default();
+    let live = live.unwrap_or(&idle);
+    let (kind, reason, detail) = if let Some(prompt) = &live.pending {
+        let cleanup = matches!(
+            prompt.kind,
+            "command_cleanup" | "agent_cleanup" | "recovery_cleanup"
+        );
+        (
+            K::ResponseNeeded,
+            Some(if cleanup {
+                R::StopConfirmation
+            } else {
+                R::Approval
+            }),
+            None,
+        )
+    } else if live.stopping && live.running {
+        (K::Stopping, None, live.status.clone())
+    } else if live.waiting_until.is_some() && live.running {
+        (K::Waiting, Some(R::Reset), live.status.clone())
+    } else if live.running {
+        (K::Running, None, live.status.clone())
+    } else if saved.owner || saved.state == TaskState::Blocked {
+        (
+            K::ResponseNeeded,
+            Some(if saved.owner && saved.state == TaskState::Blocked {
+                R::StopConfirmation
+            } else {
+                R::Recovery
+            }),
+            live.status.clone(),
+        )
+    } else if saved.limit {
+        (K::ResponseNeeded, Some(R::Limit), None)
+    } else if saved.repair {
+        (
+            K::ResponseNeeded,
+            Some(R::Question),
+            saved.repair_reason.clone(),
+        )
+    } else if saved.action.as_deref() == Some("ask")
+        && !saved.active
+        && matches!(saved.state, TaskState::Ready | TaskState::Waiting)
+    {
+        (K::ResponseNeeded, Some(R::Question), saved.question.clone())
+    } else if saved.state == TaskState::Completed {
+        (
+            K::Done,
+            Some(if saved.pr_state.as_deref() == Some("open") {
+                R::PullRequestOpen
+            } else {
+                R::Completed
+            }),
+            None,
+        )
+    } else if saved.state == TaskState::Interrupted {
+        (K::Stopped, Some(R::Interrupted), live.status.clone())
+    } else if saved.active || live.result_reason.is_some() {
+        (
+            K::Stopped,
+            live.result_reason.or(Some(R::Error)),
+            live.status.clone(),
+        )
+    } else if matches!(saved.state, TaskState::Running | TaskState::Stopping) {
+        (K::Stopped, Some(R::Interrupted), None)
+    } else {
+        // A never-started or historical unclassified row is not an error.
+        return None;
+    };
+    Some(TaskStatus {
+        kind,
+        reason,
+        detail,
+        resets_ms: if kind == K::Waiting {
+            live.reset_ms
+        } else {
+            None
+        },
+        pull_request_url: saved.pr_url.clone(),
+    })
+}
+
+impl TaskRuntime {
+    pub fn overview(&self, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
+        ensure!(
+            (1..=100).contains(&limit),
+            "task page must contain 1–100 entries"
+        );
+        let live = self
+            .tasks
+            .iter()
+            .map(|(&id, task)| {
+                let state = task.execution.shared.state.lock().unwrap();
+                (
+                    id,
+                    Live {
+                        running: state.running,
+                        stopping: state.cancelling || state.recovering,
+                        pending: state.pending.clone(),
+                        waiting_until: state.waiting_until,
+                        reset_ms: state.reset_ms,
+                        status: state.status.clone(),
+                        changed_ms: state.changed_ms,
+                        result_reason: state.result_reason,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let tx = self.store.db.unchecked_transaction()?;
+        // Scan only compact task/control facts for the global badge. Do not load
+        // every transcript, provider state, plan, catalog or project tree.
+        let mut query = tx.prepare("SELECT t.id,t.state,o.task_id,
+            json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
+            json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
+            coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
+            EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
+            EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
+            json_extract(p.data,'$.pull_request.state'),json_extract(p.data,'$.pull_request.url')
+            FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
+            LEFT JOIN publications p ON p.id=json_extract(o.data,'$.publication')
+            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
+        let rows = query.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                Saved {
+                    state: TaskState::Ready,
+                    prepared: r.get::<_, Option<i64>>(2)?.is_some(),
+                    action: r.get(3)?,
+                    question: r.get(4)?,
+                    active: r.get(5)?,
+                    repair: r.get(6)?,
+                    repair_reason: r.get(7)?,
+                    owner: r.get(8)?,
+                    limit: r.get(9)?,
+                    pr_state: r.get(10)?,
+                    pr_url: r.get(11)?,
+                },
+            ))
+        })?;
+        let mut tasks = Vec::new();
+        let mut response_needed = 0;
+        for row in rows {
+            let (id, state, mut saved) = row?;
+            saved.state = crate::store::decode(state)?;
+            let status = status(&saved, live.get(&id));
+            response_needed += usize::from(
+                status
+                    .as_ref()
+                    .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
+            );
+            if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
+                continue;
+            }
+            let task = self.store.task(id)?;
+            let location = self.store.workspace_location(id)?;
+            let journal: Option<i64> = tx
+                .query_row(
+                    "SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let audit: Option<i64> = tx
+                .query_row(
+                    "SELECT at_ms FROM events WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            tasks.push(TaskListItem {
+                id,
+                request: task.request.chars().take(180).collect(),
+                workspace: task.workspace,
+                project: location.project,
+                state: task.state,
+                team: task.team,
+                prepared: saved.prepared,
+                status,
+                last_activity_ms: journal
+                    .max(audit)
+                    .max(live.get(&id).and_then(|s| s.changed_ms)),
+            });
+        }
+        Ok(TaskOverview {
+            tasks,
+            response_needed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn screen_global_badge_includes_other_projects_pages_and_detached_tasks() -> Result<()> {
+        let (root, original, mut flow) = super::super::tests::fixture()?;
+        let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let project = root.path().join("other-project");
+        std::fs::create_dir(&project)?;
+        let project = project.canonicalize()?;
+        let mut newest = 0;
+        for n in 0..53 {
+            let task = app.store.create_task(&format!("Question {n}"), &project)?;
+            newest = task.id;
+            flow["task_id"] = json!(task.id);
+            app.store.db.execute(
+                "INSERT INTO orchestrations VALUES(?1,1,?2)",
+                rusqlite::params![task.id, flow.to_string()],
+            )?;
+        }
+        let first = app.overview(None, 2)?;
+        assert_eq!(first.response_needed, 54);
+        assert_eq!(first.tasks.len(), 2);
+        assert!(first
+            .tasks
+            .iter()
+            .all(|t| t.project == project && t.last_activity_ms.is_some()));
+        assert!(app.tasks.is_empty(), "list reads must not attach workers");
+        let second = app.overview(Some(first.tasks[1].id), 2)?;
+        assert_eq!(second.response_needed, 54);
+        assert!(second.tasks[0].id < first.tasks[1].id);
+        app.store.trash_task(newest)?;
+        assert_eq!(app.overview(None, 1)?.response_needed, 53);
+        let view = app.open_task(original.task_id)?;
+        {
+            let mut state = view.execution.shared.state.lock().unwrap();
+            state.running = true;
+            state.pending = Some(Prompt {
+                id: 1,
+                kind: "agent_cleanup",
+                detail: json!({}),
+            });
+            state.changed();
+        }
+        drop(view);
+        let last = app.overview(Some(original.task_id + 1), 1)?;
+        assert_eq!(last.response_needed, 53);
+        assert_eq!(
+            last.tasks[0].status.as_ref().unwrap().reason,
+            Some(TaskStatusReason::StopConfirmation)
+        );
+        let mut state = app.tasks[&original.task_id]
+            .execution
+            .shared
+            .state
+            .lock()
+            .unwrap();
+        state.running = false;
+        state.pending = None;
+        Ok(())
+    }
+    #[test]
+    fn screen_states_describe_required_action_without_treating_saved_running_as_a_worker() {
+        use TaskStatusKind as K;
+        use TaskStatusReason as R;
+        let mut saved = Saved {
+            state: TaskState::Ready,
+            prepared: true,
+            action: None,
+            question: None,
+            active: false,
+            repair: false,
+            repair_reason: None,
+            owner: false,
+            limit: false,
+            pr_state: None,
+            pr_url: None,
+        };
+        assert!(status(&saved, None).is_none());
+        let mut live = Live {
+            running: true,
+            ..Live::default()
+        };
+        assert_eq!(status(&saved, Some(&live)).unwrap().kind, K::Running);
+        live.stopping = true;
+        assert_eq!(status(&saved, Some(&live)).unwrap().kind, K::Stopping);
+        live.stopping = false;
+        live.waiting_until = Some(905);
+        live.reset_ms = Some(900);
+        let waiting = status(&saved, Some(&live)).unwrap();
+        assert_eq!(
+            (waiting.kind, waiting.reason, waiting.resets_ms),
+            (K::Waiting, Some(R::Reset), Some(900))
+        );
+        // Without the worker, the persisted limit is a question, not an automatic wait.
+        saved.limit = true;
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Limit));
+        saved.limit = false;
+        saved.owner = true;
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Recovery));
+        saved.state = TaskState::Blocked;
+        assert_eq!(
+            status(&saved, None).unwrap().reason,
+            Some(R::StopConfirmation)
+        );
+        saved.owner = false;
+        saved.state = TaskState::Interrupted;
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Interrupted));
+        saved.state = TaskState::Ready;
+        saved.active = true;
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Error));
+        saved.active = false;
+        saved.state = TaskState::Completed;
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+        saved.pr_state = Some("open".into());
+        saved.pr_url = Some("https://example.test/pr/1".into());
+        assert_eq!(
+            status(&saved, None).unwrap().reason,
+            Some(R::PullRequestOpen)
+        );
+        saved.pr_state = Some("merged".into());
+        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+    }
+}

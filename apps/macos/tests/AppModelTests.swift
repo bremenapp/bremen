@@ -329,7 +329,7 @@ private func checkTrashWhileDetached() {
   native.reply(
     "restore_task",
     fixtureHome(tasks: [
-      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true}"#)
+      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"last_activity_ms":null}"#)
     ]))
   precondition(
     model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })

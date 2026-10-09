@@ -732,7 +732,7 @@ fn v5_upgrade_preserves_active_command_ownership() {
     crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
     p.store
         .db
-        .execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=5;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=5;")
         .unwrap();
     p.reopen();
     assert!(p.store.git_workspace(task.id).unwrap().is_none());
@@ -1221,7 +1221,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
+            "ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
     p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
@@ -1233,7 +1233,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        23
+        25
     );
     assert!(p
         .store
@@ -1331,7 +1331,7 @@ fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
     p.store
         .db
         .execute_batch(
-            "DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
+            "ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
         )
         .unwrap();
     p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
@@ -1699,4 +1699,103 @@ fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
         0
     );
     assert_eq!(p.git(&["branch", "--list"]), branches);
+}
+
+#[test]
+fn screen_common_diff_preserves_raw_paths_counts_types_modes_and_old_location_gaps() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut p = Project::new();
+    fs::write(p.source.join("mode"), "mode\n").unwrap();
+    fs::write(p.source.join("type"), "plain\n").unwrap();
+    fs::write(p.source.join("delete"), "gone\n").unwrap();
+    fs::write(p.source.join("binary-mode"), b"\0unchanged").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "more files"]);
+    let task = p.create();
+    let location = p.store.workspace_location(task.id).unwrap();
+    assert_eq!(location.mode, WorkspaceKind::GitWorktree);
+    assert_eq!(location.base_branch.as_deref(), Some("main"));
+    let raw = b"odd\t\nfile.txt".to_vec();
+    fs::write(
+        task.workspace.join(OsString::from_vec(raw.clone())),
+        "new\nsecond\n",
+    )
+    .unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "changed\nextra\n").unwrap();
+    fs::write(task.workspace.join("binary"), b"\0binary").unwrap();
+    fs::set_permissions(
+        task.workspace.join("mode"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    fs::remove_file(task.workspace.join("type")).unwrap();
+    std::os::unix::fs::symlink("tracked.txt", task.workspace.join("type")).unwrap();
+    fs::remove_file(task.workspace.join("delete")).unwrap();
+    fs::set_permissions(
+        task.workspace.join("binary-mode"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    p.git(&["config", "color.ui", "always"]);
+    let diff = p.store.workspace_changes(task.id).unwrap();
+    assert!(diff.baseline_available);
+    let file = |name: &[u8]| diff.files.iter().find(|f| f.path == name).unwrap();
+    assert_eq!(
+        (file(&raw).additions, file(&raw).deletions),
+        (Some(2), Some(0))
+    );
+    assert_eq!(file(b"tracked.txt").status, FileChangeStatus::Modified);
+    assert_eq!(
+        (
+            file(b"tracked.txt").additions,
+            file(b"tracked.txt").deletions
+        ),
+        (Some(2), Some(1))
+    );
+    assert!(file(b"tracked.txt")
+        .patch
+        .as_ref()
+        .unwrap()
+        .contains("+changed"));
+    assert_eq!(file(b"delete").status, FileChangeStatus::Deleted);
+    assert_eq!(file(b"binary-mode").status, FileChangeStatus::ModeChanged);
+    assert_eq!(file(b"mode").status, FileChangeStatus::ModeChanged);
+    assert_eq!(file(b"type").status, FileChangeStatus::TypeChanged);
+    assert!(file(b"binary").additions.is_none() && file(b"binary").patch.is_none());
+    assert_eq!(p.git(&["status", "--porcelain"]), b"");
+    // Removing only a display field reproduces a pre-change saved workspace.
+    p.store
+        .db
+        .execute(
+            "UPDATE git_workspaces SET data=json_remove(data,'$.base_branch') WHERE task_id=?1",
+            [task.id],
+        )
+        .unwrap();
+    assert!(p
+        .store
+        .workspace_location(task.id)
+        .unwrap()
+        .base_branch
+        .is_none());
+}
+
+#[test]
+fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_file() {
+    let mut files = vec![
+        FileChange {
+            path: b"one".to_vec(),
+            display_path: "one".into(),
+            status: FileChangeStatus::Modified,
+            additions: Some(1),
+            deletions: Some(1),
+            patch: None,
+            patch_omitted: true
+        };
+        3
+    ];
+    files[1].additions = None;
+    let patch=b"diff --git a/one b/one\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/two b/two\nGIT binary patch\nopaque\ndiff --git a/three b/three\n@@ -1 +1 @@\n-par";
+    attach_patches(&mut files, patch, true);
+    assert!(files[0].patch.as_ref().unwrap().ends_with("+new\n"));
+    assert!(files[1].patch.is_none() && files[2].patch.is_none());
 }

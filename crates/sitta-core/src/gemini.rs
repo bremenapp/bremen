@@ -49,6 +49,7 @@ fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Re
         Err(error) => {
             if let Some(rejection) = error.downcast_ref::<GeminiQuotaRejection>() {
                 let rejected = GeminiQuota {
+                    display_windows: Some(protocol::display_windows(value, at)),
                     observations: Vec::new(),
                     credits_disabled_ms: at,
                     blocked_until_ms: None,
@@ -57,6 +58,31 @@ fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Re
                 store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
                     Ok(rejected.merge(old, at))
                 })?;
+            } else {
+                let mut windows = Some(protocol::display_windows(value, at));
+                if windows.as_ref().is_some_and(|w| !w.is_empty()) {
+                    store.merge_provider_snapshot(
+                        "google:antigravity-cli",
+                        account,
+                        |old: Option<GeminiQuota>| {
+                            let mut snapshot = old.unwrap_or(GeminiQuota {
+                                display_windows: None,
+                                observations: Vec::new(),
+                                credits_disabled_ms: -1,
+                                blocked_until_ms: None,
+                                unsupported: None,
+                            });
+                            crate::presentation::merge_display_windows(
+                                &mut windows,
+                                &[],
+                                snapshot.display_windows.take(),
+                                &snapshot.observations,
+                            );
+                            snapshot.display_windows = windows;
+                            Ok(snapshot)
+                        },
+                    )?;
+                }
             }
             return Err(error);
         }

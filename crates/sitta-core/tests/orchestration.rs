@@ -1149,7 +1149,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
-    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
         "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
@@ -1165,7 +1165,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        23
+        25
     );
     Ok(())
 }
@@ -1825,7 +1825,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
         [p.task.id],
@@ -2739,6 +2739,21 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                 flow::Status::Completed
             );
         }
+        let receipt = p
+            .store
+            .timeline(p.task.id, None, 100)?
+            .task
+            .initial_delivery
+            .unwrap();
+        assert_eq!(
+            receipt.state,
+            Some(sitta_core::timeline::MessageDeliveryState::Delivered)
+        );
+        assert_eq!(
+            receipt.attempt_id,
+            Some(p.store.report(p.task.id)?.attempts[0].attempt.id)
+        );
+        assert!(receipt.delivered_ms.is_some());
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
         assert_eq!(
             p.store.user_messages(p.task.id, 0, 10)?[0].status,
@@ -2959,6 +2974,7 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
                     flow::Activity::Provider {
                         event: flow::ProviderEvent::Gemini(gemini::GeminiEvent::Tool(
                             AgentToolRun {
+                                display: None,
                                 status: AgentToolStatus::Completed,
                                 tool: AgentTool::FileChange { .. },
                                 ..
@@ -3028,6 +3044,17 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
             flow::Status::Advanced,
             "{provider:?}: {boundary}"
         );
+        if boundary == "initial" {
+            assert_eq!(
+                p.store
+                    .timeline(p.task.id, None, 100)?
+                    .task
+                    .initial_delivery
+                    .unwrap()
+                    .state,
+                Some(sitta_core::timeline::MessageDeliveryState::Pending)
+            );
+        }
         assert!(host.queued);
         assert_eq!(p.store.pending_messages(p.task.id)?, 0);
         assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
@@ -3378,8 +3405,56 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
 }
 
 #[test]
+fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result<()> {
+    struct RaiseQuota(std::path::PathBuf);
+    impl flow::Host for RaiseQuota {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if matches!(event, flow::Activity::Assigned(_)) {
+                fs::write(self.0.join("gemini/mode"), "high").unwrap();
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Gemini])?;
+    let first = request(
+        &models.catalog,
+        Provider::Gemini,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    let root = p.root.path().to_path_buf();
+    assert!(matches!(
+        models.advance(&mut p, &mut RaiseQuota(root))?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let page = p.store.timeline(p.task.id, None, 100)?;
+    assert_eq!(
+        page.chapters[0].end_reason,
+        Some(sitta_core::timeline::AttemptEndReason::AwaitingResponse)
+    );
+    assert_eq!(
+        page.task.initial_delivery.unwrap().state,
+        Some(sitta_core::timeline::MessageDeliveryState::Pending)
+    );
+    let attempt = p.store.report(p.task.id)?.attempts.remove(0).attempt;
+    assert_eq!(attempt.outcome, Some(Outcome::Failed));
+    assert!(p.store.process(attempt.id)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
-    for confirmed in [true, false] {
+    for (confirmed, next_quota) in [(true, 95), (false, 95), (true, 101)] {
         struct Cleanup {
             confirmed: bool,
         }
@@ -3423,15 +3498,28 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
         fs::write(
             p.root.path().join("codex/workflow.json"),
             serde_json::to_vec(&json!({
-                "text": decision(&p, flow::Action::Model { request: first }), "next_quota": 95,
+                "text": decision(&p, flow::Action::Model { request: first }), "next_quota": next_quota,
                 "native_commands": [["/usr/bin/true"]]
             }))?,
         )?;
-        let status = models.advance(&mut p, &mut Cleanup { confirmed })?;
+        let result = models.advance(&mut p, &mut Cleanup { confirmed });
+        if next_quota > 100 {
+            assert!(matches!(result?, flow::Status::Paused(_)));
+            assert_eq!(
+                p.store.timeline(p.task.id, None, 100)?.chapters[0].end_reason,
+                Some(sitta_core::timeline::AttemptEndReason::Error)
+            );
+            continue;
+        }
+        let status = result?;
         if confirmed {
             assert!(
                 matches!(status, flow::Status::AwaitingInput(_)),
                 "{status:?}"
+            );
+            assert_eq!(
+                p.store.timeline(p.task.id, None, 100)?.chapters[0].end_reason,
+                Some(sitta_core::timeline::AttemptEndReason::AwaitingResponse)
             );
             assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
         } else {
@@ -3687,7 +3775,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
             "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
             rusqlite::params![p.task.id, raw],
         )?;
-        db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+        db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
         p.reopen()?;
         assert_eq!(
             db.query_row(
@@ -3785,7 +3873,7 @@ fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_auth
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![p.task.id, raw],
     )?;
-    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
     p.reopen()?;
     let restored = p
         .store

@@ -11,7 +11,7 @@ func fixtureStorage() -> JSON {
 }
 func fixtureHome(tasks: [JSON] = []) -> JSON {
   .object([
-    "tasks": .array(tasks),
+    "tasks": .array(tasks), "response_needed": .integer(0), "usage": .array([]),
     "teams": .array([
       fixtureJSON(#"{"reference":{"id":1,"revision":1},"config":{"name":"Fixture"}}"#)
     ]),
@@ -46,6 +46,7 @@ func fixturePage(
   .object([
     "cursor": .object(["journal": .string("journal"), "task_id": .integer(1), "seq": .integer(seq)]
     ),
+    "chapters": .array([]), "checks": .array([]), "messages": .array([]),
     "entries": .array(entries), "has_more": .bool(hasMore),
     "omitted_through": omitted.map(JSON.integer) ?? .null,
     "prior_history_unavailable": .bool(false), "capture_unfinished": .bool(capturing),
@@ -57,6 +58,7 @@ func fixturePage(
 }
 func view(_ session: String) -> JSON {
   .object([
+    "workspace": fixtureJSON(#"{"mode":"current","project":"/tmp","path":"/tmp","branch":null,"base_branch":null,"baseline_commit":null}"#),
     "control": fixtureControl(session), "timeline": fixturePage(), "storage": fixtureStorage(),
   ])
 }

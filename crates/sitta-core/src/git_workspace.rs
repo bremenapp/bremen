@@ -28,6 +28,115 @@ pub(crate) mod delivery;
 const METADATA_LIMIT: usize = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 1024 * 1024;
 
+// --raw --numstat -z gives byte-exact paths and counts without parsing patch
+// headers (which quote tabs, newlines and non-UTF-8 names).
+fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
+    let mut fields = bytes.split(|b| *b == 0).filter(|b| !b.is_empty());
+    let mut files = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
+    while let Some(field) = fields.next() {
+        if field.first() == Some(&b':') {
+            let metadata = std::str::from_utf8(field)?
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>();
+            ensure!(metadata.len() == 5, "invalid Git raw change metadata");
+            let status = metadata[4];
+            let mode_only =
+                metadata[0].strip_prefix(':') != Some(metadata[1]) && metadata[2] == metadata[3];
+            let path = fields.next().context("missing Git change path")?.to_vec();
+            let status = match status {
+                "A" => FileChangeStatus::Added,
+                "D" => FileChangeStatus::Deleted,
+                "T" => FileChangeStatus::TypeChanged,
+                "M" if mode_only => FileChangeStatus::ModeChanged,
+                "M" => FileChangeStatus::Modified,
+                _ => anyhow::bail!("unsupported Git change status"),
+            };
+            files.push(FileChange {
+                display_path: String::from_utf8_lossy(&path).into_owned(),
+                path,
+                status,
+                additions: None,
+                deletions: None,
+                patch: None,
+                patch_omitted: true,
+            });
+        } else {
+            let mut parts = field.splitn(3, |b| *b == b'\t');
+            let parse = |v: &[u8]| -> Result<Option<u64>> {
+                if v == b"-" {
+                    Ok(None)
+                } else {
+                    Ok(Some(std::str::from_utf8(v)?.parse()?))
+                }
+            };
+            let added = parse(parts.next().context("missing Git added count")?)?;
+            let deleted = parse(parts.next().context("missing Git deleted count")?)?;
+            let path = parts.next().context("missing Git numstat path")?.to_vec();
+            ensure!(
+                counts.insert(path, (added, deleted)).is_none(),
+                "duplicate Git numstat path"
+            );
+        }
+    }
+    for file in &mut files {
+        let (added, deleted) = counts
+            .remove(&file.path)
+            .context("missing Git numstat entry")?;
+        file.additions = added;
+        file.deletions = deleted;
+    }
+    ensure!(counts.is_empty(), "unexpected Git numstat entry");
+    Ok(files)
+}
+
+fn attach_patches(files: &mut [FileChange], bytes: &[u8], truncated: bool) {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    // Both invocations use the same immutable trees and ordering. A type
+    // change is rendered by Git as deletion and addition in two patch blocks.
+    let expected: usize = files
+        .iter()
+        .map(|f| {
+            if f.status == FileChangeStatus::TypeChanged {
+                2
+            } else {
+                1
+            }
+        })
+        .sum();
+    if starts.len() > expected || (!truncated && starts.len() != expected) {
+        return;
+    }
+    let mut block = 0;
+    for file in files {
+        let count = if file.status == FileChangeStatus::TypeChanged {
+            2
+        } else {
+            1
+        };
+        let end = block + count;
+        if end > starts.len() || (end == starts.len() && truncated) {
+            break;
+        }
+        if file.additions.is_some() {
+            if let Ok(patch) = std::str::from_utf8(
+                &bytes[starts[block]..starts.get(end).copied().unwrap_or(bytes.len())],
+            ) {
+                file.patch = Some(patch.into());
+                file.patch_omitted = false;
+            }
+        }
+        block = end;
+    }
+}
+
 pub(crate) struct Lock {
     file: File,
     child_running: Cell<bool>,
@@ -909,6 +1018,23 @@ impl Store {
                 &format!("{base}^{{commit}}"),
             ],
         )?)?;
+        let base_name = metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                "--verify",
+                "--end-of-options",
+                base,
+            ],
+        )?;
+        let base_name = std::str::from_utf8(&base_name)?.trim_end_matches('\n');
+        let base_branch = base_name
+            .strip_prefix("refs/heads/")
+            .or_else(|| base_name.strip_prefix("refs/remotes/"))
+            .map(str::to_owned);
         // Validate committed paths, not the unrelated source index or dirty files.
         let entries = metadata(
             &lock,
@@ -955,7 +1081,7 @@ impl Store {
             .context("invalid workspace name")?
             .to_owned();
         tx.execute(
-            "INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3)",
+            "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();
@@ -965,6 +1091,7 @@ impl Store {
             source,
             directory: directory.clone(),
             source_head,
+            base_branch,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,
@@ -1143,9 +1270,42 @@ impl Store {
             &overrides,
         )?;
         let baseline = value.source_head.clone();
+        let mut summary = overrides.clone();
+        summary.extend(args(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--raw",
+            "--no-abbrev",
+            "--numstat",
+            "-z",
+            &baseline,
+            &current,
+            "--",
+        ]));
+        let summary = git(
+            &lock,
+            &value.directory,
+            true,
+            &summary,
+            None,
+            Some(GitFiles {
+                index: &index,
+                objects: Some((objects.path(), &repository_objects)),
+            }),
+            METADATA_LIMIT,
+        )?;
+        ensure!(
+            summary.total == summary.bytes.len() as u64,
+            "workspace change list exceeds display limit"
+        );
+        let mut files = diff_files(&summary.bytes)?;
         let mut diff = overrides;
         diff.extend(args(&[
             "diff",
+            "--no-color",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
@@ -1166,6 +1326,7 @@ impl Store {
             }),
             DIFF_LIMIT,
         )?;
+        attach_patches(&mut files, &out.bytes, out.total > out.bytes.len() as u64);
         ensure!(
             crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
                 == revision,
@@ -1173,6 +1334,7 @@ impl Store {
         );
         tx.commit()?;
         Ok(GitDiff {
+            files,
             baseline_commit: baseline,
             workspace_revision: revision,
             truncated: out.total > out.bytes.len() as u64,

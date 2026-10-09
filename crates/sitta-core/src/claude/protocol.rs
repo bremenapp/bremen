@@ -83,6 +83,9 @@ pub struct OverageEvidence {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ClaudeQuota {
+    /// Display-only meters; never consulted by authorization.
+    #[serde(default)]
+    pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
     pub overage: Option<OverageEvidence>,
     pub blocked: bool,
@@ -229,6 +232,12 @@ impl ClaudeQuota {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
             let old_expiry = old.rejection_expiry();
+            crate::presentation::merge_display_windows(
+                &mut self.display_windows,
+                &self.observations,
+                old.display_windows.clone(),
+                &old.observations,
+            );
             let rejection_active = old_expiry.is_some_and(|expires| expires > now);
             if rejection_active {
                 if old.blocked {
@@ -459,8 +468,141 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             observed_ms: now,
         });
     }
+    result.display_windows = Some(display_quota(v, now, &result.observations));
     Ok(result)
 }
+
+/// Display facts remain available even when execution evidence is incomplete.
+pub(super) fn display_quota(
+    v: &Value,
+    now: i64,
+    observations: &[QuotaObservation],
+) -> Vec<UsageWindow> {
+    let Some(q) = v.get("rate_limits").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut windows: Vec<_> = observations
+        .iter()
+        .map(UsageWindow::from_observation)
+        .collect();
+    let timestamp = |v: &Value| -> Option<i64> {
+        (OffsetDateTime::parse(v.as_str()?, &Rfc3339)
+            .ok()?
+            .unix_timestamp_nanos()
+            / 1_000_000)
+            .try_into()
+            .ok()
+    };
+    for (name, value) in q {
+        let key = match name.as_str() {
+            "five_hour" => "300m",
+            "seven_day" => "10080m",
+            _ => name,
+        };
+        if value.is_object()
+            && (value.get("utilization").is_some()
+                || (matches!(name.as_str(), "five_hour" | "seven_day")
+                    && value.get("resets_at").is_some()))
+            && !windows.iter().any(|w| w.window == key)
+        {
+            windows.push(UsageWindow::observed(
+                "claude-code",
+                key.into(),
+                match name.as_str() {
+                    "five_hour" => Some(300),
+                    "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+                    _ => None,
+                },
+                value.get("utilization").and_then(Value::as_f64),
+                value.get("resets_at").and_then(timestamp),
+                now,
+            ));
+        }
+    }
+    for row in q
+        .get("limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = row.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        let common = match (kind, row.get("scope").is_none_or(Value::is_null)) {
+            ("session", true) => Some(("300m", 300)),
+            ("weekly_all", true) => Some(("10080m", 10080)),
+            _ => None,
+        };
+        let (key, duration) = if let Some((key, duration)) = common {
+            if windows.iter().any(|w| w.window == key) {
+                continue;
+            }
+            (key.into(), Some(duration))
+        } else {
+            (
+                format!(
+                    "limits.{}",
+                    serde_json::json!([kind, row.get("group"), row.get("scope")])
+                ),
+                match row.get("group").and_then(Value::as_str) {
+                    Some("weekly") => Some(10080),
+                    Some("session") => Some(300),
+                    _ => None,
+                },
+            )
+        };
+        windows.push(UsageWindow::observed(
+            "claude-code",
+            key,
+            duration,
+            row.get("percent").and_then(Value::as_f64),
+            row.get("resets_at").and_then(timestamp),
+            now,
+        ));
+    }
+    windows
+}
+pub(super) fn display_rate_event(
+    v: &Value,
+    now: i64,
+    observations: &[QuotaObservation],
+) -> Vec<UsageWindow> {
+    let Some(windows) = v.get("unifiedWindows").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut display: Vec<_> = observations
+        .iter()
+        .map(UsageWindow::from_observation)
+        .collect();
+    for (name, window) in windows {
+        let key = match name.as_str() {
+            "five_hour" => "300m",
+            "seven_day" => "10080m",
+            _ => name,
+        };
+        if !window.is_object() || display.iter().any(|w| w.window == key) {
+            continue;
+        }
+        display.push(UsageWindow::observed(
+            "claude-code",
+            key.into(),
+            match name.as_str() {
+                "five_hour" => Some(300),
+                "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+                _ => None,
+            },
+            window
+                .get("utilization")
+                .and_then(Value::as_f64)
+                .map(|n| n * 100.0),
+            window
+                .get("resetsAt")
+                .and_then(Value::as_i64)
+                .and_then(|n| n.checked_mul(1000)),
+            now,
+        ));
+    }
+    display
+}
+
 pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     let mut result = ClaudeQuota {
         exhaustion_only: v.get("status").and_then(Value::as_str) == Some("rejected"),
@@ -504,6 +646,7 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
             .cloned(),
     );
+    result.display_windows = Some(display_rate_event(v, now, &result.observations));
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)
         && v.get("overageInUse")
             .is_none_or(|v| v.as_bool() == Some(false));
