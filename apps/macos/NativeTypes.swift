@@ -303,7 +303,7 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
     let name: String
     let instructions: String
     let permission_contract: PermissionContract
-    // Historical snapshots may be unbound or use a different lead. New crews use Lead.
+    // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
     let orchestrator: String?
     let preferences: Preferences
     let roles: [Member]
@@ -464,8 +464,9 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var publication: JSON?
 }
 
-// Last background measurement of Sitta-owned data, including trash. A failed or
-// unavailable measurement is nil, never an inferred zero.
+// Last successful allocated-byte measurement of Sitta-owned data, including trash.
+// Failure retains the previous bytes and timestamp with an error; before any
+// successful measurement they are nil, never an inferred zero.
 struct StorageStatus: Codable, Equatable, Sendable {
   @RequiredNullable var bytes: UInt64?
   @RequiredNullable var measured_ms: UInt64?
@@ -490,6 +491,8 @@ struct TimelineReference: Codable, Equatable, Sendable {
 }
 // Times describe observed boundaries. A completed Gemini snapshot can have an end
 // without a known start; never invent its elapsed thinking time.
+// Fold by source attempt, turn_id, item_id and part: append extends the block,
+// replace supersedes its text, and end records completion or interruption.
 struct TimelineStream: Codable, Equatable, Sendable {
   let started_ms: Int64?
   let ended_ms: Int64?
@@ -531,8 +534,12 @@ struct TimelinePage: Codable, Equatable, Sendable {
   let cursor: TimelineCursor
   let entries: [TimelineEntry]
   let has_more: Bool
+  // The requested cursor predates retained entries; this is a visible history gap.
   @RequiredNullable var omitted_through: Int64?
+  // The task predates presentation journaling, so earlier progress is unavailable.
   let prior_history_unavailable: Bool
+  // Capture has no clean end; buffered text may be missing after abnormal exit.
+  // This flag does not establish that a provider is still running.
   let capture_unfinished: Bool
   let task: TimelineTask
 }

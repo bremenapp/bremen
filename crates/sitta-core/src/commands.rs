@@ -228,11 +228,7 @@ impl RunningCommand {
             || self.stderr.reader.is_some()
             || self.process.record().exit_code.is_none()
                 && self.process.record().exit_signal.is_none()
-            || supervisor::external_execution_hint(&format!(
-                "{} {}",
-                run.request.program.display(),
-                run.request.args.join(" ")
-            ))
+            || supervisor::command_execution_hint(&run.request.program, &run.request.args)
             || !self
                 .process
                 .observed_writers_stopped(store)

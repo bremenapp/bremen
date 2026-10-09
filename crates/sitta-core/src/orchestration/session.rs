@@ -4,7 +4,7 @@ use crate::providers::{ApprovalDecision, NativeApproval, NativeSession, Terminal
 pub(super) struct Session {
     run: NativeSession,
     answer: Option<(NativeApproval, ApprovalDecision)>,
-    message_superseded: bool,
+    handoff_requested: bool,
     cleanup: Option<(String, Vec<String>)>,
 }
 impl Session {
@@ -12,7 +12,7 @@ impl Session {
         Ok(Self {
             run: discovery.connect(store, id)?,
             answer: None,
-            message_superseded: false,
+            handoff_requested: false,
             cleanup: None,
         })
     }
@@ -57,7 +57,7 @@ impl Session {
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if store.pending_messages(attempt.task_id)? != 0 {
                     self.run.interrupt(store, Outcome::Fallback)?;
-                    self.message_superseded = true;
+                    self.handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if self.answer.is_none() {
                     self.answer = host
@@ -75,7 +75,7 @@ impl Session {
                                 return Ok(event.map_or((None, None), |e| e.result()));
                             } else if error.is::<PendingUserMessages>() {
                                 self.run.interrupt(store, Outcome::Fallback)?;
-                                self.message_superseded = true;
+                                self.handoff_requested = true;
                                 self.run.answer_approval(
                                     store,
                                     receipt,
@@ -159,7 +159,7 @@ impl Session {
             loop {
                 let cancelled = host.cancelled(Active::Model(id))?;
                 let stop = store.attempt(id)?.stop_requested;
-                let superseded = (self.message_superseded || store.quota_stop(id)?.is_some())
+                let superseded = (self.handoff_requested || store.quota_stop(id)?.is_some())
                     && stop == Some(Outcome::Fallback);
                 if cancelled || (stop.is_some() && !superseded) {
                     self.run
@@ -178,6 +178,13 @@ impl Session {
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
+    }
+    /// An unsent continuation closes for handoff, while a real user cancellation
+    /// remains sticky and still prevents a new cleanup prompt.
+    pub fn request_handoff(&mut self, store: &mut Store) -> Result<()> {
+        store.request_stop(self.run.attempt_id(), Outcome::Fallback)?;
+        self.handoff_requested = true;
+        Ok(())
     }
     pub fn close(&mut self, store: &mut Store, host: &mut impl Host) -> Result<StopEvidence> {
         self.close_inner(store, host, false)
@@ -203,7 +210,7 @@ impl Session {
             };
         };
         let id = self.run.attempt_id();
-        let superseded = self.message_superseded;
+        let superseded = self.handoff_requested;
         self.run.close_observed(store, for_messages, &mut |store, process| {
             let attempt = store.attempt(id)?;
             let mut tools = Vec::new();

@@ -773,8 +773,8 @@ fn model_step(
                         // Atomic admission rejected the unsent turn. Preserve the
                         // last terminal receipt instead of corrupting it via abort.
                         store.end_timeline_turn(flow.task_id)?;
+                        session.request_handoff(store)?;
                         settle_or_abort(store, &mut session, host)?;
-                        store.request_stop(attempt.id, Outcome::Cancelled)?;
                         let evidence = session.close_for_messages(store, host)?;
                         observe(
                             store,
@@ -794,8 +794,8 @@ fn model_step(
                     if session.between_turns() {
                         // Admission failed before sending another turn. Earlier
                         // turns close normally before asking about the limit.
+                        session.request_handoff(store)?;
                         settle_or_abort(store, &mut session, host)?;
-                        store.request_stop(attempt.id, Outcome::Fallback)?;
                         let evidence = session.close(store, host)?;
                         observe(
                             store,

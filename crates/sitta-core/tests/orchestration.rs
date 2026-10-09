@@ -3636,6 +3636,126 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
 }
 
 #[test]
+fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Handoff {
+        db: std::path::PathBuf,
+        task: i64,
+        boundary: &'static str,
+        cleanup_requests: usize,
+    }
+    impl flow::Host for Handoff {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if matches!(
+                event,
+                flow::Activity::Decision {
+                    continuing: true,
+                    ..
+                }
+            ) {
+                let mut store = Store::open(&self.db).unwrap();
+                match self.boundary {
+                    "message" => {
+                        store
+                            .send_message(self.task, "handoff-message", "Inspect the next case")
+                            .unwrap();
+                    }
+                    "cancel" => store.cancel_task(self.task).unwrap(),
+                    _ => {}
+                }
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn_id: &str,
+            tools: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            self.cleanup_requests += 1;
+            let store = Store::open(&self.db)?;
+            assert_eq!(store.task(self.task)?.state, TaskState::Blocked);
+            assert_eq!(
+                store.process(attempt.id)?.unwrap().phase,
+                ProcessPhase::GroupStopped
+            );
+            assert!(store.attempt(attempt.id)?.ended_ms.is_none());
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].status, AgentToolStatus::Completed);
+            Ok(Some(AgentStop {
+                attempt_id: attempt.id,
+                turn_id: turn_id.into(),
+                external_writers_stopped: true,
+                detail: "fixture observed completed command and stopped writers".into(),
+            }))
+        }
+    }
+    for boundary in ["quota", "message", "cancel"] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first.clone(), &[])?;
+        p.mode(Provider::Codex, "workflow")?;
+        // A harmless executable peer for a remote client, never a real connection.
+        let remote_client = p.root.path().join("ssh");
+        fs::write(&remote_client, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&remote_client, fs::Permissions::from_mode(0o700))?;
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!({
+                "text": decision(&p, flow::Action::Model { request: first }),
+                "next_quota": if boundary == "quota" { 95 } else { 10 },
+                "native_commands": [[remote_client]]
+            }))?,
+        )?;
+        let mut host = Handoff {
+            db: p.db.clone(),
+            task: p.task.id,
+            boundary,
+            cleanup_requests: 0,
+        };
+        let status = models.advance(&mut p, &mut host)?;
+        if boundary == "cancel" {
+            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+            assert_eq!(host.cleanup_requests, 0);
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+            assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+            assert!(!attempt.stop.as_ref().is_some_and(StopEvidence::confirmed));
+        } else {
+            assert_eq!(host.cleanup_requests, 1, "{boundary}: {status:?}");
+            if boundary == "quota" {
+                assert!(
+                    matches!(status, flow::Status::AwaitingInput(_)),
+                    "{status:?}"
+                );
+            } else {
+                assert_eq!(status, flow::Status::Advanced);
+                assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+            }
+            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+            assert!(attempt.stop.as_ref().unwrap().confirmed());
+            assert_eq!(attempt.outcome, Some(Outcome::Fallback));
+            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
     for (confirmed, next_quota) in [(true, 95), (false, 95), (true, 101)] {
         struct Cleanup {

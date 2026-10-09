@@ -241,16 +241,89 @@ pub(crate) fn require_lead(config: &ExecutionConfig) -> Result<()> {
         config.role(lead)?.name == "Lead",
         "리드는 반드시 Lead 역할이어야 합니다. 다른 역할은 리드로 지정할 수 없습니다"
     );
-    ensure!(
-        config.roles.iter().filter(|r| r.name == "Lead").count() == 1,
-        "Lead 역할을 정확히 하나 포함해야 합니다"
-    );
     Ok(())
 }
 
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     require_lead(config)?;
     normalize_definitions(db, config)
+}
+
+fn insert_default_lead(db: &Connection) -> Result<ExecutionRole> {
+    let config = ExecutionConfig::recommended("Default", &[], &[])?;
+    let lead = config
+        .orchestrator
+        .as_deref()
+        .context("missing default Lead")?;
+    let mut member = config.role(lead)?.clone();
+    let role = insert(db, definition(&config, &member)?)?;
+    member.id = format!("role-{}", role.reference.id);
+    member.definition = Some(role.reference);
+    member.inherits_role_model = true;
+    member.inherits_role_effort = true;
+    // Explicit unconfigured defaults must not fall back to legacy team choices.
+    member.execution = overrides(role.execution());
+    member.required = true;
+    Ok(member)
+}
+
+pub(crate) fn migrate_lead(db: &Connection) -> Result<()> {
+    let refs = db
+        .prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0")?
+        .query_map([], |r| {
+            Ok(ExecutionRef {
+                id: r.get(0)?,
+                revision: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut added_lead: Option<ExecutionRole> = None;
+    for reference in refs {
+        let mut config = crate::teams::revision(db, reference)?.config;
+        if require_lead(&config).is_ok() {
+            continue;
+        }
+        let leads: Vec<_> = config
+            .roles
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.name == "Lead")
+            .map(|(index, _)| index)
+            .collect();
+        let index = if let [index] = leads.as_slice() {
+            *index
+        } else {
+            // Do not reinterpret a specialist or choose among same-named roles.
+            // One fresh role can serve all crews that lack an unambiguous Lead.
+            let mut member = match &added_lead {
+                Some(member) => member.clone(),
+                None => {
+                    let member = insert_default_lead(db)?;
+                    added_lead = Some(member.clone());
+                    member
+                }
+            };
+            while config.roles.iter().any(|r| r.id == member.id) {
+                member.id.push('-');
+            }
+            config.roles.push(member);
+            config.roles.len() - 1
+        };
+        config.roles[index].required = true;
+        config.orchestrator = Some(config.roles[index].id.clone());
+        // Only the current saved crew advances. Historical and ad-hoc task
+        // references continue to resolve to their exact original revisions.
+        crate::teams::write_revision(db, reference, config)?;
+    }
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 AND json_extract(r.data,'$.definition.name')='Lead')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        insert_default_lead(db)?;
+    }
+    Ok(())
 }
 
 // Historical configurations may lack a lead. Import their definitions without
@@ -461,12 +534,16 @@ fn compose(
             .any(|r| r.reference.id == id && r.definition.name == "Lead")),
         "리드는 반드시 Lead 역할이어야 합니다. 다른 역할은 리드로 지정할 수 없습니다"
     );
-    let leads: Vec<_> = selected_roles
-        .iter()
-        .filter(|r| r.definition.name == "Lead")
-        .collect();
-    ensure!(leads.len() == 1, "Lead 역할을 정확히 하나 포함해야 합니다");
-    let lead_id = leads[0].reference.id;
+    let lead_id = if let Some(id) = planner {
+        id
+    } else {
+        let leads: Vec<_> = selected_roles
+            .iter()
+            .filter(|r| r.definition.name == "Lead")
+            .collect();
+        ensure!(leads.len() == 1, "Lead 역할을 정확히 하나 포함해야 합니다");
+        leads[0].reference.id
+    };
     let mut config = ExecutionConfig::recommended(name, &[], &[])?;
     config.roles.clear();
     config.functions.clear();
@@ -804,6 +881,20 @@ impl Store {
         );
         let previous = crate::teams::revision(&tx, expected)?.config;
         let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();
+        let planner = planner.or_else(|| {
+            previous
+                .orchestrator
+                .as_deref()
+                .and_then(|id| {
+                    previous
+                        .roles
+                        .iter()
+                        .find(|r| r.id == id && r.name == "Lead")
+                })
+                .and_then(|r| r.definition)
+                .filter(|reference| selected.iter().any(|r| r.id == reference.id))
+                .map(|reference| reference.id)
+        });
         let mut config = compose(
             &tx,
             previous.name.clone(),

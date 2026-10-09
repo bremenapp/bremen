@@ -652,6 +652,7 @@ impl Store {
         }
         if version < 28 {
             tx.execute_batch("ALTER TABLE tasks ADD COLUMN observed_cleanup INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=28;")?;
+            crate::roles::migrate_lead(&tx)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

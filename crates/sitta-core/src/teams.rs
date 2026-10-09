@@ -1022,7 +1022,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        active(&tx, id)?;
+        crate::roles::require_lead(&revision(&tx, active(&tx, id)?)?.config)?;
         tx.execute("UPDATE team_default SET team_id=?1 WHERE singleton=1", [id])?;
         tx.commit()?;
         Ok(())
@@ -1055,7 +1055,7 @@ impl Store {
                 next != expected.id,
                 "replacement default must be another team"
             );
-            active(&tx, next)?;
+            crate::roles::require_lead(&revision(&tx, active(&tx, next)?)?.config)?;
             tx.execute(
                 "UPDATE team_default SET team_id=?1 WHERE singleton=1",
                 [next],

@@ -272,14 +272,222 @@ fn unexplained_processes(baseline: &[Observed], current: &[Observed]) -> bool {
 /// Opaque scripts still need process observations; remote work hidden within one
 /// is outside the local observation boundary.
 pub(crate) fn external_execution_hint(command: &str) -> bool {
-    command
-        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-        .any(|word| {
-            matches!(
-                word,
-                "ssh" | "mosh" | "nohup" | "setsid" | "disown" | "launchctl" | "daemonize"
-            )
-        })
+    pending_execution_hint(vec![(command.to_owned(), 0)])
+}
+
+pub(crate) fn command_execution_hint(program: &std::path::Path, args: &[String]) -> bool {
+    let words = std::iter::once(program.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>();
+    let mut pending = Vec::new();
+    invocation_hint(&words, 0, &mut pending) || pending_execution_hint(pending)
+}
+
+fn pending_execution_hint(mut pending: Vec<(String, usize)>) -> bool {
+    while let Some((command, depth)) = pending.pop() {
+        // This bounds parsing of recursively quoted shell payloads, not task
+        // execution. Uninspectable nesting stays uncertain rather than safe.
+        if depth >= 16 {
+            return true;
+        }
+        for words in shell_invocations(&command) {
+            if invocation_hint(&words, depth, &mut pending) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn invocation_hint(words: &[String], depth: usize, pending: &mut Vec<(String, usize)>) -> bool {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        i += 1;
+        if word == "\0redirect" {
+            i += 1; // A leading redirection target is not the executable.
+            continue;
+        }
+        if word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }) {
+            continue;
+        }
+        let program = word.rsplit('/').next().unwrap_or(word);
+        if matches!(
+            program,
+            "ssh" | "mosh" | "nohup" | "setsid" | "disown" | "launchctl" | "daemonize"
+            // Existing servers, VMs and other users are outside the same-UID tree.
+            | "tmux" | "screen" | "dtach" | "docker" | "podman" | "kubectl"
+            | "sudo" | "su" | "osascript" | "crontab"
+        ) {
+            return true;
+        }
+        match program {
+            "env" | "command" | "exec" => {
+                while let Some(option) = words.get(i).filter(|w| w.starts_with('-')) {
+                    i += 1;
+                    if option == "--" {
+                        break;
+                    }
+                    if program == "command" && matches!(option.as_str(), "-v" | "-V") {
+                        return false; // These inspect a name; they do not execute it.
+                    }
+                    if (program == "env"
+                        && matches!(option.as_str(), "-u" | "--unset" | "-C" | "--chdir"))
+                        || (program == "exec" && option == "-a")
+                    {
+                        i += 1;
+                    } else if program == "env" && matches!(option.as_str(), "-S" | "--split-string")
+                    {
+                        pending.push((words[i..].join(" "), depth + 1));
+                        return false;
+                    }
+                }
+            }
+            "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" => {}
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => {
+                while let Some(option) = words.get(i) {
+                    if option == "--" || !option.starts_with('-') {
+                        break;
+                    }
+                    if option == "--command" || (!option.starts_with("--") && option.contains('c'))
+                    {
+                        if let Some(payload) = words.get(i + 1) {
+                            pending.push((payload.clone(), depth + 1));
+                        }
+                        break;
+                    }
+                    i += if matches!(option.as_str(), "-o" | "-O") {
+                        2
+                    } else {
+                        1
+                    };
+                }
+                return false;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+// Only identify invocation positions. Literal arguments are never execution
+// hints. This does not expand variables, aliases, functions or opaque scripts.
+fn shell_invocations(command: &str) -> Vec<Vec<String>> {
+    #[derive(Default)]
+    struct Segment {
+        words: Vec<String>,
+        word: String,
+        quoted_word: bool,
+        quote: Option<char>,
+        closing: Option<char>,
+    }
+    impl Segment {
+        fn word(&mut self) {
+            if self.quoted_word || !self.word.is_empty() {
+                self.words.push(std::mem::take(&mut self.word));
+                self.quoted_word = false;
+            }
+        }
+        fn finish(&mut self, result: &mut Vec<Vec<String>>) {
+            self.word();
+            if !self.words.is_empty() {
+                result.push(std::mem::take(&mut self.words));
+            }
+        }
+    }
+    let mut result = Vec::new();
+    let mut stack = vec![Segment::default()];
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        let current = stack.last_mut().unwrap();
+        if current.quote == Some('\'') {
+            if c == '\'' {
+                current.quote = None;
+            } else {
+                current.word.push(c);
+            }
+            continue;
+        }
+        if c == '\\' {
+            if let Some(escaped) = chars.next() {
+                if escaped != '\n' {
+                    current.word.push(escaped);
+                }
+            }
+            continue;
+        }
+        if current.quote.is_none() && current.closing == Some(c) {
+            current.finish(&mut result);
+            stack.pop();
+            continue;
+        }
+        if (matches!(c, '$' | '<' | '>')
+            && chars.peek() == Some(&'(')
+            && (c == '$' || current.quote.is_none()))
+            || c == '`'
+        {
+            if c != '`' {
+                chars.next();
+            }
+            current.word.push('\0'); // The expansion result is not a literal executable.
+            stack.push(Segment {
+                closing: Some(if c == '`' { '`' } else { ')' }),
+                ..Segment::default()
+            });
+            continue;
+        }
+        if current.quote == Some('"') {
+            if c == '"' {
+                current.quote = None;
+            } else {
+                current.word.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                current.quote = Some(c);
+                current.quoted_word = true;
+            }
+            '(' => {
+                current.finish(&mut result);
+                stack.push(Segment {
+                    closing: Some(')'),
+                    ..Segment::default()
+                });
+            }
+            '<' | '>' => {
+                if !current.quoted_word && current.word.chars().all(|c| c.is_ascii_digit()) {
+                    current.word.clear(); // Optional descriptor prefix, such as 2>.
+                } else {
+                    current.word();
+                }
+                current.words.push("\0redirect".into());
+                while chars.peek() == Some(&c) {
+                    chars.next();
+                }
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                }
+            }
+            ';' | '|' | '&' | '\n' | ')' => current.finish(&mut result),
+            '#' if !current.quoted_word && current.word.is_empty() => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                current.finish(&mut result);
+            }
+            c if c.is_whitespace() => current.word(),
+            _ => current.word.push(c),
+        }
+    }
+    for mut remaining in stack.into_iter().rev() {
+        remaining.finish(&mut result);
+    }
+    result
 }
 
 fn group(pgid: i32) -> Result<Vec<Observed>> {
@@ -468,23 +676,41 @@ fn cleanup(
     child: Option<&mut Child>,
 ) -> Result<bool> {
     let result = cleanup_group(store, record, child);
-    if let (Err(error), ProcessOwner::Attempt { attempt_id }) = (&result, record.owner) {
-        // An inspection failure is not termination evidence. Keep the active
-        // attempt and lease so this handle or restart recovery can retry.
-        let tx = store.db.transaction()?;
-        let attempt = crate::store::attempt(&tx, attempt_id)?;
-        crate::store::owns_lease(&tx, &attempt)?;
-        crate::store::state(&tx, attempt.task_id, TaskState::Blocked)?;
-        crate::store::audit(
-            &tx,
-            attempt.task_id,
-            Some(attempt_id),
-            "process_cleanup_failed",
-            &format!("{error:#}"),
-        )?;
-        tx.commit()?;
+    if let Err(error) = &result {
+        block_process_failure(store, record.owner, error)?;
     }
     result
+}
+fn block_process_failure(
+    store: &mut Store,
+    owner: ProcessOwner,
+    error: &anyhow::Error,
+) -> Result<()> {
+    // An inspection failure is not termination evidence. Keep the active
+    // owner and lease so this handle or restart recovery can retry.
+    let tx = store.db.transaction()?;
+    let (task_id, attempt_id) = match owner {
+        ProcessOwner::Attempt { attempt_id } => {
+            let attempt = crate::store::attempt(&tx, attempt_id)?;
+            crate::store::owns_lease(&tx, &attempt)?;
+            (attempt.task_id, Some(attempt_id))
+        }
+        ProcessOwner::Command { command_id } => {
+            let command = crate::command_store::run(&tx, command_id)?;
+            crate::command_store::owns(&tx, &command)?;
+            (command.task_id, None)
+        }
+    };
+    crate::store::state(&tx, task_id, TaskState::Blocked)?;
+    crate::store::audit(
+        &tx,
+        task_id,
+        attempt_id,
+        "process_cleanup_failed",
+        &format!("{error:#}"),
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 fn cleanup_group(
     store: &mut Store,
@@ -800,8 +1026,17 @@ impl RunningProcess {
                 .map(|code| ExitStatus::from_raw(code << 8))
                 .or_else(|| self.record.exit_signal.map(ExitStatus::from_raw)));
         }
-        refresh(store, &mut self.record, self.child.as_ref())?;
-        let status = peek_exit(self.child.as_ref().context("missing process handle")?)?;
+        let observed = (|| {
+            refresh(store, &mut self.record, self.child.as_ref())?;
+            peek_exit(self.child.as_ref().context("missing process handle")?)
+        })();
+        let status = match observed {
+            Ok(status) => status,
+            Err(error) => {
+                block_process_failure(store, self.record.owner, &error)?;
+                return Err(error);
+            }
+        };
         if let Some(status) = status {
             if self.record.exit_code.is_none() && self.record.exit_signal.is_none() {
                 remember_exit(store, &mut self.record, status)?;

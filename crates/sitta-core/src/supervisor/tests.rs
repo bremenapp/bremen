@@ -1020,6 +1020,96 @@ fn inspection_failure_blocks_cancellation_and_recovery_without_releasing_ownersh
 }
 
 #[test]
+fn command_inspection_failure_blocks_poll_settle_cancel_and_recovery() {
+    for operation in ["poll", "settle", "cancel"] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let task = store
+            .create_task("command inspection failure", &workspace)
+            .unwrap();
+        let workspace = task.workspace.clone();
+        let mut running = crate::commands::RunningCommand::start(
+            &mut store,
+            task.id,
+            CommandRequest {
+                program: "/usr/bin/python3".into(),
+                args: vec!["-c".into(), "pass".into()],
+                directory: ".".into(),
+            },
+            &CommandPermission {
+                policy_revision: "fixture".into(),
+                allowed: true,
+                reason: "reviewed fixture".into(),
+            },
+        )
+        .unwrap();
+        let id = running.id();
+        let owner = ProcessOwner::Command { command_id: id };
+        until(|| running.poll(&mut store, Duration::ZERO).unwrap());
+        let pid = store
+            .command(id)
+            .unwrap()
+            .process
+            .unwrap()
+            .leader
+            .unwrap()
+            .pid;
+        let denied = ObservationFailure::install(pid);
+        match operation {
+            "poll" => assert!(running.poll(&mut store, Duration::ZERO).is_err()),
+            "settle" => assert!(running.settle(&mut store).is_err()),
+            "cancel" => assert!(running.cancel(&mut store, CommandStop::default()).is_err()),
+            _ => unreachable!(),
+        }
+        assert_eq!(store.task(task.id).unwrap().state, TaskState::Blocked);
+        let saved = store.command(id).unwrap();
+        assert!(saved.ended_ms.is_none() && saved.stop.is_none());
+        assert_eq!(
+            saved.stop_requested,
+            (operation == "cancel").then_some(Outcome::Cancelled)
+        );
+        assert!(Claim::acquire_owner(&store, owner).is_err());
+        assert!(crate::store::workspace_free(&store.db, &workspace).is_err());
+
+        drop(running);
+        until(|| Claim::acquire_owner(&store, owner).is_ok());
+        let mut reopened = Store::open(&store.path).unwrap();
+        assert!(crate::commands::recover(&mut reopened, id, CommandStop::default()).is_err());
+        assert_eq!(reopened.task(task.id).unwrap().state, TaskState::Blocked);
+        assert!(crate::store::workspace_free(&reopened.db, &workspace).is_err());
+
+        drop(denied);
+        let recovered = crate::commands::recover(
+            &mut reopened,
+            id,
+            CommandStop {
+                command_id: Some(id),
+                external_writers_stopped: true,
+                detail: "reviewed local fixture does not start other writers".into(),
+            },
+        )
+        .unwrap();
+        assert!(recovered.stop.unwrap().confirmed());
+        assert_eq!(
+            recovered.outcome,
+            Some(if operation == "cancel" {
+                Outcome::Cancelled
+            } else {
+                Outcome::Failed
+            })
+        );
+        assert!(crate::store::workspace_free(&reopened.db, &workspace).is_ok());
+        let finished_state = reopened.task(task.id).unwrap().state;
+        assert!(
+            block_process_failure(&mut reopened, owner, &anyhow::anyhow!("stale owner")).is_err()
+        );
+        assert_eq!(reopened.task(task.id).unwrap().state, finished_state);
+    }
+}
+
+#[test]
 fn failed_cancel_write_retains_process_and_claim_for_retry() {
     let mut p = Project::new();
     let mut running = RunningProcess::spawn(

@@ -645,3 +645,174 @@ fn v27_tasks_keep_manual_cleanup_while_new_tasks_use_observations() {
     assert!(!p.store.observed_cleanup(p.task.id).unwrap());
     assert!(p.store.observed_cleanup(new_task.id).unwrap());
 }
+
+#[test]
+fn execution_hints_distinguish_invocations_from_literal_arguments() {
+    for command in [
+        "/usr/bin/ssh host",
+        "'/usr/bin/ssh' host",
+        "printf done; tmux new-session -d work",
+        "true && ssh host",
+        "cat file | ssh host",
+        "printf '%s' \"$(ssh host)\"",
+        "printf '%s' `ssh host`",
+        "env FOO=1 command exec /usr/bin/ssh host",
+        "/bin/sh -lc 'tmux new-session -d work'",
+        "env -S 'ssh host'",
+        "2>/dev/null ssh host",
+        "2>&1 ssh host",
+        ">out <in '/usr/bin/ssh' host",
+        "cat <(ssh host)",
+    ] {
+        assert!(supervisor::external_execution_hint(command), "{command}");
+    }
+    for command in [
+        "git add docs/screen.md docs/ssh.md",
+        "rg 'ssh' README.md",
+        "echo 'tmux; ssh host'",
+        "printf '%s' '$(ssh host)'",
+        "printf '%s' \"screen; ssh\"",
+        "command -v ssh",
+        "env -u ssh /usr/bin/true",
+        "env NAME=ssh /usr/bin/true",
+        "/bin/sh -lc 'git add docs/screen.md'",
+        "bash script.sh -c ssh",
+        "'' ssh",
+        "env -u",
+        "exec -a",
+        "env -S",
+        ">ssh /usr/bin/true",
+        "echo done >ssh",
+        "cat <(echo data) ssh",
+        "echo done # ssh host",
+    ] {
+        assert!(!supervisor::external_execution_hint(command), "{command}");
+    }
+    assert!(!supervisor::command_execution_hint(
+        std::path::Path::new("/usr/bin/true"),
+        &["ssh".into(), "docs/screen.md".into()],
+    ));
+    assert!(supervisor::command_execution_hint(
+        std::path::Path::new("/bin/sh"),
+        &["-lc".into(), "ssh host".into()],
+    ));
+}
+
+#[test]
+fn observed_cleanup_accepts_git_paths_and_literal_execution_names() {
+    let mut p = Project::new();
+    p.run("import subprocess\nfrom pathlib import Path\nsubprocess.run(['/usr/bin/git', 'init', '-q'], check=True)\nPath('docs').mkdir()\nPath('docs/screen.md').write_text('screen')\nPath('docs/ssh.md').write_text('ssh')");
+    for (program, args) in [
+        ("/usr/bin/git", vec!["add", "docs/screen.md", "docs/ssh.md"]),
+        ("/usr/bin/true", vec!["ssh", "tmux", "docs/screen.md"]),
+        ("/bin/sh", vec!["-lc", "printf '%s' 'ssh; tmux'"]),
+    ] {
+        let mut running = RunningCommand::start(
+            &mut p.store,
+            p.task.id,
+            CommandRequest {
+                program: program.into(),
+                args: args.into_iter().map(String::from).collect(),
+                directory: ".".into(),
+            },
+            &permission(),
+        )
+        .unwrap();
+        until(|| {
+            running
+                .poll(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+        });
+        let stopped = running.settle(&mut p.store).unwrap();
+        let receipt = running
+            .observed_stop(&mut p.store, &stopped)
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("literal arguments are not external execution evidence: {program}")
+            });
+        assert!(running
+            .finish(&mut p.store, receipt)
+            .unwrap()
+            .stop
+            .unwrap()
+            .confirmed());
+    }
+}
+
+#[test]
+fn explicit_daemon_delegation_cannot_confirm_a_preexisting_writer() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let mut p = Project::new();
+    let request = p._root.path().join("daemon-request");
+    let ready = p._root.path().join("daemon-ready");
+    let release = p._root.path().join("release-writer");
+    let written = p.task.workspace.join("delegated-write");
+    // The daemon exists before Sitta's observation baseline. The client below
+    // forwards work to it without leaving a new process in Sitta's group.
+    let daemon = Command::new("/usr/bin/python3")
+        .args([
+            "-B",
+            "-c",
+            r#"
+import sys, time
+from pathlib import Path
+request, ready, release, written = map(Path, sys.argv[1:])
+ready.touch()
+while not request.exists(): time.sleep(.01)
+while not release.exists(): time.sleep(.01)
+written.write_text('delegated after client exit')
+"#,
+        ])
+        .args([&request, &ready, &release, &written])
+        .spawn()
+        .unwrap();
+    struct Daemon(std::process::Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _daemon = Daemon(daemon);
+    until(|| ready.exists());
+    // A local protocol peer for a daemon client, avoiding an installed tmux
+    // dependency while exercising real process and filesystem observations.
+    let client = p._root.path().join("tmux");
+    fs::write(
+        &client,
+        "#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nPath(sys.argv[-1]).touch()\n",
+    )
+    .unwrap();
+    fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut running = RunningCommand::start(
+        &mut p.store,
+        p.task.id,
+        CommandRequest {
+            program: client,
+            args: vec![
+                "new-session".into(),
+                "-d".into(),
+                request.to_str().unwrap().into(),
+            ],
+            directory: ".".into(),
+        },
+        &permission(),
+    )
+    .unwrap();
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let stopped = running.settle(&mut p.store).unwrap();
+    let receipt = running.observed_stop(&mut p.store, &stopped).unwrap();
+    // Prove the preexisting daemon can still write after the owned client exits.
+    fs::write(&release, "").unwrap();
+    until(|| written.exists());
+    assert!(
+        receipt.is_none(),
+        "a daemon client's exit cannot prove its delegated writer stopped"
+    );
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
+}
