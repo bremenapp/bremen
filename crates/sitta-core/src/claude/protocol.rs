@@ -120,7 +120,12 @@ impl ClaudeQuota {
             }) else {
                 return false;
             };
-            if observation.used_percent >= limit.max_percent {
+            let ceiling = if limit.continue_until_reset == Some(observation.resets_ms) {
+                100.0
+            } else {
+                limit.max_percent
+            };
+            if observation.used_percent >= ceiling {
                 return false;
             }
             stale |= (observation.observed_ms >= 0

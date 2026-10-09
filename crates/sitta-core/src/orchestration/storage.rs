@@ -998,31 +998,9 @@ impl Store {
             .orchestrator
             .as_deref()
             .context("team has no orchestration role")?;
-        let previous_request = (flow.team == team.reference)
-            .then(|| {
-                flow.orchestration_request
-                    .as_ref()
-                    .or_else(|| (flow.source.role == orchestrator).then_some(&flow.source))
-            })
-            .flatten()
-            .cloned();
-        let previous_request = match previous_request {
-            Some(request) => Some(request),
-            None if flow.team == team.reference => {
-                previous_orchestration_request(&tx, task.id, &team, orchestrator)?
-            }
-            None => None,
-        };
         let instructions = "Incorporate the new user messages into this task. Use the saved work and actual results, decide how the new intent changes the remaining scope, and continue the appropriate responsibilities. Do not repeat completed actions on assumption.";
         let reason = "The user sent a follow-up message";
-        let mut request = match previous_request {
-            Some(request) => request,
-            None => ModelRequest::configured(&team, orchestrator, None, instructions, reason)?,
-        };
-        ensure!(
-            request.role == orchestrator,
-            "saved orchestration request has another role"
-        );
+        let mut request = lead_request(&tx, &team, flow, instructions)?;
         let completion = if flow.team == team.reference {
             flow.completed_followup.or_else(|| {
                 (task.state == TaskState::Completed)

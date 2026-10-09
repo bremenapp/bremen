@@ -3,12 +3,13 @@ import Foundation
 struct NativeFailure: LocalizedError, Sendable {
   let message: String
   var invalidResponse = false
+  var staleQuestion = false
   var errorDescription: String? { message }
 }
 
 struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -19,7 +20,9 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
         throw DecodingError.dataCorruptedError(
           forKey: .error, in: fields, debugDescription: "Empty error")
       }
-      throw NativeFailure(message: message)
+      throw NativeFailure(
+        message: message,
+        staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false)
     }
   }
   static func decode(_ data: Data) throws -> Reply {

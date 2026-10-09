@@ -92,6 +92,15 @@ fn stopped() -> StopEvidence {
     }
 }
 
+fn tokens<'a>(report: &'a TaskReport, provider: &str) -> &'a TokenSubtotal {
+    &report
+        .tokens
+        .iter()
+        .find(|value| value.provider == provider)
+        .unwrap()
+        .tokens
+}
+
 #[test]
 fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinations() {
     let selected = model("primary");
@@ -500,8 +509,10 @@ fn same_task_and_artifacts_survive_provider_handoff_and_reopen() {
     let report = store.report(p.task.id).unwrap();
     assert_eq!(report.attempts.len(), 2);
     assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
-    assert_eq!(report.tokens.input_tokens, Some(100));
-    assert!(report.tokens.incomplete); // The second provider did not supply usage.
+    assert_eq!(tokens(&report, "primary").input_tokens, Some(100));
+    assert!(!tokens(&report, "primary").incomplete);
+    assert_eq!(tokens(&report, "fallback").input_tokens, None);
+    assert!(tokens(&report, "fallback").incomplete);
     assert!(report.attempts[0].usage[0].cost.is_none());
 }
 
@@ -695,9 +706,13 @@ fn cumulative_usage_is_not_added_twice_and_failed_attempts_remain_reported() {
         .finish_attempt(second.id, Outcome::Succeeded, stopped())
         .unwrap();
     let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.tokens.input_tokens, Some(170));
-    assert_eq!(report.tokens.output_tokens, Some(10));
-    assert!(!report.tokens.incomplete);
+    assert_eq!(report.tokens.len(), 2);
+    assert_eq!(tokens(&report, "primary").input_tokens, Some(150));
+    assert_eq!(tokens(&report, "primary").output_tokens, Some(8));
+    assert!(!tokens(&report, "primary").incomplete);
+    assert_eq!(tokens(&report, "fallback").input_tokens, Some(20));
+    assert_eq!(tokens(&report, "fallback").output_tokens, Some(2));
+    assert!(!tokens(&report, "fallback").incomplete);
     assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Failed));
     assert_eq!(
         report.attempts[0].usage[0].cost.as_ref().unwrap().basis,
@@ -731,20 +746,51 @@ fn meter_identity_regression_missing_values_and_overflow_are_not_silently_hidden
 }
 
 #[test]
+fn token_subtotals_keep_each_providers_missing_or_unfinished_usage_separate() {
+    let mut p = Project::new();
+    let first = p.start("primary");
+    let mut known = usage("known", "primary", 12, 3);
+    known.is_final = true;
+    p.store.record_usage(first.id, 1, known).unwrap();
+    p.store
+        .finish_attempt(first.id, Outcome::Succeeded, stopped())
+        .unwrap();
+    let second = p.start("fallback");
+    let pending = p.store.report(p.task.id).unwrap();
+    assert_eq!(tokens(&pending, "primary").input_tokens, Some(12));
+    assert!(!tokens(&pending, "primary").incomplete);
+    assert_eq!(tokens(&pending, "fallback").input_tokens, None);
+    assert!(tokens(&pending, "fallback").incomplete);
+    let mut partial = usage("partial", "fallback", 7, 0);
+    partial.output_tokens = None;
+    p.store.record_usage(second.id, 1, partial).unwrap();
+    p.store
+        .finish_attempt(second.id, Outcome::Failed, stopped())
+        .unwrap();
+    let saved = p.store.report(p.task.id).unwrap();
+    assert_eq!(tokens(&saved, "primary").input_tokens, Some(12));
+    assert!(!tokens(&saved, "primary").incomplete);
+    assert_eq!(tokens(&saved, "fallback").input_tokens, Some(7));
+    assert_eq!(tokens(&saved, "fallback").output_tokens, None);
+    assert!(tokens(&saved, "fallback").incomplete);
+    assert_eq!(saved.attempts[1].usage[0].input_tokens, Some(7));
+}
+
+#[test]
 fn unknown_usage_is_not_zero_or_a_complete_total() {
     let mut p = Project::new();
     let first = p.start("primary");
     let unknown = p.store.report(p.task.id).unwrap();
-    assert!(unknown.tokens.incomplete);
-    assert_eq!(unknown.tokens.input_tokens, None);
+    assert!(unknown.tokens[0].tokens.incomplete);
+    assert_eq!(unknown.tokens[0].tokens.input_tokens, None);
     let mut sample = usage("meter", "primary", 0, 0);
     sample.output_tokens = None;
     sample.is_final = true;
     p.store.record_usage(first.id, 1, sample).unwrap();
     let partial = p.store.report(p.task.id).unwrap();
-    assert_eq!(partial.tokens.input_tokens, Some(0));
-    assert_eq!(partial.tokens.output_tokens, None);
-    assert!(partial.tokens.incomplete);
+    assert_eq!(partial.tokens[0].tokens.input_tokens, Some(0));
+    assert_eq!(partial.tokens[0].tokens.output_tokens, None);
+    assert!(partial.tokens[0].tokens.incomplete);
 }
 
 #[test]

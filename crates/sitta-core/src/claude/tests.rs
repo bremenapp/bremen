@@ -159,9 +159,9 @@ fn sequential_turns_share_process_and_persist_owned_files_and_cumulative_usage()
         "2"
     );
     let r = p.store.report(p.task.id).unwrap();
-    assert_eq!(r.tokens.input_tokens, Some(120));
-    assert_eq!(r.tokens.output_tokens, Some(10));
-    assert!(!r.tokens.incomplete);
+    assert_eq!(r.tokens[0].tokens.input_tokens, Some(120));
+    assert_eq!(r.tokens[0].tokens.output_tokens, Some(10));
+    assert!(!r.tokens[0].tokens.incomplete);
     assert_eq!(r.task.state, TaskState::Waiting);
     assert_eq!(
         r.attempts[0].usage[0].cost.as_ref().unwrap().basis,
@@ -206,7 +206,7 @@ fn cancellation_is_saved_before_interrupt_and_denies_late_writes() {
         );
         let r = p.store.report(p.task.id).unwrap();
         assert_eq!(r.task.state, TaskState::Interrupted);
-        assert!(r.tokens.incomplete);
+        assert!(r.tokens[0].tokens.incomplete);
     }
 }
 #[test]
@@ -305,8 +305,8 @@ fn missing_last_usage_stays_incomplete_and_stderr_is_drained() {
     completed(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
     let r = p.store.report(p.task.id).unwrap();
-    assert_eq!(r.tokens.input_tokens, Some(60));
-    assert!(r.tokens.incomplete);
+    assert_eq!(r.tokens[0].tokens.input_tokens, Some(60));
+    assert!(r.tokens[0].tokens.incomplete);
 }
 #[test]
 fn cancellation_during_refresh_prevents_submission() {
@@ -771,7 +771,7 @@ fn unexpected_file_sessions_plugins_and_models_retain_ownership() {
         assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
         if mode == "other-model" {
             let r = p.store.report(p.task.id).unwrap();
-            assert!(r.tokens.incomplete);
+            assert!(r.tokens[0].tokens.incomplete);
             assert!(r.attempts[0]
                 .usage
                 .iter()
@@ -803,9 +803,9 @@ fn failed_zero_counters_preserve_prior_reported_usage() {
     completed(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
     let r = p.store.report(p.task.id).unwrap();
-    assert_eq!(r.tokens.input_tokens, Some(60));
+    assert_eq!(r.tokens[0].tokens.input_tokens, Some(60));
     assert_eq!(r.attempts[0].usage[0].cache_creation_input_tokens, Some(30));
-    assert!(r.tokens.incomplete);
+    assert!(r.tokens[0].tokens.incomplete);
 }
 #[test]
 fn stale_reset_and_overage_snapshots_cannot_reauthorize_a_connection() {
@@ -945,7 +945,11 @@ fn expired_file_authorization_stops_before_tool_reply() {
             reply.pointer("/response/response/mcp_response/result/isError"),
             Some(&json!(true))
         );
-        assert!(p.store.report(p.task.id).unwrap().tokens.incomplete);
+        assert!(
+            p.store.report(p.task.id).unwrap().tokens[0]
+                .tokens
+                .incomplete
+        );
     }
 }
 

@@ -269,6 +269,8 @@ impl CodexAttempt {
     /// Answer the complete request received from this connection, including its
     /// opaque identity. Provider IDs and payloads may repeat; they alone cannot
     /// authorize another request, turn or attempt. No persistent grant is added.
+    /// `ApprovalPendingInput` means no answer was sent: poll events, then retry
+    /// the same decision while this exact request remains pending.
     pub fn answer_approval(
         &mut self,
         store: &mut Store,
@@ -279,32 +281,9 @@ impl CodexAttempt {
             store.attempt(self.state.attempt_id)?.task_id,
             &mut self.policy,
         )?;
-        if decision == ApprovalDecision::Approve {
-            if let Err(error) = self
-                .state
-                .quota
-                .authorize(&self.assignment, &self.policy, now()?)
-            {
-                // Refresh paths below still handle stale metadata; a known quota
-                // ceiling can immediately deny this exact tool request.
-                if error.is::<crate::policy::QuotaLimitReached>() {
-                    store.record_quota_stop(self.state.attempt_id, &error)?;
-                    self.interrupt(store, Outcome::Fallback)?;
-                    decision = ApprovalDecision::Cancel;
-                }
-            }
-        }
-        let index = self
-            .approvals
-            .iter()
-            .position(|pending| pending == request)
-            .context("Codex approval no longer belongs to this attempt, turn or request")?;
-        let request = self.approvals[index].clone();
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && request.params.get("turnId").and_then(Value::as_str)
-                    == self.state.turn_id.as_deref(),
-            "Codex approval turn ended"
+            self.approvals.iter().any(|pending| pending == request),
+            "Codex approval no longer belongs to this attempt, turn or request"
         );
         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
             self.interrupt(store, outcome)?;
@@ -316,6 +295,48 @@ impl CodexAttempt {
         // Native reads inside that sandbox need no exception approval.
         if !self.assignment.writes_workspace && decision == ApprovalDecision::Approve {
             decision = ApprovalDecision::Decline;
+        }
+        if decision == ApprovalDecision::Approve {
+            let admission =
+                if self
+                    .state
+                    .quota
+                    .refresh_required(&self.assignment, &self.policy, now()?)
+                {
+                    self.refresh_quota(store)
+                } else {
+                    self.state
+                        .quota
+                        .authorize(&self.assignment, &self.policy, now()?)
+                };
+            if let Err(error) = admission {
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                    decision = ApprovalDecision::Cancel;
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+        // Metadata RPCs may consume terminal, account-change or cancellation
+        // events. Recheck the same request after that observation boundary.
+        let index = self
+            .approvals
+            .iter()
+            .position(|pending| pending == request)
+            .context("Codex approval no longer belongs to this attempt, turn or request")?;
+        let request = self.approvals[index].clone();
+        ensure!(
+            !self.state.protocol_failed
+                && self.state.turn_status == Some(TurnStatus::Running)
+                && request.params.get("turnId").and_then(Value::as_str)
+                    == self.state.turn_id.as_deref(),
+            "Codex approval turn ended"
+        );
+        if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
+            self.interrupt(store, outcome)?;
+            decision = ApprovalDecision::Cancel;
         }
         let result = if request.method == "item/permissions/requestApproval" {
             json!({"permissions":if decision == ApprovalDecision::Approve {
@@ -332,7 +353,10 @@ impl CodexAttempt {
                 &state,
                 &self.policy,
                 &state.quota.observations,
-                || self.wire.send(&response),
+                || {
+                    self.wire.ensure_approval_idle()?;
+                    self.wire.send(&response)
+                },
             )?;
         } else {
             self.wire.send(&response)?;

@@ -455,6 +455,8 @@ impl GeminiAttempt {
         }
         Ok(())
     }
+    /// `ApprovalPendingInput` means no answer was sent: poll events, then retry
+    /// the same decision while this exact request remains pending.
     pub fn answer_approval(
         &mut self,
         store: &mut Store,
@@ -558,7 +560,10 @@ impl GeminiAttempt {
                 &self.state,
                 &self.policy,
                 &self.state.quota.observations,
-                || native.bridge.reply(request.channel, bridge::ALLOW),
+                || {
+                    self.wire.ensure_approval_idle()?;
+                    native.bridge.reply(request.channel, bridge::ALLOW)
+                },
             )?;
         } else {
             let sent = native.bridge.reply(request.channel, bridge::DENY);

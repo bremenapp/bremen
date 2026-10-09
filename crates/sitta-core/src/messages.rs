@@ -260,10 +260,7 @@ impl Store {
         )?;
         ensure!(configured, "task orchestration has not been initialized");
         let limit = crate::limits::read(&tx, task_id)?;
-        ensure!(
-            limit.is_none() || reply_to.is_some(),
-            "한도 질문에 기다리기, 모델 번호, 또는 멈추기로 답해주세요"
-        );
+        ensure!(limit.is_none() || reply_to.is_some(), StaleMessageQuestion);
         let question = if let Some(revision) = reply_to {
             let (current, data): (i64, String) = tx.query_row(
                 "SELECT revision,data FROM orchestrations WHERE task_id=?1",

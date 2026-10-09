@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
   private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
-  private var messageReceipt: (task: Int64, text: String, reply: Int64?, id: String)?
+  private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
   var taskRows: [TaskRow] { home?.tasks ?? [] }
   var teams: [TeamRow] { home?.teams ?? [] }
@@ -291,24 +291,24 @@ final class AppModel: ObservableObject {
     else { return }
     let text = draft
     let reply = control.question == nil ? nil : control.workflow_revision
-    if messageReceipt?.task != selected || messageReceipt?.text != text
-      || messageReceipt?.reply != reply
-    {
-      messageReceipt = (selected, text, reply, UUID().uuidString)
+    // A failed response may follow a committed answer. Keep its original
+    // question and identity even after a refresh shows the next workflow state.
+    if messageReceipts[selected]?.text != text {
+      messageReceipts[selected] = (text, reply, UUID().uuidString)
     }
-    guard let receipt = messageReceipt else { return }
+    guard let receipt = messageReceipts[selected] else { return }
     busy = true
     let epoch = generation
     native.call(
       NativeRequests.Action(
         task_id: selected,
-        action: .message(session: control.session, id: receipt.id, text: text, reply: reply))
+        action: .message(session: control.session, id: receipt.id, text: text, reply: receipt.reply))
     ) { [weak self] result in
       guard let self else { return }
       self.finishedRequest()
       switch result {
       case .success(let value):
-        self.messageReceipt = nil
+        self.messageReceipts.removeValue(forKey: selected)
         if self.drafts[selected] == text { self.drafts[selected] = "" }
         if self.selected == selected && self.draft == text { self.draft = "" }
         if self.generation == epoch && self.visible {
@@ -316,7 +316,10 @@ final class AppModel: ObservableObject {
           self.poll()
           self.refreshHome()
         }
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure):
+        if failure.staleQuestion { self.messageReceipts.removeValue(forKey: selected) }
+        self.failed(failure)
+        if failure.staleQuestion { self.poll() }
       }
     }
   }
@@ -467,6 +470,7 @@ final class AppModel: ObservableObject {
           self.draft = ""
         }
         self.drafts.removeValue(forKey: id)
+        self.messageReceipts.removeValue(forKey: id)
         self.updateHome(value)
         self.refreshTrash()
       case .failure(let failure): self.failed(failure)

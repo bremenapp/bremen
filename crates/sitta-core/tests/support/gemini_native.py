@@ -70,6 +70,12 @@ def hook(value, identity=None, post=False, drain_after_interrupt=False):
         # buffered response directly; JSON completion does not require EOF.
         data = b''
         while not interrupted or drain_after_interrupt:
+            tail = workspace / 'approval-tail.json' if workspace else None
+            if tail and tail.exists():
+                event = json.loads(tail.read_text())
+                tail.unlink()
+                emit(event)
+                (workspace / 'approval-tail-ready').touch()
             if select.select([peer], [], [], .05)[0]:
                 part = peer.recv(4096)
                 if not part: break

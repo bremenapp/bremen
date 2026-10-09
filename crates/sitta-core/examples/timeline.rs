@@ -7,16 +7,39 @@ use sitta_core::{
 };
 #[path = "timeline/http.rs"]
 mod http;
+#[cfg(test)]
+#[path = "timeline/shutdown_tests.rs"]
+mod shutdown_tests;
 use std::{
-    io::Write,
+    io::{Read, Write},
     net::{TcpListener, TcpStream},
+    os::fd::AsRawFd,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 const HTML: &str = include_str!("timeline/index.html");
+static STOPPING: AtomicBool = AtomicBool::new(false);
+extern "C" fn request_stop(_: i32) {
+    STOPPING.store(true, Ordering::Relaxed);
+}
+fn install_stop_handlers() -> Result<()> {
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = request_stop as *const () as libc::sighandler_t;
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let mut args: Vec<_> = std::env::args().collect();
+    run(std::env::args().collect())
+}
+fn run(mut args: Vec<String>) -> Result<()> {
     let config = if let Some(index) = args.iter().position(|s| s == "--control") {
         ensure!(
             index >= 3 && index + 2 == args.len(),
@@ -50,6 +73,8 @@ fn main() -> Result<()> {
     let page_id = http::token()?;
     let port: u16 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(0);
     let listener = TcpListener::bind(("127.0.0.1", port))?;
+    listener.set_nonblocking(true)?;
+    install_stop_handlers()?;
     let address = listener.local_addr()?;
     eprintln!(
         "Sitta timeline: http://{address}/  ({}; Ctrl-C to stop)",
@@ -59,27 +84,56 @@ fn main() -> Result<()> {
             "read only"
         }
     );
-    for connection in listener.incoming() {
-        match connection {
-            Ok(mut stream) => {
-                if let Err(error) = serve(
-                    &mut stream,
-                    &reader,
-                    task_id,
-                    &address.to_string(),
-                    control.as_mut(),
-                    &page_id,
-                ) {
-                    eprintln!("timeline connection: {error:#}");
+    let result = (|| -> Result<()> {
+        while !STOPPING.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    if let Err(error) = serve(
+                        &mut stream,
+                        &reader,
+                        task_id,
+                        &address.to_string(),
+                        control.as_mut(),
+                        &page_id,
+                    ) {
+                        eprintln!("timeline connection: {error:#}");
+                    }
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // Signals may reach a worker instead of this thread. Bound the
+                    // socket wait without adding a background shutdown worker.
+                    let mut descriptor = libc::pollfd {
+                        fd: listener.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    if unsafe { libc::poll(&mut descriptor, 1, 200) } < 0 {
+                        let error = std::io::Error::last_os_error();
+                        if error.kind() != std::io::ErrorKind::Interrupted {
+                            return Err(error.into());
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => eprintln!("timeline accept: {error}"),
         }
-    }
+        Ok(())
+    })();
     if let Some(runtime) = &mut runtime {
         runtime.shutdown()?;
     }
-    Ok(())
+    result
+}
+
+struct ShutdownRead<'a>(&'a mut TcpStream);
+impl Read for ShutdownRead<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if STOPPING.load(Ordering::Relaxed) {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.0.read(bytes)
+    }
 }
 fn serve(
     stream: &mut TcpStream,
@@ -89,9 +143,11 @@ fn serve(
     control: Option<&mut http::Control>,
     page_id: &str,
 ) -> Result<()> {
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let request = http::Request::read(stream)?;
+    let request = http::Request::read(&mut ShutdownRead(stream))?;
+    ensure!(!STOPPING.load(Ordering::Relaxed), "server is shutting down");
     if !request.allowed(host) {
         return reply(stream, 403, "text/plain; charset=utf-8", b"Forbidden");
     }

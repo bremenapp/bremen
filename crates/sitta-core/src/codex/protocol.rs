@@ -36,6 +36,40 @@ pub struct CodexQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl CodexQuota {
+    /// Refresh expired evidence only when it carries no known denial.
+    pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
+        if self.ordinary_usage_allowed != Some(true) || !self.blocked_products.is_empty() {
+            return false;
+        }
+        let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
+            return false;
+        };
+        let mut stale = false;
+        for limit in &rule.limits {
+            let Some(observation) = self.observations.iter().find(|o| {
+                o.bucket.provider == a.model.provider
+                    && o.bucket.account == a.model.account
+                    && o.bucket.product == a.model.product
+                    && o.bucket.window == limit.window
+            }) else {
+                return false;
+            };
+            let ceiling = if limit.continue_until_reset == Some(observation.resets_ms) {
+                100.0
+            } else {
+                limit.max_percent
+            };
+            if observation.used_percent >= ceiling {
+                return false;
+            }
+            stale |= (observation.observed_ms >= 0
+                && observation.observed_ms <= now
+                && now - observation.observed_ms > limit.max_age_ms)
+                || (observation.resets_ms > 0 && observation.resets_ms <= now);
+        }
+        stale
+    }
+
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
         self.check_included_usage()?;

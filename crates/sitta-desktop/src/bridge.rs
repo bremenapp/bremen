@@ -100,6 +100,11 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     Ok(result)
 }
 
+fn failure_response(error: &anyhow::Error) -> Value {
+    json!({ "ok": false, "error": format!("{error:#}"),
+        "stale_question": error.is::<sitta_core::StaleMessageQuestion>() })
+}
+
 /// The native app serializes calls off its UI thread. Returned JSON must be freed
 /// with sitta_desktop_free. Model/project content never calls this native bridge.
 ///
@@ -120,7 +125,7 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
     });
     let response = match result {
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
-        Ok(Err(error)) => json!({ "ok": false, "error": format!("{error:#}") }),
+        Ok(Err(error)) => failure_response(&error),
         Err(_) => {
             json!({ "ok": false, "error": "앱 실행기가 예기치 않게 중단됐습니다. 작업 상태를 확인한 뒤 앱을 다시 실행하세요" })
         }
@@ -140,6 +145,17 @@ pub unsafe extern "C" fn sitta_desktop_free(value: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_rejected_question_replies_may_discard_the_message_receipt() {
+        let stale =
+            anyhow::Error::new(sitta_core::StaleMessageQuestion).context("message rejected");
+        assert_eq!(failure_response(&stale)["stale_question"], true);
+        assert_eq!(
+            failure_response(&anyhow::anyhow!("snapshot failed after receipt"))["stale_question"],
+            false
+        );
+    }
 
     unsafe fn call(input: *const c_char) -> Value {
         let output = unsafe { sitta_desktop_request(input) };

@@ -330,7 +330,7 @@ fn live_subscription_edit_reuse_and_cancel() {
     store.complete_task(task.id, v).unwrap();
     let report = store.report(task.id).unwrap();
     assert_eq!(report.attempts[0].usage.len(), 1);
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
     eprintln!(
         "live completed: {}",
         json!({"state":report.task.state,"same_process":true,"turns":session.state.turns_started,"tokens":report.tokens,"meters":report.attempts[0].usage})
@@ -494,10 +494,10 @@ fn results_replace_one_cumulative_meter_and_missing_last_usage_stays_incomplete(
         let report = p.store.report(p.task.id).unwrap();
         assert_eq!(report.attempts[0].usage.len(), 1);
         assert_eq!(
-            report.tokens.input_tokens,
+            report.tokens[0].tokens.input_tokens,
             Some(if complete { 60 } else { 30 })
         );
-        assert_eq!(report.tokens.incomplete, !complete);
+        assert_eq!(report.tokens[0].tokens.incomplete, !complete);
     }
 }
 #[test]
@@ -539,7 +539,7 @@ fn cancellation_blocks_late_file_proposals_and_retains_incomplete_usage() {
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
     assert_eq!(report.task.state, TaskState::Interrupted);
-    assert!(report.tokens.incomplete);
+    assert!(report.tokens[0].tokens.incomplete);
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn finish_tool_progress_is_data_and_quota_stop_after_result_allows_handoff() {
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
     assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
 }
 
 #[test]
@@ -583,6 +583,81 @@ fn truncated_or_oversized_auth_diagnostics_are_not_clean_eof() {
         assert!(wire.next(Duration::from_secs(5)).is_err());
         assert!(!wire.output_closed());
         child.wait().unwrap();
+    }
+}
+
+#[test]
+fn approval_drain_waits_for_partial_frames_and_rejects_eof() {
+    use std::process::Stdio;
+    for complete in [false, true] {
+        let mut p = SessionFixture::new();
+        let result = serde_json::to_string(&SessionFixture::result(1, false)).unwrap();
+        let mut child = Command::new("/usr/bin/python3")
+            .args([
+                "-I", "-u", "-c",
+                "import sys\nmessage=sys.argv[1]\nsys.stdout.write(message[:9]); sys.stdout.flush()\nif sys.stdin.readline():\n sys.stdout.write(message[9:]+'\\n'); sys.stdout.flush()\n sys.stdin.read()",
+                &result,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        p.session.wire = JsonLines::new(
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.session.wire.has_partial_frame() {
+            assert!(Instant::now() < deadline);
+            assert!(p
+                .session
+                .wire
+                .next(Duration::from_millis(20))
+                .unwrap()
+                .is_none());
+        }
+        // The peer keeps the frame unfinished until explicitly released. Each
+        // poll stays bounded so the host can still process cancellation.
+        for _ in 0..2 {
+            let (event, idle) = p
+                .session
+                .poll_event(&mut p.store, Duration::from_millis(20), true)
+                .unwrap();
+            assert!(event.is_none());
+            assert!(!idle);
+        }
+        if complete {
+            p.session.wire.send(&json!("release")).unwrap();
+            let (event, idle) = p
+                .session
+                .poll_event(&mut p.store, Duration::from_secs(5), true)
+                .unwrap();
+            assert!(matches!(event, Some(GeminiEvent::Turn { .. })));
+            assert!(!idle);
+            assert!(
+                p.session
+                    .poll_event(&mut p.store, Duration::from_millis(20), true)
+                    .unwrap()
+                    .1
+            );
+        }
+        p.session.wire.close_input();
+        child.wait().unwrap();
+        if let Ok((event, idle)) =
+            p.session
+                .poll_event(&mut p.store, Duration::from_millis(20), true)
+        {
+            assert!(event.is_none());
+            assert!(!idle);
+        }
+        assert!(p
+            .session
+            .poll_event(&mut p.store, Duration::from_millis(20), true)
+            .is_err());
+        assert!(p.session.state.protocol_failed);
     }
 }
 
@@ -671,7 +746,7 @@ fn separate_metadata_failure_preserves_completed_execution_for_fallback() {
     let report = p.store.report(p.task.id).unwrap();
     assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
     assert_ne!(report.task.state, TaskState::Blocked);
-    assert!(!report.tokens.incomplete);
+    assert!(!report.tokens[0].tokens.incomplete);
 }
 #[test]
 fn large_read_batches_fit_the_wire_without_truncating_contents_or_losing_writes() {
@@ -803,7 +878,11 @@ fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
             .contains("hidden control"));
         assert!(!p.session.state.protocol_failed);
         assert!(p.session.close(&mut p.store).unwrap().confirmed());
-        assert!(!p.store.report(p.task.id).unwrap().tokens.incomplete);
+        assert!(
+            !p.store.report(p.task.id).unwrap().tokens[0]
+                .tokens
+                .incomplete
+        );
     }
 }
 
@@ -920,6 +999,91 @@ fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race()
                 .owned_processes_stopped
         );
         assert!(!p.workspace.join("result.txt").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_refresh_cannot_approve_parent_or_child_before_pending_account_events() -> Result<()> {
+    use crate::providers::{ApprovalDecision, ApprovalPendingInput};
+    use provider_fixture::{Discovery, Project, Provider};
+    for child in [false, true] {
+        let mut p = Project::new()?;
+        fs::write(p.workspace.join("fixture.txt"), "child observation")?;
+        let client = p.fixture(Provider::Gemini)?;
+        p.mode(
+            Provider::Gemini,
+            if child {
+                "native-child"
+            } else {
+                "native-write"
+            },
+        )?;
+        let discovery = client.discover(&mut p.store, &p.workspace)?;
+        let assignment = discovery.assignment(&client);
+        let attempt = p.store.start_attempt(
+            p.task.id,
+            assignment.clone(),
+            &policy(&assignment),
+            discovery.observations(),
+            "approval event boundary",
+        )?;
+        let Discovery::Gemini(d) = discovery else {
+            unreachable!()
+        };
+        let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
+        s.start_turn(&mut p.store, "read the fixture")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            ensure!(Instant::now() < deadline);
+            if let Some(GeminiEvent::Approval(r)) =
+                s.next_event(&mut p.store, Duration::from_millis(20))?
+            {
+                if child && r.params["child_id"].is_null() {
+                    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
+                } else {
+                    break r;
+                }
+            }
+        };
+        let expired = now()? - 60_001;
+        for observation in &mut s.state.quota.observations {
+            observation.observed_ms = expired;
+        }
+        s.state.quota.credits_disabled_ms = expired;
+        p.store
+            .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
+                Ok(s.state.quota.clone())
+            })?;
+        fs::write(
+            p.workspace.join("approval-tail.json"),
+            serde_json::to_vec(&json!({"event":"sitta_account","account":"different"}))?,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.workspace.join("approval-tail-ready").exists() {
+            ensure!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let error = s
+            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap_err();
+        assert!(error.is::<ApprovalPendingInput>(), "{error:#}");
+        assert!(s.pending_approval().is_some_and(|r| r == &request));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ensure!(Instant::now() < deadline);
+            if s.next_event(&mut p.store, Duration::from_millis(20))
+                .is_err()
+            {
+                break;
+            }
+        }
+        assert!(s.state.protocol_failed);
+        assert!(!p.workspace.join("result.txt").exists());
+        assert!(
+            s.abort(&mut p.store, Outcome::Cancelled)?
+                .owned_processes_stopped
+        );
     }
     Ok(())
 }

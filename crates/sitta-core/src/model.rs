@@ -154,6 +154,8 @@ pub struct GitBranch {
 /// What a new worktree task would start from, read without hooks, filters,
 /// fsmonitor or network access. Uncommitted paths are not copied into a new
 /// worktree; the count lets the host say so before the task is created.
+/// It includes the parent repository's index/worktree and submodule HEAD
+/// changes, but excludes changes inside submodule working directories.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitSourceSummary {
     pub branches: Vec<GitBranch>,
@@ -347,10 +349,17 @@ pub struct TokenSubtotal {
     pub incomplete: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderTokenSubtotal {
+    pub provider: String,
+    pub tokens: TokenSubtotal,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskReport {
     pub task: Task,
     pub attempts: Vec<AttemptReport>,
-    pub tokens: TokenSubtotal,
+    /// Provider token units remain separate. Providers with missing observations
+    /// retain an incomplete subtotal; tasks with no model attempts have none.
+    pub tokens: Vec<ProviderTokenSubtotal>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

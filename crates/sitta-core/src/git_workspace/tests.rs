@@ -12,6 +12,30 @@ mod delivery;
 #[path = "tests_publication.rs"]
 mod publication;
 
+thread_local! {
+    static DIFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn during_diff() {
+    if let Some(hook) = DIFF.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+struct DiffHook;
+impl DiffHook {
+    fn install(hook: impl FnOnce() + 'static) -> Self {
+        DIFF.with_borrow_mut(|slot| {
+            assert!(slot.is_none());
+            *slot = Some(Box::new(hook));
+        });
+        Self
+    }
+}
+impl Drop for DiffHook {
+    fn drop(&mut self) {
+        DIFF.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
 struct Project {
     root: TempDir,
     source: PathBuf,
@@ -149,6 +173,120 @@ fn source_summary_lists_branches_and_uncommitted_paths_without_changes() {
     let nested = p.source.join("nested");
     fs::create_dir(&nested).unwrap();
     assert_eq!(p.store.git_source_summary(&nested).unwrap(), None);
+}
+
+#[test]
+fn source_summary_respects_source_eol_and_filemode_settings() {
+    for eol in [false, true] {
+        let p = Project::new();
+        let contents: &[u8] = if eol { b"base\r\n" } else { b"base\n" };
+        if eol {
+            p.git(&["config", "core.autocrlf", "true"]);
+        } else {
+            p.git(&["config", "core.filemode", "false"]);
+            fs::set_permissions(
+                p.source.join("tracked.txt"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        fs::write(p.source.join("tracked.txt"), contents).unwrap();
+        p.git(&["add", "tracked.txt"]);
+        assert!(p.git(&["status", "--porcelain=v1"]).is_empty());
+        fs::write(p.source.join("tracked.txt"), contents).unwrap();
+        let index = fs::read(p.source.join(".git/index")).unwrap();
+        assert_eq!(
+            p.store
+                .git_source_summary(&p.source)
+                .unwrap()
+                .unwrap()
+                .uncommitted,
+            0,
+            "eol={eol}"
+        );
+        assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index);
+        assert_eq!(fs::read(p.source.join("tracked.txt")).unwrap(), contents);
+    }
+}
+
+#[test]
+fn source_summary_never_executes_configured_filters() {
+    let p = Project::new();
+    fs::write(p.source.join(".gitattributes"), "tracked.txt filter=trap\n").unwrap();
+    p.git(&["config", "filter.trap.clean", "touch filter-ran; cat"]);
+    p.git(&["config", "filter.trap.required", "true"]);
+    // Equal size forces Git to compare content instead of only stat metadata.
+    fs::write(p.source.join("tracked.txt"), "edit\n").unwrap();
+    let index = fs::read(p.source.join(".git/index")).unwrap();
+    let summary = p.store.git_source_summary(&p.source).unwrap().unwrap();
+    assert_eq!(summary.uncommitted, 2);
+    assert!(!p.source.join("filter-ran").exists());
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(p.source.join("tracked.txt")).unwrap(), b"edit\n");
+}
+
+#[test]
+fn source_summary_skips_submodule_filters_but_counts_changed_submodule_heads() {
+    let p = Project::new();
+    p.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        p.source.to_str().unwrap(),
+        "nested",
+    ]);
+    p.git(&["commit", "-qm", "add submodule"]);
+    let nested = p.source.join("nested");
+    let directory = nested.to_str().unwrap();
+    let next = p.git(&[
+        "-C",
+        directory,
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "next submodule commit",
+    ]);
+    fs::write(nested.join(".gitattributes"), "tracked.txt filter=trap\n").unwrap();
+    p.git(&[
+        "-C",
+        directory,
+        "config",
+        "filter.trap.clean",
+        "touch filter-ran; cat",
+    ]);
+    p.git(&["-C", directory, "config", "filter.trap.required", "true"]);
+    fs::write(nested.join("tracked.txt"), "edit\n").unwrap();
+    let index = fs::read(p.source.join(".git/index")).unwrap();
+    assert_eq!(
+        p.store
+            .git_source_summary(&p.source)
+            .unwrap()
+            .unwrap()
+            .uncommitted,
+        0
+    );
+    assert!(!nested.join("filter-ran").exists());
+    p.git(&[
+        "-C",
+        directory,
+        "update-ref",
+        "HEAD",
+        std::str::from_utf8(&next).unwrap().trim(),
+    ]);
+    assert_eq!(
+        p.store
+            .git_source_summary(&p.source)
+            .unwrap()
+            .unwrap()
+            .uncommitted,
+        1
+    );
+    assert!(!nested.join("filter-ran").exists());
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(nested.join("tracked.txt")).unwrap(), b"edit\n");
 }
 
 #[test]
@@ -472,6 +610,60 @@ fn commands_run_only_in_task_worktree_and_verify_after_reopen() {
     assert!(
         String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+changed")
     );
+}
+
+#[test]
+fn diff_scan_allows_other_workspace_cancellation() {
+    let mut p = Project::new();
+    let task = p.create();
+    let other_task = p.store.create_task("other", &p.source).unwrap();
+    let command = p
+        .store
+        .admit_command(other_task.id, request("pass"), &permission(), None)
+        .unwrap();
+    let mut other = Store::open(&p.store.path).unwrap();
+    other.db.busy_timeout(Duration::ZERO).unwrap();
+    let _hook = DiffHook::install(move || {
+        other
+            .request_command_stop(command.id, Outcome::Cancelled)
+            .unwrap();
+    });
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    assert_eq!(
+        p.store.command(command.id).unwrap().stop_requested,
+        Some(Outcome::Cancelled)
+    );
+}
+
+#[test]
+fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
+    for finish in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        let borrower = p.store.create_task("borrower", &task.workspace).unwrap();
+        let mut other = Store::open(&p.store.path).unwrap();
+        other.db.busy_timeout(Duration::ZERO).unwrap();
+        let _hook = DiffHook::install(move || {
+            let command = other
+                .admit_command(borrower.id, request("pass"), &permission(), None)
+                .unwrap();
+            if finish {
+                other
+                    .finish_command(
+                        command.id,
+                        Outcome::Succeeded,
+                        StopEvidence {
+                            provider_finished: true,
+                            owned_processes_stopped: true,
+                            external_writers_stopped: true,
+                            detail: "Storage fixture never launched a process".into(),
+                        },
+                    )
+                    .unwrap();
+            }
+        });
+        assert!(p.store.git_diff(task.id).is_err());
+    }
 }
 
 #[test]

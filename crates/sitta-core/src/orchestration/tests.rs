@@ -1262,9 +1262,11 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
 
 #[test]
 fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -> Result<()> {
-    for (use_source, stale_bootstrap) in
-        [(true, false), (true, true), (false, false), (false, true)]
-    {
+    for (use_source, stale_bootstrap, new_message) in [true, false].into_iter().flat_map(|source| {
+        [true, false].into_iter().flat_map(move |bootstrap| {
+            [true, false].map(move |message| (source, bootstrap, message))
+        })
+    }) {
         let mut f = CompletedCheck::new()?;
         let mut team = f.store.task_execution_snapshot(f.flow.task_id)?;
         let lead = team.config.orchestrator.clone().unwrap();
@@ -1334,7 +1336,15 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
             f.flow.source.role = "implementation".into();
         }
         f.store.save_workflow(&mut f.flow)?;
-        f.store.adopt_lead_contract(&mut f.flow)?;
+        if new_message {
+            // A new message is applied before legacy adoption in advance_at.
+            // It must recover the same latest function, not the old bootstrap.
+            f.store
+                .send_message(f.flow.task_id, "resume", "Continue the requested scope")?;
+            assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        } else {
+            f.store.adopt_lead_contract(&mut f.flow)?;
+        }
         let Action::Model { request } = &f.flow.action else {
             unreachable!()
         };
@@ -1342,7 +1352,14 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
         assert_eq!(request.function.as_deref(), Some("historical-function"));
         assert_eq!(request.model, model);
         assert_eq!(request.effort, Effort::ModelDefined);
-        assert_eq!(request.purpose, Purpose::Review);
+        assert_eq!(
+            request.purpose,
+            if new_message {
+                Purpose::Work
+            } else {
+                Purpose::Review
+            }
+        );
         // Explicit recovery can intentionally select the configured primary
         // lead call instead of the old function binding, with new instructions.
         f.flow.contract = 1;
