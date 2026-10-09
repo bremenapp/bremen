@@ -79,6 +79,7 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     let mut host = InteractiveHost {
         shared: controller.execution.shared.clone(),
         policy_revision: "fixture".into(),
+        delegated_tools: false,
         input_request: None,
     };
     assert_eq!(

@@ -422,6 +422,30 @@ impl Project {
         Ok(())
     }
 
+    /// Model a saved historical task before execution, without changing the
+    /// product's new-task defaults or widening already-running permissions.
+    #[allow(dead_code)] // Shared by test binaries that do not all load historical tasks.
+    pub fn use_legacy_permissions(&self) -> Result<()> {
+        let team = self.store.task_execution_snapshot(self.task.id)?;
+        if team.config.permission_contract == PermissionContract::LegacyRoles {
+            return Ok(());
+        }
+        ensure!(
+            self.store.report(self.task.id)?.attempts.is_empty()
+                && self.store.commands(self.task.id)?.is_empty(),
+            "historical permission fixture must precede execution"
+        );
+        let db = rusqlite::Connection::open(&self.db)?;
+        ensure!(
+            db.execute(
+                "UPDATE team_revisions SET data=json_set(data,'$.permission_contract','legacy_roles') WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![team.reference.id, team.reference.revision],
+            )? == 1,
+            "historical permission fixture is missing its pinned team"
+        );
+        Ok(())
+    }
+
     pub fn reopen(&mut self) -> Result<()> {
         // Replace the connection; no provider conversation is restored or replayed.
         self.store = Store::open(&self.db)?;

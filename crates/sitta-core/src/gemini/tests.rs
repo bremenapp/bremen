@@ -904,7 +904,7 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
         for path in [&settings, &hook, &socket, &outside] {
             fs::write(path, "original").unwrap();
         }
-        let sandbox = isolation::native_sandbox(&private, &workspace, writes).unwrap();
+        let sandbox = isolation::native_sandbox(&private, &workspace, writes, None).unwrap();
         let script = r#"for target in "$1" "$2" "$3" "$4"; do printf changed > "$target"; /bin/rm "$target"; done; printf workspace > "$5"; /usr/bin/true"#;
         let output = Command::new("/usr/bin/sandbox-exec")
             .args(["-p", &sandbox, "/bin/sh", "-c", script, "fixture"])
@@ -1208,4 +1208,104 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
             assert_eq!(saved, before);
         }
     }
+}
+
+#[test]
+fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path().canonicalize()?;
+    let source = root.join("source");
+    let workspace = root.join("task");
+    let private = root.join("private");
+    fs::create_dir(&source)?;
+    fs::create_dir(&private)?;
+    let git = |directory: &Path, args: &[&str]| -> Result<()> {
+        let output = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(directory)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    git(&source, &["init", "-q", "--initial-branch=main"])?;
+    fs::write(source.join("file"), "source")?;
+    git(&source, &["add", "file"])?;
+    git(&source, &["commit", "-qm", "initial"])?;
+    git(
+        &source,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "task",
+            workspace.to_str().unwrap(),
+        ],
+    )?;
+    fs::write(workspace.join("file"), "task result")?;
+    for writes in [false, true] {
+        let sandbox =
+            isolation::native_sandbox(&private, &workspace, writes, Some(&source.join(".git")))?;
+        let run = |args: &[&str]| -> Result<std::process::Output> {
+            Ok(Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &sandbox, "/usr/bin/git", "-C"])
+                .arg(&workspace)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                ])
+                .args(args)
+                .output()?)
+        };
+        let staged = run(&["add", "file"])?;
+        assert_eq!(
+            staged.status.success(),
+            writes,
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
+        if writes {
+            let committed = run(&["commit", "-qm", "task result"])?;
+            assert!(
+                committed.status.success(),
+                "{}",
+                String::from_utf8_lossy(&committed.stderr)
+            );
+        }
+        let outside = Command::new("/usr/bin/sandbox-exec")
+            .args([
+                "-p",
+                &sandbox,
+                "/bin/sh",
+                "-c",
+                "printf changed > \"$1\"",
+                "fixture",
+            ])
+            .arg(source.join("file"))
+            .output()?;
+        assert!(!outside.status.success());
+        assert_eq!(fs::read_to_string(source.join("file"))?, "source");
+    }
+    Ok(())
 }

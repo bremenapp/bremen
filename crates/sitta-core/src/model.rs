@@ -8,6 +8,7 @@ pub enum Purpose {
     Work,
     Review,
     ReadOnly,
+    /// Historical read-only follow-up purpose. New follow-ups use normal call purposes.
     FollowUp,
 }
 impl Purpose {
@@ -461,8 +462,7 @@ pub struct CommandRun {
     pub final_revision: Option<String>,
 }
 
-/// A request to publish the completed task's current working changes. The
-/// trusted host separately authorizes each derived invocation.
+/// Historical fixed-runner request retained for saved records and migration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationRequest {
     pub remote: String,
@@ -496,8 +496,17 @@ pub struct PublishedPullRequest {
     pub base: String,
 }
 
-/// Durable observations and an optional host scope grant. A retry observes
-/// local and remote results before deciding which side effects remain.
+/// A provider-observed native command result, separate from model prose.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PullRequestObservation {
+    pub tool_id: i64,
+    pub attempt_id: i64,
+    pub observed_ms: i64,
+    #[serde(flatten)]
+    pub pr: PublishedPullRequest,
+}
+
+/// Historical fixed-runner observations and grants; never replayed as execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitPublication {
     pub id: i64,

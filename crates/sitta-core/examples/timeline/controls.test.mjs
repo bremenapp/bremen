@@ -97,12 +97,12 @@ test('follow-up composer stays available and retries a lost receipt with the sam
     }});
     await flush();
     assert.equal(nodes['publication-link'].hidden, true);
-    state = {...state, publication:{pull_request:{url:'https://github.com/fixture/project/pull/2', number:2, state:'merged'}}};
+    state = {...state, pull_request:{url:'https://github.com/fixture/project/pull/2', number:2, state:'merged'}};
     await poll();
     assert.equal(nodes['publication-link'].hidden, false);
     assert.equal(nodes['publication-link'].href, 'https://github.com/fixture/project/pull/2');
     assert.match(nodes['publication-link'].textContent, /병합됨/);
-    state = {...state, publication:{pull_request:{url:'javascript:alert(1)', number:2}}};
+    state = {...state, pull_request:{url:'javascript:alert(1)', number:2}};
     await poll();
     assert.equal(nodes['publication-link'].hidden, true);
     assert.equal(nodes['publication-link'].href, undefined);

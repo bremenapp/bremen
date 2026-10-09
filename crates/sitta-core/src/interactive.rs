@@ -82,6 +82,7 @@ pub struct Snapshot {
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
     pub publication: Option<GitPublication>,
+    pub pull_request: Option<PullRequestObservation>,
     /// While set, the worker waits for this reported quota reset (ms) and then
     /// retries in this app session. Closing the app abandons the wait.
     pub waiting_until: Option<i64>,
@@ -318,6 +319,7 @@ impl TaskController {
                 None
             },
             pending_messages,
+            pull_request: flow.pull_request.clone(),
             publication: flow
                 .publication
                 .map(|id| store.publication(id))
@@ -675,6 +677,11 @@ fn run(
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
+        delegated_tools: store
+            .task_execution_snapshot(task_id)?
+            .config
+            .permission_contract
+            == PermissionContract::PerCall,
         input_request: None,
     };
     let mut saved = store
@@ -695,8 +702,8 @@ fn run(
     }
     let mut catalog = None;
     loop {
-        // Publication retries do not require a provider. A later message can
-        // return to the orchestrator and discover its configured clients then.
+        // Discover only when the current action needs a model. Migrating a
+        // historical proposal can first return a new lead request.
         let pending = {
             let state = host.shared.state.lock().unwrap();
             if state.closed {
@@ -769,6 +776,9 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
+    // New tasks delegate tool choice to the model. Historical tasks retain
+    // their saved host permission behavior; this is not a user setting.
+    delegated_tools: bool,
     input_request: Option<InputRequest>,
 }
 struct InputRequest {
@@ -778,6 +788,16 @@ struct InputRequest {
 }
 impl InteractiveHost {
     fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
+        if self.delegated_tools {
+            let state = self.shared.state.lock().unwrap();
+            return Ok(Some(if state.closed || state.cancelling {
+                ApprovalDecision::Cancel
+            } else {
+                // The adapter still validates this exact live request, admitted
+                // call purpose, quota, pending messages and cancellation.
+                ApprovalDecision::Approve
+            }));
+        }
         ensure!(
             self.input_request
                 .as_ref()
@@ -918,41 +938,18 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
-    fn publication_permission(
-        &mut self,
-        publication: &GitPublication,
-    ) -> Result<Option<CommandPermission>> {
-        if let Some(permission) = &publication.permission {
-            if permission.allowed && permission.policy_revision == self.policy_revision {
-                return Ok(Some(permission.clone()));
-            }
-        }
-        let Some(allowed) = self.poll_request("publication_permission", || {
-            Ok(serde_json::to_value(publication)?)
-        })?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(CommandPermission {
-            policy_revision: self.policy_revision.clone(),
-            allowed,
-            reason:
-                "사용자가 검증된 파일과 표시된 저장소·브랜치의 커밋·푸시·PR 게시를 승인했습니다"
-                    .into(),
-        }))
-    }
-    fn github_executable(&self) -> Result<std::path::PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("gh"))
-            .find(|p| p.is_file())
-            .context("GitHub CLI(gh)를 PATH에서 찾을 수 없습니다")
-    }
-
     fn command_permission(
         &mut self,
         request: &CommandRequest,
     ) -> Result<Option<CommandPermission>> {
+        if self.delegated_tools {
+            let state = self.shared.state.lock().unwrap();
+            return Ok(Some(CommandPermission {
+                policy_revision: self.policy_revision.clone(),
+                allowed: !state.closed && !state.cancelling,
+                reason: "작업에 위임된 검사 실행입니다. 현재 권한·한도·취소 상태를 실행 직전에 다시 확인합니다".into(),
+            }));
+        }
         let Some(allowed) = self.poll_request("command_permission", || {
             serde_json::to_value(request).map_err(Into::into)
         })?

@@ -9,8 +9,6 @@ use tempfile::TempDir;
 
 #[path = "tests_delivery.rs"]
 mod delivery;
-#[path = "tests_publication.rs"]
-mod publication;
 
 thread_local! {
     static DIFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -1425,7 +1423,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        26
+        27
     );
     assert!(p
         .store

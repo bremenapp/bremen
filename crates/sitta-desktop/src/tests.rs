@@ -23,6 +23,9 @@ fn fixture() -> Result<(Project, AppHost)> {
         effort: "high".into(),
     })?;
     p.pin_fixture_team(host.store.default_team()?.reference)?;
+    // These fixtures exercise retained approval prompts and stale UI receipts
+    // on historical tasks. New delegated execution is covered in core control tests.
+    p.use_legacy_permissions()?;
     host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     Ok((p, host))
 }
@@ -102,6 +105,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
             reason: "Local app host test".into(),
         });
     let text = serde_json::to_string(&flow::Decision {
+        pull_request: None,
         response: Some("로컬 앱 실행 확인".into()),
         plan,
         contribution: Some(Assessment {

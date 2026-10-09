@@ -51,9 +51,21 @@ pub(super) fn sandbox(executable: &Path, root: &Path) -> Result<String> {
         quoted(executable)?
     ))
 }
-pub(super) fn native_sandbox(root: &Path, workspace: &Path, writes: bool) -> Result<String> {
+pub(super) fn native_sandbox(
+    root: &Path,
+    workspace: &Path,
+    writes: bool,
+    git_metadata: Option<&Path>,
+) -> Result<String> {
     let write_workspace = if writes {
-        format!("(allow file-write* (subpath {}))", quoted(workspace)?)
+        let mut allowed = format!("(allow file-write* (subpath {}))", quoted(workspace)?);
+        if let Some(path) = git_metadata {
+            allowed.push_str(&format!(
+                "\n(allow file-write* (subpath {}))",
+                quoted(path)?
+            ));
+        }
+        allowed
     } else {
         String::new()
     };
@@ -87,6 +99,7 @@ impl Profile {
         &mut self,
         workspace: &Path,
         writes: bool,
+        git_metadata: Option<&Path>,
         expected_account: &str,
         child_instructions: &str,
     ) -> Result<super::bridge::Bridge> {
@@ -138,7 +151,7 @@ impl Profile {
                 "permissions":{"deny":["read_url(*)","mcp(*)","execute_url(*)"]}
             }))?,
         )?;
-        self.sandbox = native_sandbox(&self.root, &workspace, writes)?;
+        self.sandbox = native_sandbox(&self.root, &workspace, writes, git_metadata)?;
         self.protect(&self.cwd.clone())?;
         fs::create_dir(self.root.join("tmp"))?;
         self.native = true;

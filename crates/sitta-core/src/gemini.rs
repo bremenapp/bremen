@@ -211,9 +211,17 @@ impl GeminiAttempt {
         }
         let native = if native_tools {
             let workspace = store.task(attempt.task_id)?.workspace;
+            // The task's linked worktree stores its index/refs/objects outside
+            // the work directory. Admit only the recorded, validated repository
+            // metadata, never the source working files or arbitrary extra roots.
+            let git_metadata = store
+                .git_workspace(attempt.task_id)?
+                .and_then(|g| g.worktree)
+                .map(|w| w.common_directory);
             let bridge = profile.enable_native(
                 &workspace,
                 assignment.writes_workspace,
+                git_metadata.as_deref(),
                 &discovery.account,
                 &native::child_instructions(store, &assignment, &workspace)?,
             )?;
