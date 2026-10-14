@@ -22,7 +22,11 @@ Codex effort `ultra`는 Sitta가 하위 에이전트 위임을 통제할 수 없
 
 Claude 2.1.286의 모델 호출 없는 메타데이터에서 `supportsFastMode`, `fast_mode_state`, `fast_mode_disabled_reason`, `get_usage.subscription_type`·`extra_usage.is_enabled`를 확인했다. 현재 계정은 크레딧이 꺼져 있었고, `fastMode:false`인 SDK 연결은 `sdk_opt_in_required`를 보고했다. [공식 문서](https://code.claude.com/docs/en/fast-mode)는 구독 Fast를 usage credits 전용으로 설명하며, 크레딧 소진 때 표준 속도로 재시도하고 stream-json 알림을 보낸다고 명시한다. 데스크톱의 스위치 표시는 과금·가용성 증거로 사용하지 않는다. Sitta의 허용 설정, 계정의 크레딧 활성 신호, 시작 메타데이터의 Fast 가용 신호가 모두 있어야 열고, 확인 불가는 차단한다. 허용을 켜도 Standard의 기존 추가 과금 차단은 유지한다.
 
-Claude 실제 speed는 요청별 `usage.speed`와 표준 속도 재시도 알림으로 기록한다. 결과의 `fast_mode_state`는 실제 적용값이 아니다. [공식 Fast 단가](https://platform.claude.com/docs/en/build-with-claude/fast-mode)로 확인된 요청의 입력·출력·캐시 비용을 추정하며, 지원 단가나 캐시 기록이 없으면 비워 둔다. 이 추정은 지역별 가산·할인·최종 청구 조정을 포함하지 않으며 CLI 누적 비용에 다시 더하지 않는다. 크레딧 허용 계정의 실제 Fast 실행·크레딧 소진 재시도·장기 실행은 미검증이다. 관련 테스트는 로컬 프로토콜 피어이며 실계정 실행 검증을 대신하지 않는다. Antigravity의 speed 지원 신호는 확인되지 않았다.
+Claude 실제 speed는 요청별 `usage.speed`와 표준 속도 재시도 알림으로 기록한다. 결과의 `fast_mode_state`는 실제 적용값이 아니다. [공식 Fast 단가](https://platform.claude.com/docs/en/build-with-claude/fast-mode)로 확인된 요청의 입력·출력·캐시 비용을 추정하며, 지원 단가나 캐시 기록이 없으면 비워 둔다. 이 추정은 지역별 가산·할인·최종 청구 조정을 포함하지 않으며 CLI 누적 비용에 다시 더하지 않는다. 크레딧 허용 계정의 실제 Fast 실행·크레딧 소진 재시도·장기 실행은 미검증이다. 관련 테스트는 로컬 프로토콜 피어이며 실계정 실행 검증을 대신하지 않는다.
+
+2026-10-14에 Antigravity CLI 1.2.14의 `--help`, `models`, `/model`·`/config`·`/usage`를 모델 호출 없이 확인했다. 모델 목록은 ID·이름, `/model`은 `id`·`label`·`effort`·`is_default`를 제공했고 설정·사용량 응답에도 별도 추론 speed 단계·가용성·과금 경로는 없었다. 세 JSON 조회는 모두 `num_turns:0`과 토큰 0을 보고했다. [공식 headless 문서](https://antigravity.google/docs/cli/headless)는 모델·effort·실행 모드 지정을 안내하며 별도 추론 speed 지정은 안내하지 않는다. 이 버전과 조회한 계정에서 speed 지원 경로를 확인하지 못했으므로 선택지·사용 불가 목록을 비우고 Fast·Ultrafast의 저장과 실행을 거절한다. 다른 버전·계정까지 미지원으로 단정하지 않으며 실제 speed 실행·적용값은 미검증이다.
+
+Antigravity의 [CLI reference](https://antigravity.google/docs/cli/reference)는 `/fast`를 계획 생략 모드로 설명하지만, [실행 모드 문서](https://antigravity.google/docs/cli/modes)는 1.1.0에서 제거됐다고 설명한다. 1.2.14의 도움말은 `--mode`의 `accept-edits`·`plan`을 안내한다. `/fast`·`agentMode`를 Sitta의 speed로 바꾸거나, 화면 애니메이션 설정인 `runningLightSpeed`를 추론 속도로 해석하지 않는다. `useG1Credits:false`와 기존 API 과금 차단은 유지한다.
 
 실제 구독에서 작은 과제의 제공사 간 인계와 일부 대화 유지·재개를 확인했다. Claude·Antigravity의 읽기 전용 하위 에이전트는 부모 역할 내부 조사이며 독립 역할의 기여를 대신하지 않는다. 임의 모델·쓰기·제공사 간 하위 에이전트 병렬화와 범용 MCP·스킬 연결은 검증된 지원 범위가 아니다. [당시 검증 범위](https://github.com/getsitta/sitta/blob/d93a5f6/docs/integration-notes.md)
 
