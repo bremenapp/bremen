@@ -17,6 +17,15 @@ final class AppModel: ObservableObject {
   @Published var report: TaskUsageReport?
   @Published var selected: Int64?
   @Published var events: [EventRow] = []
+  @Published private(set) var trunk: [TrunkItem] = []
+  // Right pane: where the task works and what it changed. Changes reload only
+  // when a chapter ends or the task opens, not on every poll.
+  @Published private(set) var workspace: WorkspaceLocation?
+  @Published private(set) var changes: WorkspaceChanges?
+  private var changesKey: String?
+  // The Lead's member ID from the task's pinned execution; nil until loaded.
+  private var leadRole: String?
+  private var executionLoaded: Int64?
   @Published var error: String?
   @Published var busy = false
   @Published var connected = false
@@ -177,6 +186,12 @@ final class AppModel: ObservableObject {
     cursor = nil
     events = []
     timeline = TimelineModel()
+    trunk = []
+    workspace = nil
+    changes = nil
+    changesKey = nil
+    leadRole = nil
+    executionLoaded = nil
     historyNotice = ""
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
@@ -198,6 +213,41 @@ final class AppModel: ObservableObject {
     if self.storage != storage { self.storage = storage }
     if control != value { control = value }
     connected = true
+    rebuildTrunk()
+  }
+  private func rebuildTrunk() {
+    var input = TrunkInput(
+      task: timeline.task, rows: timeline.rows, chapters: timeline.chapters,
+      checks: timeline.checks, messages: timeline.messages)
+    input.leadRole = leadRole
+    input.historyGap = timeline.historyGap || timeline.omitted
+    input.running = control?.running ?? false
+    input.question = control?.question
+    let items = TrunkBuilder.items(input)
+    if trunk != items { trunk = items }
+  }
+  private func loadChanges(session: String) {
+    guard let selected else { return }
+    let ended = timeline.chapters.values.filter { $0.ended_ms != nil }.count
+    let key = "\(selected)-\(ended)-\(timeline.checks.count)"
+    guard changesKey != key else { return }
+    changesKey = key
+    let epoch = generation
+    native.call(NativeRequests.Diff(task_id: selected, session: session)) { [weak self] result in
+      // A refused read (for example while a writer owns the folder) keeps the last list.
+      guard let self, self.generation == epoch, case .success(let value) = result else { return }
+      if self.changes != value { self.changes = value }
+    }
+  }
+  private func loadExecution(_ id: Int64, session: String) {
+    guard executionLoaded != id else { return }
+    executionLoaded = id
+    let epoch = generation
+    native.call(NativeRequests.TaskExecution(task_id: id, session: session)) { [weak self] result in
+      guard let self, self.generation == epoch, case .success(let snapshot) = result else { return }
+      self.leadRole = snapshot.config.orchestrator
+      self.rebuildTrunk()
+    }
   }
   private func applyView(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
@@ -213,6 +263,10 @@ final class AppModel: ObservableObject {
     if page.capture_unfinished { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
     timeline.apply(page)
     if events != timeline.rows { events = timeline.rows }
+    rebuildTrunk()
+    if let selected { loadExecution(selected, session: value.control.session) }
+    if workspace != value.workspace { workspace = value.workspace }
+    loadChanges(session: value.control.session)
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
       historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
@@ -399,6 +453,8 @@ final class AppModel: ObservableObject {
       self.draft = ""
       self.events = []
       self.timeline = TimelineModel()
+      self.leadRole = nil
+      self.executionLoaded = nil
       self.cursor = nil
       self.historyNotice = ""
       self.applyView(value.view)
@@ -503,6 +559,7 @@ final class AppModel: ObservableObject {
       self.timeline.apply(page, combineStreams: false)
       self.historyHasMore = page.has_more
       self.events = self.timeline.rows
+      self.rebuildTrunk()
       self.firstSequence = page.entries.first?.seq ?? 0
       self.lastSequence = page.entries.last?.seq ?? 0
       self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)

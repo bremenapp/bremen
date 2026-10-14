@@ -1,0 +1,754 @@
+import SwiftUI
+
+// Task window frame from the canvas: sidebar (228), center, changes pane (296).
+
+// MARK: Sidebar
+
+struct Sidebar: View {
+  @ObservedObject var model: AppModel
+  let newTask: () -> Void
+  let openCrew: () -> Void
+  let openTrash: () -> Void
+  let openLimits: () -> Void
+  @AppStorage("seenActivity") private var seenData = Data()
+  @State private var usageOpen = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Color.clear.frame(height: 40)  // traffic lights
+      Button(action: newTask) {
+        HStack(spacing: 8) {
+          Image(systemName: "plus").font(.system(size: 12, weight: .medium))
+          Text("새 작업").font(Typeface.text(12.5, .medium))
+          Spacer()
+          Text("⌘N").font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
+            .padding(.horizontal, 4)
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+        }
+        .foregroundStyle(Palette.black)
+        .padding(.horizontal, 10).frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+      }
+      .buttonStyle(.plain).keyboardShortcut("n").disabled(!model.opened || model.closing)
+      .padding(.horizontal, 10).padding(.bottom, 10)
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
+          ForEach(projects, id: \.self) { project in
+            Text((project as NSString).lastPathComponent)
+              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
+            ForEach(model.taskRows.filter { $0.project == project }) { task in
+              TaskRowView(
+                task: task, selected: model.selected == task.id, unread: unread(task)
+              ) {
+                markSeen(task)
+                model.openTask(task.id, prepare: !task.prepared)
+              }
+              .disabled(model.busy || model.closing)
+            }
+          }
+        }
+      }
+      Divider().overlay(Palette.rule)
+      VStack(alignment: .leading, spacing: 2) {
+        FootRow(symbol: "person.2", title: "크루", action: openCrew)
+        Button {
+          usageOpen.toggle()
+        } label: {
+          UsageMeters(model: model).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("제공사마다 가장 많이 쓴 한도 구간. 누르면 모든 구간과 리셋 시각")
+        .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+          UsagePopover(model: model) {
+            usageOpen = false
+            openLimits()
+          }
+        }
+        Button(action: openTrash) {
+          HStack(spacing: 8) {
+            Image(systemName: "trash").font(.system(size: 12))
+            Spacer()
+            Text(storageLabel).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
+            if model.storage?.error != nil {
+              Image(systemName: "exclamationmark.triangle").font(.system(size: 11))
+                .foregroundStyle(Palette.red)
+            }
+          }
+          .foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 28)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(model.storageHelp)
+      }
+      .padding(.vertical, 6)
+    }
+    .frame(width: 228)
+    .background(Palette.paper)
+    .overlay(alignment: .trailing) { Rectangle().fill(Palette.rule).frame(width: 1) }
+  }
+
+  private var projects: [String] {
+    var seen: [String] = []
+    for task in model.taskRows where !seen.contains(task.project) { seen.append(task.project) }
+    return seen
+  }
+  private var storageLabel: String {
+    guard let bytes = model.storage?.bytes else { return "" }
+    return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+  }
+  // Unread: a finished task or one waiting for the user, with activity after the last visit.
+  private var seen: [String: Int64] {
+    (try? JSONDecoder().decode([String: Int64].self, from: seenData)) ?? [:]
+  }
+  private func unread(_ task: TaskRow) -> Bool {
+    guard let status = task.status, status.kind == .done || status.kind == .responseNeeded,
+      let activity = task.last_activity_ms, model.selected != task.id
+    else { return false }
+    return activity > (seen[String(task.id)] ?? 0)
+  }
+  private func markSeen(_ task: TaskRow) {
+    var map = seen
+    map[String(task.id)] = task.last_activity_ms ?? Int64(Date().timeIntervalSince1970 * 1000)
+    if let data = try? JSONEncoder().encode(map) { seenData = data }
+  }
+}
+
+private struct FootRow: View {
+  let symbol: String
+  let title: String
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Image(systemName: symbol).font(.system(size: 12))
+        Text(title).font(Typeface.text(12))
+        Spacer()
+      }
+      .foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 28)
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+}
+
+private struct TaskRowView: View {
+  let task: TaskRow
+  let selected: Bool
+  let unread: Bool
+  let open: () -> Void
+  var body: some View {
+    Button(action: open) {
+      HStack(spacing: 8) {
+        StatusIcon(status: task.status).frame(width: 16)
+        Text(title).font(Typeface.text(12.5, selected || unread ? .semibold : .regular))
+          .foregroundStyle(muted ? Palette.fog : (selected || unread ? Palette.black : Palette.ink))
+          .lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 4)
+        if let meta { Text(meta).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog) }
+      }
+      .padding(.horizontal, 8).frame(height: 28)
+      .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Palette.soft : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 6)
+    .help(StatusIcon.label(task.status))
+    .accessibilityLabel("\(title), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
+  }
+  private var title: String {
+    task.request.split(separator: "\n").first.map(String.init) ?? task.request
+  }
+  private var muted: Bool { task.status?.reason == .interrupted }
+  private var meta: String? {
+    guard let status = task.status else { return nil }
+    if status.reason == .pullRequestOpen { return "PR" }
+    if status.kind == .waiting, let reset = status.resets_ms { return Stamp.time(reset) }
+    return nil
+  }
+}
+
+// One icon per task, grouped by what the user has to do.
+struct StatusIcon: View {
+  let status: TaskStatus?
+  var body: some View {
+    switch status?.kind {
+    case .running:
+      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+        .frame(width: 9, height: 9)
+    case .stopping:
+      Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
+        .frame(width: 9, height: 9)
+    case .responseNeeded:
+      Circle().fill(Palette.black).frame(width: 14, height: 14)
+        .overlay(
+          Image(systemName: responseSymbol).font(.system(size: 7.5, weight: .heavy))
+            .foregroundStyle(Palette.sheet))
+    case .waiting:
+      Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(Palette.fog)
+    case .stopped:
+      if status?.reason == .error {
+        Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Palette.red)
+      } else {
+        Image(systemName: "pause").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.fog)
+      }
+    case .done:
+      Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
+    case nil:
+      Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
+    }
+  }
+  private var responseSymbol: String {
+    switch status?.reason {
+    case .question: "questionmark"
+    case .limit: "chart.bar.fill"
+    case .stopConfirmation, .recovery: "lock.fill"
+    default: "exclamationmark"
+    }
+  }
+  static func label(_ status: TaskStatus?) -> String {
+    switch (status?.kind, status?.reason) {
+    case (.running, _): "실행 중"
+    case (.stopping, _): "멈추는 중"
+    case (.responseNeeded, .question): "질문"
+    case (.responseNeeded, .limit): "한도 선택"
+    case (.responseNeeded, .stopConfirmation), (.responseNeeded, .recovery): "종료 확인"
+    case (.responseNeeded, _): "응답 필요"
+    case (.waiting, _): "리셋 대기"
+    case (.stopped, .error): "오류"
+    case (.stopped, _): "중단됨"
+    case (.done, .pullRequestOpen): "완료, PR 열림"
+    case (.done, _): "완료"
+    default: "상태 모름"
+    }
+  }
+}
+
+// MARK: Usage
+
+enum UsageWindowLabel {
+  // Short labels everywhere: 5h, 7d.
+  static func text(_ window: ProviderUsage.Window) -> String {
+    guard let minutes = window.duration_minutes, minutes > 0 else { return window.window }
+    return minutes % 1440 == 0 ? "\(minutes / 1440)d" : "\(max(1, minutes / 60))h"
+  }
+}
+
+enum ProviderName {
+  static func text(_ id: String) -> String {
+    switch id {
+    case "anthropic", "claude": "Claude"
+    case "openai", "codex": "Codex"
+    case "google", "gemini", "antigravity": "Antigravity"
+    default: id
+    }
+  }
+}
+
+enum Stamp {
+  static func time(_ ms: Int64) -> String {
+    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ko_KR")
+    formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "E HH:mm"
+    return formatter.string(from: date)
+  }
+}
+
+extension AppModel {
+  // The saved ceiling for a provider window, from the policy snapshot.
+  func cap(provider: String, window: String) -> Double? {
+    home?.policy.windows.first { $0.provider == provider && $0.window == window }?.percent
+  }
+}
+
+private struct UsageMeters: View {
+  @ObservedObject var model: AppModel
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("사용률").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+      ForEach(model.home?.usage ?? [], id: \.provider) { usage in
+        if let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }) {
+          let over = isOver(usage.provider, top)
+          HStack(spacing: 6) {
+            Circle().fill(Palette.provider(usage.provider)).frame(width: 6, height: 6)
+            Text(ProviderName.text(usage.provider)).font(Typeface.text(11)).foregroundStyle(Palette.ink)
+              .frame(width: 62, alignment: .leading).lineLimit(1)
+            Meter(value: top.used_percent, cap: nil, over: over).frame(height: 3)
+            HStack(spacing: 3) {
+              Text(UsageWindowLabel.text(top)).foregroundStyle(Palette.fog)
+              Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
+                .foregroundStyle(over ? Palette.red : Palette.fog)
+            }
+            .font(Typeface.mono(10.5)).frame(width: 50, alignment: .trailing)
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 6)
+  }
+  private func isOver(_ provider: String, _ window: ProviderUsage.Window) -> Bool {
+    guard let used = window.used_percent, let cap = model.cap(provider: provider, window: window.window)
+    else { return false }
+    return used >= cap
+  }
+}
+
+private struct Meter: View {
+  let value: Double?
+  let cap: Double?
+  let over: Bool
+  var body: some View {
+    GeometryReader { geometry in
+      ZStack(alignment: .leading) {
+        Capsule().fill(Palette.soft)
+        if let value {
+          Capsule().fill(over ? Palette.red : Color(white: 0.36))
+            .frame(width: geometry.size.width * min(1, max(0, value / 100)))
+        }
+        if let cap {
+          Rectangle().fill(Palette.ink.opacity(0.55)).frame(width: 1.5, height: geometry.size.height + 6)
+            .offset(x: geometry.size.width * min(1, cap / 100) - 0.75)
+        }
+      }
+    }
+  }
+}
+
+// Every observed window per provider, with the saved ceiling and next reset.
+private struct UsagePopover: View {
+  @ObservedObject var model: AppModel
+  let openLimits: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(model.home?.usage ?? [], id: \.provider) { usage in
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 7) {
+            Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
+            Text(ProviderName.text(usage.provider)).font(Typeface.text(12.5, .semibold))
+              .foregroundStyle(Palette.black)
+            Spacer()
+            if let seen = usage.windows.map(\.observed_ms).max() {
+              Text("\(Stamp.time(seen))에 확인").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+            }
+          }
+          ForEach(usage.windows, id: \.window) { window in
+            let cap = model.cap(provider: usage.provider, window: window.window)
+            let over = (window.used_percent ?? 0) >= (cap ?? 101)
+            HStack(spacing: 10) {
+              Text(UsageWindowLabel.text(window)).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+                .frame(width: 22, alignment: .leading)
+              Meter(value: window.used_percent, cap: cap, over: over).frame(height: 5)
+              Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
+                .font(Typeface.mono(11.5)).foregroundStyle(over ? Palette.red : Palette.black)
+                .frame(width: 38, alignment: .trailing)
+              Group {
+                if let reset = window.resets_ms {
+                  (Text(Stamp.time(reset)).font(Typeface.mono(11)) + Text(" 리셋"))
+                } else {
+                  Text("")
+                }
+              }
+              .font(Typeface.text(11)).foregroundStyle(Palette.fog).frame(width: 92, alignment: .trailing)
+            }
+            .padding(.leading, 14)
+          }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        Divider().overlay(Palette.rule)
+      }
+      HStack {
+        Text("상한을 넘은 구간은 빨강").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
+        Spacer()
+        Button("상한 바꾸기", action: openLimits).buttonStyle(.plain)
+          .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+      }
+      .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+    .frame(width: 360)
+    .background(Palette.sheet)
+  }
+}
+
+// MARK: Header
+
+struct TaskHeader: View {
+  @ObservedObject var model: AppModel
+  @Binding var paneOpen: Bool
+  let title: String
+  let moveToTrash: () -> Void
+  var body: some View {
+    HStack(spacing: 10) {
+      Text(title).font(Typeface.text(17, .bold)).foregroundStyle(Palette.black)
+        .lineLimit(1).truncationMode(.tail)
+      Spacer(minLength: 8)
+      if model.control?.can_cancel == true {
+        Button {
+          model.action(.cancel)
+        } label: {
+          Image(systemName: "stop.fill").font(.system(size: 10))
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+        }
+        .buttonStyle(.plain).foregroundStyle(Palette.black)
+        .disabled(!model.canAct).help("멈추기").accessibilityLabel("멈추기")
+      }
+      Button {
+        withAnimation(Motion.ease) { paneOpen.toggle() }
+      } label: {
+        Image(systemName: "sidebar.right").font(.system(size: 13)).frame(width: 28, height: 28)
+      }
+      .buttonStyle(.plain).foregroundStyle(paneOpen ? Palette.black : Palette.fog)
+      .keyboardShortcut("0", modifiers: [.command, .option])
+      .help(paneOpen ? "변경 패널 접기, ⌥⌘0" : "변경 패널 열기, ⌥⌘0")
+      Menu {
+        if model.historyHasPrevious && model.firstSequence > 1 {
+          Button("이전 기록 보기") { model.history(before: model.firstSequence) }
+        }
+        if model.browsingHistory, let id = model.selected {
+          Button("최신으로") { model.openTask(id) }
+        }
+        Divider()
+        Button("휴지통으로 이동…", role: .destructive, action: moveToTrash)
+      } label: {
+        Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)
+      }
+      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .foregroundStyle(Palette.fog)
+    }
+    .padding(.leading, 24).padding(.trailing, 14).frame(height: 52)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+}
+
+// MARK: Composer and cards
+
+struct Composer: View {
+  @ObservedObject var model: AppModel
+  @FocusState private var focused: Bool
+  var body: some View {
+    let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let replying = !(question ?? "").isEmpty
+    VStack(alignment: .leading, spacing: 0) {
+      if replying, let question {
+        HStack(spacing: 8) {
+          Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11))
+          Text("리드에게 답장").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          Text(question).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .foregroundStyle(Palette.ink)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Palette.paper)
+      }
+      HStack(alignment: .bottom, spacing: 6) {
+        ZStack(alignment: .topLeading) {
+          if model.draft.isEmpty {
+            Text(placeholder).font(Typeface.text(13)).foregroundStyle(Palette.fog)
+              .padding(.top, 1).allowsHitTesting(false)
+          }
+          TextEditor(text: $model.draft)
+            .font(Typeface.text(13)).scrollContentBackground(.hidden).scrollIndicators(.never)
+            .frame(minHeight: 20, maxHeight: 120).fixedSize(horizontal: false, vertical: true)
+            .focused($focused)
+            .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
+        }
+        .padding(.vertical, 6)
+        // A saved task that is not running starts again only on an explicit run.
+        if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
+          Button("실행") { model.action(.run) }
+            .buttonStyle(.plain).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+            .padding(.horizontal, 12).frame(height: 32)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
+            .disabled(!model.canAct).help("저장된 작업을 지금 실행")
+        }
+        Button(action: model.sendMessage) {
+          Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white).frame(width: 32, height: 32)
+            .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
+        }
+        .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!sendable).help("보내기, ⌘↩")
+      }
+      .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
+    }
+    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.sheet))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10).strokeBorder(
+        replying ? Palette.black : Palette.rule, lineWidth: replying ? 1.5 : 1))
+    // Opening a task puts the cursor in the message box, not on a sidebar button.
+    .defaultFocus($focused, true)
+    .task(id: model.selected) {
+      // Focus requests during the first layout pass are ignored; ask on the next turn.
+      await Task.yield()
+      focused = true
+    }
+  }
+  private var sendable: Bool {
+    model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  private var placeholder: String {
+    if !(model.control?.question ?? "").isEmpty { return "답장" }
+    switch model.control?.running {
+    case true: return "메시지는 다음 차례에 전달돼요"
+    default: return "이어서 할 일"
+    }
+  }
+}
+
+// A request that needs the user's answer before work continues: a stop
+// confirmation the host could not verify, or a historical approval.
+struct ResponseCard: View {
+  @ObservedObject var model: AppModel
+  var body: some View {
+    if let prompt = model.control?.pending {
+      if prompt.kind.contains("cleanup") {
+        StopCard(
+          detail: prompt.detail.pretty, confirm: { model.action(.respond(true)) },
+          unknown: { model.action(.respond(false)) }, enabled: model.canAct)
+      } else {
+        ApprovalCard(
+          kind: prompt.kind, detail: prompt.detail.pretty,
+          allow: { model.action(.respond(true)) }, decline: { model.action(.respond(false)) },
+          enabled: model.canAct)
+      }
+    } else if model.control?.recovery != nil && model.control?.running != true {
+      StopCard(detail: nil, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct)
+    }
+  }
+}
+
+private struct StopCard: View {
+  let detail: String?
+  let confirm: () -> Void
+  let unknown: (() -> Void)?
+  let enabled: Bool
+  @State private var showDetail = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack(spacing: 10) {
+        Circle().fill(.white).frame(width: 24, height: 24)
+          .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(.black))
+        Text("이전 실행이 끝났는지 확인해 주세요").font(Typeface.text(13.5, .semibold))
+      }
+      Text("Sitta가 아래 실행의 종료를 확인하지 못해 작업 폴더를 잠가 두었어요. 뒤에서 아직 파일을 쓰고 있으면 다음 작업과 섞일 수 있어요.")
+        .font(Typeface.text(12.5)).foregroundStyle(Color(white: 0.79)).padding(.leading, 34)
+        .fixedSize(horizontal: false, vertical: true)
+      if showDetail, let detail {
+        ScrollView {
+          Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 140).padding(8)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+        .padding(.leading, 34)
+      }
+      HStack(spacing: 6) {
+        Button("끝났어요", action: confirm).buttonStyle(CardButton(primary: true))
+        if let unknown { Button("아직 모름", action: unknown).buttonStyle(CardButton(primary: false)) }
+        Spacer()
+        if detail != nil {
+          Button(showDetail ? "기록 접기" : "명령 기록 보기") { showDetail.toggle() }
+            .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Color(white: 0.64))
+        }
+      }
+      .disabled(!enabled).padding(.leading, 34)
+    }
+    .foregroundStyle(.white)
+    .padding(14)
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black))
+  }
+}
+
+private struct ApprovalCard: View {
+  let kind: String
+  let detail: String
+  let allow: () -> Void
+  let decline: () -> Void
+  let enabled: Bool
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      Circle().fill(.white).frame(width: 24, height: 24)
+        .overlay(Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.black))
+      VStack(alignment: .leading, spacing: 4) {
+        Text("허용 요청").font(Typeface.text(13, .semibold))
+        Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.lime).lineLimit(4)
+          .textSelection(.enabled)
+      }
+      Spacer(minLength: 8)
+      HStack(spacing: 6) {
+        Button("허용", action: allow).buttonStyle(CardButton(primary: true))
+        Button("거절", action: decline).buttonStyle(CardButton(primary: false))
+      }.disabled(!enabled)
+    }
+    .foregroundStyle(.white)
+    .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
+    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black))
+  }
+}
+
+private struct CardButton: ButtonStyle {
+  let primary: Bool
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(Typeface.text(12.5, .semibold))
+      .foregroundStyle(primary ? Color.black : Color.white)
+      .padding(.horizontal, 14).frame(height: 30)
+      .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Color.white : .clear))
+      .overlay(
+        RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Color(white: 0.4), lineWidth: 1.5)
+      )
+      .opacity(configuration.isPressed ? 0.75 : 1)
+  }
+}
+
+// MARK: Changes pane
+
+struct ChangesPane: View {
+  let changes: WorkspaceChanges?
+  let workspace: WorkspaceLocation?
+  let pullRequest: String?
+  let openAll: () -> Void
+  @State private var open: Set<String> = []
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        if let changes {
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+              Text("변경").foregroundStyle(Palette.fog)
+              Text("\(changes.files.count)").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+              Spacer()
+              Button("전체 diff", action: openAll).buttonStyle(.plain)
+                .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
+            }
+            .font(Typeface.text(12, .semibold)).padding(.bottom, 4)
+            if !changes.baseline_available {
+              Text("이 작업은 시작 시점이 저장되지 않아 바뀐 파일을 비교할 수 없어요.")
+                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            }
+            ForEach(changes.files, id: \.display_path) { file in
+              FileRow(file: file, open: open.contains(file.display_path)) {
+                if open.contains(file.display_path) {
+                  open.remove(file.display_path)
+                } else {
+                  open.insert(file.display_path)
+                }
+              }
+            }
+          }
+        }
+        if let workspace {
+          Divider().overlay(Palette.rule)
+          VStack(alignment: .leading, spacing: 6) {
+            Text(pullRequest == nil ? "작업 위치" : "전달").font(Typeface.text(12, .semibold))
+              .foregroundStyle(Palette.fog)
+            HStack(spacing: 8) {
+              Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
+                .font(.system(size: 12))
+              Text(workspace.branch ?? workspace.path).font(Typeface.mono(11.5))
+                .foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
+              Spacer(minLength: 6)
+              Text(locationNote(workspace)).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+                .lineLimit(1)
+            }
+            .foregroundStyle(Palette.ink).padding(.horizontal, 4)
+            if let pullRequest, let url = URL(string: pullRequest) {
+              Link(destination: url) {
+                HStack(spacing: 8) {
+                  Image(systemName: "arrow.triangle.pull").font(.system(size: 12))
+                  Text(url.lastPathComponent.isEmpty ? "PR" : "PR #\(url.lastPathComponent)")
+                    .font(Typeface.text(12.5, .semibold))
+                  Spacer()
+                  Text("열림").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+                }
+                .foregroundStyle(Palette.black).padding(.horizontal, 4)
+              }
+            }
+          }
+        }
+      }
+      .padding(16)
+    }
+    .frame(width: 296)
+    .background(Palette.sheet)
+    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
+  }
+
+  private func locationNote(_ location: WorkspaceLocation) -> String {
+    switch location.mode {
+    case .current: return "현재 폴더"
+    case .gitWorktree:
+      if let base = location.base_branch { return "\(base)에서 만든 worktree" }
+      if let commit = location.baseline_commit { return "\(commit.prefix(7)) 커밋에서 시작" }
+      return "worktree"
+    }
+  }
+}
+
+private struct FileRow: View {
+  let file: FileChange
+  let open: Bool
+  let toggle: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Button(action: toggle) {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(Palette.faint).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
+          Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.ink).frame(width: 14)
+          Text((file.display_path as NSString).lastPathComponent).font(Typeface.mono(11.5))
+            .foregroundStyle(file.status == .deleted ? Palette.fog : Palette.black)
+            .strikethrough(file.status == .deleted)
+            .lineLimit(1).truncationMode(.middle)
+          Spacer(minLength: 4)
+          trailing
+        }
+        .padding(.horizontal, 4).frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 7).fill(open ? Palette.paper : .clear))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).help(file.display_path)
+      if open {
+        Group {
+          if let patch = file.patch, !file.patch_omitted {
+            ScrollView(.horizontal) {
+              Text(patch).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
+                .textSelection(.enabled).fixedSize()
+            }
+          } else {
+            Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(11.5))
+              .foregroundStyle(Palette.fog)
+          }
+        }
+        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
+        .padding(.leading, 20)
+      }
+    }
+  }
+  private var symbol: String {
+    switch file.status {
+    case .added: "plus"
+    case .modified: "pencil"
+    case .deleted: "minus"
+    case .typeChanged: "link"
+    case .modeChanged: "key"
+    }
+  }
+  @ViewBuilder private var trailing: some View {
+    switch file.status {
+    case .typeChanged: Text("종류 바뀜").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    case .modeChanged: Text("권한 바뀜").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    default:
+      if file.additions != nil || file.deletions != nil {
+        HStack(spacing: 4) {
+          if let add = file.additions, add > 0 { Text("+\(add)").foregroundStyle(Palette.added) }
+          if let del = file.deletions, del > 0 { Text("−\(del)").foregroundStyle(Palette.red) }
+        }.font(Typeface.mono(11))
+      }
+    }
+  }
+}

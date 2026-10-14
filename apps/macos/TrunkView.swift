@@ -1,0 +1,672 @@
+import SwiftUI
+
+// Center panel: the Lead is a thick ink trunk at x = 12; other roles branch out
+// at x = 43 and return. Geometry follows the canvas (board 3, kit board 5).
+private enum Geometry {
+  static let trunkX: CGFloat = 12
+  static let leadInset: CGFloat = 36
+  static let branchX: CGFloat = 43
+  static let branchInset: CGFloat = 66
+}
+
+struct TrunkView: View {
+  let items: [TrunkItem]
+  var usage: TaskUsageReport?
+  @State private var toggled: Set<String> = []
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        ForEach(items) { item in
+          row(item)
+        }
+      }
+      .padding(EdgeInsets(top: 16, leading: 28, bottom: 16, trailing: 28))
+      .background(alignment: .topLeading) {
+        Rectangle().fill(Palette.trunk).frame(width: 3)
+          .padding(.leading, 28 + Geometry.trunkX - 1.5)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .defaultScrollAnchor(.bottom)
+    .background(Palette.sheet)
+  }
+
+  @ViewBuilder private func row(_ item: TrunkItem) -> some View {
+    switch item {
+    case .gap(_, let text):
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle").font(.system(size: 11))
+        Text(text)
+      }
+      .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      .padding(.horizontal, 10).padding(.vertical, 6)
+      .overlay(
+        RoundedRectangle(cornerRadius: 8).strokeBorder(
+          Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+      )
+      .padding(.leading, Geometry.leadInset)
+    case .user(_, let text, let delivery):
+      UserBubble(text: text, delivery: delivery)
+    case .notice(_, let text):
+      TrunkKnot(fill: Palette.sheet, edge: Palette.faint) {
+        Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+      }
+    case .problem(_, let text):
+      TrunkKnot(fill: Palette.sheet, edge: Palette.red) {
+        Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled)
+      }
+    case .question(_, let text):
+      TrunkKnot(fill: Palette.black, edge: Palette.black, alignTop: true) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("질문").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+          Text(text).font(Typeface.text(13)).foregroundStyle(Palette.black)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+      }
+    case .lead(let lead):
+      LeadView(lead: lead, usage: usage, expanded: binding(item.id, default: lead.kind != .check))
+    case .branch(let branch):
+      BranchView(branch: branch, expanded: binding(item.id, default: !branch.foldedByDefault))
+    }
+  }
+
+  private func binding(_ id: String, default open: Bool) -> Binding<Bool> {
+    Binding(
+      get: { toggled.contains(id) ? !open : open },
+      set: { value in
+        if value == open { toggled.remove(id) } else { toggled.insert(id) }
+      })
+  }
+}
+
+// A small node on the trunk with content to its right.
+private struct TrunkKnot<Content: View>: View {
+  let fill: Color
+  let edge: Color
+  var alignTop = false
+  @ViewBuilder let content: Content
+  var body: some View {
+    content
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.leading, Geometry.leadInset)
+      .frame(minHeight: 22)
+      .overlay(alignment: alignTop ? .topLeading : .leading) {
+        Circle().fill(fill).overlay(Circle().strokeBorder(edge, lineWidth: 2.5))
+          .frame(width: 14, height: 14)
+          .offset(x: Geometry.trunkX - 7, y: alignTop ? 3 : 0)
+      }
+  }
+}
+
+private struct LeadNode: View {
+  var checked = false
+  var body: some View {
+    Circle().fill(Palette.sheet)
+      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 3))
+      .overlay(RoleMark(symbol: .compass, size: 14, weight: 1.9, color: Palette.trunk))
+      .overlay(alignment: .bottomTrailing) { if checked { DoneBadge().offset(x: 6, y: 5) } }
+      .frame(width: 26, height: 26)
+  }
+}
+
+private struct DoneBadge: View {
+  var body: some View {
+    Circle().fill(Palette.sheet)
+      .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.5))
+      .overlay(
+        Image(systemName: "checkmark").font(.system(size: 6.5, weight: .heavy))
+          .foregroundStyle(Palette.ink)
+      )
+      .frame(width: 13, height: 13)
+      .background(Circle().fill(Palette.sheet).frame(width: 17, height: 17))
+  }
+}
+
+private struct LeadView: View {
+  let lead: TrunkLead
+  let usage: TaskUsageReport?
+  @Binding var expanded: Bool
+
+  var body: some View {
+    switch lead.kind {
+    case .check:
+      VStack(alignment: .leading, spacing: 10) {
+        TrunkKnot(fill: Palette.sheet, edge: Palette.trunk) {
+          Button {
+            withAnimation(Motion.ease) { expanded.toggle() }
+          } label: {
+            HStack(spacing: 8) {
+              Text("확인").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+              Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
+              if let name = lead.handoffName {
+                HandoffTarget(name: name, symbol: lead.handoffSymbol, live: lead.handoffLive)
+              }
+            }
+          }.buttonStyle(.plain)
+        }
+        if expanded && !lead.blocks.isEmpty {
+          BlockList(blocks: lead.blocks, live: lead.live).padding(.leading, Geometry.leadInset)
+        }
+      }
+    case .plan, .final:
+      VStack(alignment: .leading, spacing: 10) {
+        Button {
+          withAnimation(Motion.ease) { expanded.toggle() }
+        } label: {
+          HStack(spacing: 10) {
+            Text(lead.kind == .plan ? "계획" : "최종 확인").font(Typeface.text(15, .bold))
+              .foregroundStyle(Palette.black)
+            Text("Lead").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            Spacer(minLength: 8)
+            Elapsed(start: lead.startedMs, end: lead.endedMs, live: lead.live)
+          }.frame(minHeight: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        if lead.kind == .final, let assessment = lead.assessment {
+          ResultCard(assessment: assessment, usage: usage)
+        } else if !expanded {
+          FoldLine(text: reason)
+        }
+        if expanded && !lead.blocks.isEmpty {
+          BlockList(blocks: lead.blocks, live: lead.live)
+        }
+      }
+      .padding(.leading, Geometry.leadInset)
+      .overlay(alignment: .topLeading) {
+        LeadNode(checked: lead.endedMs != nil).offset(x: Geometry.trunkX - 13, y: 1)
+      }
+    }
+  }
+
+  private var reason: String {
+    lead.handoff?.reason ?? lead.assessment?.summary ?? (lead.live ? "확인하는 중" : "확인함")
+  }
+}
+
+private struct HandoffTarget: View {
+  let name: String
+  let symbol: RoleSymbol?
+  var live = false
+  var body: some View {
+    HStack(spacing: 5) {
+      Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(Palette.faint)
+      if let symbol {
+        Circle().fill(live ? Palette.lime : Palette.sheet)
+          .overlay(Circle().strokeBorder(live ? Color.black : Palette.ink, lineWidth: 1.8))
+          .overlay(RoleMark(symbol: symbol, size: 10, color: live ? .black : Palette.ink))
+          .frame(width: 18, height: 18)
+      }
+      Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    }.fixedSize()
+  }
+}
+
+private struct BranchView: View {
+  let branch: TrunkBranch
+  @Binding var expanded: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var now: Bool { branch.state == .now }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Button {
+        withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
+      } label: {
+        header.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel("\(branch.role), \(branch.title)")
+        .accessibilityHint(expanded ? "접기" : "펼치기")
+      if expanded {
+        BlockList(blocks: branch.blocks, live: now, spine: now ? .now : .done)
+        if now, let label = branch.liveLabel {
+          LiveLine(text: label)
+        }
+      } else if let summary = branch.summary {
+        FoldLine(text: summary, problem: branch.endReason == .error)
+      }
+    }
+    .padding(.leading, Geometry.branchInset)
+    .padding(.bottom, now ? 0 : 16)
+    .background(alignment: .topLeading) {
+      BranchLines(now: now, returned: !now).stroke(
+        now ? Palette.lime : Palette.branch,
+        style: StrokeStyle(lineWidth: now ? 3 : 2, lineCap: .round))
+    }
+    .overlay(alignment: .topLeading) { mark.offset(x: Geometry.branchX - 13, y: 0) }
+  }
+
+  private var header: some View {
+    HStack(spacing: 8) {
+      Text(branch.title)
+        .font(Typeface.text(expanded ? 14 : 13.5, expanded ? .semibold : .medium))
+        .foregroundStyle(expanded ? Palette.black : Palette.ink)
+        .lineLimit(1).truncationMode(.tail)
+      Text(branch.role).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).fixedSize()
+      if branch.redo > 0 {
+        Label("다시 \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
+          .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
+      }
+      Spacer(minLength: 10)
+      if now { ModelPill(model: branch.model, provider: branch.provider) }
+      Elapsed(start: branch.startedMs, end: branch.endedMs, live: now)
+    }.frame(minHeight: 26)
+  }
+
+  private var mark: some View {
+    Circle().fill(now ? Palette.lime : Palette.sheet)
+      .overlay(Circle().strokeBorder(now ? Color.black : Palette.ink, lineWidth: 2.5))
+      .overlay(RoleMark(symbol: branch.symbol, size: 13, color: now ? .black : Palette.ink))
+      .overlay(alignment: .bottomTrailing) {
+        if branch.state == .done && branch.endReason == .completed {
+          DoneBadge().offset(x: 5, y: 4)
+        }
+      }
+      .frame(width: 26, height: 26)
+  }
+}
+
+// The elbow out of the trunk, the branch spine and the return elbow.
+private struct BranchLines: Shape {
+  let now: Bool
+  let returned: Bool
+  func path(in rect: CGRect) -> Path {
+    var p = Path()
+    let trunk = Geometry.trunkX
+    let x = Geometry.branchX
+    p.move(to: CGPoint(x: trunk, y: -12))
+    p.addQuadCurve(to: CGPoint(x: trunk + 14, y: 13), control: CGPoint(x: trunk, y: 13))
+    p.addLine(to: CGPoint(x: x - 13, y: 13))
+    let bottom = rect.maxY
+    p.move(to: CGPoint(x: x, y: 27))
+    if returned {
+      p.addLine(to: CGPoint(x: x, y: bottom - 14))
+      p.addQuadCurve(to: CGPoint(x: x - 14, y: bottom), control: CGPoint(x: x, y: bottom))
+      p.addLine(to: CGPoint(x: trunk, y: bottom))
+    } else {
+      p.addLine(to: CGPoint(x: x, y: bottom))
+    }
+    return p
+  }
+}
+
+private struct BlockList: View {
+  enum Spine { case none, now, done }
+  let blocks: [TrunkBlock]
+  let live: Bool
+  var spine: Spine = .none
+  @State private var openThinking: Set<String> = []
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      ForEach(blocks) { block in
+        view(block).frame(maxWidth: .infinity, alignment: .leading)
+          .overlay(alignment: .topLeading) { dot }
+      }
+    }
+  }
+
+  // Each block sits on the branch spine as a small node.
+  @ViewBuilder private var dot: some View {
+    switch spine {
+    case .none: EmptyView()
+    case .now:
+      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.5))
+        .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
+    case .done:
+      Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.5))
+        .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
+    }
+  }
+
+  @ViewBuilder private func view(_ block: TrunkBlock) -> some View {
+    switch block {
+    case .prose(_, let text, let streaming, let interrupted):
+      VStack(alignment: .leading, spacing: 6) {
+        // The caret follows the last streamed character.
+        (Text(text) + Text(streaming && live ? " ▍" : "").foregroundColor(Palette.black))
+          .font(Typeface.text(14)).lineSpacing(5).foregroundStyle(Palette.ink)
+          .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+        if interrupted { CutTag(text: "중간에 끊김") }
+      }
+    case .thinking(let id, let seconds, let text, let streaming):
+      VStack(alignment: .leading, spacing: 6) {
+        Button {
+          if openThinking.contains(id) { openThinking.remove(id) } else { openThinking.insert(id) }
+        } label: {
+          HStack(spacing: 6) {
+            Chevron(open: openThinking.contains(id) || (streaming && live))
+            Text("생각")
+            if let seconds { Text("\(seconds)s").font(Typeface.mono(11.5)) }
+          }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
+        }.buttonStyle(.plain)
+        if openThinking.contains(id) || (streaming && live) {
+          Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
+            .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+        }
+      }
+    case .tools(_, let tally):
+      HStack(spacing: 6) {
+        Chevron(open: false)
+        if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "읽음") }
+        if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "수정") }
+        if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "명령") }
+        if tally.failed > 0 {
+          ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "실패", tone: Palette.red)
+        }
+        if tally.declined > 0 {
+          ToolChip(symbol: "nosign", count: tally.declined, label: "거절", tone: Palette.fog)
+        }
+      }
+    case .modelChange(_, let text):
+      HStack(spacing: 6) {
+        Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
+        Text(text).font(Typeface.text(12))
+      }
+      .foregroundStyle(Palette.fog)
+      .padding(.horizontal, 10).padding(.vertical, 7)
+      .overlay(
+        RoundedRectangle(cornerRadius: 8).strokeBorder(
+          Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+    case .error(_, let text):
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+        Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
+      }.foregroundStyle(Palette.red)
+    case .files(_, let files):
+      FlowChips(files: files)
+    case .check(let check):
+      CheckBlock(check: check)
+    }
+  }
+}
+
+private struct ToolChip: View {
+  let symbol: String
+  let count: Int
+  let label: String
+  var tone: Color = Palette.ink
+  var body: some View {
+    HStack(spacing: 5) {
+      Image(systemName: symbol).font(.system(size: 10, weight: .medium))
+      Text("\(count)").font(Typeface.mono(12, .medium)).foregroundStyle(tone == Palette.ink ? Palette.black : tone)
+      Text(label).font(Typeface.text(12))
+    }
+    .foregroundStyle(tone)
+    .padding(.horizontal, 9).frame(height: 24)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+  }
+}
+
+private struct FlowChips: View {
+  let files: [FileTouch]
+  var body: some View {
+    // Wrap with a simple flow: macOS 14 has no built-in flow layout.
+    FlowLayout(spacing: 6) {
+      ForEach(files, id: \.path) { file in
+        HStack(spacing: 6) {
+          Image(systemName: file.added ? "plus" : "pencil").font(.system(size: 10, weight: .medium))
+            .foregroundStyle(Palette.ink)
+          Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
+          if let add = file.additions, add > 0 {
+            Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
+          }
+          if let del = file.deletions, del > 0 {
+            Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
+          }
+        }
+        .padding(.leading, 7).padding(.trailing, 9).frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+        .help(file.path)
+      }
+    }
+  }
+}
+
+private struct FlowLayout: Layout {
+  var spacing: CGFloat
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    arrange(proposal.width ?? .infinity, subviews).size
+  }
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    for (index, point) in arrange(bounds.width, subviews).points.enumerated() {
+      subviews[index].place(
+        at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+    }
+  }
+  private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
+    var points: [CGPoint] = []
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var line: CGFloat = 0
+    var widest: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > 0 && x + size.width > width {
+        x = 0
+        y += line + spacing
+        line = 0
+      }
+      points.append(CGPoint(x: x, y: y))
+      x += size.width + spacing
+      line = max(line, size.height)
+      widest = max(widest, x - spacing)
+    }
+    return (CGSize(width: widest, height: y + line), points)
+  }
+}
+
+private struct CheckBlock: View {
+  let check: TimelineCheck
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 9) {
+        icon
+        Text(([check.command.program] + check.command.args).joined(separator: " "))
+          .font(Typeface.mono(12)).foregroundStyle(Palette.checkCommand).lineLimit(1)
+          .truncationMode(.middle)
+        Spacer(minLength: 8)
+        HStack(spacing: 4) {
+          if let state = stateLabel { Text(state).font(Typeface.text(11.5)) }
+          if let ms = check.duration_ms { Text(Clock.format(ms)).font(Typeface.mono(11.5)) }
+        }.foregroundStyle(check.state == .failed ? Palette.checkFailure : Palette.checkMuted)
+      }
+      .padding(.horizontal, 14).frame(height: 38)
+      if check.state == .failed, !tail.isEmpty {
+        Text(tail).font(Typeface.mono(11)).lineSpacing(4).foregroundStyle(Palette.checkFailure)
+          .textSelection(.enabled)
+          .padding(EdgeInsets(top: 2, leading: 14, bottom: 12, trailing: 14))
+      }
+    }
+    .frame(maxWidth: 600, alignment: .leading)
+    .background(Palette.checkBackground)
+    .overlay(alignment: .leading) {
+      if check.state == .failed { Rectangle().fill(Palette.checkFailureEdge).frame(width: 3) }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.checkEdge))
+  }
+
+  @ViewBuilder private var icon: some View {
+    switch check.state {
+    case .running: Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2)).frame(width: 7, height: 7)
+    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.checkText)
+    case .failed: Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Palette.checkFailure)
+    case .cancelled: Image(systemName: "pause").font(.system(size: 10)).foregroundStyle(Palette.checkMuted)
+    }
+  }
+  // Test counts are never parsed from output; show the result and the time only.
+  private var stateLabel: String? {
+    switch check.state {
+    case .failed: "실패"
+    case .cancelled: "취소됨"
+    case .running, .passed: nil
+    }
+  }
+  private var tail: String {
+    let text = check.stderr.text.isEmpty ? check.stdout.text : check.stderr.text
+    return text.split(separator: "\n", omittingEmptySubsequences: true).suffix(6).joined(
+      separator: "\n")
+  }
+}
+
+private struct UserBubble: View {
+  let text: String
+  let delivery: String?
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      Text(text).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.black)
+        .textSelection(.enabled)
+        .padding(.horizontal, 13).padding(.vertical, 9)
+        .background(
+          UnevenRoundedRectangle(
+            topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4,
+            topTrailingRadius: 14
+          ).fill(Palette.paper))
+      if let delivery {
+        Label(delivery, systemImage: "clock").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+          .labelStyle(.titleAndIcon)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+    .padding(.leading, 120)
+  }
+}
+
+private struct ResultCard: View {
+  let assessment: TaskPlanState.Evidence.Assessment
+  let usage: TaskUsageReport?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(assessment.summary).font(Typeface.text(13)).foregroundStyle(Palette.black)
+        .textSelection(.enabled)
+      if !assessment.limitations.isEmpty {
+        Text("확인하지 않은 것: " + assessment.limitations.joined(separator: ", "))
+          .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      }
+      if let usage, !usage.tokens.isEmpty { UsageLine(report: usage) }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
+  }
+}
+
+// Provider token units differ, so subtotals stay per provider and are never summed.
+private struct UsageLine: View {
+  let report: TaskUsageReport
+  var body: some View {
+    HStack(spacing: 12) {
+      Text("사용량").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
+      ForEach(report.tokens, id: \.provider) { entry in
+        HStack(spacing: 5) {
+          Circle().fill(Palette.provider(entry.provider)).frame(width: 6, height: 6)
+          Text("입력").foregroundStyle(Palette.fog)
+          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.mono(11.5))
+          Text("출력").foregroundStyle(Palette.fog)
+          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.mono(11.5))
+          if entry.tokens.incomplete { CutTag(text: "일부 미보고") }
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .font(Typeface.text(12)).foregroundStyle(Palette.black)
+    .padding(.top, 8)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+}
+
+private struct FoldLine: View {
+  let text: String
+  var problem = false
+  var body: some View {
+    HStack(spacing: 8) {
+      Text(text).lineLimit(1).truncationMode(.tail)
+        .foregroundStyle(problem ? Palette.red : Palette.fog)
+      Spacer(minLength: 8)
+      Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(Palette.faint)
+    }
+    .font(Typeface.text(12.5))
+    .padding(.top, -8)
+  }
+}
+
+private struct ModelPill: View {
+  let model: String
+  let provider: String
+  var body: some View {
+    HStack(spacing: 5) {
+      Circle().fill(Palette.provider(provider)).frame(width: 6, height: 6)
+      Text(model).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
+    }
+    .padding(.horizontal, 8).frame(height: 22)
+    .background(Capsule().fill(Palette.paper))
+  }
+}
+
+private struct Elapsed: View {
+  let start: Int64?
+  let end: Int64?
+  let live: Bool
+  var body: some View {
+    if let start {
+      if live {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          label(Int64(context.date.timeIntervalSince1970 * 1000) - start)
+        }
+      } else if let end {
+        label(end - start)
+      }
+    }
+  }
+  private func label(_ ms: Int64) -> some View {
+    Text(Clock.format(ms)).font(Typeface.mono(11, live ? .medium : .regular))
+      .foregroundStyle(live ? Palette.black : Palette.fog)
+      .frame(minWidth: 32, alignment: .trailing)
+  }
+}
+
+private struct LiveLine: View {
+  let text: String
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var pulse = false
+  var body: some View {
+    // The pulsing node sits on the branch spine; the text aligns with the blocks.
+    Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      .overlay(alignment: .leading) {
+        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+          .frame(width: 8, height: 8)
+          .scaleEffect(pulse ? 1.3 : 1)
+          .offset(x: Geometry.branchX - Geometry.branchInset - 4)
+      }
+    .onAppear {
+      guard !reduceMotion else { return }
+      withAnimation(.easeOut(duration: 0.8).repeatForever()) { pulse = true }
+    }
+  }
+}
+
+private struct CutTag: View {
+  let text: String
+  var body: some View {
+    Text(text).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+      .padding(.horizontal, 7).frame(height: 20)
+      .overlay(
+        Capsule().strokeBorder(Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+  }
+}
+
+private struct Chevron: View {
+  let open: Bool
+  var body: some View {
+    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+      .foregroundStyle(Palette.faint)
+      .rotationEffect(.degrees(open ? 90 : 0))
+  }
+}
