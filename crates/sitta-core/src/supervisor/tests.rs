@@ -514,6 +514,10 @@ fn exec_failure_is_recorded_and_the_attempt_cannot_launch_twice() {
         ProcessPhase::NeverExecuted
     );
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Waiting);
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().attempts[0].submitted_turns,
+        Some(0)
+    );
     assert!(RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).is_err());
     let next = admit(&mut p.store, p.task.id);
     let mut run = RunningProcess::spawn(
