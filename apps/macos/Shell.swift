@@ -10,6 +10,7 @@ struct Sidebar: View {
   let openCrew: () -> Void
   let openTrash: () -> Void
   let openLimits: () -> Void
+  var opened: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
   @State private var usageOpen = false
 
@@ -43,6 +44,7 @@ struct Sidebar: View {
                 task: task, selected: model.selected == task.id, unread: unread(task)
               ) {
                 markSeen(task)
+                opened()
                 model.openTask(task.id, prepare: !task.prepared)
               }
               .disabled(model.busy || model.closing)

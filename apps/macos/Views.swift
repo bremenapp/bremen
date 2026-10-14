@@ -18,8 +18,10 @@ struct WorkspaceView: View {
         openTrash: {
           model.refreshTrash()
           showingTrash = true
-        }, openLimits: { settings = true })
-      if let id = model.selected {
+        }, openLimits: { settings = true }, opened: { newTask = false })
+      if newTask || model.selected == nil {
+        NewTaskScreen(model: model) { newTask = false }
+      } else if let id = model.selected {
         VStack(spacing: 0) {
           TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id)) {
             deleteTask = model.taskRows.first { $0.id == id }
@@ -47,8 +49,6 @@ struct WorkspaceView: View {
           )
           .transition(.move(edge: .trailing))
         }
-      } else {
-        EmptyTask(open: model.opened && !model.closing) { newTask = true }
       }
     }
     .background(Palette.sheet)
@@ -67,7 +67,6 @@ struct WorkspaceView: View {
       Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
     }
     .sheet(isPresented: $showingTrash) { TrashView(model: model, showing: $showingTrash) }
-    .sheet(isPresented: $newTask) { NewTaskView(model: model, showing: $newTask) }
     .sheet(isPresented: $settings) { SettingsView(model: model, showing: $settings) }
     .sheet(isPresented: $model.showDetail) {
       VStack(alignment: .leading) {
@@ -101,19 +100,6 @@ private struct ErrorLine: View {
         .buttonStyle(.plain).help("닫기")
     }
     .foregroundStyle(Palette.red)
-  }
-}
-
-private struct EmptyTask: View {
-  let open: Bool
-  let start: () -> Void
-  var body: some View {
-    VStack(spacing: 14) {
-      Text("새 작업을 시작하거나 왼쪽에서 작업을 고르세요").font(Typeface.text(14)).foregroundStyle(Palette.fog)
-      Button("새 작업", action: start).disabled(!open)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Palette.sheet)
   }
 }
 
@@ -155,68 +141,6 @@ private struct TrashView: View {
         Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
       }
     }.padding().frame(width: 650, height: 460)
-  }
-}
-
-private struct NewTaskView: View {
-  @ObservedObject var model: AppModel
-  @Binding var showing: Bool
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("새 작업").font(.title2.bold())
-      HStack {
-        Text(model.project.isEmpty ? "프로젝트를 선택하세요" : model.project).lineLimit(2).textSelection(
-          .enabled)
-        Spacer()
-        Button("폴더 선택") { model.pickFolder() }
-      }
-      Picker("팀", selection: $model.selectedTeam) {
-        ForEach(model.teams) { team in
-          Text(team.config["name"].text).tag(team.id)
-        }
-      }
-      let git = model.projectInfo?.git
-      Picker("작업 위치", selection: $model.workspaceMode) {
-        Text("직접 선택하세요").tag("")
-        Text("현재 폴더").tag("current")
-        if git != nil { Text("새 Git worktree").tag("git_worktree") }
-      }
-      if model.workspaceMode == "git_worktree", let git {
-        Picker("시작 지점", selection: $model.base) {
-          ForEach(git.branches) { branch in
-            Text(
-              branch.name + (branch.default ? " (기본 브랜치)" : branch.current ? " (현재 브랜치)" : "")
-            ).tag(branch.name)
-          }
-        }
-        Text(
-          git.uncommitted > 0
-            ? "원본 폴더의 커밋하지 않은 변경 \(git.uncommitted)개 파일은 이 작업에 들어가지 않습니다."
-            : "선택한 브랜치의 커밋에서 새 작업 공간을 만듭니다."
-        ).font(.caption)
-      } else if model.workspaceMode == "current" {
-        Text(
-          git == nil
-            ? "Git 저장소가 아니어서 현재 폴더에서만 작업합니다."
-            : "현재 폴더에서 커밋하지 않은 변경 \(git?.uncommitted ?? 0)개 파일과 함께 작업합니다."
-        ).font(.caption)
-      }
-      Text("작업 요청").font(.headline)
-      TextEditor(text: $model.newRequest).frame(height: 150).border(Color.secondary.opacity(0.3))
-        .accessibilityLabel("새 작업 요청")
-      Text("보내면 작업을 만들고 바로 실행합니다. 저장된 작업을 다시 열 때는 실행하지 않습니다.").font(.caption)
-        .foregroundStyle(.secondary)
-      if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-      HStack {
-        Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
-        Spacer()
-        if model.busy { ProgressView().controlSize(.small) }
-        Button("보내고 실행") { model.createTask { showing = false } }
-          .disabled(
-            model.busy || model.project.isEmpty || model.workspaceMode.isEmpty
-              || model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      }
-    }.padding(24).frame(width: 600)
   }
 }
 
