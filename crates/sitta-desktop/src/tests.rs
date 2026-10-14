@@ -444,6 +444,10 @@ fn native_contract_matches_swift() -> Result<()> {
     )?;
     let pending = wait(&host, |s| s.pending.is_some())?;
     let mut replies = serde_json::Map::new();
+    replies.insert(
+        "usage_views".into(),
+        serde_json::to_value(usage_contract_replies()?)?,
+    );
     use sitta_core::timeline::{
         AssignedWork, AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState,
         RoleHandoff, TimelinePayload, TimelineSource, ToolActivity, ToolKind, ToolMetadata,
@@ -1963,5 +1967,193 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
         reopened.settings.catalog[0].unavailable_efforts[0].value,
         "ultra"
     );
+    Ok(())
+}
+
+// Read seeded historical attempts through the real host/store contract. This
+// deliberately includes billing/models that current admission may not allow.
+fn usage_contract_replies() -> Result<Vec<Value>> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    let mut replies = vec![host.dispatch(Request::OpenTask { task_id: p.task.id })?];
+    assert_eq!(replies[0]["report"]["tokens"], json!([]));
+    for (index, (provider, role, outcome)) in [
+        ("primary", "implementation", Outcome::Failed),
+        ("primary", "implementation", Outcome::Succeeded),
+        ("primary", "review", Outcome::Failed),
+        ("missing", "implementation", Outcome::Cancelled),
+        ("fallback", "implementation", Outcome::Cancelled),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut attempt = Attempt {
+            id: index as i64 + 1,
+            task_id: p.task.id,
+            assignment: Assignment {
+                purpose: Some(Purpose::ReadOnly),
+                model: ModelId {
+                    provider: provider.into(),
+                    account: "fixture".into(),
+                    product: "subscription".into(),
+                    model: "actual-model".into(),
+                },
+                selection: Some(ExecutionSelection {
+                    preferences: ExecutionPreferences::default(),
+                    effort: Effort::ModelDefined,
+                    reason: "Historical fixture selection".into(),
+                }),
+                team: None,
+                role: role.into(),
+                billing: if index == 3 {
+                    Billing::Api
+                } else {
+                    Billing::Subscription
+                },
+                writes_workspace: false,
+            },
+            started_ms: 100,
+            ended_ms: None,
+            last_seq: 2,
+            outcome: None,
+            stop_requested: None,
+            stop: None,
+            reason: "Historical fixture".into(),
+            previous_attempt: None,
+            previous_seq: None,
+            input_checkpoint: None,
+        };
+        db.execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+            rusqlite::params![attempt.id, p.task.id, serde_json::to_string(&attempt)?],
+        )?;
+        // Saved outer requests: two turns in the first attempt, one retry,
+        // absent historical data, a known zero, and an uncertain failed send.
+        if index != 2 {
+            let state = json!({
+                "turns_started": if index == 0 { 2 } else if index == 3 { 0 } else { 1 },
+                "protocol_failed": index == 4,
+            });
+            db.execute(
+                "INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)",
+                rusqlite::params![attempt.id, state.to_string()],
+            )?;
+        }
+        if matches!(index, 0 | 1 | 4) {
+            let usage = Usage {
+                meter: "same-meter-name-across-attempts".into(),
+                model: "actual-model".into(),
+                input_tokens: Some(if index == 0 {
+                    150
+                } else if index == 1 {
+                    50
+                } else {
+                    20
+                }),
+                output_tokens: if index == 4 {
+                    None
+                } else {
+                    Some(if index == 0 { 15 } else { 5 })
+                },
+                cached_input_tokens: Some(10),
+                cache_creation_input_tokens: Some(3),
+                reasoning_output_tokens: (index != 4).then_some(2),
+                cost: (index != 4).then(|| Cost {
+                    currency: if index == 0 { "USD" } else { "KRW" }.into(),
+                    micros: 123,
+                    basis: if index == 0 {
+                        CostBasis::Reported
+                    } else {
+                        CostBasis::Estimated
+                    },
+                }),
+                is_final: index != 4,
+            };
+            db.execute(
+                "INSERT INTO usage(attempt_id,meter,data) VALUES(?1,?2,?3)",
+                rusqlite::params![attempt.id, usage.meter, serde_json::to_string(&usage)?],
+            )?;
+        }
+        let running = host.current(None)?;
+        assert!(running["report"]["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == provider)
+            .unwrap()["tokens"]["incomplete"]
+            .as_bool()
+            .unwrap());
+        replies.push(running);
+        attempt.ended_ms = Some(200);
+        attempt.outcome = Some(outcome);
+        attempt.stop = Some(StopEvidence {
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: true,
+            detail: "Historical supervisor evidence".into(),
+        });
+        db.execute(
+            "UPDATE attempts SET data=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&attempt)?, attempt.id],
+        )?;
+        let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+        for state_only in [Some(false), Some(true)] {
+            let polled = host.dispatch(Request::Poll {
+                task_id: p.task.id,
+                session: opened["control"]["session"].as_str().unwrap().into(),
+                cursor: None,
+                state_only,
+            })?;
+            assert_eq!(polled["report"], opened["report"]);
+        }
+        replies.push(opened);
+    }
+    let final_report = &replies.last().unwrap()["report"];
+    let tokens = &final_report["tokens"];
+    let subtotal = |provider: &str| {
+        tokens
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["provider"] == provider)
+            .unwrap()["tokens"]
+            .clone()
+    };
+    assert_eq!(
+        subtotal("primary"),
+        json!({"input_tokens":200,"output_tokens":20,"incomplete":true})
+    );
+    assert_eq!(
+        subtotal("fallback"),
+        json!({"input_tokens":20,"output_tokens":null,"incomplete":true})
+    );
+    assert_eq!(
+        subtotal("missing"),
+        json!({"input_tokens":null,"output_tokens":null,"incomplete":true})
+    );
+    let attempts = final_report["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 5);
+    assert_eq!(
+        attempts
+            .iter()
+            .map(|a| a["submitted_turns"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(2), json!(1), Value::Null, json!(0), Value::Null]
+    );
+    assert_eq!(attempts[0]["attempt"]["outcome"], "Failed");
+    assert_eq!(attempts[0]["usage"][0]["cost"]["basis"], "Reported");
+    assert_eq!(attempts[1]["usage"][0]["cost"]["basis"], "Estimated");
+    assert_eq!(attempts[2]["usage"], json!([]));
+    assert_eq!(attempts[3]["usage"], json!([]));
+    assert_eq!(attempts[4]["attempt"]["outcome"], "Cancelled");
+    assert!(attempts[4]["usage"][0]["cost"].is_null());
+    assert_eq!(attempts[4]["usage"][0]["is_final"], false);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(replies)
+}
+
+#[test]
+fn task_usage_contract_preserves_failed_cancelled_and_missing_reports() -> Result<()> {
+    usage_contract_replies()?;
     Ok(())
 }

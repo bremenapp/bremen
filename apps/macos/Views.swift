@@ -202,6 +202,9 @@ private struct TaskView: View {
                 }
               }.padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
             }
+            if let report = model.report {
+              TaskUsageView(report: report).id(model.selected)
+            }
           }
         }
         if model.control?.pending != nil { ApprovalView(model: model) }
@@ -511,5 +514,56 @@ private struct SettingsView: View {
     executable =
       model.home?.clients.first { $0.provider == provider }?.executable
       ?? ""
+  }
+}
+
+private struct TaskUsageView: View {
+  let report: TaskUsageReport
+  @State private var expanded = false
+  var body: some View {
+    DisclosureGroup(isExpanded: $expanded) {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("호출 수는 배정 모델에 보낸 턴 요청 수이며 재시도와 연속 요청을 포함합니다. 제공사 내부 호출 수와 전송 여부가 불확실한 기록은 미보고로 둡니다.")
+          .font(.caption).foregroundStyle(.secondary)
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+          GridRow {
+            Text("역할 · 모델 / 과금 경로")
+            Text("호출")
+            Text("입력")
+            Text("출력")
+          }.font(.caption.bold())
+          ForEach(report.rows) { row in
+            GridRow {
+              VStack(alignment: .leading, spacing: 3) {
+                Text("\(row.id.role) · \(row.modelLabel)")
+                if let reported = row.id.reportedModel, reported != row.id.assigned.model {
+                  Text("배정 모델: \(row.id.assigned.model)").foregroundStyle(.secondary)
+                }
+                Text("\(row.id.assigned.provider) · \(row.id.assigned.product) · \(row.id.billing.label) · effort \(row.effortLabel)")
+                  .foregroundStyle(.secondary)
+                if row.incomplete { Text("미완료 · 확인된 소계").foregroundStyle(.secondary) }
+              }
+              Text(row.callsLabel)
+              Text(TaskUsageReport.count(row.input))
+              Text(TaskUsageReport.count(row.output))
+            }
+            GridRow {
+              VStack(alignment: .leading, spacing: 3) {
+                if row.meters.isEmpty { Text("토큰·비용 미보고") }
+                ForEach(Array(row.meters.enumerated()), id: \.offset) { _, meter in
+                  Text("캐시 읽기 \(TaskUsageReport.count(meter.cached_input_tokens)) · 캐시 생성 \(TaskUsageReport.count(meter.cache_creation_input_tokens)) · 추론 \(TaskUsageReport.count(meter.reasoning_output_tokens))")
+                  Text("비용: \(meter.cost?.label ?? "미보고")\(meter.is_final ? "" : " · 미완료")")
+                }
+              }.foregroundStyle(.secondary).gridCellColumns(4)
+            }
+          }
+        }.font(.caption).textSelection(.enabled)
+        Text("캐시·추론 토큰은 입력·출력의 세부값입니다. 비용은 보고별로 표시하며 미보고분은 포함하지 않습니다.")
+          .font(.caption).foregroundStyle(.secondary)
+      }.padding(.top, 8)
+    } label: {
+      Text(report.summary).font(.caption).lineLimit(expanded ? nil : 1).help(report.summary)
+    }
+    .padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
   }
 }

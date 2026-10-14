@@ -1444,14 +1444,46 @@ impl Store {
 
     pub fn report(&self, id: i64) -> Result<TaskReport> {
         let tx = self.db.unchecked_transaction()?;
-        let mut query = tx.prepare("SELECT data FROM attempts WHERE task_id=?1 ORDER BY id")?;
+        let mut query = tx.prepare(
+            "SELECT a.data,s.data,p.data FROM attempts a
+             LEFT JOIN provider_states s ON s.attempt_id=a.id
+             LEFT JOIN processes p ON p.attempt_id=a.id
+             WHERE a.task_id=?1 ORDER BY a.id",
+        )?;
         let raw = query
-            .query_map([id], |r| r.get::<_, String>(0))?
+            .query_map([id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut attempts = Vec::new();
         let mut providers = std::collections::BTreeMap::new();
-        for data in raw {
+        for (data, provider_state, process) in raw {
             let attempt: Attempt = decode(data)?;
+            // All three adapters persist these fields. Read only explicit
+            // counter evidence so missing historical fields remain unknown.
+            #[derive(serde::Deserialize)]
+            struct Submissions {
+                turns_started: Option<u64>,
+                protocol_failed: Option<bool>,
+            }
+            let saved: Option<Submissions> = provider_state.map(decode).transpose()?;
+            let process: Option<ProcessRecord> = process.map(decode).transpose()?;
+            let submitted_turns = if process
+                .as_ref()
+                .is_some_and(|p| p.phase == ProcessPhase::NeverExecuted)
+            {
+                Some(0)
+            } else {
+                // A failed wire submission can leave an incremented counter.
+                // Without a clean protocol state, its delivery is uncertain.
+                saved
+                    .filter(|s| s.protocol_failed == Some(false))
+                    .and_then(|s| s.turns_started)
+            };
             let tokens = providers
                 .entry(attempt.assignment.model.provider.clone())
                 .or_insert(TokenSubtotal {
@@ -1493,7 +1525,11 @@ impl Store {
                     }
                 }
             }
-            attempts.push(AttemptReport { attempt, usage });
+            attempts.push(AttemptReport {
+                attempt,
+                usage,
+                submitted_turns,
+            });
         }
         Ok(TaskReport {
             task: task(&tx, id)?,

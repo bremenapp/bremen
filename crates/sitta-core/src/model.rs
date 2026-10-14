@@ -341,6 +341,11 @@ pub struct Verification {
 pub struct AttemptReport {
     pub attempt: Attempt,
     pub usage: Vec<Usage>,
+    /// Observed outer turn requests submitted by Sitta, not provider-internal
+    /// inference/tool calls. Missing historical counters or uncertain transport
+    /// failures remain unknown; admitting an attempt alone is not a submission.
+    #[serde(default)]
+    pub submitted_turns: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TokenSubtotal {

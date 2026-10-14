@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
   private var refreshScheduled = false
   @Published var home: HomeReply?
   @Published var control: ControlSnapshot?
+  @Published var report: TaskUsageReport?
   @Published var selected: Int64?
   @Published var events: [EventRow] = []
   @Published var error: String?
@@ -172,6 +173,7 @@ final class AppModel: ObservableObject {
     connected = false
     busy = true
     control = nil
+    report = nil
     cursor = nil
     events = []
     timeline = TimelineModel()
@@ -199,6 +201,7 @@ final class AppModel: ObservableObject {
   }
   private func applyView(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
+    if report != value.report { report = value.report }
     guard !browsingHistory else { return }
     let page = value.timeline
     cursor = page.cursor
@@ -226,6 +229,7 @@ final class AppModel: ObservableObject {
       if browsingHistory {
         readUpdate(NativeRequests.State(task_id: selected, session: control.session)) {
           $0.applyState($1.control, storage: $1.storage)
+          if $0.report != $1.report { $0.report = $1.report }
         }
       } else {
         readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor))
@@ -465,6 +469,7 @@ final class AppModel: ObservableObject {
           self.generation += 1
           self.selected = nil
           self.control = nil
+          self.report = nil
           self.connected = false
           self.events = []
           self.draft = ""

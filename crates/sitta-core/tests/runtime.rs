@@ -1176,3 +1176,75 @@ fn unavailable_effort_metadata_is_compatible_and_never_authorizes_a_selection() 
     )
     .is_ok());
 }
+
+#[test]
+fn failed_and_cancelled_attempts_without_usage_never_gain_zero_totals() {
+    let mut p = Project::new();
+    for outcome in [Outcome::Failed, Outcome::Cancelled] {
+        let attempt = p.start("primary");
+        p.store
+            .finish_attempt(attempt.id, outcome, stopped())
+            .unwrap();
+        let report = p.store.report(p.task.id).unwrap();
+        let subtotal = tokens(&report, "primary");
+        assert_eq!(subtotal.input_tokens, None);
+        assert_eq!(subtotal.output_tokens, None);
+        assert!(subtotal.incomplete);
+        assert!(report.attempts.iter().all(|a| a.usage.is_empty()));
+        assert!(report.attempts.iter().all(|a| a.submitted_turns.is_none()));
+        assert_eq!(
+            report.attempts.last().unwrap().attempt.outcome,
+            Some(outcome)
+        );
+    }
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+}
+
+#[test]
+fn submitted_turn_counts_require_saved_evidence_and_preserve_unknown_delivery() {
+    let mut p = Project::new();
+    let attempt = p.start("primary");
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().attempts[0].submitted_turns,
+        None
+    );
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    for (saved, expected) in [
+        (serde_json::json!({"protocol_failed":false}), None),
+        (serde_json::json!({"turns_started":2}), None),
+        (
+            serde_json::json!({"turns_started":0,"protocol_failed":false}),
+            Some(0),
+        ),
+        (
+            serde_json::json!({"turns_started":2,"protocol_failed":false}),
+            Some(2),
+        ),
+        (
+            serde_json::json!({"turns_started":2,"protocol_failed":true}),
+            None,
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)
+             ON CONFLICT(attempt_id) DO UPDATE SET data=excluded.data",
+            rusqlite::params![attempt.id, saved.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            p.store.report(p.task.id).unwrap().attempts[0].submitted_turns,
+            expected,
+            "saved provider evidence: {saved}"
+        );
+    }
+    p.store
+        .finish_attempt(attempt.id, Outcome::Failed, stopped())
+        .unwrap();
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().attempts[0].submitted_turns,
+        None
+    );
+}

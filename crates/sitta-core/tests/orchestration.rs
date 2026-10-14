@@ -2034,6 +2034,7 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     let state =
         sitta_core::codex::CodexAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
     assert_eq!(state.turns_started, 2);
+    assert_eq!(report.attempts[0].submitted_turns, Some(2));
     assert!(state.native_tools);
     assert!(report.attempts[0]
         .attempt

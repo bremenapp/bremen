@@ -39,6 +39,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       ControlSnapshot.self,
       changing(control, "recovery", to: fixtureJSON(#"{"attempt_id":1,"command_id":2}"#)))
     try rejects(TaskViewReply.self, changing(view("session"), "timeline", to: nil))
+    try rejects(TaskViewReply.self, changing(view("session"), "report", to: nil))
+    try rejects(StateReply.self, changing(view("session"), "report", to: nil))
     try rejects(
       TimelinePage.self,
       changing(fixturePage(), "cursor", to: fixtureJSON(#"{"journal":"j","task_id":1}"#)))
@@ -106,6 +108,61 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       [String: JSON].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
     func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ name: String) throws -> Value {
       try NativeResponse<Value>.decode(responseData(fixtures[name]!))
+    }
+    let usageViews = try decode([TaskViewReply].self, "usage_views")
+    precondition(usageViews.first!.report.rows.isEmpty)
+    let report = usageViews.last!.report
+    precondition(report.attempts.count == 5 && report.tokens.count == 3)
+    let primary = report.tokens.first { $0.provider == "primary" }!
+    precondition(primary.tokens.input_tokens == 200 && primary.tokens.output_tokens == 20)
+    precondition(primary.tokens.incomplete)
+    let missing = report.tokens.first { $0.provider == "missing" }!
+    precondition(missing.tokens.input_tokens == nil && missing.tokens.output_tokens == nil && missing.tokens.incomplete)
+    precondition(report.rows.first { $0.id.assigned.provider == "missing" }!.id.billing == .api)
+    precondition(report.rows.count == 4)
+    let row = report.rows.first { $0.id.assigned.provider == "primary" && $0.id.role == "implementation" }!
+    precondition(row.calls == 3 && !row.callsIncomplete && row.input == 200 && row.output == 20 && !row.incomplete)
+    precondition(row.id.reportedModel == "actual-model" && row.id.assigned.model == "actual-model")
+    precondition(row.id.billing == .subscription && row.id.effort == .modelDefined)
+    precondition(row.meters.count == 2 && row.meters[0].cached_input_tokens == 10)
+    precondition(row.meters[0].cache_creation_input_tokens == 3 && row.meters[0].reasoning_output_tokens == 2)
+    precondition(row.meters[0].cost?.basis == .reported && row.meters[1].cost?.basis == .estimated)
+    precondition(row.meters[0].cost?.label == "USD 0.000123 · 실측" && row.meters[1].cost?.currency == "KRW")
+    let missingRow = report.rows.first { $0.id.role == "review" }!
+    precondition(missingRow.calls == nil && missingRow.callsIncomplete && missingRow.input == nil && missingRow.output == nil)
+    precondition(missingRow.incomplete && missingRow.id.reportedModel == nil && missingRow.meters.isEmpty)
+    let partial = report.rows.first { $0.id.assigned.provider == "fallback" }!
+    precondition(partial.calls == nil && partial.callsIncomplete && partial.input == 20 && partial.output == nil && partial.incomplete)
+    precondition(partial.meters[0].cost == nil && !partial.meters[0].is_final)
+    precondition(report.attempts[0].attempt.outcome == .failed && report.attempts[4].attempt.outcome == .cancelled)
+    precondition(report.summary.contains("미보고") && report.summary.contains("미완료"))
+    let noCall = report.rows.first { $0.id.assigned.provider == "missing" }!
+    precondition(noCall.calls == 0 && !noCall.callsIncomplete && noCall.input == nil)
+    let reportJSON = fixtures["usage_views"]!.items.last!["report"]
+    let attemptJSON = reportJSON["attempts"].items
+    try rejects(TaskUsageReport.AttemptUsage.self, changing(attemptJSON[0], "submitted_turns", to: nil))
+    let mixed = fixtureDecode(TaskUsageReport.self, changing(reportJSON, "attempts", to: .array([
+      attemptJSON[0], changing(attemptJSON[1], "submitted_turns", to: .null)
+    ])))
+    precondition(mixed.rows[0].calls == 2 && mixed.rows[0].callsLabel == "2 + 미보고")
+    // A different reported model has usage evidence, but no observed internal
+    // call count. Do not attribute the parent's outer requests to that model.
+    let assigned = changing(attemptJSON[0]["attempt"]["assignment"], "model", to:
+      changing(attemptJSON[0]["attempt"]["assignment"]["model"], "model", to: .string("parent-model")))
+    let auxiliary = changing(attemptJSON[0], "attempt", to:
+      changing(attemptJSON[0]["attempt"], "assignment", to: assigned))
+    let auxiliaryReport = fixtureDecode(TaskUsageReport.self,
+      changing(reportJSON, "attempts", to: .array([auxiliary])))
+    precondition(auxiliaryReport.rows[0].calls == nil && auxiliaryReport.rows[0].input == 150)
+    var overflow = row
+    overflow.addCalls(UInt64.max)
+    overflow.addCalls(1)
+    precondition(overflow.calls == nil && overflow.callsIncomplete)
+
+    precondition(usageViews[1].report.rows[0].incomplete) // Still executing, even with a final meter.
+    precondition(!usageViews[2].report.rows[0].incomplete) // Failed, but the meter and stop are final.
+    for key in ["input_tokens", "output_tokens", "incomplete"] {
+      try rejects(TaskUsageReport.Tokens.self, changing(fixtureJSON(#"{"input_tokens":null,"output_tokens":null,"incomplete":true}"#), key, to: nil))
     }
     let chapter = try decode(AttemptChapter.self, "chapter")
     precondition(chapter.attempt_id == 42 && chapter.role_symbol == .eye && chapter.end_reason == .completed)

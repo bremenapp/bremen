@@ -59,8 +59,8 @@ final class FakeNative: NativeCalling {
     precondition(model.connected && model.control?.session == "fresh")
     model.poll()
     model.openTask(2)
-    native.reply("poll", view("old-poll"))
-    precondition(!model.connected)
+    native.reply("poll", view("old-poll", report: fixtureUsage(99)))
+    precondition(!model.connected && model.report == nil)
     native.reply("open_task", view("task-two"))
     precondition(model.control?.session == "task-two")
     model.draft = "follow up"
@@ -257,7 +257,8 @@ private func checkChangeRefresh() async throws {
   for _ in 0..<1000 { native.changeHandler?() }
   try await Task.sleep(nanoseconds: 150_000_000)
   precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
-  native.reply("poll", view("one"))
+  native.reply("poll", view("one", report: fixtureUsage(10)))
+  precondition(model.report?.tokens.first?.tokens.input_tokens == 10)
   try await Task.sleep(nanoseconds: 200_000_000)
   // A hint received during an in-flight read must not be lost.
   native.reply("poll", view("one"))
@@ -273,6 +274,9 @@ private func checkChangeRefresh() async throws {
   native.changeHandler?()
   try await Task.sleep(nanoseconds: 200_000_000)
   precondition(native.request("poll")["state_only"].flag)
+  native.reply("poll", view("one", report: fixtureUsage(20)))
+  precondition(model.report?.tokens.first?.tokens.input_tokens == 20)
+  model.poll()
   model.detached()
   precondition(native.changeHandler == nil)
   native.reply("poll", view("stale"))

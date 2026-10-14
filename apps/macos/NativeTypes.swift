@@ -650,12 +650,14 @@ struct TrashReply: Decodable, Sendable {
   let tasks: [Row]
 }
 struct TaskViewReply: Decodable, Sendable {
+  let report: TaskUsageReport
   let workspace: WorkspaceLocation
   let control: ControlSnapshot
   let timeline: TimelinePage
   let storage: StorageStatus
 }
 struct StateReply: Decodable, Sendable {
+  let report: TaskUsageReport
   let control: ControlSnapshot
   let storage: StorageStatus
 }
@@ -943,4 +945,168 @@ struct WorkspaceChanges: Codable, Equatable, Sendable {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
   }
+}
+
+// Task usage is the store.report snapshot, independent of timeline pagination or
+// task outcome. Provider token units are never combined. Null means unreported;
+// a subtotal with incomplete=true contains only the values observed so far.
+struct TaskUsageReport: Codable, Equatable, Sendable {
+  struct Tokens: Codable, Equatable, Sendable {
+    @RequiredNullable var input_tokens: Int64?
+    @RequiredNullable var output_tokens: Int64?
+    let incomplete: Bool
+  }
+  struct ProviderTokens: Codable, Equatable, Sendable {
+    let provider: String
+    let tokens: Tokens
+  }
+  enum Billing: String, Codable, Sendable {
+    case subscription = "Subscription", api = "Api"
+    var label: String { self == .subscription ? "구독" : "API" }
+  }
+  struct Cost: Codable, Equatable, Sendable {
+    enum Basis: String, Codable, Sendable { case reported = "Reported", estimated = "Estimated" }
+    let currency: String
+    let micros: Int64
+    let basis: Basis
+    var label: String {
+      let amount = NSDecimalNumber(decimal: Decimal(micros) / 1_000_000).stringValue
+      return "\(currency) \(amount) · \(basis == .reported ? "실측" : "추정")"
+    }
+  }
+  struct Meter: Codable, Equatable, Sendable {
+    let meter: String
+    let model: String
+    @RequiredNullable var input_tokens: Int64?
+    @RequiredNullable var output_tokens: Int64?
+    @RequiredNullable var cached_input_tokens: Int64?
+    @RequiredNullable var cache_creation_input_tokens: Int64?
+    @RequiredNullable var reasoning_output_tokens: Int64?
+    @RequiredNullable var cost: Cost?
+    let is_final: Bool
+  }
+  struct Attempt: Codable, Equatable, Sendable {
+    struct Assignment: Codable, Equatable, Sendable {
+      struct Selection: Codable, Equatable, Sendable { let effort: Effort }
+      let role: String
+      let model: ModelIdentity
+      let billing: Billing
+      @RequiredNullable var selection: Selection?
+    }
+    struct Stop: Codable, Equatable, Sendable {
+      let provider_finished: Bool
+      let owned_processes_stopped: Bool
+      let external_writers_stopped: Bool
+      let detail: String
+      var confirmed: Bool {
+        provider_finished && owned_processes_stopped && external_writers_stopped
+          && !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+    }
+    enum Outcome: String, Codable, Sendable {
+      case succeeded = "Succeeded", failed = "Failed", fallback = "Fallback", cancelled = "Cancelled"
+    }
+    let id: Int64
+    let assignment: Assignment
+    @RequiredNullable var ended_ms: Int64?
+    @RequiredNullable var outcome: Outcome?
+    @RequiredNullable var stop: Stop?
+    var incomplete: Bool { ended_ms == nil || stop?.confirmed != true }
+  }
+  struct AttemptUsage: Codable, Equatable, Sendable {
+    let attempt: Attempt
+    let usage: [Meter]
+    @RequiredNullable var submitted_turns: UInt64?
+  }
+  let attempts: [AttemptUsage]
+  let tokens: [ProviderTokens]
+
+  // Calls count saved outer turn requests sent to the assigned model, including
+  // continuations in one attempt. Missing/uncertain submission history stays nil.
+  // A reported auxiliary model's usage does not establish its internal call count.
+  // Stable meters are cumulative snapshots, not call counters. Known call counts
+  // remain subtotals when another contributing attempt has no submission evidence.
+  struct Row: Identifiable, Sendable {
+    struct Key: Hashable, Sendable {
+      let role: String
+      let assigned: ModelIdentity
+      let reportedModel: String?
+      let billing: Billing
+      let effort: Effort?
+    }
+    let id: Key
+    var calls: UInt64?
+    var callsIncomplete = false
+    private var callsOverflowed = false
+    var input: Int64?
+    var output: Int64?
+    var incomplete = false
+    var meters: [Meter] = []
+    init(id: Key) { self.id = id }
+    mutating func addCalls(_ count: UInt64?) {
+      guard let count else { callsIncomplete = true; return }
+      guard !callsOverflowed else { return }
+      let sum = (calls ?? 0).addingReportingOverflow(count)
+      if sum.overflow {
+        calls = nil
+        callsIncomplete = true
+        callsOverflowed = true
+      } else {
+        calls = sum.partialValue
+      }
+    }
+    var callsLabel: String {
+      guard let calls else { return "미보고" }
+      return "\(calls)\(callsIncomplete ? " + 미보고" : "")"
+    }
+    var modelLabel: String { id.reportedModel ?? "\(id.assigned.model) (사용 모델 미보고)" }
+    var effortLabel: String {
+      switch id.effort {
+      case .level(let value): return value
+      case .modelDefined: return "모델 기본값"
+      case nil: return "미보고"
+      }
+    }
+  }
+  var rows: [Row] {
+    var rows: [Row] = []
+    var positions: [Row.Key: Int] = [:]
+    for item in attempts {
+      let assignment = item.attempt.assignment
+      let models: [String?] = item.usage.isEmpty ? [nil] : Set(item.usage.map(\.model)).sorted().map { $0 }
+      for model in models {
+        let key = Row.Key(role: assignment.role, assigned: assignment.model,
+                          reportedModel: model, billing: assignment.billing,
+                          effort: assignment.selection?.effort)
+        let index: Int
+        if let existing = positions[key] { index = existing } else {
+          index = rows.count
+          positions[key] = index
+          rows.append(Row(id: key))
+        }
+        let meters = item.usage.filter { $0.model == model }
+        rows[index].addCalls(model == nil || model == assignment.model.model ? item.submitted_turns : nil)
+        rows[index].incomplete = rows[index].incomplete || item.attempt.incomplete || meters.isEmpty
+        for meter in meters {
+          // Nonnegative row subtotals are bounded by the core's checked provider totals.
+          if let n = meter.input_tokens { rows[index].input = (rows[index].input ?? 0) + n }
+          if let n = meter.output_tokens { rows[index].output = (rows[index].output ?? 0) + n }
+          rows[index].incomplete = rows[index].incomplete || !meter.is_final
+            || meter.input_tokens == nil || meter.output_tokens == nil
+        }
+        rows[index].meters.append(contentsOf: meters)
+      }
+    }
+    return rows
+  }
+  var summary: String {
+    guard !tokens.isEmpty else { return "사용량 · 보고 없음" }
+    return tokens.map { provider in
+      let paths = Set(attempts.filter { $0.attempt.assignment.model.provider == provider.provider }
+        .map { $0.attempt.assignment.billing.label }).sorted().joined(separator: "/")
+      let total = provider.tokens
+      return "\(provider.provider) 입력 \(Self.count(total.input_tokens)) · 출력 \(Self.count(total.output_tokens)) · \(paths)\(total.incomplete ? " · 미완료" : "")"
+    }.joined(separator: "  |  ")
+  }
+  static func count(_ value: Int64?) -> String { value.map(String.init) ?? "미보고" }
 }

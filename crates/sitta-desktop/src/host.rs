@@ -567,7 +567,7 @@ impl AppHost {
     fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("작업을 선택하세요")?;
         Ok(
-            json!({ "control": controller.snapshot()?, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
+            json!({ "control": controller.snapshot()?, "report": self.store.report(*task_id)?, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
         )
     }
 
@@ -811,7 +811,7 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 if state_only == Some(true) {
                     Ok(
-                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?, "storage": self.maintenance.as_ref().map(|m|m.status())}),
+                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?, "report": self.store.report(task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
                     self.current(cursor.as_ref())

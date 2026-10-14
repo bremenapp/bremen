@@ -56,9 +56,16 @@ func fixturePage(
     ]),
   ])
 }
-func view(_ session: String) -> JSON {
+func view(_ session: String, report: JSON = fixtureJSON(#"{"attempts":[],"tokens":[]}"#)) -> JSON {
   .object([
     "workspace": fixtureJSON(#"{"mode":"current","project":"/tmp","path":"/tmp","branch":null,"base_branch":null,"baseline_commit":null}"#),
     "control": fixtureControl(session), "timeline": fixturePage(), "storage": fixtureStorage(),
+    "report": report,
   ])
+}
+
+func fixtureUsage(_ input: Int64) -> JSON {
+  fixtureJSON("""
+    {"attempts":[{"submitted_turns":null,"attempt":{"id":1,"assignment":{"role":"implementation","model":{"provider":"fixture","account":"a","product":"subscription","model":"m"},"billing":"Subscription","selection":null},"ended_ms":null,"outcome":null,"stop":null},"usage":[{"meter":"m","model":"m","input_tokens":\(input),"output_tokens":null,"cached_input_tokens":null,"cache_creation_input_tokens":null,"reasoning_output_tokens":null,"cost":null,"is_final":false}]}],"tokens":[{"provider":"fixture","tokens":{"input_tokens":\(input),"output_tokens":null,"incomplete":true}}]}
+    """)
 }
