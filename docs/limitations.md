@@ -16,7 +16,13 @@ Codex effort `ultra`는 Sitta가 하위 에이전트 위임을 통제할 수 없
 
 어댑터는 확인한 CLI 버전과 프로토콜만 허용한다. 지원 버전은 각 어댑터의 코드가 기준이며 버전 번호만 넓히지 않는다. Antigravity의 계정 식별과 설정 격리에는 고정 버전의 비공개 진단·플래그 의존성이 남아 있다. 일반 네트워크 격리나 비밀 파일 읽기 차단을 보장하지 않는다. 실제 인증 만료·새 설치·제공사 업데이트와 추가 과금 활성 계정의 조합은 계속 검증해야 한다. [연동 근거](https://github.com/getsitta/sitta/blob/d93a5f6/docs/integration-notes.md)
 
-외부 동시 사용, 서버·CLI 캐시 지연과 CLI 내부 호출 때문에 계정 전체의 정확한 절대 사용률 상한을 보장하지 못한다. 최종 보고가 없는 호출과 숨겨진 내부 호출의 토큰·실제 청구액도 확정할 수 없다. API 과금은 예산 예약·정산이 없어 차단한다. Antigravity는 실제 종료 검증 당시 리셋 시각 모순으로 모델 호출 전에 막혔으며 세 종료 시나리오는 미검증이다. [#71](https://github.com/getsitta/sitta/pull/71)
+외부 동시 사용, 서버·CLI 캐시 지연, CLI 내부 호출과 speed별 사용량 배수 때문에 계정 전체의 정확한 절대 사용률 상한을 보장하지 못한다. 최종 보고가 없는 호출과 숨겨진 내부 호출의 토큰·실제 청구액도 확정할 수 없다. API 과금은 예산 예약·정산이 없어 차단한다. Antigravity는 실제 종료 검증 당시 리셋 시각 모순으로 모델 호출 전에 막혔으며 세 종료 시나리오는 미검증이다. [#71](https://github.com/getsitta/sitta/pull/71)
+
+2026-10-14에 Codex 0.159.2의 생성 스키마와 모델 호출 없는 실제 메타데이터 응답을 확인했다. `model/list.serviceTiers`가 계정의 모델별 단계를 제공하며 현재 계정은 `priority`(Fast)를 보고했다. 턴 지정은 `serviceTierForTurn`의 `default`·`priority`·`ultrafast`를 쓴다. [공식 speed 문서](https://learn.chatgpt.com/docs/agent-configuration/speed)는 Fast의 구독 사용량 배수와 Pro $500의 Ultrafast 포함 사용량, Enterprise/Edu Ultrafast의 별도 과금을 구분한다. Sitta는 계정의 포함 사용량 허용 신호와 단계·요금제 메타데이터를 함께 검사한다. 메타데이터 없는 단계·알 수 없는 요금제는 허용하지 않는다. 이 프로토콜의 턴 설정 응답은 요청 설정이므로 실제 적용값으로 기록하지 않는다. 0.159.0의 speed 메타데이터와 실제 Fast·Ultrafast 실행은 미검증이다.
+
+Claude 2.1.286의 모델 호출 없는 메타데이터에서 `supportsFastMode`, `fast_mode_state`, `fast_mode_disabled_reason`, `get_usage.subscription_type`·`extra_usage.is_enabled`를 확인했다. 현재 계정은 크레딧이 꺼져 있었고, `fastMode:false`인 SDK 연결은 `sdk_opt_in_required`를 보고했다. [공식 문서](https://code.claude.com/docs/en/fast-mode)는 구독 Fast를 usage credits 전용으로 설명하며, 크레딧 소진 때 표준 속도로 재시도하고 stream-json 알림을 보낸다고 명시한다. 데스크톱의 스위치 표시는 과금·가용성 증거로 사용하지 않는다. Sitta의 허용 설정, 계정의 크레딧 활성 신호, 시작 메타데이터의 Fast 가용 신호가 모두 있어야 열고, 확인 불가는 차단한다. 허용을 켜도 Standard의 기존 추가 과금 차단은 유지한다.
+
+Claude 실제 speed는 요청별 `usage.speed`와 표준 속도 재시도 알림으로 기록한다. 결과의 `fast_mode_state`는 실제 적용값이 아니다. [공식 Fast 단가](https://platform.claude.com/docs/en/build-with-claude/fast-mode)로 확인된 요청의 입력·출력·캐시 비용을 추정하며, 지원 단가나 캐시 기록이 없으면 비워 둔다. 이 추정은 지역별 가산·할인·최종 청구 조정을 포함하지 않으며 CLI 누적 비용에 다시 더하지 않는다. 크레딧 허용 계정의 실제 Fast 실행·크레딧 소진 재시도·장기 실행은 미검증이다. 관련 테스트는 로컬 프로토콜 피어이며 실계정 실행 검증을 대신하지 않는다. Antigravity의 speed 지원 신호는 확인되지 않았다.
 
 실제 구독에서 작은 과제의 제공사 간 인계와 일부 대화 유지·재개를 확인했다. Claude·Antigravity의 읽기 전용 하위 에이전트는 부모 역할 내부 조사이며 독립 역할의 기여를 대신하지 않는다. 임의 모델·쓰기·제공사 간 하위 에이전트 병렬화와 범용 MCP·스킬 연결은 검증된 지원 범위가 아니다. [당시 검증 범위](https://github.com/getsitta/sitta/blob/d93a5f6/docs/integration-notes.md)
 

@@ -20,6 +20,7 @@ pub struct ExecutionRef {
 pub struct ExecutionOverrides {
     pub model: Option<Preference<ModelId>>,
     pub effort: Option<Preference<Effort>>,
+    pub speed: Option<Speed>,
 }
 
 /// Historical role permissions, retained only for immutable legacy task snapshots.
@@ -41,6 +42,7 @@ pub struct ExecutionRole {
     #[serde(default)]
     pub inherits_role_model: bool,
     pub inherits_role_effort: bool,
+    pub inherits_role_speed: bool,
     #[serde(default)]
     pub effort_requires_selection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +68,8 @@ struct SavedExecutionRole {
     inherits_role_model: bool,
     inherits_role_effort: Option<bool>,
     #[serde(default)]
+    inherits_role_speed: Option<bool>,
+    #[serde(default)]
     effort_requires_selection: bool,
     definition: Option<RoleRef>,
     #[serde(default)]
@@ -80,6 +84,13 @@ struct SavedExecutionRole {
 }
 impl From<SavedExecutionRole> for ExecutionRole {
     fn from(saved: SavedExecutionRole) -> Self {
+        let mut execution = saved.execution;
+        if saved.inherits_role_speed.is_none()
+            && saved.definition.is_some()
+            && execution.speed.is_none()
+        {
+            execution.speed = Some(Speed::Standard);
+        }
         Self {
             symbol: saved
                 .symbol
@@ -88,6 +99,9 @@ impl From<SavedExecutionRole> for ExecutionRole {
                 .inherits_role_effort
                 .unwrap_or(saved.inherits_role_model),
             inherits_role_model: saved.inherits_role_model,
+            inherits_role_speed: saved
+                .inherits_role_speed
+                .unwrap_or(saved.definition.is_some()),
             effort_requires_selection: saved.effort_requires_selection,
             definition: saved.definition,
             kind: saved.kind,
@@ -95,7 +109,7 @@ impl From<SavedExecutionRole> for ExecutionRole {
             id: saved.id,
             name: saved.name,
             instructions: saved.instructions,
-            execution: saved.execution,
+            execution,
             functions: saved.functions,
         }
     }
@@ -307,6 +321,7 @@ impl RecommendationSet {
                     .find(|entry| {
                         ExecutionSelection::resolve(
                             ExecutionPreferences {
+                                speed: Default::default(),
                                 model: Preference::Fixed(entry.model.clone()),
                                 effort: Preference::Fixed(candidate.effort.clone()),
                             },
@@ -361,6 +376,9 @@ fn preferences(value: &ExecutionPreferences) -> Result<()> {
 
 impl ExecutionOverrides {
     fn apply(&self, choices: &mut ExecutionPreferences) {
+        if let Some(speed) = self.speed {
+            choices.speed = speed;
+        }
         if let Some(model) = &self.model {
             choices.model = model.clone();
         }
@@ -371,6 +389,7 @@ impl ExecutionOverrides {
 
     fn validate(&self) -> Result<()> {
         preferences(&ExecutionPreferences {
+            speed: Default::default(),
             model: self.model.clone().unwrap_or_default(),
             effort: self.effort.clone().unwrap_or_default(),
         })?;
@@ -416,6 +435,7 @@ impl ExecutionConfig {
                 ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
             ].into_iter().map(|(id, name, instructions)| ExecutionRole {
+    inherits_role_speed: Default::default(),
                 symbol: RoleSymbol::for_name(name),
                 definition: None,
             inherits_role_model: false,
@@ -450,6 +470,7 @@ impl ExecutionConfig {
         catalog: &[ModelCapabilities],
     ) -> Result<()> {
         let choices = ExecutionPreferences {
+            speed: Default::default(),
             model: Preference::Fixed(recommendation.model.clone()),
             effort: Preference::Fixed(recommendation.effort.clone()),
         };
@@ -892,6 +913,10 @@ pub(crate) fn bind_assignment(
         "a review or read-only role cannot write the workspace"
     );
     let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;
+    ensure!(
+        selection.preferences.speed == expected.speed,
+        "assignment changed the configured speed"
+    );
     let mut resolved = ExecutionSelection {
         preferences: expected,
         effort: selection.effort.clone(),
@@ -998,6 +1023,9 @@ impl Store {
             if let Some(old) = previous.roles.iter().find(|r| r.id == member.id) {
                 if old.execution.model != member.execution.model {
                     member.inherits_role_model = false;
+                }
+                if old.execution.speed != member.execution.speed {
+                    member.inherits_role_speed = false;
                 }
                 if old.execution.effort != member.execution.effort {
                     member.inherits_role_effort = false;

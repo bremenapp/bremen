@@ -42,6 +42,8 @@ pub struct ClaudeModel {
     pub alias: String,
     pub model: String,
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub supports_fast: bool,
 }
 pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
     let items = v
@@ -56,6 +58,7 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
         .iter()
         .map(|m| {
             Ok(ClaudeModel {
+                supports_fast: m.get("supportsFastMode").and_then(Value::as_bool) == Some(true),
                 alias: text(m, "value")?.into(),
                 model: text(m, "resolvedModel")?.into(),
                 efforts: m
@@ -83,6 +86,11 @@ pub struct OverageEvidence {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ClaudeQuota {
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// Explicit get_usage configuration, not inferred from non-use or a switch.
+    #[serde(default)]
+    pub credits_enabled: Option<bool>,
     /// Display-only meters; never consulted by authorization.
     #[serde(default)]
     pub display_windows: Option<Vec<UsageWindow>>,
@@ -107,7 +115,15 @@ impl ClaudeQuota {
         let Some(extra) = &self.overage else {
             return false;
         };
-        if self.blocked || !self.unsupported.is_empty() || !extra.disabled {
+        if self.blocked
+            || !self.unsupported.is_empty()
+            || (!extra.disabled
+                && !(p.allow_claude_credits
+                    && self.credits_enabled == Some(true)
+                    && a.selection
+                        .as_ref()
+                        .is_some_and(|s| s.preferences.speed == Speed::Fast)))
+        {
             return false;
         }
         let mut stale = false;
@@ -169,12 +185,26 @@ impl ClaudeQuota {
                     && rule.limits.iter().any(|l| l.window == o.bucket.window)),
             "Claude 한도에 대응하는 정책이 없습니다"
         );
+        if a.selection
+            .as_ref()
+            .is_some_and(|s| s.preferences.speed == Speed::Fast)
+        {
+            ensure!(
+                p.allow_claude_credits && self.credits_enabled == Some(true),
+                "Claude Fast의 usage credits 가용 여부를 확인할 수 없습니다"
+            );
+        }
         let extra = self
             .overage
             .as_ref()
             .context("Claude 추가 과금 상태를 확인할 수 없습니다")?;
         ensure!(
-            extra.disabled
+            (extra.disabled
+                || (p.allow_claude_credits
+                    && self.credits_enabled == Some(true)
+                    && a.selection
+                        .as_ref()
+                        .is_some_and(|s| s.preferences.speed == Speed::Fast)))
                 && extra.observed_ms <= now
                 && extra.observed_ms >= 0
                 && rule
@@ -236,6 +266,12 @@ impl ClaudeQuota {
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
+            if self.plan.is_none() {
+                self.plan = old.plan.clone();
+            }
+            if self.credits_enabled.is_none() {
+                self.credits_enabled = old.credits_enabled;
+            }
             let old_expiry = old.rejection_expiry();
             crate::presentation::merge_display_windows(
                 &mut self.display_windows,
@@ -337,7 +373,13 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     let q = v.get("rate_limits").and_then(Value::as_object).context(
         "Claude 구독 한도 조회 결과가 없습니다. 사용률과 리셋 시각을 다시 조회해야 합니다",
     )?;
-    let mut result = ClaudeQuota::default();
+    let mut result = ClaudeQuota {
+        plan: v
+            .get("subscription_type")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        ..ClaudeQuota::default()
+    };
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
         let w = q.get(name).context("Claude 필수 한도 구간이 없습니다")?;
         let used = w
@@ -458,6 +500,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         }
     }
     if let Some(extra) = q.get("extra_usage").filter(|v| !v.is_null()) {
+        result.credits_enabled = extra.get("is_enabled").and_then(Value::as_bool);
         result.overage = Some(OverageEvidence {
             disabled: extra.get("is_enabled").and_then(Value::as_bool) == Some(false),
             observed_ms: now,
@@ -668,6 +711,9 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             v.get("overageDisabledReason").and_then(Value::as_str),
             Some("org_level_disabled" | "member_level_disabled" | "overage_not_provisioned")
         );
+    if disabled || (!not_using && v.get("isUsingOverage").and_then(Value::as_bool) != Some(true)) {
+        result.credits_enabled = Some(false);
+    }
     result.overage = Some(OverageEvidence {
         disabled,
         observed_ms: now,

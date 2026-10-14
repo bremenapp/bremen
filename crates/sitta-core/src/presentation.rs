@@ -80,6 +80,8 @@ pub(crate) fn duration_minutes(window: &str) -> Option<i64> {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderUsage {
+    #[serde(default)]
+    pub plan: Option<String>,
     pub provider: String,
     pub account: String,
     pub windows: Vec<UsageWindow>,

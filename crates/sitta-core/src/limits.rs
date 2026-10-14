@@ -120,6 +120,8 @@ pub enum LimitChoice {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskModelChange {
+    #[serde(default)]
+    pub speed: Speed,
     pub role: String,
     pub previous: ModelId,
     pub model: ModelId,
@@ -168,6 +170,12 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
                 Preference::Sitta => model.clone(),
             };
             let change = TaskModelChange {
+                speed: serde_json::from_value(
+                    request
+                        .get("speed")
+                        .cloned()
+                        .unwrap_or(serde_json::json!("standard")),
+                )?,
                 role: role.into(),
                 previous,
                 model,
@@ -211,6 +219,7 @@ pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<Execu
         team.config.runtime_models.insert(
             change.role,
             ExecutionPreferences {
+                speed: change.speed,
                 model: Preference::Fixed(change.model),
                 effort: Preference::Fixed(change.effort),
             },
@@ -325,6 +334,7 @@ pub(crate) fn answer_in(
                 "select another model or wait for the reset"
             );
             let previous = ExecutionPreferences {
+                speed: request.speed,
                 model: Preference::Fixed(request.model.clone()),
                 effort: Preference::Fixed(effort.clone().unwrap_or(request.effort.clone())),
             };
@@ -333,6 +343,7 @@ pub(crate) fn answer_in(
                 unreachable!()
             };
             let change = TaskModelChange {
+                speed: request.speed,
                 role: request.role.clone(),
                 previous: request.model.clone(),
                 model: model.clone(),
@@ -526,6 +537,7 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
+            allow_claude_credits: Default::default(),
             revision: "initial".into(),
             models: ["m", "other"]
                 .into_iter()

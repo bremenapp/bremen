@@ -48,6 +48,8 @@ pub struct RoleDefinition {
     pub model: Option<ModelId>,
     #[serde(default)]
     pub effort: Option<Effort>,
+    #[serde(default)]
+    pub speed: Speed,
     pub name: String,
     pub instructions: String,
     pub functions: Vec<RoleFunction>,
@@ -57,6 +59,8 @@ pub struct RoleDefinition {
 struct SavedRoleDefinition {
     model: Option<ModelId>,
     effort: Option<Effort>,
+    #[serde(default)]
+    speed: Speed,
     symbol: Option<RoleSymbol>,
     name: String,
     instructions: String,
@@ -70,6 +74,7 @@ impl From<SavedRoleDefinition> for RoleDefinition {
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
             model: saved.model,
             effort: saved.effort,
+            speed: saved.speed,
             name: saved.name,
             instructions: saved.instructions,
             functions: saved.functions,
@@ -95,6 +100,7 @@ pub struct RoleRevision {
 impl RoleRevision {
     fn execution(&self) -> ExecutionPreferences {
         ExecutionPreferences {
+            speed: self.definition.speed,
             model: self
                 .definition
                 .model
@@ -148,6 +154,7 @@ pub struct RoleBinding {
     /// None inherits effort independently of the model override.
     #[serde(default)]
     pub effort: Option<Effort>,
+    pub speed: Option<Speed>,
     #[serde(default)]
     pub required: bool,
 }
@@ -162,6 +169,7 @@ pub enum CompositionKind {
 
 fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
+        speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
         model: match config.execution_preferences(&role.id, None)?.model {
             Preference::Fixed(model) => Some(model),
@@ -261,6 +269,7 @@ fn insert_default_lead(db: &Connection) -> Result<ExecutionRole> {
     member.definition = Some(role.reference);
     member.inherits_role_model = true;
     member.inherits_role_effort = true;
+    member.inherits_role_speed = true;
     // Explicit unconfigured defaults must not fall back to legacy team choices.
     member.execution = overrides(role.execution());
     member.required = true;
@@ -348,6 +357,7 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             // Role defaults are independent of this team's resolved values.
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
+            value.speed = saved.definition.speed;
             ensure!(
                 saved.definition == value,
                 "edit the independent role instead of its team snapshot"
@@ -355,7 +365,8 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             let expected = overrides(saved.execution());
             ensure!(
                 (!role.inherits_role_model || role.execution.model == expected.model)
-                    && (!role.inherits_role_effort || role.execution.effort == expected.effort),
+                    && (!role.inherits_role_effort || role.execution.effort == expected.effort)
+                    && (!role.inherits_role_speed || role.execution.speed == expected.speed),
                 "inherited role execution changed; use set_role_execution for a team override"
             );
             for function in config
@@ -366,7 +377,8 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
                 if let Some(execution) = &function.execution {
                     ensure!(
                         (!role.inherits_role_model || execution.model.is_none())
-                            && (!role.inherits_role_effort || execution.effort.is_none()),
+                            && (!role.inherits_role_effort || execution.effort.is_none())
+                            && (!role.inherits_role_speed || execution.speed.is_none()),
                         "inherited role functions cannot override execution"
                     );
                 }
@@ -374,7 +386,9 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             reference
         } else {
             ensure!(
-                !role.inherits_role_model && !role.inherits_role_effort,
+                !role.inherits_role_model
+                    && !role.inherits_role_effort
+                    && !role.inherits_role_speed,
                 "import a role before selecting model inheritance"
             );
             insert(db, value)?.reference
@@ -438,12 +452,14 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
             role.definition = None;
             role.inherits_role_model = false;
             role.inherits_role_effort = false;
+            role.inherits_role_speed = false;
         }
         normalize_definitions(db, &mut config)?;
         if fresh {
             for member in &mut config.roles {
                 member.inherits_role_model = true;
                 member.inherits_role_effort = true;
+                member.inherits_role_speed = true;
                 member.execution =
                     overrides(current(db, member.definition.unwrap().id)?.execution());
             }
@@ -453,6 +469,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
     }
     // A general role is available even when upgrading a customized installation.
     insert(db, RoleDefinition {
+    speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         model: None,
         effort: None,
@@ -467,6 +484,7 @@ fn overrides(execution: ExecutionPreferences) -> ExecutionOverrides {
     ExecutionOverrides {
         model: Some(execution.model),
         effort: Some(execution.effort),
+        speed: Some(execution.speed),
     }
 }
 
@@ -482,6 +500,7 @@ pub(crate) fn model_execution(
     let choices = ExecutionPreferences {
         model: Preference::Fixed(model.clone()),
         effort: Preference::Fixed(effort.clone()),
+        speed: previous.speed,
     };
     ExecutionSelection::resolve(
         choices.clone(),
@@ -490,7 +509,7 @@ pub(crate) fn model_execution(
         "user role settings",
         catalog,
     )
-    .context("choose an effort supported by the selected model")?;
+    .context("선택한 모델의 effort·speed를 확인하세요")?;
     Ok(choices)
 }
 
@@ -498,9 +517,13 @@ fn binding_execution(
     role: &RoleRevision,
     model: Option<&ModelId>,
     effort: Option<&Effort>,
+    speed: Option<Speed>,
     catalog: &[ModelCapabilities],
 ) -> Result<ExecutionPreferences> {
     let mut choices = role.execution();
+    if let Some(speed) = speed {
+        choices.speed = speed;
+    }
     if let Some(model) = model {
         choices.model = Preference::Fixed(model.clone());
     }
@@ -511,6 +534,10 @@ fn binding_execution(
         return model_execution(model, &choices, catalog);
     }
     ensure!(effort.is_none(), "choose a model before overriding effort");
+    ensure!(
+        choices.speed == Speed::Standard,
+        "모델을 고른 뒤 speed를 선택하세요"
+    );
     Ok(choices)
 }
 
@@ -559,6 +586,7 @@ fn compose(
                 &role,
                 binding.model.as_ref(),
                 binding.effort.as_ref(),
+                binding.speed,
                 catalog,
             )?
         } else {
@@ -593,6 +621,7 @@ fn compose(
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
                 .is_none_or(|binding| binding.model.is_none()),
             inherits_role_effort: binding.is_none_or(|binding| binding.effort.is_none()),
+            inherits_role_speed: binding.is_none_or(|binding| binding.speed.is_none()),
             effort_requires_selection: false,
             id,
             name: role.definition.name,
@@ -682,6 +711,7 @@ impl Store {
                 .as_ref()
                 .context("choose a model for the role")?,
             &ExecutionPreferences {
+                speed: definition.speed,
                 model: Preference::Sitta,
                 effort: definition
                     .effort
@@ -717,7 +747,9 @@ impl Store {
             (role.definition.name == "Lead") == (definition.name == "Lead"),
             "Lead 역할의 이름이나 다른 역할의 Lead 지정은 변경할 수 없습니다"
         );
-        if definition.model != role.definition.model || definition.effort != role.definition.effort
+        if definition.model != role.definition.model
+            || definition.effort != role.definition.effort
+            || definition.speed != role.definition.speed
         {
             let model = definition
                 .model
@@ -726,6 +758,7 @@ impl Store {
             model_execution(
                 model,
                 &ExecutionPreferences {
+                    speed: definition.speed,
                     model: Preference::Fixed(model.clone()),
                     effort: definition
                         .effort
@@ -797,11 +830,15 @@ impl Store {
                 if member.inherits_role_model {
                     member.execution.model = Some(execution.model);
                 }
+                if member.inherits_role_speed {
+                    member.execution.speed = Some(execution.speed);
+                }
                 if member.inherits_role_effort {
                     member.execution.effort = Some(execution.effort);
                 }
                 if member.execution != previous_execution {
                     let choices = ExecutionPreferences {
+                        speed: member.execution.speed.unwrap_or(config.preferences.speed),
                         model: member
                             .execution
                             .model
@@ -815,6 +852,13 @@ impl Store {
                     };
                     member.effort_requires_selection = match &choices.model {
                         Preference::Fixed(model) => {
+                            if member.execution.speed != previous_execution.speed {
+                                catalog
+                                    .iter()
+                                    .find(|entry| &entry.model == model)
+                                    .context("speed를 확인할 모델·계정이 없습니다")?
+                                    .validate_speed(choices.speed)?;
+                            }
                             model_execution(model, &choices, catalog).is_err()
                         }
                         Preference::Sitta => true,
@@ -916,6 +960,7 @@ impl Store {
             // set_role_execution does, so the new role settings take effect.
             if old.inherits_role_model != member.inherits_role_model
                 || old.inherits_role_effort != member.inherits_role_effort
+                || old.inherits_role_speed != member.inherits_role_speed
                 || previous.execution_preferences(&old.id, None)?
                     != config.execution_preferences(&member.id, None)?
             {
@@ -970,12 +1015,88 @@ impl Store {
     }
 
     /// None independently restores that value from the role's current revision.
+    pub fn set_role_speed(
+        &mut self,
+        expected: ExecutionRef,
+        role: i64,
+        speed: Option<Speed>,
+        catalog: &[ModelCapabilities],
+    ) -> Result<ExecutionSnapshot> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::teams::choose(&tx, Some(expected.id))? == expected,
+            "team changed; reload before editing"
+        );
+        let mut config = crate::teams::revision(&tx, expected)?.config;
+        let member = config
+            .roles
+            .iter_mut()
+            .find(|r| r.definition.is_some_and(|d| d.id == role))
+            .context("role is not in this team")?;
+        member.execution.speed = Some(speed.unwrap_or(current(&tx, role)?.definition.speed));
+        member.inherits_role_speed = speed.is_none();
+        let member_id = member.id.clone();
+        let choices = config.execution_preferences(&member_id, None)?;
+        let Preference::Fixed(model) = &choices.model else {
+            anyhow::bail!("모델을 고른 뒤 speed를 선택하세요");
+        };
+        model_execution(model, &choices, catalog)?;
+        // Speed is a role setting; a function cannot silently override it.
+        let functions = config
+            .roles
+            .iter()
+            .find(|r| r.id == member_id)
+            .unwrap()
+            .functions
+            .clone();
+        for function in &config.functions {
+            if functions.contains(&function.id) {
+                ensure!(
+                    function
+                        .execution
+                        .as_ref()
+                        .is_none_or(|v| v.speed.is_none()),
+                    "함수의 speed 덮어쓰기를 먼저 해제하세요"
+                );
+            }
+        }
+        let saved = crate::teams::write_revision(&tx, expected, config)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     pub fn set_role_execution(
         &mut self,
         expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
         effort: Option<Effort>,
+        catalog: &[ModelCapabilities],
+    ) -> Result<ExecutionSnapshot> {
+        let snapshot = self.execution_snapshot(expected)?;
+        let member = snapshot
+            .config
+            .roles
+            .iter()
+            .find(|r| r.definition.is_some_and(|d| d.id == role))
+            .context("role is not in this team")?;
+        let speed = if member.inherits_role_speed {
+            None
+        } else {
+            member.execution.speed
+        };
+        self.set_role_execution_with_speed(expected, role, model, effort, speed, catalog)
+    }
+
+    pub fn set_role_execution_with_speed(
+        &mut self,
+        expected: ExecutionRef,
+        role: i64,
+        model: Option<ModelId>,
+        effort: Option<Effort>,
+        speed: Option<Speed>,
         catalog: &[ModelCapabilities],
     ) -> Result<ExecutionSnapshot> {
         let tx = self
@@ -996,10 +1117,12 @@ impl Store {
             &current(&tx, role)?,
             model.as_ref(),
             effort.as_ref(),
+            speed,
             catalog,
         )?;
         member.inherits_role_model = model.is_none();
         member.inherits_role_effort = effort.is_none();
+        member.inherits_role_speed = speed.is_none();
         member.effort_requires_selection = false;
         member.execution = overrides(choices);
         // Retire function-specific execution overrides for this binding only. Old

@@ -82,6 +82,8 @@ pub struct ModelRequest {
     pub function: Option<String>,
     pub model: ModelId,
     pub effort: Effort,
+    #[serde(default)]
+    pub speed: Speed,
     pub purpose: Purpose,
     pub instructions: String,
     pub reason: String,
@@ -326,12 +328,13 @@ pub fn discover(
     store: &mut Store,
     task_id: i64,
     clients: &[Client],
+    policy: &Policy,
 ) -> Result<(Vec<ModelCapabilities>, Vec<String>)> {
     let workspace = store.task(task_id)?.workspace;
     let mut models = Vec::new();
     let mut failures = Vec::new();
     for client in clients {
-        match client.discover(store, &workspace) {
+        match client.discover_with_credits(store, &workspace, policy.allow_claude_credits) {
             Ok(discovery) => models.extend(discovery.capabilities()),
             Err(error) => failures.push(format!("{:?}: {error:#}", client.provider)),
         }
@@ -351,6 +354,7 @@ impl ModelRequest {
     ) -> Result<Self> {
         let (model, effort) = team.config.configured_execution(role, function)?;
         let value = Self {
+            speed: team.config.execution_preferences(role, function)?.speed,
             role: role.into(),
             function: function.map(str::to_owned),
             model,
@@ -373,7 +377,10 @@ impl ModelRequest {
             }),
             model: self.model.clone(),
             selection: Some(ExecutionSelection {
-                preferences: ExecutionPreferences::default(),
+                preferences: ExecutionPreferences {
+                    speed: self.speed,
+                    ..ExecutionPreferences::default()
+                },
                 effort: self.effort.clone(),
                 reason: self.reason.clone(),
             }),
@@ -390,7 +397,13 @@ impl ModelRequest {
             .config
             .configured_execution(&self.role, self.function.as_deref())?;
         ensure!(
-            self.model == model && self.effort == effort,
+            self.model == model
+                && self.effort == effort
+                && self.speed
+                    == team
+                        .config
+                        .execution_preferences(&self.role, self.function.as_deref())?
+                        .speed,
             "model request changed the configured team execution"
         );
         if self.purpose == Purpose::FollowUp {
@@ -431,6 +444,11 @@ impl RoleRequest {
             .config
             .configured_execution(&self.role, self.function.as_deref())?;
         let request = ModelRequest {
+            speed: team
+                .config
+                .execution_preferences(&self.role, self.function.as_deref())?
+                .speed,
+
             role: self.role,
             function: self.function,
             model,
@@ -687,7 +705,12 @@ fn model_step(
                     == 1,
                 "selected provider has multiple client configurations"
             );
-            let discovery = client.discover(store, &store.task(flow.task_id)?.workspace)?;
+            store.refresh_policy(flow.task_id, &mut current_policy)?;
+            let discovery = client.discover_with_credits(
+                store,
+                &store.task(flow.task_id)?.workspace,
+                current_policy.allow_claude_credits,
+            )?;
             let assignment = store.resolve_team_assignment(
                 flow.task_id,
                 candidate.assignment(flow.team),

@@ -80,3 +80,6 @@ pub use task_plan::{
 };
 pub use teams::*;
 pub use workspace::workspace_revision;
+
+mod speed;
+pub use speed::*;

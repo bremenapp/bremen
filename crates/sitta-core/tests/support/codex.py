@@ -185,6 +185,7 @@ for line in sys.stdin:
     elif metadata(method, i): pass
     elif method == 'model/list':
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
+        if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
         if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):
             reply(i, {'data':[row], 'nextCursor':'second-page'})
         elif mode() in ['duplicate-models','conflicting-models']:

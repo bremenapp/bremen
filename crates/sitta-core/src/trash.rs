@@ -234,7 +234,12 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let composition = task.team;
-        for table in ["usage", "processes", "provider_states"] {
+        for table in [
+            "usage",
+            "speed_observations",
+            "processes",
+            "provider_states",
+        ] {
             tx.execute(&format!("DELETE FROM {table} WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?1)"), [id])?;
         }
         tx.execute("DELETE FROM command_output WHERE command_id IN (SELECT id FROM commands WHERE task_id=?1)", [id])?;
@@ -814,6 +819,8 @@ mod tests {
             model: "role-model".into(),
         };
         let catalog = [crate::ModelCapabilities {
+            speeds: Default::default(),
+            unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),
             model: model.clone(),
             effort: crate::EffortSupport::ModelDefined,

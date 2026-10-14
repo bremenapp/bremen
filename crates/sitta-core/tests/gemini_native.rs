@@ -17,6 +17,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
     let mut assignment = discovery.assignment(&client);
     assignment.writes_workspace = !matches!(mode, "native-readonly" | "native-child-readonly");
     let policy = Policy {
+        allow_claude_credits: Default::default(),
         revision: "native-boundary-fixture".into(),
         models: vec![ModelPolicy {
             model: assignment.model.clone(),
@@ -33,11 +34,13 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.preferences = ExecutionPreferences {
+            speed: Default::default(),
             model: Preference::Fixed(assignment.model.clone()),
             effort: Preference::Fixed(Effort::ModelDefined),
         };
         for member in &mut config.roles {
             member.execution = ExecutionOverrides {
+                speed: Default::default(),
                 model: Some(config.preferences.model.clone()),
                 effort: Some(config.preferences.effort.clone()),
             };
@@ -49,6 +52,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         p.store.start_workflow(
             p.task.id,
             sitta_core::orchestration::ModelRequest {
+                speed: Default::default(),
                 role,
                 function: None,
                 model: assignment.model.clone(),
@@ -545,6 +549,7 @@ fn live_connect(p: &mut Project) -> Result<GeminiAttempt> {
         writes_workspace: true,
     };
     let policy = Policy {
+        allow_claude_credits: Default::default(),
         revision: "live-native-fixture".into(),
         models: vec![ModelPolicy {
             model: assignment.model.clone(),

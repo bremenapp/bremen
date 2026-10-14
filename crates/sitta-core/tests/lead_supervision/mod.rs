@@ -352,6 +352,7 @@ fn historical_permission_snapshot_requires_lead_verification_without_changing_pe
     let mut historical = team.config;
     historical.permission_contract = PermissionContract::LegacyRoles;
     historical.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(lead.model.clone()),
         effort: Preference::Fixed(lead.effort.clone()),
     };

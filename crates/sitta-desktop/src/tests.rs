@@ -536,6 +536,7 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert(
         "usage".into(),
         serde_json::to_value(vec![ProviderUsage {
+            plan: Default::default(),
             provider: "google".into(),
             account: "fixture".into(),
             windows: vec![UsageWindow {
@@ -552,6 +553,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
             model: Some(host.settings.catalog[0].model.clone()),
@@ -573,6 +575,7 @@ fn native_contract_matches_swift() -> Result<()> {
         name: "Protocol team".into(),
         bindings: vec![
             RoleBinding {
+                speed: Default::default(),
                 effort: None,
                 role: role.reference,
                 model: None,
@@ -596,6 +599,7 @@ fn native_contract_matches_swift() -> Result<()> {
     })?;
     let inherited_team: ExecutionSnapshot = serde_json::from_value(inherited_value.clone())?;
     let effort_override = host.dispatch(Request::SetRoleExecution {
+        speed: Default::default(),
         expected: inherited_team.reference,
         role: role.reference.id,
         model: None,
@@ -608,6 +612,7 @@ fn native_contract_matches_swift() -> Result<()> {
             expected: configured.reference,
             bindings: vec![
                 RoleBinding {
+                    speed: Default::default(),
                     role: role.reference,
                     model: None,
                     effort: Some("high".into()),
@@ -739,7 +744,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 51);
+    assert_eq!(requests.len(), 55);
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::DeleteRole { .. })));
@@ -1328,6 +1333,7 @@ fn configured_host_lead(host: &mut AppHost) -> Result<RoleRevision> {
 }
 fn host_lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
+        speed: Default::default(),
         role,
         model: None,
         effort: None,
@@ -1337,6 +1343,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         effort: Some(Effort::Level("low".into())),
         model: Some(host.settings.catalog[0].model.clone()),
@@ -1366,6 +1373,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             name: "Read only".into(),
             bindings: vec![
                 RoleBinding {
+                    speed: Default::default(),
                     effort: None,
                     role: role.reference,
                     model: None,
@@ -1424,6 +1432,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     let changed: ExecutionSnapshot =
         serde_json::from_value(host.dispatch(Request::SetRoleExecution {
+            speed: Default::default(),
             expected: latest.reference,
             role: role.reference.id,
             model: None,
@@ -1441,6 +1450,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     for expected in [latest.reference, changed.reference] {
         assert!(host
             .dispatch(Request::SetRoleExecution {
+                speed: Default::default(),
                 expected,
                 role: role.reference.id,
                 model: None,
@@ -1450,6 +1460,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     }
     let reset: ExecutionSnapshot =
         serde_json::from_value(host.dispatch(Request::SetRoleExecution {
+            speed: Default::default(),
             expected: changed.reference,
             role: role.reference.id,
             model: None,
@@ -1554,6 +1565,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                     .create_role_team(
                         "Saved crew",
                         &[RoleBinding {
+                            speed: Default::default(),
                             role: first.reference,
                             model: None,
                             effort: None,
@@ -1815,6 +1827,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
             bindings: [lead.reference, specialist.reference]
                 .into_iter()
                 .map(|role| RoleBinding {
+                    speed: Default::default(),
                     role,
                     model: None,
                     effort: None,
@@ -1838,6 +1851,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
         })
         .is_err());
     let binding = |role| RoleBinding {
+        speed: Default::default(),
         role,
         model: None,
         effort: None,
@@ -1933,6 +1947,7 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
             effort: "ultra".into(),
         },
         Request::SetRoleExecution {
+            speed: Default::default(),
             expected: team.reference,
             role: lead.reference.id,
             model: Some(model.clone()),
@@ -2155,5 +2170,284 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
 #[test]
 fn task_usage_contract_preserves_failed_cancelled_and_missing_reports() -> Result<()> {
     usage_contract_replies()?;
+    Ok(())
+}
+
+#[test]
+fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    host.settings.catalog[0].unavailable_speeds = vec![UnavailableSpeed {
+        value: Speed::Ultrafast,
+        reason: SpeedUnavailableReason::AdditionalBilling,
+        provider_reason: None,
+    }];
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut definition = lead.definition.clone();
+    definition.model = Some(host.settings.catalog[0].model.clone());
+    definition.effort = Some("high".into());
+    definition.speed = Speed::Fast;
+    let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
+        expected: lead.reference,
+        definition: definition.clone(),
+    })?)?;
+    let team = host.store.create_role_team(
+        "speed crew",
+        &[RoleBinding {
+            role: role.reference,
+            model: None,
+            effort: None,
+            speed: None,
+            required: false,
+        }],
+        None,
+        &host.settings.catalog,
+    )?;
+    let id = team.config.roles[0].id.clone();
+    let workspace = tempfile::tempdir()?;
+    host.store.set_default_team(team.reference.id)?;
+    let task = host.store.create_task("pin speed", workspace.path())?;
+    assert_eq!(
+        host.store
+            .task_execution_snapshot(task.id)?
+            .config
+            .execution_preferences(&id, None)?
+            .speed,
+        Speed::Fast
+    );
+    let overridden = host.store.set_role_execution_with_speed(
+        team.reference,
+        role.reference.id,
+        None,
+        None,
+        Some(Speed::Standard),
+        &host.settings.catalog,
+    )?;
+    definition.speed = Speed::Standard;
+    let changed =
+        host.store
+            .update_role(role.reference, definition.clone(), &host.settings.catalog)?;
+    assert_eq!(
+        host.store
+            .task_execution_snapshot(task.id)?
+            .config
+            .execution_preferences(&id, None)?
+            .speed,
+        Speed::Fast
+    );
+    let current = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.reference.id == overridden.reference.id)
+        .unwrap();
+    assert_eq!(
+        current.config.execution_preferences(&id, None)?.speed,
+        Speed::Standard
+    );
+    let reset = host.store.set_role_execution_with_speed(
+        current.reference,
+        changed.reference.id,
+        None,
+        None,
+        None,
+        &host.settings.catalog,
+    )?;
+    assert!(reset.config.roles[0].inherits_role_speed);
+    definition.speed = Speed::Fast;
+    let changed = host.store.update_role(
+        changed.reference,
+        definition.clone(),
+        &host.settings.catalog,
+    )?;
+    let current = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.reference.id == reset.reference.id)
+        .unwrap();
+    assert_eq!(
+        current.config.execution_preferences(&id, None)?.speed,
+        Speed::Fast
+    );
+    definition.speed = Speed::Ultrafast;
+    assert!(host
+        .dispatch(Request::UpdateRole {
+            expected: changed.reference,
+            definition
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::SetRoleExecution {
+            expected: current.reference,
+            role: changed.reference.id,
+            model: None,
+            effort: None,
+            speed: Some(Speed::Ultrafast)
+        })
+        .is_err());
+    assert_eq!(host.store.execution_snapshot(current.reference)?, current);
+    Ok(())
+}
+
+#[test]
+fn crew_speed_edits_preserve_shared_model_and_effort_settings() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    let original = host.store.default_team()?;
+    let member = &original.config.roles[0];
+    let role = member.definition.unwrap().id;
+    let changed: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
+            expected: original.reference,
+            role,
+            speed: Some(Speed::Fast),
+        })?)?;
+    let updated = &changed.config.roles[0];
+    assert_eq!(updated.execution.model, member.execution.model);
+    assert_eq!(updated.execution.effort, member.execution.effort);
+    assert_eq!(updated.inherits_role_model, member.inherits_role_model);
+    assert_eq!(updated.inherits_role_effort, member.inherits_role_effort);
+    assert_eq!(
+        changed
+            .config
+            .execution_preferences(&updated.id, None)?
+            .speed,
+        Speed::Fast
+    );
+    assert!(!updated.inherits_role_speed);
+    let reset: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
+            expected: changed.reference,
+            role,
+            speed: None,
+        })?)?;
+    assert!(reset.config.roles[0].inherits_role_speed);
+    assert_eq!(
+        reset.config.execution_preferences(&updated.id, None)?.speed,
+        Speed::Standard
+    );
+    assert!(host
+        .dispatch(Request::SetRoleSpeed {
+            expected: reset.reference,
+            role,
+            speed: Some(Speed::Ultrafast)
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let client = p.fixture(FixtureProvider::Claude)?;
+    let directory = client.executable.parent().unwrap();
+    fs::write(directory.join("mode"), "fast-enabled")?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Claude,
+            executable: client.executable.clone(),
+        },
+        workspace: None,
+        max_percent: 80.0,
+        limits: BTreeMap::new(),
+    })?;
+    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    let capability = host
+        .settings
+        .catalog
+        .iter()
+        .find(|c| c.model.provider == "anthropic")
+        .unwrap();
+    assert!(!capability.speeds.contains(&Speed::Fast));
+    assert_eq!(
+        capability.unavailable_speeds[0].reason,
+        SpeedUnavailableReason::CreditsNotAllowed
+    );
+    let model = capability.model.clone();
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let definition = RoleDefinition {
+        model: Some(model),
+        effort: Some("high".into()),
+        speed: Speed::Fast,
+        ..lead.definition.clone()
+    };
+    assert!(host
+        .dispatch(Request::UpdateRole {
+            expected: lead.reference,
+            definition: definition.clone()
+        })
+        .is_err());
+    host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+    assert!(host
+        .settings
+        .catalog
+        .iter()
+        .find(|c| c.model.provider == "anthropic")
+        .unwrap()
+        .speeds
+        .contains(&Speed::Fast));
+    // The saved crew still uses a Standard-only Codex model. A role update
+    // cannot save an unsupported inherited speed into that crew.
+    assert!(host
+        .dispatch(Request::UpdateRole {
+            expected: lead.reference,
+            definition: definition.clone(),
+        })
+        .is_err());
+    let team = host.store.default_team()?;
+    host.dispatch(Request::SetRoleSpeed {
+        expected: team.reference,
+        role: lead.reference.id,
+        speed: Some(Speed::Standard),
+    })?;
+    let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
+        expected: lead.reference,
+        definition: definition.clone(),
+    })?)?;
+    // Known disabled and unknown states both remain closed even with permission.
+    for mode in ["fast-disabled", "fast-unknown"] {
+        fs::write(directory.join("mode"), mode)?;
+        host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+        let capability = host
+            .settings
+            .catalog
+            .iter()
+            .find(|c| c.model.provider == "anthropic")
+            .unwrap();
+        assert!(capability.validate_speed(Speed::Fast).is_err());
+        assert!(host
+            .dispatch(Request::CreateRole {
+                definition: RoleDefinition {
+                    name: "Fast worker".into(),
+                    ..definition.clone()
+                }
+            })
+            .is_err());
+    }
+    host.dispatch(Request::SetClaudeCredits { allowed: false })?;
+    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    // Permission changes do not rewrite the role's requested speed.
+    assert_eq!(
+        host.store
+            .roles()?
+            .into_iter()
+            .find(|r| r.reference == role.reference)
+            .unwrap()
+            .definition
+            .speed,
+        Speed::Fast
+    );
+    assert!(!directory.join("session-launches").exists());
     Ok(())
 }

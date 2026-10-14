@@ -12,6 +12,7 @@ fn parse_action(action: serde_json::Value, team: &ExecutionSnapshot) -> Result<D
 fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Result<()> {
     let mut config = ExecutionConfig::recommended("Proposals", &[], &[])?;
     config.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(ModelId {
             provider: "fixture".into(),
             account: "local".into(),
@@ -133,6 +134,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
         model: "base".into(),
     };
     config.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(model.clone()),
         effort: Preference::Fixed("low".into()),
     };
@@ -144,6 +146,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
             name: "Inspect".into(),
             instructions: "Inspect independently and retain limitations.".into(),
             execution: Some(ExecutionOverrides {
+                speed: Default::default(),
                 model: Some(Preference::Fixed(ModelId {
                     model: "function".into(),
                     ..model.clone()
@@ -163,6 +166,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
     config.runtime_models.insert(
         config.roles[2].id.clone(),
         ExecutionPreferences {
+            speed: Default::default(),
             model: Preference::Fixed(ModelId {
                 model: "user-changed".into(),
                 ..model.clone()
@@ -234,6 +238,7 @@ fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() ->
         name: "Legacy function".into(),
         instructions: "Configured function".into(),
         execution: Some(ExecutionOverrides {
+            speed: Default::default(),
             model: Some(Preference::Fixed(ModelId {
                 provider: "fixture".into(),
                 account: "local".into(),
@@ -285,6 +290,7 @@ fn finish_fixture_model(
         flow.task_id,
         request.assignment(flow.team),
         &Policy {
+            allow_claude_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -345,6 +351,7 @@ impl CompletedCheck {
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let task = store.create_task("verify current files", &workspace)?;
         let request = ModelRequest {
+            speed: Default::default(),
             role: "orchestrator".into(),
             function: None,
             model: ModelId {
@@ -361,6 +368,7 @@ impl CompletedCheck {
         let team = store.default_team()?;
         let mut config = team.config;
         config.preferences = ExecutionPreferences {
+            speed: Default::default(),
             model: Preference::Fixed(request.model.clone()),
             effort: Preference::Fixed(request.effort.clone()),
         };
@@ -1229,6 +1237,7 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
             name: "Historical function".into(),
             instructions: "Inspect the assigned results".into(),
             execution: Some(ExecutionOverrides {
+                speed: Default::default(),
                 model: Some(Preference::Fixed(model.clone())),
                 effort: Some(Preference::Fixed(Effort::ModelDefined)),
             }),
@@ -1247,6 +1256,7 @@ fn historical_lead_adoption_recovers_function_binding_from_source_or_attempt() -
             .find(|r| r.id == "implementation")
             .unwrap();
         worker.execution = ExecutionOverrides {
+            speed: Default::default(),
             model: Some(Preference::Fixed(f.flow.source.model.clone())),
             effort: Some(Preference::Fixed(f.flow.source.effort.clone())),
         };
@@ -1694,6 +1704,7 @@ fn assert_cancelled_legacy_publish_stays_completed(f: &mut CompletedCheck) -> Re
         &[],
         &[],
         &Policy {
+            allow_claude_credits: Default::default(),
             revision: "cancelled-migration".into(),
             models: vec![],
         },

@@ -52,6 +52,9 @@ pub(super) enum Request {
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
+    SetClaudeCredits {
+        allowed: bool,
+    },
     SetLimits {
         provider: Provider,
         limits: BTreeMap<String, f64>,
@@ -87,11 +90,17 @@ pub(super) enum Request {
         role: i64,
         model: Option<ModelId>,
     },
+    SetRoleSpeed {
+        expected: ExecutionRef,
+        role: i64,
+        speed: Option<Speed>,
+    },
     SetRoleExecution {
         expected: ExecutionRef,
         role: i64,
         model: Option<ModelId>,
         effort: Option<Effort>,
+        speed: Option<Speed>,
     },
     TaskExecution {
         task_id: i64,
@@ -189,6 +198,7 @@ impl Default for Settings {
             runtime: RuntimeConfig {
                 clients: vec![],
                 policy: Policy {
+                    allow_claude_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
                 },
@@ -352,7 +362,11 @@ impl AppHost {
             }
         };
         ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
-        let discovery = client.discover(&mut self.store, &workspace)?;
+        let discovery = client.discover_with_credits(
+            &mut self.store,
+            &workspace,
+            self.settings.runtime.policy.allow_claude_credits,
+        )?;
         let catalog = discovery.capabilities();
         let observations = discovery.observations();
         ensure!(
@@ -412,6 +426,35 @@ impl AppHost {
         self.runtime = replacement;
         self.settings = next;
         Ok(json!({ "home": self.home(None)?, "observations": observations }))
+    }
+
+    fn set_claude_credits(&mut self, allowed: bool) -> Result<Value> {
+        ensure!(
+            !self.runtime.has_active_work(),
+            "추가 크레딧 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+        );
+        let mut next = self.settings.clone();
+        if let Some(client) = next
+            .runtime
+            .clients
+            .iter()
+            .find(|c| c.provider == Provider::Claude)
+        {
+            let workspace = self.directory.join("discovery");
+            fs::create_dir_all(&workspace)?;
+            let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
+            next.catalog.retain(|c| c.model.provider != "anthropic");
+            next.catalog.extend(discovery.capabilities());
+        }
+        next.runtime.policy.allow_claude_credits = allowed;
+        next.runtime.policy.revision = format!(
+            "desktop-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        );
+        self.save_settings(&next)?;
+        self.runtime.set_policy(next.runtime.policy.clone())?;
+        self.settings = next;
+        self.home(None)
     }
 
     /// Change saved ceilings without rediscovery. Running tasks keep working
@@ -633,6 +676,7 @@ impl AppHost {
                 max_percent,
                 limits,
             } => self.connect(client, workspace.as_deref(), max_percent, &limits),
+            Request::SetClaudeCredits { allowed } => self.set_claude_credits(allowed),
             Request::SetLimits { provider, limits } => self.set_limits(provider, &limits),
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
@@ -692,18 +736,32 @@ impl AppHost {
                 model,
                 &self.settings.catalog,
             )?)?),
+            Request::SetRoleSpeed {
+                expected,
+                role,
+                speed,
+            } => Ok(serde_json::to_value(self.store.set_role_speed(
+                expected,
+                role,
+                speed,
+                &self.settings.catalog,
+            )?)?),
             Request::SetRoleExecution {
                 expected,
                 role,
                 model,
                 effort,
-            } => Ok(serde_json::to_value(self.store.set_role_execution(
-                expected,
-                role,
-                model,
-                effort,
-                &self.settings.catalog,
-            )?)?),
+                speed,
+            } => Ok(serde_json::to_value(
+                self.store.set_role_execution_with_speed(
+                    expected,
+                    role,
+                    model,
+                    effort,
+                    speed,
+                    &self.settings.catalog,
+                )?,
+            )?),
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
@@ -717,6 +775,7 @@ impl AppHost {
             } => {
                 ExecutionSelection::resolve(
                     ExecutionPreferences {
+                        speed: Default::default(),
                         model: Preference::Fixed(model.clone()),
                         effort: Preference::Fixed(effort.clone()),
                     },
@@ -727,6 +786,7 @@ impl AppHost {
                 )?;
                 let mut team = self.store.execution_snapshot(expected)?;
                 team.config.preferences = ExecutionPreferences {
+                    speed: Default::default(),
                     model: Preference::Fixed(model),
                     effort: Preference::Fixed(effort),
                 };

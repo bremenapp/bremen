@@ -28,6 +28,7 @@ fn assignment() -> Assignment {
 }
 fn policy(a: &Assignment) -> Policy {
     Policy {
+        allow_claude_credits: Default::default(),
         revision: "fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),

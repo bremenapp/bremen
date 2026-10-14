@@ -51,13 +51,25 @@ pub struct Client {
 }
 impl Client {
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
+        self.discover_with_credits(store, workspace, false)
+    }
+    pub fn discover_with_credits(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        allow_credits: bool,
+    ) -> Result<Discovery> {
         match self.provider {
             Provider::Codex => {
                 CodexDiscovery::read(store, &self.executable, workspace).map(Discovery::Codex)
             }
-            Provider::Claude => {
-                ClaudeDiscovery::read(store, &self.executable, workspace).map(Discovery::Claude)
-            }
+            Provider::Claude => ClaudeDiscovery::read_with_credits(
+                store,
+                &self.executable,
+                workspace,
+                allow_credits,
+            )
+            .map(Discovery::Claude),
             Provider::Gemini => {
                 GeminiDiscovery::read(store, &self.executable).map(Discovery::Gemini)
             }

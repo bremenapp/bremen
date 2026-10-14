@@ -69,6 +69,8 @@ impl Assignment {
             && self.saved_purpose() == other.saved_purpose()
             && self.selection.as_ref().map(|s| &s.effort)
                 == other.selection.as_ref().map(|s| &s.effort)
+            && self.selection.as_ref().map(|s| s.preferences.speed)
+                == other.selection.as_ref().map(|s| s.preferences.speed)
     }
 }
 
@@ -339,6 +341,8 @@ pub struct Verification {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptReport {
+    #[serde(default)]
+    pub speed_observations: Vec<crate::SpeedObservation>,
     pub attempt: Attempt,
     pub usage: Vec<Usage>,
     /// Observed outer turn requests submitted by Sitta, not provider-internal

@@ -218,7 +218,53 @@ pub struct CodexDiscovery {
 impl CodexDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            let mut speeds = vec![Speed::Standard];
+            let mut unavailable_speeds = Vec::new();
+            for tier in &model.service_tiers {
+                let speed = match tier.as_str() {
+                    "priority" => Speed::Fast,
+                    "ultrafast" => Speed::Ultrafast,
+                    _ => continue,
+                };
+                let included = self.quota.ordinary_usage_allowed == Some(true)
+                    && (matches!(self.plan.as_str(), "pro" | "prolite" | "promax")
+                        || (speed == Speed::Fast
+                            && matches!(
+                                self.plan.as_str(),
+                                "plus" | "team" | "business" | "enterprise"
+                            )));
+                // Ultrafast on Enterprise/Edu is explicitly credit/usage based;
+                // an unknown plan is not proof of a subscription billing path.
+                if included {
+                    if !speeds.contains(&speed) {
+                        speeds.push(speed);
+                    }
+                } else {
+                    unavailable_speeds.push(UnavailableSpeed {
+                        provider_reason: Default::default(),
+
+                        value: speed,
+                        reason: if (speed == Speed::Ultrafast && self.plan == "enterprise")
+                            || matches!(
+                                self.plan.as_str(),
+                                "edu"
+                                    | "edu_plus"
+                                    | "edu_pro"
+                                    | "ent26"
+                                    | "enterprise_cbp_usage_based"
+                                    | "enterprise_cbp_automation"
+                                    | "self_serve_business_usage_based"
+                            ) {
+                            SpeedUnavailableReason::AdditionalBilling
+                        } else {
+                            SpeedUnavailableReason::Unknown
+                        },
+                    });
+                }
+            }
             ModelCapabilities {
+                speeds,
+                unavailable_speeds,
                 unavailable_efforts: if model.efforts.iter().any(|v| v == "ultra") {
                     vec![UnavailableEffort {
                         value: "ultra".into(),
@@ -280,6 +326,18 @@ impl CodexDiscovery {
             &account,
             &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
         )?;
+        let quota = if quota.plan.is_none() {
+            merge_quota(
+                store,
+                &account,
+                CodexQuota {
+                    plan: Some(plan.clone()),
+                    ..quota
+                },
+            )?
+        } else {
+            quota
+        };
         quota.check_included_usage()?;
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
@@ -653,7 +711,7 @@ impl CodexAttempt {
             .context("Codex turn count overflow")?;
         let mut params = json!({"threadId":self.state.thread_id,
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
-            "effort":self.effort, "summary":"auto", "serviceTierForTurn":"default"});
+            "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
         if self.state.native_tools {
             let workspace = store.task(attempt.task_id)?.workspace;
             params["approvalPolicy"] = json!("on-request");

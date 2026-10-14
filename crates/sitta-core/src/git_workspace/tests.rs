@@ -1423,7 +1423,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        28
+        29
     );
     assert!(p
         .store
@@ -1828,6 +1828,8 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
         model: "role-model".into(),
     };
     let catalog = [ModelCapabilities {
+        speeds: Default::default(),
+        unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
         model: model.clone(),
         effort: EffortSupport::ModelDefined,

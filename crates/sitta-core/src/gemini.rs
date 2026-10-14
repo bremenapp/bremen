@@ -122,6 +122,8 @@ impl GeminiDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
+                speeds: Default::default(),
+                unavailable_speeds: Default::default(),
                 unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "google".into(),
