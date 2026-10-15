@@ -8,6 +8,9 @@ struct EventRow: Identifiable, Equatable {
   var detail: String
   var reference: TimelineReference?
   var attemptID: Int64? = nil
+  // The provider model that wrote this row; nil for Sitta's own rows.
+  var model: String? = nil
+  var provider: String? = nil
   var payload: TimelinePayload? = nil
   // Shared work notes are model claims, kept apart from checks and assessments.
   var notes: [SharedWorkNote] = []
@@ -85,7 +88,8 @@ struct TimelineModel {
             id: key,
             source: source.map { "\($0.role) · \($0.model)" } ?? "Sitta",
             kind: entry.kind, text: "", detail: entry.detail,
-            reference: entry.reference, attemptID: source?.attempt_id, payload: entry.payload,
+            reference: entry.reference, attemptID: source?.attempt_id,
+            model: source?.model, provider: source?.provider, payload: entry.payload,
             partial: stream.map { ![.start, .replace].contains($0.operation) } ?? false))
       }
       rows[index].lastSequence = sequence

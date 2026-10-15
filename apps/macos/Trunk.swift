@@ -56,8 +56,15 @@ struct NoteLine: Equatable, Identifiable {
   }
 }
 
+// The model that wrote a piece of Lead prose, named only when a conversation
+// model may have written the user-facing text.
+struct ProseAuthor: Equatable {
+  let model: String
+  let provider: String
+}
+
 enum TrunkBlock: Equatable, Identifiable {
-  case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: String? = nil)
+  case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: ProseAuthor? = nil)
   // Seconds stay nil when the provider gave no observed start and end.
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
   case tools(id: String, tally: ToolTally)
@@ -143,7 +150,7 @@ enum TrunkItem: Equatable, Identifiable {
   case notice(id: String, text: String)
   // A failure outside any attempt, drawn as a red node on the trunk.
   case problem(id: String, text: String)
-  case question(id: String, text: String, author: String? = nil)
+  case question(id: String, text: String, author: ProseAuthor? = nil)
 
   var isFinalLead: Bool {
     if case .lead(let lead) = self { return lead.kind == .final && lead.assessment != nil }
@@ -201,7 +208,8 @@ enum TrunkBuilder {
     if let question = input.question,
       !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
-      let author = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }?.source
+      let asked = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }
+      let author = hasConversation(input) ? asked.flatMap(author) : nil
       items.append(.question(id: "question", text: question, author: author))
     }
     return items
@@ -214,6 +222,30 @@ enum TrunkBuilder {
 
   private static func isConversation(_ chapter: AttemptChapter) -> Bool {
     chapter.source.function == "__lead_conversation"
+  }
+
+  // A task that used a conversation model names the writer of the Lead's final
+  // and conversation prose, including the Lead's own text when writing failed.
+  // Other prose sits under a header that already names its model.
+  private static func hasConversation(_ input: TrunkInput) -> Bool {
+    input.chapters.values.contains(where: isConversation)
+  }
+
+  private static func author(_ row: EventRow) -> ProseAuthor? {
+    guard let model = row.model, let provider = row.provider else { return nil }
+    return ProseAuthor(model: model, provider: provider)
+  }
+
+  private static func attribute(_ blocks: [TrunkBlock], keep: Bool) -> [TrunkBlock] {
+    guard !keep else { return blocks }
+    return blocks.map { block in
+      guard case .prose(let id, let text, let streaming, let interrupted, _) = block else { return block }
+      return .prose(id: id, text: text, streaming: streaming, interrupted: interrupted)
+    }
+  }
+
+  private static func keepsAuthor(_ kind: TrunkLead.Kind, _ input: TrunkInput) -> Bool {
+    hasConversation(input) && (kind == .final || kind == .conversation)
   }
 
   private static func section(
@@ -241,8 +273,9 @@ enum TrunkBuilder {
             && nextChapter(after: chapter, input)?.source.role == chapter.handoff?.to,
           handoffNotes: handoffNotes(chapter.handoff, input),
           assessment: chapter.assessment,
-          blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil,
-            note: { noteLine($0, input) }),
+          blocks: attribute(
+            blocks(rows, checks: checks, ended: chapter.ended_ms != nil, note: { noteLine($0, input) }),
+            keep: keepsAuthor(kind, input)),
           live: live))
     }
     return .branch(
@@ -262,8 +295,9 @@ enum TrunkBuilder {
             && $0.planned_work?.responsibility.scope != nil
             && $0.planned_work?.responsibility.scope == chapter.planned_work?.responsibility.scope
         }.count,
-        blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil,
-          note: { noteLine($0, input) }),
+        blocks: attribute(
+          blocks(rows, checks: checks, ended: chapter.ended_ms != nil, note: { noteLine($0, input) }),
+          keep: false),
         liveLabel: live ? liveLabel(rows) : nil))
   }
 
@@ -313,8 +347,10 @@ enum TrunkBuilder {
           handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
           handoffNotes: lead.handoffNotes,
           assessment: lead.assessment,
-          blocks: blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous,
-            note: { noteLine($0, input) }),
+          blocks: attribute(
+            blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous,
+              note: { noteLine($0, input) }),
+            keep: keepsAuthor(lead.kind, input)),
           live: lead.live))
     case .branch(let b):
       let previous = b.blocks.filter {
@@ -322,9 +358,11 @@ enum TrunkBuilder {
         if case .files = $0 { return false }
         return true
       }
-      let merged = blocks(
-        rows, checks: checks, ended: b.endedMs != nil, before: previous,
-        note: { noteLine($0, input) })
+      let merged = attribute(
+        blocks(
+          rows, checks: checks, ended: b.endedMs != nil, before: previous,
+          note: { noteLine($0, input) }),
+        keep: false)
       items[index] = .branch(
         TrunkBranch(
           attemptID: b.attemptID, title: b.title, role: b.role, symbol: b.symbol, model: b.model,
@@ -399,7 +437,7 @@ enum TrunkBuilder {
         out.append(
           .prose(
             id: row.id, text: row.text, streaming: row.status == .streaming,
-            interrupted: row.status == .interrupted, author: row.source == "Sitta" ? nil : row.source))
+            interrupted: row.status == .interrupted, author: author(row)))
       case "handoff":
         flushTools()
         out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))

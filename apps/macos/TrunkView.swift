@@ -63,7 +63,7 @@ struct TrunkView: View {
           VStack(alignment: .leading, spacing: 4) {
             Text(text).font(Typeface.text(13)).foregroundStyle(Palette.black)
               .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            if let author { Text(author).font(Typeface.text(11)).foregroundStyle(Palette.fog) }
+            if let author { AuthorLine(author: author) }
           }
         }
       }
@@ -134,10 +134,8 @@ private struct LeadView: View {
   var body: some View {
     switch lead.kind {
     case .conversation:
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Lead 대화").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        BlockList(blocks: lead.blocks, live: lead.live)
-      }.padding(.leading, Geometry.leadInset)
+      // The writer line under the prose says who wrote it; no extra header.
+      BlockList(blocks: lead.blocks, live: lead.live).padding(.leading, Geometry.leadInset)
     case .check:
       VStack(alignment: .leading, spacing: 10) {
         TrunkKnot(fill: Palette.sheet, edge: Palette.trunk) {
@@ -340,7 +338,7 @@ private struct BlockList: View {
         (Text(text) + Text(streaming && live ? " ▍" : "").foregroundColor(Palette.black))
           .font(Typeface.text(14)).lineSpacing(5).foregroundStyle(Palette.ink)
           .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
-        if let author { Text(author).font(Typeface.text(11)).foregroundStyle(Palette.fog) }
+        if let author { AuthorLine(author: author) }
         if interrupted { CutTag(text: "중간에 끊김") }
       }
     case .thinking(let id, let seconds, let text, let streaming):
@@ -724,6 +722,20 @@ private struct FoldLine: View {
     }
     .font(Typeface.text(12.5))
     .padding(.top, -8)
+  }
+}
+
+// The model that wrote a user-facing message, shown when a conversation model
+// was in use.
+private struct AuthorLine: View {
+  let author: ProseAuthor
+  var body: some View {
+    HStack(spacing: 5) {
+      Circle().fill(Palette.provider(author.provider)).frame(width: 6, height: 6)
+      Text(author.model).font(Typeface.mono(11)) + Text("가 씀").font(Typeface.text(11))
+    }
+    .foregroundStyle(Palette.fog)
+    .accessibilityElement(children: .combine)
   }
 }
 
