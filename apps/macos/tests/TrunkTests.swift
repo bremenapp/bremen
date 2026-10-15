@@ -292,18 +292,29 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
         if case .lead(let lead) = item { return lead.blocks }
         return []
       }.compactMap { block -> String? in
-        if case .prose(_, "완료 원문", _, _, let source) = block { return source }
+        if case .prose(_, "완료 원문", _, _, let source) = block { return source?.model }
         return nil
       }
-      precondition(answers.count == 1 && answers[0].contains(authorModel))
+      precondition(answers == [authorModel])
     }
-    var questionTimeline = TimelineModel()
-    questionTimeline.apply(page([
-      row(1, attempt: 1, role: "orchestrator", kind: "waiting", text: " 질문 원문 \n"),
-    ], seq: 1))
-    guard case .question(_, " 질문 원문 \n", let questionAuthor) = build(
-      questionTimeline, lead: "orchestrator", question: " 질문 원문 \n").last,
-      questionAuthor?.contains("gpt-6-astra") == true
-    else { fatalError("question bytes or author changed") }
+    // A question names its writer only when the task used a conversation model;
+    // its text bytes are kept as given.
+    for conversational in [false, true] {
+      var questionTimeline = TimelineModel()
+      questionTimeline.apply(page([
+        row(1, attempt: 1, role: "orchestrator", kind: "waiting", text: " 질문 원문 \n"),
+      ], seq: 1, chapters: conversational ? [
+        chapter(2, role: "orchestrator", name: "Lead", symbol: "compass", started: 300,
+          ended: 400, reason: "completed", model: "writer", function: "__lead_conversation"),
+      ] : []))
+      guard case .question(_, " 질문 원문 \n", let questionAuthor) = build(
+        questionTimeline, lead: "orchestrator", question: " 질문 원문 \n").last,
+        questionAuthor?.model == (conversational ? "gpt-6-astra" : nil)
+      else { fatalError("question bytes or author changed") }
+    }
+    // Branch prose never carries a writer line; its header names the model.
+    precondition(!writer.blocks.contains {
+      if case .prose(_, _, _, _, let author) = $0 { author != nil } else { false }
+    })
   }
 }
