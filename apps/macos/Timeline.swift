@@ -7,6 +7,11 @@ struct EventRow: Identifiable, Equatable {
   var text: String
   var detail: String
   var reference: TimelineReference?
+  var attemptID: Int64? = nil
+  var payload: TimelinePayload? = nil
+  // Observed stream boundaries; nil when the provider did not report them.
+  var startedMs: Int64? = nil
+  var endedMs: Int64? = nil
   var status: TimelineStream.Status?
   var partial = false
   var truncated = false
@@ -34,6 +39,12 @@ struct EventRow: Identifiable, Equatable {
 struct TimelineModel {
   private(set) var rows: [EventRow] = []
   private(set) var omitted = false
+  // Chapter, check and receipt facts merge by identity across pages, never by position.
+  private(set) var chapters: [Int64: AttemptChapter] = [:]
+  private(set) var checks: [Int64: TimelineCheck] = [:]
+  private(set) var messages: [Int64: MessageDelivery] = [:]
+  private(set) var task: TimelineTask?
+  private(set) var historyGap = false
   private var cursor: TimelineCursor?
   static let blockBytes = 16_384
 
@@ -41,6 +52,11 @@ struct TimelineModel {
     let next = page.cursor
     if let cursor, cursor.journal != next.journal || cursor.task_id != next.task_id { return }
     if let cursor, next.seq < cursor.seq { return }
+    for chapter in page.chapters { chapters[chapter.attempt_id] = chapter }
+    for check in page.checks { checks[check.command_id] = check }
+    for message in page.messages { messages[message.message_id] = message }
+    task = page.task
+    if page.prior_history_unavailable { historyGap = true }
     if let through = page.omitted_through {
       omitted = true
       rows.removeAll { $0.lastSequence <= through }
@@ -67,10 +83,13 @@ struct TimelineModel {
             id: key,
             source: source.map { "\($0.role) · \($0.model)" } ?? "Sitta",
             kind: entry.kind, text: "", detail: entry.detail,
-            reference: entry.reference,
+            reference: entry.reference, attemptID: source?.attempt_id, payload: entry.payload,
             partial: stream.map { ![.start, .replace].contains($0.operation) } ?? false))
       }
       rows[index].lastSequence = sequence
+      if let payload = entry.payload { rows[index].payload = payload }
+      if let started = stream?.started_ms { rows[index].startedMs = started }
+      if let ended = stream?.ended_ms { rows[index].endedMs = ended }
       guard let stream else {
         let (text, cut) = Self.clip(entry.text, to: Self.blockBytes)
         rows[index].text = text
@@ -106,6 +125,7 @@ struct TimelineModel {
       rows.removeFirst(rows.count - 200)
       omitted = true
     }
+    if omitted { historyGap = true }
     if !page.has_more
       && (!page.capture_unfinished
         || ["Blocked", "Interrupted", "Completed"].contains(page.task.state))

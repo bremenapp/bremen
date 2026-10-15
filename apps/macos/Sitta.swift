@@ -19,10 +19,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       return
     }
     let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 1120, height: 800),
-      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+      contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered, defer: false
     )
-    window.title = "Sitta · 앱 연결 검증"
+    window.title = "Sitta"
+    // The sidebar runs under the traffic lights, as in the canvas.
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
     window.minSize = NSSize(width: 820, height: 620)
     window.isReleasedWhenClosed = false
     window.delegate = self

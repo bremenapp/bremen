@@ -28,7 +28,7 @@ Git·GitHub 전달은 제공사 기본 도구를 사용한다. 로컬 Git·구�
 
 같은 작업 안의 Sitta 역할은 현재 직렬로 인계하며, 역할 간 동시 실행은 미구현이다.
 
-현재 Swift 화면은 기능 검증용이며 캔버스 디자인의 구현 완료를 뜻하지 않는다. 크루 관리·즉석 선택·계획·상세 진행·변경 조회의 데이터가 준비된 것과 정식 화면 연결을 구분한다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
+작업 화면(사이드바·리드 줄기와 역할 가지·입력창·응답 카드·변경 패널)은 캔버스 디자인으로 바꿨고, 새 작업·담당 고르기·크루·설정·휴지통·한도 질문·첫 실행 화면은 아직 기능 검증용이다. 글꼴은 캔버스의 Geist·IBM Plex Sans KR 대신 시스템 글꼴을 쓴다. 실제 제공사 실행으로 작업 화면을 확인하지는 않았다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
 
 ## 저장·성능
 
