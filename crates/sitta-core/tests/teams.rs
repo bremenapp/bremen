@@ -289,6 +289,7 @@ fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
     let first = p.store.default_team().unwrap();
     assert!(p.store.delete_team(first.reference, None).is_err());
     let second = p.store.create_team(config("Second", "b")).unwrap();
+    p.store.create_team(config("Third", "a")).unwrap();
     let explicit = p.task("explicit", Some(second.reference.id));
     let implicit = p.task("implicit", None);
     assert_eq!(explicit.team, Some(second.reference));
@@ -308,6 +309,10 @@ fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
         .is_err());
     assert!(p.store.delete_team(current.reference, None).is_err());
     assert!(p.store.delete_team(current.reference, Some(-1)).is_err());
+    assert!(p
+        .store
+        .delete_team(current.reference, Some(current.reference.id))
+        .is_err());
     p.store
         .delete_team(current.reference, Some(first.reference.id))
         .unwrap();
@@ -327,6 +332,26 @@ fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
         .select_task_team(implicit.id, second.reference.id)
         .is_err());
     assert_eq!(p.task("new-default", None).team, Some(first.reference));
+}
+
+#[test]
+fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
+    let mut p = Project::new();
+    let first = p.store.default_team().unwrap();
+    let second = p.store.copy_team(first.reference, "Second").unwrap();
+    let deleted = p.store.copy_team(first.reference, "Deleted").unwrap();
+    p.store.delete_team(deleted.reference, None).unwrap();
+    for invalid in [first.reference.id, deleted.reference.id, -1] {
+        assert!(p.store.delete_team(first.reference, Some(invalid)).is_err());
+        assert_eq!(p.store.default_team().unwrap(), first);
+        assert_eq!(p.store.teams().unwrap().len(), 2);
+    }
+    p.store.delete_team(first.reference, None).unwrap();
+    p.reopen();
+    assert_eq!(p.store.teams().unwrap(), vec![second.clone()]);
+    assert_eq!(p.store.default_team().unwrap(), second);
+    assert!(p.store.delete_team(second.reference, None).is_err());
+    assert_eq!(p.task("new-default", None).team, Some(second.reference));
 }
 
 #[test]
@@ -387,7 +412,11 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
         .store
         .update_team(a.reference, config("A now uses B", "b"))
         .unwrap();
+    let roles = p.store.roles().unwrap();
     p.store.delete_team(b.reference, None).unwrap();
+    assert_eq!(p.store.task(task_b.id).unwrap().state, TaskState::Running);
+    assert_eq!(p.store.task_execution_snapshot(task_b.id).unwrap(), b);
+    assert_eq!(p.store.roles().unwrap(), roles);
     assert!(p.store.select_task_team(task_a.id, a.reference.id).is_err());
     p.store
         .finish_attempt(run_a.id, Outcome::Succeeded, stopped())

@@ -206,6 +206,9 @@ enum Crew: Decodable, Sendable, Identifiable {
 struct CrewsReply: Decodable, Sendable {
   let crews: [Crew]
   let models: [ModelCapability]
+  // The current saved default is included after crew deletion so one response
+  // updates both the list and the default, without reloading Home.
+  let default_team: ExecutionReference
 }
 
 struct RolesReply: Decodable, Sendable {

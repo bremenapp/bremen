@@ -112,6 +112,10 @@ pub(super) enum Request {
     DeleteRole {
         expected: RoleRef,
     },
+    DeleteTeam {
+        expected: ExecutionRef,
+        replacement_default: Option<i64>,
+    },
     UpdateRoleTeam {
         expected: ExecutionRef,
         bindings: Vec<RoleBinding>,
@@ -376,6 +380,14 @@ impl AppHost {
             "directory": self.directory, "closing": self.closing,
             "cli_updates": self.cli_updates.snapshot(&self.settings.runtime.clients, &self.settings.previous_clients, self.runtime.has_active_work()), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
         )
+    }
+
+    fn crews(&self) -> Result<Value> {
+        Ok(json!({
+            "crews": self.store.crews()?,
+            "models": self.settings.catalog,
+            "default_team": self.store.default_team()?.reference,
+        }))
     }
 
     fn connect(
@@ -960,9 +972,7 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
-            Request::Crews {} => {
-                Ok(json!({ "crews": self.store.crews()?, "models": self.settings.catalog }))
-            }
+            Request::Crews {} => self.crews(),
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
             }
@@ -1012,7 +1022,14 @@ impl AppHost {
             )?)?),
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;
-                Ok(json!({ "crews": self.store.crews()?, "models": self.settings.catalog }))
+                self.crews()
+            }
+            Request::DeleteTeam {
+                expected,
+                replacement_default,
+            } => {
+                self.store.delete_team(expected, replacement_default)?;
+                self.crews()
             }
             Request::UpdateRoleTeam {
                 expected,

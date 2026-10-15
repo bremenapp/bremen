@@ -231,6 +231,12 @@ enum NativeRequests {
     typealias Reply = CrewsReply
     let expected: RoleReference
   }
+  struct DeleteTeam: NativeRequest {
+    static let operation = "delete_team"
+    typealias Reply = CrewsReply
+    let expected: ExecutionReference
+    var replacement_default: Int64? = nil
+  }
   struct UpdateRoleTeam: NativeRequest {
     static let operation = "update_role_team"
     typealias Reply = ExecutionSnapshot

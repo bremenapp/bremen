@@ -2,7 +2,7 @@
 //! Revisions are immutable and shared by tasks;
 //! creating or editing a team never starts a provider or makes a model call.
 use crate::{store::*, *};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -1107,7 +1107,8 @@ impl Store {
     }
 
     /// Hide a team from new selections, retaining revisions used by older tasks.
-    /// Deleting the default requires an explicit replacement in this transaction.
+    /// Deleting the default chooses the sole remaining team, or requires an
+    /// explicit replacement when more than one team remains, in this transaction.
     pub fn delete_team(
         &mut self,
         expected: ExecutionRef,
@@ -1128,7 +1129,15 @@ impl Store {
         ensure!(count > 1, "at least one team must remain");
         let default = choose(&tx, None)?;
         if default.id == expected.id {
-            let next = replacement_default.context("choose a replacement default team")?;
+            let next = match replacement_default {
+                Some(id) => id,
+                None if count == 2 => tx.query_row(
+                    "SELECT id FROM teams WHERE deleted=0 AND ad_hoc=0 AND id!=?1",
+                    [expected.id],
+                    |row| row.get(0),
+                )?,
+                None => bail!("choose a replacement default team"),
+            };
             ensure!(
                 next != expected.id,
                 "replacement default must be another team"
