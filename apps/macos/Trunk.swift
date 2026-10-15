@@ -37,6 +37,25 @@ struct FileTouch: Equatable {
   var name: String { (path as NSString).lastPathComponent }
 }
 
+// One shared note as the trunk shows it. Notes are model claims, never checks or
+// assessments. `passed` only means a Lead handoff referenced the question; the
+// host does not report whether it was answered, so neither does the trunk.
+struct NoteLine: Equatable, Identifiable {
+  let id: Int64
+  let kind: SharedWorkNote.Note.Kind
+  let text: String
+  let references: [String]
+  var target: String? = nil
+  var targetSymbol: RoleSymbol? = nil
+  var passed = false
+  init(_ raw: SharedWorkNote) {
+    id = raw.id
+    kind = raw.note.kind
+    text = raw.note.text
+    references = raw.note.references ?? []
+  }
+}
+
 enum TrunkBlock: Equatable, Identifiable {
   case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: String? = nil)
   // Seconds stay nil when the provider gave no observed start and end.
@@ -46,11 +65,12 @@ enum TrunkBlock: Equatable, Identifiable {
   case error(id: String, text: String)
   case files(id: String, files: [FileTouch])
   case check(TimelineCheck)
+  case notes(id: String, lines: [NoteLine])
 
   var id: String {
     switch self {
     case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
-      .modelChange(let id, _), .error(let id, _), .files(let id, _):
+      .modelChange(let id, _), .error(let id, _), .files(let id, _), .notes(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
     }
@@ -75,6 +95,12 @@ struct TrunkBranch: Equatable {
   let blocks: [TrunkBlock]
   // What the running attempt is doing now, from its latest running tool.
   var liveLabel: String?
+  var notes: [NoteLine] {
+    blocks.flatMap { block -> [NoteLine] in
+      if case .notes(_, let lines) = block { return lines }
+      return []
+    }
+  }
   // Expanded by default when something needs a look: work in progress, a failed
   // check or an error. The rest fold to one line.
   var foldedByDefault: Bool {
@@ -101,6 +127,9 @@ struct TrunkLead: Equatable {
   let handoffSymbol: RoleSymbol?
   // The handoff target is working now.
   var handoffLive = false
+  // Shared notes the Lead put into this handoff: questions to address, or facts
+  // and concerns it chose to pass on.
+  var handoffNotes: [NoteLine] = []
   let assessment: TaskPlanState.Evidence.Assessment?
   let blocks: [TrunkBlock]
   let live: Bool
@@ -210,8 +239,11 @@ enum TrunkBuilder {
           handoffName: target?.role_name ?? chapter.handoff?.to, handoffSymbol: target?.role_symbol,
           handoffLive: input.running && nextChapter(after: chapter, input)?.ended_ms == nil
             && nextChapter(after: chapter, input)?.source.role == chapter.handoff?.to,
+          handoffNotes: handoffNotes(chapter.handoff, input),
           assessment: chapter.assessment,
-          blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil), live: live))
+          blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil,
+            note: { noteLine($0, input) }),
+          live: live))
     }
     return .branch(
       TrunkBranch(
@@ -230,8 +262,27 @@ enum TrunkBuilder {
             && $0.planned_work?.responsibility.scope != nil
             && $0.planned_work?.responsibility.scope == chapter.planned_work?.responsibility.scope
         }.count,
-        blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
+        blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil,
+          note: { noteLine($0, input) }),
         liveLabel: live ? liveLabel(rows) : nil))
+  }
+
+  // Who a question is for and whether a later Lead handoff carried it. Target IDs
+  // resolve through the task's own attempts; unknown IDs stay as given.
+  static func noteLine(_ raw: SharedWorkNote, _ input: TrunkInput) -> NoteLine {
+    var line = NoteLine(raw)
+    guard raw.note.kind == .question, let target = raw.note.target else { return line }
+    let attempt = input.chapters.values.first { $0.source.role == target }
+    line.target = attempt?.role_name ?? target
+    line.targetSymbol = attempt?.role_symbol ?? (target == input.leadRole ? .compass : nil)
+    line.passed = input.chapters.values.contains { $0.handoff?.note_refs?.contains(raw.id) == true }
+    return line
+  }
+
+  private static func handoffNotes(_ handoff: RoleHandoff?, _ input: TrunkInput) -> [NoteLine] {
+    guard let refs = handoff?.note_refs, !refs.isEmpty else { return [] }
+    let notes = input.rows.flatMap(\.notes)
+    return refs.compactMap { id in notes.first { $0.id == id }.map(NoteLine.init) }
   }
 
   // The attempt that started right after this one, which a Lead handoff starts.
@@ -269,7 +320,9 @@ enum TrunkBuilder {
         if case .files = $0 { return false }
         return true
       }
-      let merged = blocks(rows, checks: checks, ended: b.endedMs != nil, before: previous)
+      let merged = blocks(
+        rows, checks: checks, ended: b.endedMs != nil, before: previous,
+        note: { noteLine($0, input) })
       items[index] = .branch(
         TrunkBranch(
           attemptID: b.attemptID, title: b.title, role: b.role, symbol: b.symbol, model: b.model,
@@ -285,7 +338,8 @@ enum TrunkBuilder {
   // Running tools are left to the live line, and an ended chapter's file chips
   // replace its edit counts.
   static func blocks(
-    _ rows: [EventRow], checks: [TimelineCheck], ended: Bool, before: [TrunkBlock] = []
+    _ rows: [EventRow], checks: [TimelineCheck], ended: Bool, before: [TrunkBlock] = [],
+    note: (SharedWorkNote) -> NoteLine = { NoteLine($0) }
   ) -> [TrunkBlock] {
     var out = before
     var files: [FileTouch] = []
@@ -334,6 +388,11 @@ enum TrunkBuilder {
           .thinking(id: row.id, seconds: seconds, text: row.text, streaming: row.status == .streaming))
       case "explanation", "answer", "output", "response", "result":
         flushTools()
+        // A notes entry carries its notes; its text is only the host's caption.
+        if !row.notes.isEmpty {
+          out.append(.notes(id: row.id, lines: row.notes.map(note)))
+          continue
+        }
         guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
         out.append(
           .prose(
@@ -433,7 +492,7 @@ enum TrunkBuilder {
     case .continuing: "이어짐"
     case .checksFailedReturn: "검사 실패로 돌아옴"
     case .awaitingResponse: "응답을 기다림"
-    case .cancelled: "중단됨"
+    case .cancelled: "멈춤"
     case .error: "오류로 멈춤"
     case nil: nil
     }

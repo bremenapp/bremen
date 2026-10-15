@@ -49,6 +49,24 @@ struct RequestEnvelope<Request: NativeRequest>: Encodable {
 }
 
 enum NativeRequests {
+  struct RecommendRoles: NativeRequest {
+    static let operation = "recommend_roles"
+    typealias Reply = CreatedTaskReply
+    let model: ModelIdentity
+    let effort: Effort
+  }
+  struct RoleRecommendations: NativeRequest {
+    static let operation = "role_recommendations"
+    typealias Reply = RoleRecommendationPreview
+    let task_id: Int64
+  }
+  struct ApplyRoleRecommendation: NativeRequest {
+    static let operation = "apply_role_recommendation"
+    typealias Reply = RoleRevision
+    let task_id: Int64
+    let revision: Int64
+    let role: RoleReference
+  }
   struct Open: NativeRequest {
     static let operation = "open"
     typealias Reply = HomeReply

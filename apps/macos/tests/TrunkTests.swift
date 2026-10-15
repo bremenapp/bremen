@@ -190,6 +190,55 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       fatalError("problem node")
     }
 
+    // Shared notes become a notes block; the host caption is never shown as prose.
+    // A question counts as passed only when a Lead handoff references its ID.
+    let notesJSON = #"""
+      [{"id":11,"attempt_id":2,"role":"implementation","note":{"kind":"fact","text":"키 없이 다시 보냄",
+        "references":["src/retry.ts:88"],"target":null}},
+       {"id":12,"attempt_id":2,"role":"implementation","note":{"kind":"question",
+        "text":"재시도 상한이 지켜지는지","references":null,"target":"verification"}},
+       {"id":13,"attempt_id":2,"role":"implementation","note":{"kind":"question",
+        "text":"버튼 문구를 바꿀지","references":null,"target":"orchestrator"}}]
+      """#
+    guard case .object(var noteRow) = row(
+      3, attempt: 2, kind: "explanation", text: "공유 작업 노트 · 모델의 주장")
+    else { fatalError() }
+    noteRow["notes"] = fixtureJSON(notesJSON)
+    let passOn = #"{"from":"orchestrator","to":"verification","reason":"질문 넘김","note_refs":[12]}"#
+    var noted = TimelineModel()
+    noted.apply(
+      page(
+        [
+          row(2, attempt: 2, kind: "answer", text: "고쳤어요"), .object(noteRow),
+          row(4, attempt: 3, role: "orchestrator", kind: "answer", text: "확인했어요"),
+        ], seq: 4,
+        chapters: [
+          chapter(1, role: "orchestrator", name: "Lead", symbol: "compass", started: 100,
+            ended: 200, reason: "continuing", handoff: handoff),
+          chapter(2, role: "implementation", name: "Implementation", symbol: "code", started: 300,
+            ended: 900, reason: "completed"),
+          chapter(3, role: "orchestrator", name: "Lead", symbol: "compass", started: 1000,
+            ended: 1100, reason: "continuing", handoff: passOn),
+          chapter(4, role: "verification", name: "Verification", symbol: "shield_check",
+            started: 1200),
+        ]))
+    let notedItems = build(noted, lead: "orchestrator")
+    guard case .branch(let writer) = notedItems.first(where: {
+      if case .branch(let b) = $0 { return b.attemptID == 2 } else { return false }
+    }) else { fatalError("noted branch: \(notedItems)") }
+    precondition(!writer.blocks.contains {
+      if case .prose(_, let text, _, _) = $0 { text.hasPrefix("공유 작업 노트") } else { false }
+    })
+    precondition(writer.notes.map(\.id) == [11, 12, 13])
+    precondition(writer.notes[0].references == ["src/retry.ts:88"] && writer.notes[0].target == nil)
+    precondition(writer.notes[1].target == "Verification" && writer.notes[1].targetSymbol == .shieldCheck)
+    precondition(writer.notes[1].passed && !writer.notes[2].passed)
+    precondition(writer.notes[2].target == "Lead")
+    guard case .lead(let router) = notedItems.first(where: {
+      if case .lead(let l) = $0 { return l.attemptID == 3 } else { return false }
+    }) else { fatalError("routing lead") }
+    precondition(router.handoffNotes.map(\.text) == ["재시도 상한이 지켜지는지"])
+
     // Durations format as minutes and seconds.
     precondition(Clock.format(134_000) == "2:14" && Clock.format(5_000) == "0:05")
 
