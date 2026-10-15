@@ -852,7 +852,9 @@ impl Store {
                     };
                     member.effort_requires_selection = match &choices.model {
                         Preference::Fixed(model) => {
-                            if member.execution.speed != previous_execution.speed {
+                            if member.execution.speed != previous_execution.speed
+                                || member.execution.model != previous_execution.model
+                            {
                                 catalog
                                     .iter()
                                     .find(|entry| &entry.model == model)

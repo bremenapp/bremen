@@ -645,22 +645,26 @@ private struct SpeedChoices: View {
 private struct RoleDefaultsView: View {
   @ObservedObject var model: AppModel
   let role: RoleRevision
-  @State private var modelIndex = -1
+  @State private var selectedModel: JSON = .null
   @State private var effort = ""
   @State private var speed = Speed.standard
-  private var chosen: JSON { model.catalog.indices.contains(modelIndex) ? model.catalog[modelIndex] : .null }
+  private var modelIndex: Int { model.catalog.firstIndex { $0["model"] == selectedModel } ?? -1 }
+  private var chosen: JSON { model.catalog.first { $0["model"] == selectedModel } ?? .null }
   private func load() {
-    modelIndex = model.catalog.firstIndex { entry in
+    selectedModel = model.catalog.first { entry in
       guard let identity = role.definition.model else { return false }
       return entry["model"]["provider"].text == identity.provider && entry["model"]["account"].text == identity.account
         && entry["model"]["product"].text == identity.product && entry["model"]["model"].text == identity.model
-    } ?? -1
+    }?["model"] ?? .null
     if case .level(let value) = role.definition.effort { effort = value } else { effort = "" }
     speed = role.definition.speed
   }
   var body: some View {
     DisclosureGroup(role.definition.name + " 기본값") {
-      Picker("모델", selection: Binding(get: { modelIndex }, set: { modelIndex = $0; effort = "" })) {
+      Picker("모델", selection: Binding(get: { modelIndex }, set: {
+        selectedModel = model.catalog.indices.contains($0) ? model.catalog[$0]["model"] : .null
+        effort = ""
+      })) {
         Text("선택 필요").tag(-1)
         ForEach(Array(model.catalog.enumerated()), id: \.offset) { index, entry in
           Text(entry["model"]["product"].text + " · " + entry["model"]["model"].text).tag(index)

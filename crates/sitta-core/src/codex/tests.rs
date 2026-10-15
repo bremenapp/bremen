@@ -1846,7 +1846,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 let root = tempfile::tempdir().unwrap();
                 let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
                 let before = if with_previous {
-                    read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap()
+                    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap()
                 } else {
                     CodexQuota::default()
                 };
@@ -1860,7 +1860,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                     raw["rateLimitsByLimitId"] = json!({"codex":bucket});
                 }
                 let strict_error = protocol::quota("display", &raw, now().unwrap()).unwrap_err();
-                let error = read_quota_snapshot(&mut store, "display", &raw).unwrap_err();
+                let error = read_quota_snapshot(&mut store, "display", &raw, None).unwrap_err();
                 assert_eq!(error.to_string(), strict_error.to_string());
                 let usage = store.usage_windows().unwrap();
                 assert_eq!(usage.len(), 1);
@@ -1883,10 +1883,24 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
 }
 
 #[test]
+fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), Some("pro")).unwrap();
+    let mut raw = screen_quota_reply();
+    raw["rateLimits"]["primary"]["usedPercent"] = Value::Null;
+    for (plan, expected) in [("plus", Some("plus")), ("unknown", None)] {
+        assert!(read_quota_snapshot(&mut store, "display", &raw, Some(plan)).is_err());
+        assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
+        assert!(saved_screen_quota(&store).check_included_usage().is_err());
+    }
+}
+
+#[test]
 fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap();
+    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap();
     let old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
     let event = json!({"limitId":"codex", "primary":{
         "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
@@ -1921,7 +1935,7 @@ fn screen_partial_codex_reads_do_not_attribute_other_accounts_or_buckets() {
             let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
             raw["rateLimitsByLimitId"] = json!({"other":bucket});
         }
-        assert!(read_quota_snapshot(&mut store, "display", &raw).is_err());
+        assert!(read_quota_snapshot(&mut store, "display", &raw, None).is_err());
         assert!(store.usage_windows().unwrap().is_empty());
     }
 }
@@ -2214,4 +2228,26 @@ fn speed_billing_and_missing_capabilities_fail_before_codex_execution() {
     p.discovery.models[0].service_tiers.clear();
     assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
     assert!(!p.root.path().join("turn-requests").exists());
+}
+
+#[test]
+fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn() {
+    let mut p = Project::with_speed("speed-supported", "low", Speed::Ultrafast);
+    assert_eq!(p.discovery.quota.plan.as_deref(), Some("pro"));
+    let mut session = p.connect();
+    for plan in ["plus", "unknown", "enterprise"] {
+        p.mode(&format!("plan-{plan}"));
+        assert!(session.start_turn(&mut p.store, "must not submit").is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+        let expected = (plan != "unknown").then_some(plan);
+        assert_eq!(session.state.quota.plan.as_deref(), expected);
+        let usage = p.store.usage_windows().unwrap();
+        assert_eq!(usage[0].plan.as_deref(), expected);
+    }
+    session.abort(&mut p.store, Outcome::Failed).unwrap();
+    p.mode("plan-plus");
+    let fresh =
+        CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
+    assert_eq!(fresh.plan, "plus");
+    assert_eq!(fresh.quota.plan.as_deref(), Some("plus"));
 }

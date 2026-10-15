@@ -374,6 +374,7 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         plan: value
             .pointer("/rateLimits/planType")
             .and_then(Value::as_str)
+            .filter(|plan| !plan.is_empty() && *plan != "unknown")
             .map(str::to_owned),
         display_windows: None,
         observations: Vec::new(),

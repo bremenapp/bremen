@@ -434,7 +434,32 @@ impl AppHost {
             "추가 크레딧 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
         );
         let mut next = self.settings.clone();
-        if let Some(client) = next
+        if !allowed {
+            // Revoking spending permission must work while the CLI is offline.
+            // Retain advertised support, but make every Fast choice unavailable.
+            for capability in next
+                .catalog
+                .iter_mut()
+                .filter(|c| c.model.provider == "anthropic")
+            {
+                let advertised = capability.speeds.contains(&Speed::Fast)
+                    || capability
+                        .unavailable_speeds
+                        .iter()
+                        .any(|s| s.value == Speed::Fast);
+                capability.speeds.retain(|s| *s != Speed::Fast);
+                capability
+                    .unavailable_speeds
+                    .retain(|s| s.value != Speed::Fast);
+                if advertised {
+                    capability.unavailable_speeds.push(UnavailableSpeed {
+                        value: Speed::Fast,
+                        reason: SpeedUnavailableReason::CreditsNotAllowed,
+                        provider_reason: None,
+                    });
+                }
+            }
+        } else if let Some(client) = next
             .runtime
             .clients
             .iter()

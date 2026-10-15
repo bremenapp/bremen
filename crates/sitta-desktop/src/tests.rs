@@ -2343,6 +2343,106 @@ fn crew_speed_edits_preserve_shared_model_and_effort_settings() -> Result<()> {
 }
 
 #[test]
+fn role_model_changes_revalidate_crew_speed_overrides_before_saving() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    let mut other = host.settings.catalog[0].clone();
+    other.model.model = "standard-only".into();
+    other.speeds = vec![Speed::Standard];
+    host.settings.catalog.push(other.clone());
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut definition = lead.definition.clone();
+    definition.model = Some(host.settings.catalog[0].model.clone());
+    definition.effort = Some("high".into());
+    let lead =
+        host.store
+            .update_role(lead.reference, definition.clone(), &host.settings.catalog)?;
+    let team = host.store.create_role_team(
+        "Fast override",
+        &[RoleBinding {
+            role: lead.reference,
+            model: None,
+            effort: None,
+            speed: Some(Speed::Fast),
+            required: false,
+        }],
+        None,
+        &host.settings.catalog,
+    )?;
+    host.store.set_default_team(team.reference.id)?;
+    let workspace = tempfile::tempdir()?;
+    let task = host
+        .store
+        .create_task("pin original model and speed", workspace.path())?;
+    let pinned = host.store.task_execution_snapshot(task.id)?;
+    definition.model = Some(other.model);
+    assert!(host
+        .store
+        .update_role(lead.reference, definition, &host.settings.catalog)
+        .is_err());
+    assert_eq!(
+        host.store
+            .roles()?
+            .into_iter()
+            .find(|r| r.reference.id == lead.reference.id)
+            .unwrap(),
+        lead
+    );
+    assert_eq!(host.store.execution_snapshot(team.reference)?, team);
+    assert_eq!(host.store.task_execution_snapshot(task.id)?, pinned);
+    Ok(())
+}
+
+#[test]
+fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let client = p.fixture(FixtureProvider::Claude)?;
+    fs::write(
+        client.executable.parent().unwrap().join("mode"),
+        "fast-enabled",
+    )?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Claude,
+            executable: client.executable.clone(),
+        },
+        workspace: None,
+        max_percent: 80.0,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+    fs::remove_file(&client.executable)?;
+    host.dispatch(Request::SetClaudeCredits { allowed: false })?;
+    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    let capability = host
+        .settings
+        .catalog
+        .iter()
+        .find(|m| m.model.provider == "anthropic")
+        .unwrap();
+    assert!(capability.validate_speed(Speed::Fast).is_err());
+    assert_eq!(
+        capability.unavailable_speeds[0].reason,
+        SpeedUnavailableReason::CreditsNotAllowed
+    );
+    assert!(host
+        .dispatch(Request::SetClaudeCredits { allowed: true })
+        .is_err());
+    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut reopened = AppHost::open(p.root.path())?;
+    assert!(!reopened.settings.runtime.policy.allow_claude_credits);
+    reopened.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Result<()> {
     let (p, mut host) = fixture()?;
     let client = p.fixture(FixtureProvider::Claude)?;
