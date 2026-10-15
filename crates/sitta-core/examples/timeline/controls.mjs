@@ -55,7 +55,7 @@ export function startControls(context) {
     }
     if (state.pending_messages) $('control-status').textContent += ` 후속 메시지 ${state.pending_messages}개를 저장했습니다. ${state.recovering || state.recovery ? '종료 확인을 마친 뒤 실행 버튼으로 반영하세요.' : !state.running ? '실행 버튼으로 반영하세요.' : '현재 단계의 종료 확인 뒤 반영합니다.'}`;
     $('answer-form').hidden = false;
-    $('control-question').textContent = state.question || '이 작업에 보낼 메시지';
+    $('control-question').textContent = state.question || state.limit_question?.reason || '이 작업에 보낼 메시지';
     $('recover').hidden = !state.recovery;
     $('recover').disabled = disabled || !state.recovery;
     $('cancel').textContent = state.recovering ? '확인 중단' : '실행 취소';
@@ -131,7 +131,7 @@ export function startControls(context) {
     const text = $('control-answer').value;
     if (!text.trim()) return;
     if (!messageReceipt || messageReceipt.text !== text) messageReceipt = {message_id:crypto.randomUUID(), text,
-      ...(state?.question ? {reply_to:state.workflow_revision} : {})};
+      ...((state?.question || state?.limit_question) ? {reply_to:state.workflow_revision} : {})};
     const result = await send('message', messageReceipt);
     if (result) {
       if ($('control-answer').value === text) $('control-answer').value = '';

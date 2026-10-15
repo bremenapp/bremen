@@ -127,6 +127,35 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     let tally = branch.blocks.compactMap { if case .tools(_, let t) = $0 { t } else { nil } }.first
     precondition(tally?.modified == 0 && tally?.failed == 1)
 
+    // Cleanup previews show eight targets; the timeline must keep every command
+    // inspectable, including still-running and failed commands.
+    var commandTimeline = TimelineModel()
+    let commandRows = (1...17).map { id in
+      row(id, attempt: 2, kind: "tool",
+        payload: tool("cmd-\(id)", status: id == 17 ? "Running" : "Failed", kind: "command", path: "."),
+        reference: "{\"kind\":\"tool\",\"id\":\(id)}")
+    }
+    commandTimeline.apply(page(commandRows, seq: 17))
+    let records = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false)
+      .flatMap { block -> [CommandRecord] in
+        if case .tools(_, let tally) = block { return tally.records }
+        return []
+      }
+    precondition(records.count == 17)
+    precondition(records.map { $0.reference?.id } == (1...17).map { Int64($0) })
+    precondition(records.allSatisfy { $0.reference?.kind == .tool })
+    let readCommand = tool("read", status: "Completed", kind: "read", path: "README.md")
+      .replacingOccurrences(of: "\"command\":null", with: "\"command\":\"cat README.md\"")
+    commandTimeline.apply(page([row(18, attempt: 2, kind: "tool", payload: readCommand,
+      reference: #"{"kind":"tool","id":18}"#)], seq: 18))
+    let readRecords = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false)
+      .flatMap { block -> [CommandRecord] in
+        if case .tools(_, let tally) = block { return tally.records }
+        return []
+      }
+    precondition(readRecords.last?.command == "cat README.md")
+    precondition(readRecords.last?.reference == TimelineReference(kind: .tool, id: 18))
+
     // Line counts stay unknown unless the provider reported them.
     let files = branch.blocks.compactMap { if case .files(_, let f) = $0 { f } else { nil } }.first
     precondition(files?.first { $0.path == "src/retry.ts" }?.additions == 38)

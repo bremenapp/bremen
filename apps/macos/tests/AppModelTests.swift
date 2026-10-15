@@ -168,6 +168,12 @@ private func checkLimitAnswer() {
   fields["control"] = .object(control)
   native.reply("open_task", .object(fields))
   precondition(model.control?.limit_question?.role == "writing")
+  precondition(model.control?.question == nil)
+  model.draft = "기다리기"
+  model.sendMessage()
+  let message = native.request("action")["action"]
+  precondition(message["action"].text == "message" && message["reply_to"].int == 3)
+  native.reply("action", error: "local fixture response")
   let other = ModelIdentity(provider: "openai", account: "a", product: "codex", model: "gpt-6-astra")
   model.action(.answerLimit(.switchModel(other, effort: .level("medium"))))
   let sent = native.request("action")["action"]

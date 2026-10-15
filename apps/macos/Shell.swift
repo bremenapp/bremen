@@ -237,7 +237,10 @@ struct StatusIcon: View {
 enum UsageWindowLabel {
   // Short labels everywhere: 5h, 7d.
   static func text(_ window: ProviderUsage.Window) -> String {
-    guard let minutes = window.duration_minutes, minutes > 0 else { return window.window }
+    text(minutes: window.duration_minutes, fallback: window.window)
+  }
+  static func text(minutes: Int64?, fallback: String) -> String {
+    guard let minutes, minutes > 0 else { return fallback }
     return minutes % 1440 == 0 ? "\(minutes / 1440)d" : "\(max(1, minutes / 60))h"
   }
 }
@@ -519,7 +522,8 @@ struct ResponseCard: View {
     if let prompt = model.control?.pending {
       if prompt.kind.contains("cleanup") {
         StopCard(
-          detail: prompt.detail.pretty, confirm: { model.action(.respond(true)) },
+          detail: prompt.cleanupDescription, references: ApprovalPrompt.cleanupReferences(prompt.detail),
+          inspect: model.inspect, confirm: { model.action(.respond(true)) },
           unknown: { model.action(.respond(false)) }, enabled: model.canAct)
       } else {
         ApprovalCard(
@@ -528,7 +532,9 @@ struct ResponseCard: View {
           enabled: model.canAct)
       }
     } else if model.control?.recovery != nil && model.control?.running != true {
-      StopCard(detail: nil, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct)
+      StopCard(detail: ApprovalPrompt.cleanupDescription(model.control?.recovery_detail ?? .null),
+        references: ApprovalPrompt.cleanupReferences(model.control?.recovery_detail ?? .null),
+        inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct)
     } else if let question = model.control?.limit_question {
       // Stop confirmation comes first; the limit question waits behind it.
       LimitCard(model: model, question: question)
@@ -538,10 +544,12 @@ struct ResponseCard: View {
 
 private struct StopCard: View {
   let detail: String?
+  let references: [TimelineReference]
+  let inspect: (TimelineReference) -> Void
   let confirm: () -> Void
   let unknown: (() -> Void)?
   let enabled: Bool
-  @State private var showDetail = false
+  @State private var showDetail = true
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
@@ -554,8 +562,14 @@ private struct StopCard: View {
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
         ScrollView {
-          Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
-            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+          VStack(alignment: .leading, spacing: 8) {
+            Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
+              .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
+              Button("명령 \(index + 1) 원문 보기") { inspect(reference) }
+                .buttonStyle(.plain).font(Typeface.text(12)).disabled(!enabled)
+            }
+          }
         }
         .frame(maxHeight: 140).padding(8)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))

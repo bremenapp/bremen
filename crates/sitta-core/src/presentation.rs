@@ -78,6 +78,33 @@ pub(crate) fn duration_minutes(window: &str) -> Option<i64> {
         value => value.strip_suffix('m')?.parse().ok().filter(|n| *n > 0),
     }
 }
+/// Display projection only; policy enforcement uses the original model rules.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PolicyWindow {
+    pub provider: String,
+    pub window: String,
+    pub duration_minutes: Option<i64>,
+    pub percent: f64,
+}
+impl Policy {
+    pub fn windows(&self) -> Vec<PolicyWindow> {
+        let mut seen = std::collections::HashSet::new();
+        let mut windows = Vec::new();
+        for model in &self.models {
+            for limit in &model.limits {
+                if seen.insert((&model.model.provider, &limit.window)) {
+                    windows.push(PolicyWindow {
+                        provider: model.model.provider.clone(),
+                        window: limit.window.clone(),
+                        duration_minutes: duration_minutes(&limit.window),
+                        percent: limit.max_percent,
+                    });
+                }
+            }
+        }
+        windows
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderUsage {
     #[serde(default)]
@@ -283,6 +310,52 @@ impl std::fmt::Write for BoundedPatch {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    #[test]
+    fn policy_windows_include_known_durations_and_preserve_unknowns() {
+        let mut policy = Policy {
+            allow_claude_credits: false,
+            revision: "test".into(),
+            models: vec![ModelPolicy {
+                model: ModelId {
+                    provider: "p".into(),
+                    account: "a".into(),
+                    product: "s".into(),
+                    model: "m".into(),
+                },
+                allow_workspace_write: true,
+                limits: [
+                    "300m",
+                    "10080m",
+                    "gemini-weekly",
+                    "3p-weekly",
+                    "unknown",
+                    "0m",
+                ]
+                .into_iter()
+                .map(|window| QuotaLimit {
+                    continue_until_reset: None,
+                    window: window.into(),
+                    max_percent: 90.0,
+                    max_age_ms: 60000,
+                })
+                .collect(),
+            }],
+        };
+        policy.models.push(policy.models[0].clone());
+        let windows = policy.windows();
+        assert_eq!(windows.len(), 6);
+        assert_eq!(
+            windows
+                .iter()
+                .map(|w| w.duration_minutes)
+                .collect::<Vec<_>>(),
+            vec![Some(300), Some(10080), Some(10080), Some(10080), None, None]
+        );
+        assert!(windows.iter().all(|w| w.percent == 90.0));
+        let wire = serde_json::to_value(windows).unwrap();
+        assert_eq!(wire[0]["duration_minutes"], 300);
+        assert!(wire[4].get("duration_minutes").unwrap().is_null());
+    }
     #[test]
     fn screen_current_folder_uses_creation_content_and_keeps_binary_and_budget_gaps(
     ) -> anyhow::Result<()> {

@@ -11,6 +11,7 @@ private enum Geometry {
 
 struct TrunkView: View {
   let items: [TrunkItem]
+  let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
   @State private var toggled: Set<String> = []
 
@@ -68,9 +69,9 @@ struct TrunkView: View {
         }
       }
     case .lead(let lead):
-      LeadView(lead: lead, usage: usage, expanded: binding(item.id, default: lead.kind != .check))
+      LeadView(lead: lead, inspect: inspect, usage: usage, expanded: binding(item.id, default: lead.kind != .check))
     case .branch(let branch):
-      BranchView(branch: branch, expanded: binding(item.id, default: !branch.foldedByDefault))
+      BranchView(branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault))
     }
   }
 
@@ -128,6 +129,7 @@ private struct DoneBadge: View {
 
 private struct LeadView: View {
   let lead: TrunkLead
+  let inspect: (TimelineReference) -> Void
   let usage: TaskUsageReport?
   @Binding var expanded: Bool
 
@@ -135,7 +137,7 @@ private struct LeadView: View {
     switch lead.kind {
     case .conversation:
       // The writer line under the prose says who wrote it; no extra header.
-      BlockList(blocks: lead.blocks, live: lead.live).padding(.leading, Geometry.leadInset)
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
     case .check:
       VStack(alignment: .leading, spacing: 10) {
         TrunkKnot(fill: Palette.sheet, edge: Palette.trunk) {
@@ -153,7 +155,7 @@ private struct LeadView: View {
           }.buttonStyle(.plain)
         }
         if expanded && !lead.blocks.isEmpty {
-          BlockList(blocks: lead.blocks, live: lead.live).padding(.leading, Geometry.leadInset)
+          BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
         }
       }
     case .plan, .final:
@@ -175,7 +177,7 @@ private struct LeadView: View {
           FoldLine(text: reason)
         }
         if expanded && !lead.blocks.isEmpty {
-          BlockList(blocks: lead.blocks, live: lead.live)
+          BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live)
         }
       }
       .padding(.leading, Geometry.leadInset)
@@ -211,6 +213,7 @@ private struct HandoffTarget: View {
 
 private struct BranchView: View {
   let branch: TrunkBranch
+  let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -226,7 +229,7 @@ private struct BranchView: View {
         .accessibilityLabel("\(branch.role), \(branch.title)")
         .accessibilityHint(expanded ? "접기" : "펼치기")
       if expanded {
-        BlockList(blocks: branch.blocks, live: now, spine: now ? .now : .done)
+        BlockList(blocks: branch.blocks, inspect: inspect, live: now, spine: now ? .now : .done)
         if now, let label = branch.liveLabel {
           LiveLine(text: label)
         }
@@ -301,6 +304,7 @@ private struct BranchLines: Shape {
 private struct BlockList: View {
   enum Spine { case none, now, done }
   let blocks: [TrunkBlock]
+  let inspect: (TimelineReference) -> Void
   let live: Bool
   var spine: Spine = .none
   @State private var openThinking: Set<String> = []
@@ -358,18 +362,7 @@ private struct BlockList: View {
         }
       }
     case .tools(_, let tally):
-      HStack(spacing: 6) {
-        Chevron(open: false)
-        if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "읽음") }
-        if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "수정") }
-        if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "명령") }
-        if tally.failed > 0 {
-          ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "실패", tone: Palette.red)
-        }
-        if tally.declined > 0 {
-          ToolChip(symbol: "nosign", count: tally.declined, label: "거절", tone: Palette.fog)
-        }
-      }
+      CommandTools(tally: tally, inspect: inspect)
     case .modelChange(_, let text):
       HStack(spacing: 6) {
         Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
@@ -826,5 +819,44 @@ private struct Chevron: View {
     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
       .foregroundStyle(Palette.faint)
       .rotationEffect(.degrees(open ? 90 : 0))
+  }
+}
+
+private struct CommandTools: View {
+  let tally: ToolTally
+  let inspect: (TimelineReference) -> Void
+  @State private var expanded = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button { expanded.toggle() } label: {
+        HStack(spacing: 6) {
+          if !tally.records.isEmpty {
+            Chevron(open: expanded)
+            Text("명령 기록").font(Typeface.text(12))
+          }
+          if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "읽음") }
+          if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "수정") }
+          if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "명령") }
+          if tally.failed > 0 {
+            ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "실패", tone: Palette.red)
+          }
+          if tally.declined > 0 {
+            ToolChip(symbol: "nosign", count: tally.declined, label: "거절", tone: Palette.fog)
+          }
+        }
+      }.buttonStyle(.plain).disabled(tally.records.isEmpty)
+        .accessibilityLabel("명령 기록 보기")
+      if expanded {
+        ForEach(tally.records) { record in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(record.command ?? "명령: 알 수 없음").lineLimit(3)
+            Text("실행 위치: \(record.directory ?? "알 수 없음")").lineLimit(2)
+            if let reference = record.reference {
+              Button("원문 보기") { inspect(reference) }.buttonStyle(.plain)
+            }
+          }.font(Typeface.mono(11)).foregroundStyle(Palette.fog).textSelection(.enabled)
+        }
+      }
+    }
   }
 }

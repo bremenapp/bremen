@@ -23,7 +23,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let control = fixtureControl("session")
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
-      "recovery", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
+      "recovery", "recovery_detail", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
       "publication", "limit_question", "waiting_until", "task_plan", "native_plan",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
@@ -297,8 +297,23 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(updatedTeam.config.instructions == inheritedTeam.config.instructions)
     precondition(updatedTeam.config.effort(for: updatedTeam.config.roles[0]) == .level("high"))
     precondition(!afterDeletion.crews.contains { $0.name == "Removed role" })
+    precondition(home.policy.windows.first { $0.window == "300m" }?.duration_minutes == 300)
+    precondition(home.policy.windows.first { $0.window == "10080m" }?.duration_minutes == 10080)
+    let cleanup = try decode(ApprovalPrompt.self, "cleanup_prompt")
+    precondition(cleanup.cleanupDescription.contains("print("))
+    precondition(cleanup.cleanupDescription.contains("실행 위치:"))
+    precondition(!cleanup.cleanupDescription.contains("알 수 없음"))
+    let unknownTargets = fixtureJSON(#"{"targets":[{"command":null,"working_directory":null,"truncated":false}],"targets_omitted":false}"#)
+    precondition(ApprovalPrompt.cleanupDescription(unknownTargets) == "명령: 알 수 없음\n실행 위치: 알 수 없음")
+    let clippedTargets = fixtureJSON(#"{"targets":[{"command":"python…","working_directory":"/tmp","truncated":true}],"targets_omitted":true}"#)
+    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("일부만 표시"))
+    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("표시하지 않은 명령"))
+    let targetLinks = fixtureJSON(#"{"targets":[{"tool_id":7},{"command_id":9},{"command":null}]}"#)
+    precondition(ApprovalPrompt.cleanupReferences(targetLinks) == [
+      TimelineReference(kind: .tool, id: 7), TimelineReference(kind: .command, id: 9)])
+    precondition(ApprovalPrompt.cleanupDescription(.null) == "명령: 알 수 없음\n실행 위치: 알 수 없음")
     let limit = try decode(ControlSnapshot.self, "limit_control")
-    precondition(limit.limit_question!.resets_ms > 0 && limit.question != nil)
+    precondition(limit.limit_question!.resets_ms > 0 && limit.question == nil)
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)

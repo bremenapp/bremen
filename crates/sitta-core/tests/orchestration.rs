@@ -3545,7 +3545,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
 #[test]
 fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Codex])?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
     let first = request(
         &models.catalog,
         Provider::Codex,
@@ -3563,8 +3563,26 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.resets_ms > now);
-    assert!(question.reason.contains("quota limit reached"));
+    assert_eq!(question.reason, "Sitta에 설정한 사용량 상한에 닿았습니다.");
     assert!(!question.waiting);
+    assert!(!question.models.is_empty());
+    let page = p.store.timeline(p.task.id, None, 100)?;
+    let text = page
+        .entries
+        .iter()
+        .map(|e| format!("{} {}", e.text, e.detail))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for account in std::iter::once(&question.model.account)
+        .chain(question.models.iter().map(|m| &m.model.account))
+    {
+        assert!(!text.contains(account), "{text}");
+    }
+    for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
+        assert!(!text.contains(forbidden), "{text}");
+    }
+    assert!(text.contains(&question.role));
+    assert!(text.contains(question.window.as_deref().unwrap()));
     let bypass = Assignment {
         purpose: None,
         model: first.model.clone(),
@@ -4499,8 +4517,8 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
     ));
     let next = p.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(next.window, question.window);
+    assert_eq!(next.reason, "제공사가 알려 준 사용 한도에 닿았습니다.");
     assert!(!next.can_continue);
-    assert!(next.reason.contains("quota limit reached"));
     let flow = p.store.workflow(p.task.id)?.unwrap();
     assert!(p
         .store

@@ -371,12 +371,14 @@ impl AppHost {
     fn home(&self, before: Option<i64>) -> Result<Value> {
         let overview = self.runtime.overview(before, 50)?;
         let usage = self.store.usage_windows()?;
+        let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
+        policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
             json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
             "projects": self.settings.projects, "project_modes": self.settings.project_modes,
-            "policy": self.settings.runtime.policy,
+            "policy": policy,
             "directory": self.directory, "closing": self.closing,
             "cli_updates": self.cli_updates.snapshot(&self.settings.runtime.clients, &self.settings.previous_clients, self.runtime.has_active_work()), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
         )

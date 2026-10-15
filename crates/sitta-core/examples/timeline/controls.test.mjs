@@ -145,6 +145,12 @@ test('follow-up composer stays available and retries a lost receipt with the sam
     await nodes['answer-form'].listeners.submit({preventDefault(){}});
     assert.equal(posts[6].reply_to, 21);
     assert.notEqual(posts[6].message_id, posts[5].message_id);
+    state = {...state, running:false, question:null, limit_question:{reason:'Sitta 상한에 닿았습니다.'}, workflow_revision:22};
+    await poll();
+    assert.equal(nodes['control-question'].textContent, state.limit_question.reason);
+    nodes['control-answer'].value = '기다리기';
+    await nodes['answer-form'].listeners.submit({preventDefault(){}});
+    assert.equal(posts[7].reply_to, 22);
   } finally {
     for (const [key,value] of Object.entries(originals)) {
       if (value === undefined) delete globalThis[key]; else globalThis[key] = value;

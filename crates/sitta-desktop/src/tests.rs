@@ -781,6 +781,21 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
+    let (cleanup_project, mut cleanup_host) = fixture()?;
+    command(&cleanup_project, &cleanup_host, "print('cleanup target')")?;
+    run(&mut cleanup_host)?;
+    let permission = wait(&cleanup_host, |s| s.pending.is_some())?;
+    respond(&mut cleanup_host, &permission)?;
+    let cleanup = wait(&cleanup_host, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_cleanup")
+    })?;
+    replies.insert(
+        "cleanup_prompt".into(),
+        serde_json::to_value(cleanup.pending.as_ref().unwrap())?,
+    );
+    cleanup_host.dispatch(Request::Shutdown {})?;
     let (limit_project, mut limit_host) = fixture()?;
     limit_project.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut limit_host)?;
@@ -1087,9 +1102,23 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         let (p, mut host) = fixture()?;
         p.mode(FixtureProvider::Codex, "quota-high")?;
         run(&mut host)?;
-        let question = wait(&host, |s| !s.running && s.question.is_some())?;
+        let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
         assert!(!question.can_run);
+        assert!(question.question.is_none());
+        let page = host.store.timeline(p.task.id, None, 200)?;
+        let body = page
+            .entries
+            .iter()
+            .map(|e| format!("{} {}", e.text, e.detail))
+            .collect::<Vec<_>>()
+            .join("\n");
         let details = question.limit_question.as_ref().unwrap();
+        assert!(!body.contains(&details.model.account));
+        for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
+            assert!(!body.contains(forbidden), "{body}");
+        }
+        assert!(body.contains(&details.role));
+        assert!(body.contains(details.window.as_deref().unwrap()));
         assert!(details.resets_ms > 0);
         assert_eq!(details.model, host.settings.catalog[0].model);
         let request: Request = if structured {
@@ -1171,7 +1200,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         assert!(restored.waiting_until.is_none());
         assert!(reopened.store.report(p.task.id)?.attempts.is_empty());
         if answer == "기다리기" && !structured {
-            assert!(restored.question.is_some());
+            assert!(restored.limit_question.is_some());
         }
         reopened.dispatch(Request::Shutdown {})?;
     }
@@ -1183,7 +1212,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| !s.running && s.question.is_some())?;
+    let original = wait(&host, |s| !s.running && s.limit_question.is_some())?;
     assert!(host
         .store
         .limit_question(p.task.id)?
@@ -1330,7 +1359,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let question = wait(&host, |s| !s.running && s.question.is_some())?;
+    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
     response(
         &p,
         &host,

@@ -171,7 +171,9 @@ fn recover(
         delegated_tools: false,
         input_request: None,
     };
-    if !host.ask("recovery_cleanup", json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}))? {
+    let mut detail = cleanup::recovered(&store, target)?;
+    detail.as_object_mut().unwrap().extend(json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}).as_object().unwrap().clone());
+    if !host.ask("recovery_cleanup", detail)? {
         return Ok(false);
     }
     // Serialize accepting the receipt with Cancel/close, then verify the same
