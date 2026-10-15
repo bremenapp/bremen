@@ -1408,3 +1408,35 @@ fn first_snapshot_also_requires_baseline_ancestry() {
     current[3].zombie = true;
     assert!(!unexplained_processes(&baseline, &current).unwrap());
 }
+
+#[test]
+fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
+    let mut child = Command::new("/bin/sleep").arg("0.1").spawn().unwrap();
+    let pid = child.id() as i32;
+    let live = observe(pid).unwrap().unwrap();
+    until(|| peek_exit(&child).unwrap().is_some());
+    let checked = (|| -> Result<()> {
+        let zombie = observe(pid)?.context("unreaped process must remain observable")?;
+        ensure!(
+            zombie.identity == live.identity && zombie.zombie,
+            "missing zombie identity"
+        );
+        ensure!(
+            list_pids(4, unsafe { libc::getuid() })?.contains(&pid),
+            "missing listed zombie"
+        );
+        ensure!(
+            final_user_snapshot(
+                std::slice::from_ref(&live),
+                std::slice::from_ref(&zombie),
+                &[pid],
+                observe
+            )?,
+            "stable zombie is not a surviving writer"
+        );
+        Ok(())
+    })();
+    child.wait().unwrap();
+    checked.unwrap();
+    assert!(observe(pid).unwrap().is_none());
+}
