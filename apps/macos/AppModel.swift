@@ -482,6 +482,18 @@ final class AppModel: ObservableObject {
       }
     } catch { self.error = error.localizedDescription }
   }
+  func setRoleConversation(_ role: RoleRevision, identity: JSON, effort: JSON) {
+    do {
+      var definition = role.definition
+      definition.conversation = identity == .null ? nil : ConversationModel(
+        model: try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity)),
+        effort: try JSONDecoder().decode(Effort.self, from: JSONEncoder().encode(effort)))
+      submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
+        self.refreshHome()
+        self.refreshRoles()
+      }
+    } catch { self.error = error.localizedDescription }
+  }
   func setCrewSpeed(_ team: TeamRow, member: JSON, speed: Speed?) {
     submit(NativeRequests.SetRoleSpeed(expected: team.reference, role: member["definition"]["id"].int,
       speed: speed)) { _ in self.refreshHome() }

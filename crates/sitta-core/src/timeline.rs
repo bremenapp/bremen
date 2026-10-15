@@ -33,6 +33,8 @@ pub struct TimelineCursor {
 pub struct TimelineSource {
     pub attempt_id: i64,
     pub role: String,
+    #[serde(default)]
+    pub function: Option<String>,
     pub provider: String,
     pub model: String,
 }
@@ -153,6 +155,7 @@ pub(crate) fn source(db: &Connection, attempt_id: i64) -> Result<TimelineSource>
     let a = store::attempt(db, attempt_id)?;
     Ok(TimelineSource {
         attempt_id,
+        function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
         role: a.assignment.role,
         provider: a.assignment.model.provider,
         model: a.assignment.model.model,
@@ -339,8 +342,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=30).contains(&version),
-            "timeline requires a Sitta schema v14 through v30 database"
+            app == 0x53495454 && (14..=31).contains(&version),
+            "timeline requires a Sitta schema v14 through v31 database"
         );
         Ok(Self { db })
     }

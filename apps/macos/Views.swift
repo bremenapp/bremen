@@ -368,7 +368,7 @@ private struct TaskUsageView: View {
           ForEach(report.rows) { row in
             GridRow {
               VStack(alignment: .leading, spacing: 3) {
-                Text("\(row.id.role) · \(row.modelLabel)")
+                Text("\(row.roleLabel) · \(row.modelLabel)")
                 if let reported = row.id.reportedModel, reported != row.id.assigned.model {
                   Text("배정 모델: \(row.id.assigned.model)").foregroundStyle(.secondary)
                 }
@@ -514,6 +514,7 @@ private struct RoleRecommendationsView: View {
 private struct RoleDefaultsView: View {
   @ObservedObject var model: AppModel
   let role: RoleRevision
+  var conversation = false
   @State private var selectedModel: JSON = .null
   @State private var effort = ""
   @State private var speed = Speed.standard
@@ -521,20 +522,21 @@ private struct RoleDefaultsView: View {
   private var chosen: JSON { model.catalog.first { $0["model"] == selectedModel } ?? .null }
   private func load() {
     selectedModel = model.catalog.first { entry in
-      guard let identity = role.definition.model else { return false }
+      guard let identity = conversation ? role.definition.conversation?.model : role.definition.model else { return false }
       return entry["model"]["provider"].text == identity.provider && entry["model"]["account"].text == identity.account
         && entry["model"]["product"].text == identity.product && entry["model"]["model"].text == identity.model
     }?["model"] ?? .null
-    if case .level(let value) = role.definition.effort { effort = value } else { effort = "" }
+    if case .level(let value) = (conversation ? role.definition.conversation?.effort : role.definition.effort) { effort = value } else { effort = "" }
     speed = role.definition.speed
   }
   var body: some View {
-    DisclosureGroup(role.definition.name + " 기본값") {
+    DisclosureGroup(conversation ? "Lead 대화 모델" : role.definition.name + " 기본값") {
+      if conversation { Text("질문과 최종 응답의 문장만 작성합니다. 비워 두면 Lead가 직접 쓰며 호출이 늘지 않습니다.").font(.caption).foregroundStyle(.secondary) }
       Picker("모델", selection: Binding(get: { modelIndex }, set: {
         selectedModel = model.catalog.indices.contains($0) ? model.catalog[$0]["model"] : .null
         effort = ""
       })) {
-        Text("선택 필요").tag(-1)
+        Text(conversation ? "Lead 모델이 직접 작성" : "선택 필요").tag(-1)
         ForEach(Array(model.catalog.enumerated()), id: \.offset) { index, entry in
           Text(entry["model"]["product"].text + " · " + entry["model"]["model"].text).tag(index)
         }
@@ -549,23 +551,24 @@ private struct RoleDefaultsView: View {
           }
         }
       }
-      if !chosen["speeds"].items.isEmpty {
+      if !conversation && !chosen["speeds"].items.isEmpty {
         Picker("Speed", selection: Binding(get: { speed.rawValue }, set: { speed = Speed(rawValue: $0) ?? speed })) {
           SpeedChoices(capability: chosen)
         }
-      } else if chosen != .null && speed != .standard {
+      } else if !conversation && chosen != .null && speed != .standard {
         Text("이 모델은 이전 speed 선택을 지원하지 않습니다.").font(.caption)
         Button("이전 speed 선택 해제") { speed = .standard }
       }
-      Button("역할 기본값 저장") {
+      Button(conversation ? "대화 모델 저장" : "역할 기본값 저장") {
         let value: JSON = chosen["effort"]["kind"].text == "model_defined"
           ? .object(["kind": .string("model_defined")])
           : .object(["kind": .string("level"), "value": .string(effort)])
-        model.setRoleDefaults(role, identity: chosen["model"], effort: value, speed: speed)
-      }.disabled(model.busy || chosen == .null
+        if conversation { model.setRoleConversation(role, identity: chosen["model"], effort: value) }
+        else { model.setRoleDefaults(role, identity: chosen["model"], effort: value, speed: speed) }
+      }.disabled(model.busy || (!conversation && chosen == .null)
         || (chosen["effort"]["kind"].text == "levels" && !chosen["effort"]["values"].items.map(\.text).contains(effort))
-        || (!chosen["speeds"].items.isEmpty && !chosen["speeds"].items.map(\.text).contains(speed.rawValue))
-        || (chosen["speeds"].items.isEmpty && speed != .standard))
+        || (!conversation && !chosen["speeds"].items.isEmpty && !chosen["speeds"].items.map(\.text).contains(speed.rawValue))
+        || (!conversation && chosen["speeds"].items.isEmpty && speed != .standard))
     }.onAppear { load() }.onChange(of: role) { _, _ in load() }
   }
 }
@@ -580,6 +583,7 @@ private struct RoleSpeedsView: View {
           .font(.caption).foregroundStyle(.secondary)
         ForEach(model.roles) { role in
           RoleDefaultsView(model: model, role: role)
+          if role.definition.name == "Lead" { RoleDefaultsView(model: model, role: role, conversation: true) }
         }
         if let team {
           ForEach(Array(team.config["roles"].items.enumerated()), id: \.offset) { _, member in

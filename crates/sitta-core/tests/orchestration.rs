@@ -14,6 +14,8 @@ const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.st
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
+#[path = "lead_conversation/mod.rs"]
+mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
 #[path = "shared_notes/mod.rs"]
@@ -1221,7 +1223,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        30
+        31
     );
     Ok(())
 }
@@ -2576,6 +2578,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            conversation: None,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,

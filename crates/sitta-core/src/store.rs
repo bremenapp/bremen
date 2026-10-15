@@ -321,11 +321,16 @@ fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
             "supervised process cleanup has not been recorded"
         );
     }
-    let progress = latest_checkpoint(db, task.id)?
-        .context("missing task checkpoint")?
-        .progress;
-    // Record the actual final artifacts, even if the model could not summarize before stopping.
-    checkpoint(db, task, Some(value), progress)?;
+    let saved = latest_checkpoint(db, task.id)?.context("missing task checkpoint")?;
+    // Prose cannot replace the Lead's checkpoint or its completion evidence.
+    if crate::orchestration::conversation::is_assignment(&value.assignment) {
+        ensure!(
+            task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
+            "conversation changed the workspace; cleanup and reconciliation are required"
+        );
+    } else {
+        checkpoint(db, task, Some(value), saved.progress)?;
+    }
     db.execute("DELETE FROM leases WHERE attempt_id=?1", [value.id])?;
     state(
         db,
@@ -483,7 +488,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 30, "database requires a newer Sitta version");
+            ensure!(version <= 31, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -504,7 +509,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 30, "database requires a newer Sitta version");
+        ensure!(version <= 31, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -662,6 +667,10 @@ impl Store {
         if version < 30 {
             tx.execute_batch("CREATE TABLE IF NOT EXISTS shared_notes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),role TEXT NOT NULL,data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS shared_notes_task ON shared_notes(task_id,id); PRAGMA user_version=30;")?;
+        }
+        if version < 31 {
+            // Older writers would discard optional conversation settings and pending prose.
+            tx.pragma_update(None, "user_version", 31)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1188,7 +1197,7 @@ impl Store {
         )?;
         #[cfg(not(target_os = "macos"))]
         let preserve_role = false;
-        if !preserve_role {
+        if !preserve_role && !crate::orchestration::conversation::is_assignment(&value.assignment) {
             crate::task_plan::invalidate_role(&tx, task_id, &value.assignment.role)?;
         }
         tx.execute(

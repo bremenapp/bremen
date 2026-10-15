@@ -57,7 +57,7 @@ struct NoteLine: Equatable, Identifiable {
 }
 
 enum TrunkBlock: Equatable, Identifiable {
-  case prose(id: String, text: String, streaming: Bool, interrupted: Bool)
+  case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: String? = nil)
   // Seconds stay nil when the provider gave no observed start and end.
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
   case tools(id: String, tally: ToolTally)
@@ -69,7 +69,7 @@ enum TrunkBlock: Equatable, Identifiable {
 
   var id: String {
     switch self {
-    case .prose(let id, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
+    case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
       .modelChange(let id, _), .error(let id, _), .files(let id, _), .notes(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
@@ -116,7 +116,7 @@ struct TrunkBranch: Equatable {
 }
 
 struct TrunkLead: Equatable {
-  enum Kind: Equatable { case plan, check, final }
+  enum Kind: Equatable { case plan, check, final, conversation }
   let attemptID: Int64
   let kind: Kind
   let startedMs: Int64?
@@ -143,7 +143,7 @@ enum TrunkItem: Equatable, Identifiable {
   case notice(id: String, text: String)
   // A failure outside any attempt, drawn as a red node on the trunk.
   case problem(id: String, text: String)
-  case question(id: String, text: String)
+  case question(id: String, text: String, author: String? = nil)
 
   var isFinalLead: Bool {
     if case .lead(let lead) = self { return lead.kind == .final && lead.assessment != nil }
@@ -153,7 +153,7 @@ enum TrunkItem: Equatable, Identifiable {
   var id: String {
     switch self {
     case .gap(let id, _), .user(let id, _, _), .notice(let id, _), .problem(let id, _),
-      .question(let id, _):
+      .question(let id, _, _):
       id
     case .lead(let lead): "lead-\(lead.attemptID)"
     case .branch(let branch): "branch-\(branch.attemptID)"
@@ -178,7 +178,8 @@ enum TrunkBuilder {
     }
     var seen = Set<Int64>()
     let lastLeadAttempt = input.chapters.values
-      .filter { isLead($0, input) }.max { $0.started_ms < $1.started_ms }?.attempt_id
+      .filter { isLead($0, input) && !isConversation($0) }
+      .max { $0.started_ms < $1.started_ms }?.attempt_id
     for segment in segments {
       guard let attempt = segment.attempt, let chapter = input.chapters[attempt] else {
         items += segment.rows.compactMap { trunkLevel($0, input) }
@@ -197,10 +198,11 @@ enum TrunkBuilder {
     where !seen.contains(chapter.attempt_id) && chapter.ended_ms == nil {
       items.append(section(chapter, rows: [], input: input, lastLead: lastLeadAttempt))
     }
-    if let question = input.question?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !question.isEmpty
+    if let question = input.question,
+      !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
-      items.append(.question(id: "question", text: question))
+      let author = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }?.source
+      items.append(.question(id: "question", text: question, author: author))
     }
     return items
   }
@@ -208,6 +210,10 @@ enum TrunkBuilder {
   static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
     guard let lead = input.leadRole else { return false }
     return chapter.source.role == lead
+  }
+
+  private static func isConversation(_ chapter: AttemptChapter) -> Bool {
+    chapter.source.function == "__lead_conversation"
   }
 
   private static func section(
@@ -220,6 +226,7 @@ enum TrunkBuilder {
       let firstLead = input.chapters.values.filter { isLead($0, input) }
         .min { $0.started_ms < $1.started_ms }?.attempt_id
       let kind: TrunkLead.Kind =
+        isConversation(chapter) ? .conversation :
         chapter.end_reason == .completed && chapter.attempt_id == lastLead && chapter.handoff == nil
         ? .final : chapter.attempt_id == firstLead ? .plan : .check
       let target = chapter.handoff.flatMap { handoff in
@@ -293,6 +300,22 @@ enum TrunkBuilder {
     let checks = input.checks.values.filter { $0.after_attempt_id == attempt }
       .sorted { $0.started_ms < $1.started_ms }
     switch items[index] {
+    case .lead(let lead):
+      let previous = lead.blocks.filter {
+        if case .check = $0 { return false }
+        if case .files = $0 { return false }
+        return true
+      }
+      items[index] = .lead(
+        TrunkLead(
+          attemptID: lead.attemptID, kind: lead.kind, startedMs: lead.startedMs,
+          endedMs: lead.endedMs, handoff: lead.handoff, handoffName: lead.handoffName,
+          handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
+          handoffNotes: lead.handoffNotes,
+          assessment: lead.assessment,
+          blocks: blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous,
+            note: { noteLine($0, input) }),
+          live: lead.live))
     case .branch(let b):
       let previous = b.blocks.filter {
         if case .check = $0 { return false }
@@ -376,7 +399,7 @@ enum TrunkBuilder {
         out.append(
           .prose(
             id: row.id, text: row.text, streaming: row.status == .streaming,
-            interrupted: row.status == .interrupted))
+            interrupted: row.status == .interrupted, author: row.source == "Sitta" ? nil : row.source))
       case "handoff":
         flushTools()
         out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))

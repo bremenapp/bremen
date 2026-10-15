@@ -1,29 +1,30 @@
 import Foundation
 
-private func source(_ attempt: Int64, _ role: String) -> String {
-  #"{"attempt_id":\#(attempt),"role":"\#(role)","provider":"openai","model":"gpt-6-astra"}"#
+private func source(_ attempt: Int64, _ role: String, model: String = "gpt-6-astra", function: String? = nil) -> String {
+  #"{"attempt_id":\#(attempt),"role":"\#(role)","provider":"openai","model":"\#(model)","function":\#(function.map { "\"\($0)\"" } ?? "null")}"#
 }
 private func chapter(
   _ attempt: Int64, role: String, name: String, symbol: String, started: Int64,
-  ended: Int64? = nil, reason: String? = nil, handoff: String? = nil
+  ended: Int64? = nil, reason: String? = nil, handoff: String? = nil,
+  model: String = "gpt-6-astra", function: String? = nil, assessment: String? = nil
 ) -> JSON {
   fixtureJSON(
     #"""
-    {"attempt_id":\#(attempt),"source":\#(source(attempt, role)),"role_name":"\#(name)",
+    {"attempt_id":\#(attempt),"source":\#(source(attempt, role, model: model, function: function)),"role_name":"\#(name)",
      "role_symbol":"\#(symbol)","planned_work":{"plan_revision":1,"responsibility":
      {"role":"\#(role)","scope":"\#(name) scope","acceptance":"done","requires_review":false}},
      "started_ms":\#(started),"ended_ms":\#(ended.map(String.init) ?? "null"),
-     "end_reason":\#(reason.map { "\"\($0)\"" } ?? "null"),"assessment":null,
+     "end_reason":\#(reason.map { "\"\($0)\"" } ?? "null"),"assessment":\#(assessment ?? "null"),
      "handoff":\#(handoff ?? "null")}
     """#)
 }
 private func row(_ seq: Int, attempt: Int64?, role: String = "implementation", kind: String,
   text: String = "", detail: String = "", payload: String? = nil, stream: String? = nil,
-  reference: String? = nil
+  reference: String? = nil, model: String = "gpt-6-astra"
 ) -> JSON {
   var fields: [String: JSON] = [
     "seq": .integer(Int64(seq)), "at_ms": .integer(Int64(seq)),
-    "source": attempt.map { fixtureJSON(source($0, role)) } ?? .null,
+    "source": attempt.map { fixtureJSON(source($0, role, model: model)) } ?? .null,
     "kind": .string(kind), "text": .string(text), "detail": .string(detail),
     "reference": reference.map(fixtureJSON) ?? .null, "truncated": .bool(false),
   ]
@@ -169,7 +170,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     // A running chapter shows no file chips or running-tool counts yet.
     precondition(!current.blocks.contains { if case .files = $0 { true } else { false } })
     precondition(!current.blocks.contains { if case .tools = $0 { true } else { false } })
-    guard case .question(_, "정책을 알려 주세요") = later.last else { fatalError("question last") }
+    guard case .question(_, "정책을 알려 주세요", _) = later.last else { fatalError("question last") }
 
     // A running attempt with no rows yet still appears.
     var fresh = TimelineModel()
@@ -226,7 +227,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       if case .branch(let b) = $0 { return b.attemptID == 2 } else { return false }
     }) else { fatalError("noted branch: \(notedItems)") }
     precondition(!writer.blocks.contains {
-      if case .prose(_, let text, _, _) = $0 { text.hasPrefix("공유 작업 노트") } else { false }
+      if case .prose(_, let text, _, _, _) = $0 { text.hasPrefix("공유 작업 노트") } else { false }
     })
     precondition(writer.notes.map(\.id) == [11, 12, 13])
     precondition(writer.notes[0].references == ["src/retry.ts:88"] && writer.notes[0].target == nil)
@@ -238,7 +239,71 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     }) else { fatalError("routing lead") }
     precondition(router.handoffNotes.map(\.text) == ["재시도 상한이 지켜지는지"])
 
+    // Interleaved host rows merge back into the Lead without losing shared notes.
+    guard case .object(var leadNoteRow) = row(
+      6, attempt: 3, role: "orchestrator", kind: "explanation", text: "공유 작업 노트")
+    else { fatalError() }
+    leadNoteRow["notes"] = fixtureJSON(notesJSON)
+    noted.apply(page([
+      row(5, attempt: nil, kind: "notice", text: "실행 상태 확인"), .object(leadNoteRow),
+    ], seq: 6))
+    guard case .lead(let mergedRouter) = build(noted, lead: "orchestrator").first(where: {
+      if case .lead(let l) = $0 { return l.attemptID == 3 } else { return false }
+    }) else { fatalError("merged routing lead") }
+    precondition(mergedRouter.handoffNotes.map(\.id) == [12])
+    let mergedNotes = mergedRouter.blocks.flatMap { block -> [NoteLine] in
+      if case .notes(_, let notes) = block { return notes }
+      return []
+    }
+    precondition(mergedNotes.map(\.id) == [11, 12, 13])
+    precondition(mergedNotes[1].target == "Verification"
+      && mergedNotes[1].targetSymbol == .shieldCheck && mergedNotes[1].passed)
+
     // Durations format as minutes and seconds.
     precondition(Clock.format(134_000) == "2:14" && Clock.format(5_000) == "0:05")
+
+    // A prose-only attempt cannot replace the Lead's final assessment. Failed
+    // prose appears later under its original author, after the writer's rows.
+    for succeeded in [false, true] {
+      var conversation = TimelineModel()
+      let author: Int64 = succeeded ? 2 : 1
+      let authorModel = succeeded ? "writer" : "gpt-6-astra"
+      conversation.apply(page([
+        row(1, attempt: 1, role: "orchestrator", kind: "handoff", text: "결정 수락"),
+        row(2, attempt: 2, role: "orchestrator", kind: "assignment", model: "writer"),
+        row(3, attempt: author, role: "orchestrator", kind: "answer",
+          text: "완료 원문", model: authorModel),
+      ], seq: 3, chapters: [
+        chapter(1, role: "orchestrator", name: "Lead", symbol: "compass", started: 100,
+          ended: 200, reason: "completed",
+          assessment: #"{"summary":"검증 완료","evidence":"실행 결과","limitations":["미확인 범위"]}"#),
+        chapter(2, role: "orchestrator", name: "Lead", symbol: "compass", started: 300,
+          ended: 400, reason: succeeded ? "completed" : "error", model: "writer",
+          function: "__lead_conversation"),
+      ]))
+      let result = build(conversation, lead: "orchestrator", running: false)
+      precondition(result.filter(\.isFinalLead).count == 1)
+      guard case .lead(let final) = result.first,
+        final.kind == .final, final.assessment?.summary == "검증 완료",
+        final.assessment?.evidence == "실행 결과",
+        final.assessment?.limitations == ["미확인 범위"]
+      else { fatalError("conversation replaced structured completion: \(result)") }
+      let answers = result.flatMap { item -> [TrunkBlock] in
+        if case .lead(let lead) = item { return lead.blocks }
+        return []
+      }.compactMap { block -> String? in
+        if case .prose(_, "완료 원문", _, _, let source) = block { return source }
+        return nil
+      }
+      precondition(answers.count == 1 && answers[0].contains(authorModel))
+    }
+    var questionTimeline = TimelineModel()
+    questionTimeline.apply(page([
+      row(1, attempt: 1, role: "orchestrator", kind: "waiting", text: " 질문 원문 \n"),
+    ], seq: 1))
+    guard case .question(_, " 질문 원문 \n", let questionAuthor) = build(
+      questionTimeline, lead: "orchestrator", question: " 질문 원문 \n").last,
+      questionAuthor?.contains("gpt-6-astra") == true
+    else { fatalError("question bytes or author changed") }
   }
 }

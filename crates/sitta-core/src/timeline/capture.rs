@@ -134,6 +134,7 @@ impl Store {
                 e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
                     attempt_id: a.id,
+                    function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
                     role: a.assignment.role.clone(),
                     provider: a.assignment.model.provider.clone(),
                     model: a.assignment.model.model.clone(),
@@ -155,6 +156,10 @@ impl Store {
         Ok(())
     }
     fn capture_content(&mut self, a: &Attempt, content: &ContentEvent) -> Result<()> {
+        // Prose is published once its strict response envelope is accepted.
+        if crate::orchestration::conversation::is_assignment(&a.assignment) {
+            return Ok(());
+        }
         ensure!(
             !content.turn_id.is_empty()
                 && content.turn_id.len() <= 1024
@@ -192,6 +197,7 @@ impl Store {
         e.truncated = content.truncated;
         e.source = Some(TimelineSource {
             attempt_id: a.id,
+            function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
             role: a.assignment.role.clone(),
             provider: a.assignment.model.provider.clone(),
             model: a.assignment.model.model.clone(),
