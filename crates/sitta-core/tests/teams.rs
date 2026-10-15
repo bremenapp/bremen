@@ -735,7 +735,7 @@ fn read_only_calls_cannot_be_assigned_workspace_writes() {
     let team = p.store.create_team(config("Read only", "a")).unwrap();
     let task = p.task("read-only", Some(team.reference.id));
     let mut writing = proposal("a");
-    writing.role = "explore".into();
+    writing.role = "architecture".into();
     writing.purpose = Some(Purpose::ReadOnly);
     let error = start(&mut p.store, task.id, writing.clone()).unwrap_err();
     assert!(error.to_string().contains("writes do not match"));
@@ -745,7 +745,7 @@ fn read_only_calls_cannot_be_assigned_workspace_writes() {
             .unwrap()
             .assignment
             .role,
-        "explore"
+        "architecture"
     );
 }
 
@@ -867,7 +867,7 @@ fn initial_calls_use_work_regardless_of_role_name() {
     let mut p = Project::new();
     let team = p.store.create_team(config("Purposes", "a")).unwrap();
     for (role, purpose) in [
-        ("explore", orchestration::Purpose::Work),
+        ("architecture", orchestration::Purpose::Work),
         ("verification", orchestration::Purpose::Work),
         ("implementation", orchestration::Purpose::Work),
     ] {
@@ -962,7 +962,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         p.store.role_revision(role.reference).unwrap().definition,
         role.definition
     );
-    assert_eq!(p.store.roles().unwrap().len(), 6);
+    assert_eq!(p.store.roles().unwrap().len(), 8);
     let new_task = p.task("role-new", Some(a.reference.id));
     assert_eq!(
         p.store
@@ -1048,7 +1048,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         p.store.execution_snapshot(task.team.unwrap()).unwrap(),
         snapshot
     );
-    assert_eq!(p.store.roles().unwrap().len(), 5);
+    assert_eq!(p.store.roles().unwrap().len(), 7);
     assert_eq!(p.store.teams().unwrap().len(), 1);
     assert!(p
         .store
@@ -1084,7 +1084,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
 #[test]
 fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definitions() {
     let mut p = Project::new();
-    assert_eq!(p.store.roles().unwrap().len(), 5);
+    assert_eq!(p.store.roles().unwrap().len(), 7);
     let role = p
         .store
         .create_role(
@@ -2152,10 +2152,12 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     let roles = p.store.roles().unwrap();
     for (name, expected) in [
         ("Lead", RoleSymbol::Compass),
-        ("Explore", RoleSymbol::MagnifyingGlass),
+        ("Architecture", RoleSymbol::Layers),
         ("Implementation", RoleSymbol::Code),
         ("Verification", RoleSymbol::ShieldCheck),
-        ("General", RoleSymbol::Sparkles),
+        ("Design", RoleSymbol::Eye),
+        ("Writing", RoleSymbol::Pen),
+        ("Diagram", RoleSymbol::Nodes),
     ] {
         assert_eq!(
             roles
@@ -2219,6 +2221,16 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
             .symbol,
         RoleSymbol::Sparkles
     );
+    for name in ["Architecture", "Design", "Writing", "Diagram"] {
+        let mut custom = legacy["roles"][0].clone();
+        custom["name"] = serde_json::json!(name);
+        assert_eq!(
+            serde_json::from_value::<ExecutionRole>(custom)
+                .unwrap()
+                .symbol,
+            RoleSymbol::Sparkles
+        );
+    }
     explicit["symbol"] = serde_json::json!("unknown");
     assert!(serde_json::from_value::<ExecutionRole>(explicit).is_err());
 }
@@ -2235,7 +2247,7 @@ fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams()
         .unwrap()
         .remove("permission_contract");
     for role in legacy["roles"].as_array_mut().unwrap() {
-        role["kind"] = serde_json::json!(if role["id"] == "explore" {
+        role["kind"] = serde_json::json!(if role["id"] == "architecture" {
             "read_only"
         } else {
             "work"
@@ -2260,9 +2272,15 @@ fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams()
         Some(saved.reference)
     );
     assert_eq!(
-        orchestration::ModelRequest::configured(&historical, "explore", None, "Inspect", "legacy")
-            .unwrap()
-            .purpose,
+        orchestration::ModelRequest::configured(
+            &historical,
+            "architecture",
+            None,
+            "Inspect",
+            "legacy"
+        )
+        .unwrap()
+        .purpose,
         Purpose::ReadOnly
     );
     let retained: String = raw
@@ -2288,7 +2306,7 @@ fn permission_migration_preserves_pinned_tasks_and_advances_only_current_teams()
     assert!(current.config.roles.iter().all(|r| r.kind.is_none()));
     let new_task = p.task("new-permissions", Some(current.reference.id));
     let mut work = proposal("a");
-    work.role = "explore".into();
+    work.role = "architecture".into();
     work.purpose = Some(Purpose::Work);
     assert!(start(&mut p.store, old_task.id, work.clone())
         .unwrap_err()
@@ -3124,4 +3142,108 @@ fn historical_non_lead_orchestrator_stays_readable_but_cannot_start_new_tasks() 
         .unwrap(),
         raw
     );
+}
+
+#[test]
+fn fresh_install_has_seven_roles_and_four_default_crew_members() {
+    let mut p = Project::new();
+    let names = |roles: Vec<RoleRevision>| {
+        roles
+            .into_iter()
+            .map(|r| r.definition.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(p.store.roles().unwrap()),
+        [
+            "Lead",
+            "Architecture",
+            "Implementation",
+            "Verification",
+            "Design",
+            "Writing",
+            "Diagram"
+        ]
+    );
+    let team = p.store.default_team().unwrap();
+    assert_eq!(
+        team.config
+            .roles
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Lead", "Architecture", "Implementation", "Verification"]
+    );
+    assert!(team
+        .config
+        .roles
+        .iter()
+        .all(|r| r.inherits_role_model && r.inherits_role_effort));
+    p.reopen();
+    assert_eq!(p.store.roles().unwrap().len(), 7);
+    assert_eq!(p.store.default_team().unwrap(), team);
+}
+
+#[test]
+fn first_run_recommendations_cover_roles_outside_the_default_crew() {
+    let recommendations = [
+        "orchestrator",
+        "architecture",
+        "implementation",
+        "verification",
+        "design",
+        "writing",
+        "diagram",
+    ]
+    .map(|id| TeamRecommendation {
+        target: RecommendationTarget::Role(id.into()),
+        model: model("a"),
+        effort: Effort::Level("high".into()),
+    });
+    let roles = RoleDefinition::recommended(&recommendations, &catalog()).unwrap();
+    assert_eq!(roles.len(), 7);
+    assert!(roles
+        .iter()
+        .all(|r| r.model == Some(model("a")) && r.effort == Some(Effort::Level("high".into()))));
+    let mut unsupported = recommendations;
+    unsupported[6].effort = Effort::Level("unknown".into());
+    assert!(RoleDefinition::recommended(&unsupported, &catalog()).is_err());
+}
+
+#[test]
+fn saved_explore_general_crews_and_tasks_are_not_converted() {
+    let mut p = Project::new();
+    for (old, name, symbol) in [
+        ("Architecture", "Explore", RoleSymbol::MagnifyingGlass),
+        ("Design", "General", RoleSymbol::Sparkles),
+    ] {
+        let role = p
+            .store
+            .roles()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.definition.name == old)
+            .unwrap();
+        let mut definition = role.definition;
+        definition.name = name.into();
+        definition.symbol = symbol;
+        definition.instructions = format!("Saved {name} instructions");
+        p.store
+            .update_role(role.reference, definition, &[])
+            .unwrap();
+    }
+    let task = p.task("saved-roles", None);
+    let roles = p.store.roles().unwrap();
+    let crews = p.store.crews().unwrap();
+    let snapshot = p.store.task_execution_snapshot(task.id).unwrap();
+    p.reopen();
+    assert_eq!(p.store.roles().unwrap(), roles);
+    assert_eq!(p.store.crews().unwrap(), crews);
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), snapshot);
+    assert!(p
+        .store
+        .roles()
+        .unwrap()
+        .iter()
+        .all(|r| r.definition.name != "Architecture" && r.definition.name != "Design"));
 }

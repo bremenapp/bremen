@@ -268,6 +268,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)
+    let roleSymbols = try decode([RoleSymbol].self, "role_symbols")
+    precondition(Set(roleSymbols) == Set(RoleSymbol.allCases))
     precondition(updatedRole.definition.symbol == .eye)
     precondition(createdTeam.config.roles[0].symbol == .eye)
     precondition(createdTeam.config.permission_contract == .perCall)

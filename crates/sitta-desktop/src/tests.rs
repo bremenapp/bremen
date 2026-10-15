@@ -581,6 +581,23 @@ fn native_contract_matches_swift() -> Result<()> {
         }])?,
     );
 
+    replies.insert(
+        "role_symbols".into(),
+        serde_json::to_value([
+            RoleSymbol::Compass,
+            RoleSymbol::MagnifyingGlass,
+            RoleSymbol::Code,
+            RoleSymbol::ShieldCheck,
+            RoleSymbol::Sparkles,
+            RoleSymbol::Pen,
+            RoleSymbol::Eye,
+            RoleSymbol::Flask,
+            RoleSymbol::Book,
+            RoleSymbol::Bug,
+            RoleSymbol::Layers,
+            RoleSymbol::Nodes,
+        ])?,
+    );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {

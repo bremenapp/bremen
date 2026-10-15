@@ -421,22 +421,40 @@ impl ExecutionConfig {
         recommendations: &[TeamRecommendation],
         catalog: &[ModelCapabilities],
     ) -> Result<Self> {
+        Self::starter(name.into(), recommendations, catalog, false)
+    }
+
+    pub(crate) fn starter(
+        name: String,
+        recommendations: &[TeamRecommendation],
+        catalog: &[ModelCapabilities],
+        all_roles: bool,
+    ) -> Result<Self> {
         let mut value = Self {
             permission_contract: PermissionContract::PerCall,
             runtime_models: Default::default(),
             composition: CompositionKind::SavedTeam,
-            name: name.into(),
+            name,
             instructions: "Use the roles needed for the request. Preserve progress and verify the result.".into(),
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
                 ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Handle a small task yourself and skip unnecessary role calls."),
-                ("explore", "Explore", "Read the code, documents and history needed for the assigned question and report concise findings."),
+                ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
                 ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
-            ].into_iter().map(|(id, name, instructions)| ExecutionRole {
+                ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
+                ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
+                ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
+            ].into_iter().take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
     inherits_role_speed: Default::default(),
-                symbol: RoleSymbol::for_name(name),
+                symbol: match name {
+                    "Architecture" => RoleSymbol::Layers,
+                    "Design" => RoleSymbol::Eye,
+                    "Writing" => RoleSymbol::Pen,
+                    "Diagram" => RoleSymbol::Nodes,
+                    _ => RoleSymbol::for_name(name),
+                },
                 definition: None,
             inherits_role_model: false,
             inherits_role_effort: false,
