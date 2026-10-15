@@ -34,6 +34,12 @@ struct WorkspaceView: View {
               TaskUsageView(report: report).id(id)
             }
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
+            if model.recommendationReadyTask == id {
+              Button("역할 추천 확인") {
+                model.previewRoleRecommendations(id)
+                settings = true
+              }
+            }
             ResponseCard(model: model)
             Composer(model: model)
           }
@@ -70,6 +76,7 @@ struct WorkspaceView: View {
     }
     .background(Palette.sheet)
     .ignoresSafeArea(.container, edges: .top)
+    .onChange(of: model.selected) { _, value in if value != nil { newTask = false } }
     .confirmationDialog(
       "작업을 휴지통으로 이동할까요?",
       isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
@@ -195,6 +202,7 @@ private struct SettingsView: View {
               .font(.caption).foregroundStyle(.secondary)
           }.padding(8)
         }
+        RoleRecommendationsView(model: model) { showing = false }
         RoleSpeedsView(model: model, team: team)
         GroupBox("사용률 상한") {
           VStack(alignment: .leading, spacing: 8) {
@@ -336,7 +344,7 @@ private struct TaskUsageView: View {
           ForEach(report.rows) { row in
             GridRow {
               VStack(alignment: .leading, spacing: 3) {
-                Text("\(row.id.role) · \(row.modelLabel)")
+                Text("\(row.roleLabel) · \(row.modelLabel)")
                 if let reported = row.id.reportedModel, reported != row.id.assigned.model {
                   Text("배정 모델: \(row.id.assigned.model)").foregroundStyle(.secondary)
                 }
@@ -427,9 +435,62 @@ private struct SpeedChoices: View {
   }
 }
 
+private struct RoleRecommendationsView: View {
+  @ObservedObject var model: AppModel
+  let started: @MainActor @Sendable () -> Void
+  @State private var modelIndex = -1
+  @State private var effort = ""
+  private var chosen: JSON { model.catalog.indices.contains(modelIndex) ? model.catalog[modelIndex] : .null }
+  var body: some View {
+    GroupBox("역할별 모델 추천") {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("연결된 모델이 모든 역할의 모델·effort를 추천합니다. 구독 사용량과 설정한 한도를 적용하며, 확인한 항목만 직접 적용합니다.")
+          .font(.caption).foregroundStyle(.secondary)
+        Picker("추천에 사용할 모델", selection: $modelIndex) {
+          Text("선택 필요").tag(-1)
+          ForEach(Array(model.catalog.enumerated()), id: \.offset) { index, entry in
+            Text(entry["model"]["product"].text + " · " + entry["model"]["model"].text).tag(index)
+          }
+        }.onChange(of: modelIndex) { _, _ in effort = "" }
+        if chosen["effort"]["kind"].text == "levels" {
+          Picker("Effort", selection: $effort) {
+            Text("선택 필요").tag("")
+            ForEach(chosen["effort"]["values"].items.map(\.text), id: \.self) { Text($0).tag($0) }
+          }
+        }
+        Button("추천 작업 시작") {
+          let value: JSON = chosen["effort"]["kind"].text == "model_defined"
+            ? .object(["kind": .string("model_defined")])
+            : .object(["kind": .string("level"), "value": .string(effort)])
+          model.recommendRoles(identity: chosen["model"], effort: value, done: started)
+        }.disabled(model.busy || chosen == .null
+          || (chosen["effort"]["kind"].text == "levels" && !chosen["effort"]["values"].items.map(\.text).contains(effort)))
+        if let preview = model.roleRecommendation {
+          Text("모델의 추천입니다. 성능 평가표가 아니며, 적용하면 역할 기본값을 따르는 크루의 이후 작업에도 반영됩니다.")
+            .font(.caption).foregroundStyle(.secondary)
+          ForEach(preview.roles) { choice in
+            let role = model.roles.first { $0.id == choice.id }
+            VStack(alignment: .leading, spacing: 5) {
+              Text("\(role?.definition.name ?? "삭제된 역할") · \(choice.model.product) · \(choice.model.model)").bold()
+              Text("Effort: " + choice.effortLabel).font(.caption)
+              Text(choice.reason).font(.caption).textSelection(.enabled)
+              if role?.reference == choice.role {
+                Button("이 역할에 적용") { model.applyRoleRecommendation(choice) }.disabled(model.busy)
+              } else {
+                Text("역할 설정이 변경되어 이 추천을 다시 적용할 수 없습니다.").font(.caption).foregroundStyle(.secondary)
+              }
+            }.padding(.vertical, 4)
+          }
+        }
+      }.padding(8)
+    }
+  }
+}
+
 private struct RoleDefaultsView: View {
   @ObservedObject var model: AppModel
   let role: RoleRevision
+  var conversation = false
   @State private var selectedModel: JSON = .null
   @State private var effort = ""
   @State private var speed = Speed.standard
@@ -437,20 +498,21 @@ private struct RoleDefaultsView: View {
   private var chosen: JSON { model.catalog.first { $0["model"] == selectedModel } ?? .null }
   private func load() {
     selectedModel = model.catalog.first { entry in
-      guard let identity = role.definition.model else { return false }
+      guard let identity = conversation ? role.definition.conversation?.model : role.definition.model else { return false }
       return entry["model"]["provider"].text == identity.provider && entry["model"]["account"].text == identity.account
         && entry["model"]["product"].text == identity.product && entry["model"]["model"].text == identity.model
     }?["model"] ?? .null
-    if case .level(let value) = role.definition.effort { effort = value } else { effort = "" }
+    if case .level(let value) = (conversation ? role.definition.conversation?.effort : role.definition.effort) { effort = value } else { effort = "" }
     speed = role.definition.speed
   }
   var body: some View {
-    DisclosureGroup(role.definition.name + " 기본값") {
+    DisclosureGroup(conversation ? "Lead 대화 모델" : role.definition.name + " 기본값") {
+      if conversation { Text("질문과 최종 응답의 문장만 작성합니다. 비워 두면 Lead가 직접 쓰며 호출이 늘지 않습니다.").font(.caption).foregroundStyle(.secondary) }
       Picker("모델", selection: Binding(get: { modelIndex }, set: {
         selectedModel = model.catalog.indices.contains($0) ? model.catalog[$0]["model"] : .null
         effort = ""
       })) {
-        Text("선택 필요").tag(-1)
+        Text(conversation ? "Lead 모델이 직접 작성" : "선택 필요").tag(-1)
         ForEach(Array(model.catalog.enumerated()), id: \.offset) { index, entry in
           Text(entry["model"]["product"].text + " · " + entry["model"]["model"].text).tag(index)
         }
@@ -465,23 +527,24 @@ private struct RoleDefaultsView: View {
           }
         }
       }
-      if !chosen["speeds"].items.isEmpty {
+      if !conversation && !chosen["speeds"].items.isEmpty {
         Picker("Speed", selection: Binding(get: { speed.rawValue }, set: { speed = Speed(rawValue: $0) ?? speed })) {
           SpeedChoices(capability: chosen)
         }
-      } else if chosen != .null && speed != .standard {
+      } else if !conversation && chosen != .null && speed != .standard {
         Text("이 모델은 이전 speed 선택을 지원하지 않습니다.").font(.caption)
         Button("이전 speed 선택 해제") { speed = .standard }
       }
-      Button("역할 기본값 저장") {
+      Button(conversation ? "대화 모델 저장" : "역할 기본값 저장") {
         let value: JSON = chosen["effort"]["kind"].text == "model_defined"
           ? .object(["kind": .string("model_defined")])
           : .object(["kind": .string("level"), "value": .string(effort)])
-        model.setRoleDefaults(role, identity: chosen["model"], effort: value, speed: speed)
-      }.disabled(model.busy || chosen == .null
+        if conversation { model.setRoleConversation(role, identity: chosen["model"], effort: value) }
+        else { model.setRoleDefaults(role, identity: chosen["model"], effort: value, speed: speed) }
+      }.disabled(model.busy || (!conversation && chosen == .null)
         || (chosen["effort"]["kind"].text == "levels" && !chosen["effort"]["values"].items.map(\.text).contains(effort))
-        || (!chosen["speeds"].items.isEmpty && !chosen["speeds"].items.map(\.text).contains(speed.rawValue))
-        || (chosen["speeds"].items.isEmpty && speed != .standard))
+        || (!conversation && !chosen["speeds"].items.isEmpty && !chosen["speeds"].items.map(\.text).contains(speed.rawValue))
+        || (!conversation && chosen["speeds"].items.isEmpty && speed != .standard))
     }.onAppear { load() }.onChange(of: role) { _, _ in load() }
   }
 }
@@ -496,6 +559,7 @@ private struct RoleSpeedsView: View {
           .font(.caption).foregroundStyle(.secondary)
         ForEach(model.roles) { role in
           RoleDefaultsView(model: model, role: role)
+          if role.definition.name == "Lead" { RoleDefaultsView(model: model, role: role, conversation: true) }
         }
         if let team {
           ForEach(Array(team.config["roles"].items.enumerated()), id: \.offset) { _, member in

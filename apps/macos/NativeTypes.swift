@@ -34,7 +34,7 @@ struct RoleReference: Codable, Equatable, Sendable {
 }
 
 enum RoleSymbol: String, Codable, CaseIterable, Sendable {
-  case compass, code, sparkles, pen, eye, flask, book, bug
+  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }
@@ -61,7 +61,13 @@ struct RoleFunction: Codable, Equatable, Sendable {
   var calls_model: Bool
 }
 
+struct ConversationModel: Codable, Equatable, Sendable {
+  var model: ModelIdentity
+  var effort: Effort
+}
+
 struct RoleDefinition: Codable, Equatable, Sendable {
+  var conversation: ConversationModel? = nil
   var speed: Speed = .standard
   var model: ModelIdentity?
   var effort: Effort? = nil
@@ -75,6 +81,23 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
   let reference: RoleReference
   let definition: RoleDefinition
   var id: Int64 { reference.id }
+}
+
+// A completed model's advice, bound to the role revisions it saw. A preview
+// does not change settings; each Apply action rechecks the saved task and role.
+struct RoleRecommendationPreview: Decodable, Sendable {
+  struct Choice: Decodable, Sendable, Identifiable {
+    let role: RoleReference
+    let model: ModelIdentity
+    let effort: Effort
+    let reason: String
+    var id: Int64 { role.id }
+    var effortLabel: String {
+      switch effort { case .modelDefined: return "모델 기본"; case .level(let value): return value }
+    }
+  }
+  let revision: Int64
+  let roles: [Choice]
 }
 
 struct ModelCapability: Codable, Equatable, Sendable {
@@ -332,6 +355,8 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let definition: RoleReference?
       let name: String
       let instructions: String
+      // Pinned optional prose model; decisions still belong to the Lead model.
+      let conversation: ConversationModel?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
       let symbol: RoleSymbol
@@ -523,6 +548,8 @@ struct TimelineCursor: Codable, Equatable, Sendable {
 struct TimelineSource: Codable, Equatable, Sendable {
   let attempt_id: Int64
   let role: String
+  // Distinguishes prose authorship from the Lead's accepted decisions.
+  var function: String? = nil
   let provider: String
   let model: String
 }
@@ -1091,6 +1118,8 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
         let effort: Effort
         var preferences: Preferences? = nil
       }
+      struct Binding: Codable, Equatable, Sendable { let function: String? }
+      var team: Binding? = nil
       let role: String
       let model: ModelIdentity
       let billing: Billing
@@ -1144,6 +1173,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
   struct Row: Identifiable, Sendable {
     struct Key: Hashable, Sendable {
       let role: String
+      var function: String? = nil
       let assigned: ModelIdentity
       let reportedModel: String?
       let billing: Billing
@@ -1176,6 +1206,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       guard let calls else { return "미보고" }
       return "\(calls)\(callsIncomplete ? " + 미보고" : "")"
     }
+    var roleLabel: String { id.function == "__lead_conversation" ? "Lead 대화" : id.role }
     var modelLabel: String { id.reportedModel ?? "\(id.assigned.model) (사용 모델 미보고)" }
     var effortLabel: String {
       switch id.effort {
@@ -1192,7 +1223,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       let assignment = item.attempt.assignment
       let models: [String?] = item.usage.isEmpty ? [nil] : Set(item.usage.map(\.model)).sorted().map { $0 }
       for model in models {
-        let key = Row.Key(role: assignment.role, assigned: assignment.model,
+        let key = Row.Key(role: assignment.role, function: assignment.team?.function, assigned: assignment.model,
                           reportedModel: model, billing: assignment.billing,
                           effort: assignment.selection?.effort,
                           speed: assignment.selection.map { $0.preferences?.speed ?? .standard })

@@ -121,6 +121,8 @@ pub enum LimitChoice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskModelChange {
     #[serde(default)]
+    pub function: Option<String>,
+    #[serde(default)]
     pub speed: Speed,
     pub role: String,
     pub previous: ModelId,
@@ -170,6 +172,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
                 Preference::Sitta => model.clone(),
             };
             let change = TaskModelChange {
+                function: None,
                 speed: serde_json::from_value(
                     request
                         .get("speed")
@@ -213,11 +216,14 @@ pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> 
 pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<ExecutionSnapshot> {
     let task = task_including_trash(db, task_id)?;
     let mut team = crate::teams::revision(db, task.team.context("task has no configuration")?)?;
-    let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role)")?;
+    let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role,json_extract(data,'$.function'))")?;
     for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
         let change: TaskModelChange = decode(data?)?;
         team.config.runtime_models.insert(
-            change.role,
+            change
+                .function
+                .as_ref()
+                .map_or_else(|| change.role.clone(), |f| format!("{}/{f}", change.role)),
             ExecutionPreferences {
                 speed: change.speed,
                 model: Preference::Fixed(change.model),
@@ -342,7 +348,10 @@ pub(crate) fn answer_in(
             let Preference::Fixed(effort) = choices.effort else {
                 unreachable!()
             };
+            let function = (request.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION))
+                .then(|| LEAD_CONVERSATION_FUNCTION.to_owned());
             let change = TaskModelChange {
+                function: function.clone(),
                 speed: request.speed,
                 role: request.role.clone(),
                 previous: request.model.clone(),
@@ -368,7 +377,10 @@ pub(crate) fn answer_in(
                     .as_mut()
                     .unwrap_or(&mut *request),
             ] {
-                if previous.role == question.role {
+                if previous.role == question.role
+                    && (previous.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION))
+                        == function.is_some()
+                {
                     previous.model = model.clone();
                     previous.effort = effort.clone();
                 }

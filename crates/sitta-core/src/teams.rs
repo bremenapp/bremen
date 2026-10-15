@@ -37,6 +37,8 @@ pub enum RoleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedExecutionRole")]
 pub struct ExecutionRole {
+    #[serde(default)]
+    pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
@@ -63,6 +65,8 @@ pub struct ExecutionRole {
 // when reading old JSON while preserving the original task revision on disk.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
+    #[serde(default)]
+    conversation: Option<ConversationModel>,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
     inherits_role_model: bool,
@@ -92,6 +96,7 @@ impl From<SavedExecutionRole> for ExecutionRole {
             execution.speed = Some(Speed::Standard);
         }
         Self {
+            conversation: saved.conversation,
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -421,22 +426,41 @@ impl ExecutionConfig {
         recommendations: &[TeamRecommendation],
         catalog: &[ModelCapabilities],
     ) -> Result<Self> {
+        Self::starter(name.into(), recommendations, catalog, false)
+    }
+
+    pub(crate) fn starter(
+        name: String,
+        recommendations: &[TeamRecommendation],
+        catalog: &[ModelCapabilities],
+        all_roles: bool,
+    ) -> Result<Self> {
         let mut value = Self {
             permission_contract: PermissionContract::PerCall,
             runtime_models: Default::default(),
             composition: CompositionKind::SavedTeam,
-            name: name.into(),
+            name,
             instructions: "Use the roles needed for the request. Preserve progress and verify the result.".into(),
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
                 ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Handle a small task yourself and skip unnecessary role calls."),
-                ("explore", "Explore", "Read the code, documents and history needed for the assigned question and report concise findings."),
+                ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
                 ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
-            ].into_iter().map(|(id, name, instructions)| ExecutionRole {
+                ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
+                ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
+                ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
+            ].into_iter().take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
+                conversation: None,
     inherits_role_speed: Default::default(),
-                symbol: RoleSymbol::for_name(name),
+                symbol: match name {
+                    "Architecture" => RoleSymbol::Layers,
+                    "Design" => RoleSymbol::Eye,
+                    "Writing" => RoleSymbol::Pen,
+                    "Diagram" => RoleSymbol::Nodes,
+                    _ => RoleSymbol::for_name(name),
+                },
                 definition: None,
             inherits_role_model: false,
             inherits_role_effort: false,
@@ -715,6 +739,21 @@ impl ExecutionConfig {
             .iter()
             .find(|value| value.id == role)
             .context("role is not in the selected team")?;
+        if function == Some(LEAD_CONVERSATION_FUNCTION) {
+            ensure!(
+                self.orchestrator.as_deref() == Some(role.id.as_str()),
+                "only Lead has a conversation model"
+            );
+            let conversation = role
+                .conversation
+                .as_ref()
+                .context("Lead conversation model is not configured")?;
+            return Ok(self
+                .runtime_models
+                .get(&format!("{}/{}", role.id, LEAD_CONVERSATION_FUNCTION))
+                .cloned()
+                .unwrap_or_else(|| conversation.preferences()));
+        }
         let mut choices = self.preferences.clone();
         role.execution.apply(&mut choices);
         if let Some(id) = function {
@@ -904,7 +943,18 @@ pub(crate) fn bind_assignment(
             assignment.model == model && selection.effort == effort,
             "assignment changed the configured team execution"
         );
-        crate::task_plan::authorize_role(db, task, &assignment.role)?;
+        if binding.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION) {
+            let flow = crate::orchestration::storage::read(db, task.id)?
+                .context("missing conversation workflow")?;
+            ensure!(
+                flow.pending_conversation.is_some()
+                    && assignment.purpose == Some(Purpose::ReadOnly)
+                    && !assignment.writes_workspace,
+                "conversation requires an accepted Lead decision and read-only execution"
+            );
+        } else {
+            crate::task_plan::authorize_role(db, task, &assignment.role)?;
+        }
     }
     ensure!(
         config.permission_contract == PermissionContract::PerCall

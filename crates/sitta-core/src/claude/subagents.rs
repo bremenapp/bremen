@@ -42,7 +42,11 @@ impl ClaudeAttempt {
                 "\nTeam instructions:\n{}\nRole {}:\n{}",
                 team.instructions, role.name, role.instructions
             ));
-            if let Some(id) = &execution.function {
+            if let Some(id) = execution
+                .function
+                .as_ref()
+                .filter(|id| id.as_str() != LEAD_CONVERSATION_FUNCTION)
+            {
                 let function = team
                     .functions
                     .iter()

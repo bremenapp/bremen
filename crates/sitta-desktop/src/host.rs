@@ -89,6 +89,18 @@ pub(super) enum Request {
     },
     Crews {},
     Roles {},
+    RecommendRoles {
+        model: ModelId,
+        effort: Effort,
+    },
+    RoleRecommendations {
+        task_id: i64,
+    },
+    ApplyRoleRecommendation {
+        task_id: i64,
+        revision: i64,
+        role: RoleRef,
+    },
     Teams {},
     CreateRole {
         definition: RoleDefinition,
@@ -954,6 +966,38 @@ impl AppHost {
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
             }
+            Request::RecommendRoles { model, effort } => {
+                let workspace = self.directory.join("role-recommendations");
+                fs::create_dir_all(&workspace)?;
+                let task = self.store.create_role_recommendation_task(
+                    &workspace,
+                    model,
+                    effort,
+                    &self.settings.catalog,
+                )?;
+                self.prepare(task.id)?;
+                self.open_task(task.id)?;
+                let run_error = self.run_current().err().map(|e| format!("{e:#}"));
+                Ok(
+                    json!({ "task_id": task.id, "view": self.current(None)?, "home": self.home(None)?, "run_error": run_error }),
+                )
+            }
+            Request::RoleRecommendations { task_id } => Ok(serde_json::to_value(
+                self.store
+                    .role_recommendations(task_id, &self.settings.catalog)?,
+            )?),
+            Request::ApplyRoleRecommendation {
+                task_id,
+                revision,
+                role,
+            } => Ok(serde_json::to_value(
+                self.store.apply_role_recommendation(
+                    task_id,
+                    revision,
+                    role,
+                    &self.settings.catalog,
+                )?,
+            )?),
             Request::Teams {} => Ok(serde_json::to_value(self.store.teams()?)?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
                 self.store.create_role(definition, &self.settings.catalog)?,

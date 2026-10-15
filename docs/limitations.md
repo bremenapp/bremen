@@ -36,7 +36,23 @@ Antigravity의 [CLI reference](https://antigravity.google/docs/cli/reference)는
 
 실제 구독에서 작은 과제의 제공사 간 인계와 일부 대화 유지·재개를 확인했다. Claude·Antigravity의 읽기 전용 하위 에이전트는 부모 역할 내부 조사이며 독립 역할의 기여를 대신하지 않는다. 임의 모델·쓰기·제공사 간 하위 에이전트 병렬화와 범용 MCP·스킬 연결은 검증된 지원 범위가 아니다. [당시 검증 범위](https://github.com/getsitta/sitta/blob/d93a5f6/docs/integration-notes.md)
 
+## 제공사 설정 상속의 현재 경계
+
+제품 기준은 상속을 기본으로 정했지만, 현재 어댑터는 세 제공사 모두 기존 격리를 유지한다. 2026-10-15에 작업 브랜치의 실행 옵션·유효 설정 검사와 공식 설정·hook 문서를 대조했다. 문서상 설정 우선순위만으로 권한 중개까지 보장할 수 없어 상속을 켠 제공사는 없다. 사용자 설정 파일을 편집하거나 기능을 일부 복제해 완전한 상속으로 표시하지 않는다.
+
+- **Codex:** 일반 설정은 CLI `-c`가 프로젝트·사용자 설정보다 우선하지만 hook은 여러 출처에서 합쳐 실행된다. `PermissionRequest` hook의 `allow`는 승인 요청을 표시하지 않고 진행할 수 있다. 따라서 `approvalsReviewer:user`만으로 Sitta의 응답을 필수로 만들 수 없다. 현재는 hook·플러그인·MCP를 끄고 유효 설정을 검사한다. 기존 HOME을 사용하고 네이티브 경로의 skill search를 켜는 동작은 유지되지만, 모든 사용자 지침·스킬이 로드된다는 검증은 아니다. [설정 우선순위](https://learn.chatgpt.com/docs/config-file/config-basic), [hook 권한 결정](https://learn.chatgpt.com/docs/hooks#permissionrequest)
+- **Claude:** `--settings`는 사용자·프로젝트 설정보다 우선하며 `fallbackModel`은 상위 값을 통째로 적용한다. 다만 관리 설정은 더 우선하고, `PermissionRequest` hook과 `--permission-prompt-tool` 호스트 응답은 먼저 결정한 쪽이 적용된다. Sitta의 ask 규칙과 stdio 응답 경로만으로 임의 hook의 선행 허용을 배제할 수 없다. `--safe-mode`, 빈 `--setting-sources`, `--strict-mcp-config`, hook 비활성화를 유지하며 실제 유효값이 fast·fallback·인증 조건과 다르면 호출 전에 막는다. [설정 우선순위](https://code.claude.com/docs/en/settings#settings-precedence), [권한 hook과 호스트](https://code.claude.com/docs/en/hooks#permissionrequest)
+- **Gemini/Antigravity:** CLI 플래그가 대응하는 설정은 세션 동안 우선하지만, 확인한 도움말에는 임의 설정 파일을 최상위로 덮는 옵션이나 `useG1Credits` 고정 옵션이 없다. 사용자·프로젝트·플러그인 hook은 `auto_approve`, `permissionOverrides`, 도구 인수 변경을 반환할 수 있다. Sitta gate가 최종 실행 인수를 검사하도록 순서를 강제하는 계약도 확인하지 못했다. 따라서 별도 `--gemini_dir`의 고정 설정·gate hook과 쓰기 보호를 유지한다. 이 결론은 현 어댑터에서 전환하지 않는 이유이며 다른 버전의 가능성까지 부정하지 않는다. [설정과 CLI 우선순위](https://www.antigravity.google/docs/settings#command-line-overrides), [hook 출력](https://www.antigravity.google/docs/hooks#pretooluse), [CLI 설정](https://www.antigravity.google/docs/cli/reference)
+
+지원 버전은 여전히 Codex 0.159.0·0.159.2, Claude 2.1.286, Antigravity 1.2.14다. 이번 로컬 도움말 확인에 사용한 설치본은 Codex 0.162.0-alpha.17.2, Claude 2.1.300, Antigravity 1.3.2로 일부 다르므로 최신 문서를 지원 버전의 실측 결과로 취급하지 않는다. 실제 구독 조회·모델 호출·전역 설치는 하지 않았다.
+
+기존 로컬 프로토콜 테스트는 유효 설정의 fast·fallback·hook·MCP 변경 거절, 권한 응답, 사용량 한도, 종료 확인과 잠금 보존을 검사한다. 이는 실제 CLI가 임시 HOME의 사용자 스킬·플러그인·MCP·지침을 로드했다는 검증이 아니다. 상속 전환과 해당 로딩 테스트는 남아 있으며, 전환하려면 지원 CLI에서 고정 항목 우선 적용과 최종 도구 요청의 Sitta 중개를 먼저 확인해야 한다. 실제 구독 검증은 사용자 승인 뒤에만 진행한다.
+
 ## 완료·전달·화면
+
+Lead 대화 모델은 별도 문장 필드만 반환할 수 있으며 실행부가 저장한 결정·계획·근거를 수정할 경로는 없다. 문장이 원래 의미를 빠짐없이 보존하는지는 형식 검사만으로 증명하지 못한다. 사실 추가·의미 변경을 금지하는 입력 지침을 적용하지만 의미적 충실도와 실제 구독 호출·품질 비교는 미검증이다.
+
+설정에서 연결 모델·effort를 선택하면 기존 작업 실행 경로로 모든 저장 역할의 모델·effort 추천을 생성한다. 새 설치에서는 일곱 기본 역할이 대상이다. 완료한 작업에서 추천을 확인하고 역할별로 적용하며, 저장 역할이 바뀌었거나 연결 모델이 더는 해당 설정을 지원하지 않으면 적용을 거절한다. 추천은 모델의 조언이며 성능 실측·평가표가 아니다. 구독을 사용한 추천 품질과 실제 화면 조작은 미검증이다. Layers·Nodes는 Swift 경로와 프로토콜 계약으로 검사하며 실제 화면에서의 시각 확인은 미검증이다.
 
 CLI 성공 응답만으로 산출물이 만들어졌다고 볼 수 없어서 완료 판단과 실행·현재 산출물의 근거를 분리한다. 모델 평가의 의미적 충분성, UI·외부 도구의 직접 관측 근거를 일반적으로 입증하지는 못한다. [#70](https://github.com/getsitta/sitta/pull/70)
 
@@ -44,7 +60,7 @@ Git·GitHub 전달은 제공사 기본 도구를 사용한다. 로컬 Git·구�
 
 같은 작업 안의 Sitta 역할은 현재 직렬로 인계하며, 역할 간 동시 실행은 미구현이다.
 
-작업 화면(사이드바·리드 줄기와 역할 가지·입력창·응답 카드·변경 패널)과 새 작업·담당 고르기는 캔버스 디자인으로 바꿨고, 크루·설정·휴지통·한도 질문·첫 실행 화면은 아직 기능 검증용이다. 담당 고르기에서 새 역할을 만드는 기능은 아직 없다. 글꼴은 캔버스의 Geist·IBM Plex Sans KR 대신 시스템 글꼴을 쓴다. 실제 제공사 실행으로 작업 화면을 확인하지는 않았다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
+작업 화면(사이드바·리드 줄기와 역할 가지·역할 노트·입력창·응답 카드·변경 패널)과 새 작업·담당 고르기는 캔버스 디자인으로 바꿨고, 크루·설정·휴지통·한도 질문·첫 실행 화면은 아직 기능 검증용이다. 담당 고르기에서 새 역할을 만드는 기능은 아직 없다. 글꼴은 캔버스의 Geist·IBM Plex Sans KR 대신 시스템 글꼴을 쓴다. 실제 제공사 실행으로 작업 화면을 확인하지는 않았다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
 
 공유 작업 노트의 문맥 손실·재탐색 감소와 결과 품질 개선 효과는 미검증이다. 실제 구독으로 도입 전후를 비교하는 실측은 별도 사용자 승인 뒤에 진행한다. 노트의 사실·근거 참조는 모델이 남긴 주장이며 실행부가 그 내용의 진실성을 보증하지 않는다.
 

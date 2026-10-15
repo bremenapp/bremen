@@ -140,6 +140,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(noCall.calls == 0 && !noCall.callsIncomplete && noCall.input == nil)
     let reportJSON = fixtures["usage_views"]!.items.last!["report"]
     let attemptJSON = reportJSON["attempts"].items
+    let conversationAssignment = changing(attemptJSON[0]["attempt"]["assignment"], "team", to: .object(["function": .string("__lead_conversation")]))
+    let conversationAttempt = changing(attemptJSON[0], "attempt", to: changing(attemptJSON[0]["attempt"], "assignment", to: conversationAssignment))
+    let conversationReport = try NativeResponse<TaskUsageReport>.decode(responseData(changing(reportJSON, "attempts", to: .array([attemptJSON[0], conversationAttempt]))))
+    precondition(conversationReport.rows.count == 2)
+    precondition(conversationReport.rows[1].roleLabel == "Lead 대화")
+    precondition(conversationReport.rows[0].calls == conversationReport.rows[1].calls)
     let speedSelection = changing(attemptJSON[0]["attempt"]["assignment"]["selection"], "preferences",
       to: fixtureJSON(#"{"speed":"fast"}"#))
     let speedAssignment = changing(attemptJSON[0]["attempt"]["assignment"], "selection", to: speedSelection)
@@ -271,6 +277,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)
+    let roleSymbols = try decode([RoleSymbol].self, "role_symbols")
+    precondition(Set(roleSymbols) == Set(RoleSymbol.allCases))
     precondition(updatedRole.definition.symbol == .eye)
     precondition(createdTeam.config.roles[0].symbol == .eye)
     precondition(createdTeam.config.permission_contract == .perCall)

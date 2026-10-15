@@ -98,7 +98,7 @@ pub(super) fn accept(
     )
     .map_err(|e| Rejected::new(Issue::Format, e))?;
     notes::save(&tx, task.id, attempt_id, &decision.notes)?;
-    next.action = decision.action;
+    next.action = decision.action.clone();
     next.consumed_user_message = flow.user_message;
     if decision.response.is_some() {
         next.last_response = decision.response.clone();
@@ -107,13 +107,24 @@ pub(super) fn accept(
     next.feedback.clear();
     next.decision_repair = None;
     next.checkpoint = Some(saved.id);
+    let team = crate::limits::effective_execution(&tx, task.id)?;
+    let response_pending = super::conversation::queue(
+        &team,
+        &mut next,
+        &decision,
+        attempt_id,
+        matches!(decision.action, Action::Reply),
+    )?;
+    if response_pending {
+        state(&tx, task.id, TaskState::Waiting)?;
+    }
     storage::update(&tx, &mut next)?;
     crate::timeline::audit(
         &tx,
         task.id,
         Some(attempt_id),
         "decision_accepted",
-        &json!({"action":next.action,"continuing":false,"response":decision.response,"contribution":decision.contribution}),
+        &json!({"action":decision.action,"continuing":false,"response":decision.response,"contribution":decision.contribution,"response_pending":response_pending}),
     )?;
     tx.commit()?;
     *flow = next;
