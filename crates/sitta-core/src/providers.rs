@@ -19,6 +19,16 @@ pub enum Provider {
     Gemini,
 }
 impl Provider {
+    /// The adapter and update UI share this exact allowlist. A release feed
+    /// announces availability; it never grants protocol or billing authority.
+    pub fn supported_cli_versions(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => crate::codex::CLI_VERSIONS,
+            Self::Claude => &[crate::claude::CLI_VERSION],
+            Self::Gemini => &[crate::gemini::CLI_VERSION],
+        }
+    }
+
     pub fn identity(self) -> (&'static str, &'static str) {
         match self {
             Self::Codex => ("openai", "codex"),
@@ -82,6 +92,16 @@ pub enum Discovery {
     Gemini(GeminiDiscovery),
 }
 impl Discovery {
+    /// Version established by the same handshake that checked the account and
+    /// protocol; callers need not launch another CLI just to label a connection.
+    pub fn cli_version(&self) -> &str {
+        match self {
+            Self::Codex(d) => &d.cli_version,
+            Self::Claude(_) => crate::claude::CLI_VERSION,
+            Self::Gemini(_) => crate::gemini::CLI_VERSION,
+        }
+    }
+
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         match self {
             Self::Codex(d) => d.capabilities(),

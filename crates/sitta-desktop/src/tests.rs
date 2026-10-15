@@ -775,7 +775,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 55);
+    assert_eq!(requests.len(), 64);
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::DeleteRole { .. })));
@@ -2580,5 +2580,99 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         Speed::Fast
     );
     assert!(!directory.join("session-launches").exists());
+    Ok(())
+}
+
+#[test]
+fn cli_switch_and_rollback_preserve_limits_roles_and_saved_connection() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let original = host.settings.runtime.clients[0].clone();
+    let windows = host.settings.runtime.policy.models[0]
+        .limits
+        .iter()
+        .map(|limit| (limit.window.clone(), 74.0))
+        .collect();
+    host.set_limits(Provider::Codex, &windows)?;
+    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
+    let team = serde_json::to_value(host.store.default_team()?)?;
+    let replacement = original.executable.with_file_name("updated-peer");
+    fs::copy(&original.executable, &replacement)?;
+    host.switch_cli(
+        Client {
+            provider: Provider::Codex,
+            executable: replacement.clone(),
+        },
+        None,
+    )?;
+    assert_eq!(host.settings.runtime.clients[0].executable, replacement);
+    assert_eq!(
+        host.settings.previous_clients[0].executable,
+        original.executable
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(host.store.default_team()?)?, team);
+    host.dispatch(Request::VerifyCliConnection {
+        provider: Provider::Codex,
+    })?;
+    assert_eq!(
+        host.settings.previous_clients[0].executable,
+        original.executable
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(host.store.default_team()?)?, team);
+    host.dispatch(Request::RollbackCliUpdate {
+        provider: Provider::Codex,
+    })?;
+    assert_eq!(
+        host.settings.runtime.clients[0].executable,
+        original.executable
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let reopened = AppHost::open(p.root.path())?;
+    assert_eq!(
+        reopened.settings.runtime.clients[0].executable,
+        original.executable
+    );
+    assert_eq!(
+        reopened.settings.previous_clients[0].executable,
+        replacement
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_switch_failure_does_not_replace_connection_or_spending_policy() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let original = host.settings.runtime.clients[0].clone();
+    let before = fs::read(p.root.path().join("settings.json"))?;
+    fs::write(original.executable.parent().unwrap().join("mode"), "apikey")?;
+    assert!(host.switch_cli(original.clone(), None).is_err());
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
+    assert_eq!(
+        host.settings.runtime.clients[0].executable,
+        original.executable
+    );
+    assert!(host.settings.previous_clients.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cli_switch_cannot_replace_a_running_runtime() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let original = host.settings.runtime.clients[0].clone();
+    run(&mut host)?;
+    assert!(host.runtime.has_active_work());
+    let error = host
+        .switch_cli(original.clone(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("실행 중인 작업"), "{error}");
+    assert_eq!(
+        host.settings.runtime.clients[0].executable,
+        original.executable
+    );
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

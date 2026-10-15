@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use wire::{Wire, RPC_WAIT};
-const CLI_VERSION: &str = "2.1.286";
+pub(crate) const CLI_VERSION: &str = "2.1.286";
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?

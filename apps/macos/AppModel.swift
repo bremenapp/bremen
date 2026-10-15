@@ -13,6 +13,12 @@ final class AppModel: ObservableObject {
   private var refreshNeeded = false
   private var refreshScheduled = false
   @Published var home: HomeReply?
+  @Published var cliUpdates: CLIUpdateSnapshot?
+  private var cliRefreshScheduled = false
+  private var cliApplying: Set<String> = []
+  private var cliConnections: [String: Double] = [:]
+  @Published var cliConnectionErrors: [String: String] = [:]
+  @Published var cliLoginOpened: Set<String> = []
   @Published var roles: [RoleRevision] = []
   @Published var control: ControlSnapshot?
   @Published var report: TaskUsageReport?
@@ -116,6 +122,9 @@ final class AppModel: ObservableObject {
   private func requestRefresh() {
     guard visible && opened && !closing else { return }
     refreshNeeded = true
+    if cliUpdates?.busy != nil || cliUpdates?.rows.contains(where: { $0.prepared?.auto_apply == true }) == true {
+      scheduleCLIRefresh()
+    }
     scheduleRefresh()
   }
   private func scheduleRefresh() {
@@ -131,6 +140,7 @@ final class AppModel: ObservableObject {
   }
   private func updateHome(_ value: HomeReply) {
     home = value
+    if let cli = value.cli_updates { applyCLIStatus(cli) }
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
     if project.isEmpty, let first = value.projects.first { selectProject(first) }
@@ -399,16 +409,174 @@ final class AppModel: ObservableObject {
       }
     }
   }
-  func connect(provider: String, executable: String, percent: Double) {
-    submit(
-      NativeRequests.Connect(
-        client: .init(provider: provider, executable: executable),
-        workspace: project.isEmpty ? nil : project, max_percent: percent)
-    ) { value in
-      self.updateHome(value.home)
+  private func scheduleCLIRefresh() {
+    guard !cliRefreshScheduled && !closing else { return }
+    cliRefreshScheduled = true
+    // Coalesce ordinary task events while an update is in progress. The worker
+    // emits its completion through the existing observation channel.
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { [weak self] in
+      guard let self else { return }
+      self.cliRefreshScheduled = false
+      guard self.visible && !self.closing else { return }
+      self.native.call(NativeRequests.CLIUpdates()) { [weak self] result in
+        guard let self else { return }
+        if case .success(let value) = result { self.applyCLIStatus(value) }
+      }
+    }
+  }
+  private func applyCLIStatus(_ value: CLIUpdateSnapshot) {
+    cliUpdates = value
+    guard !value.active_work && !closing else { return }
+    if let row = value.rows.first(where: {
+      $0.prepared?.source == nil && $0.prepared != nil && self.cliConnections[$0.provider] != nil
+    }) {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, let percent = self.cliConnections[row.provider],
+          let current = self.cliUpdates?.rows.first(where: { $0.provider == row.provider }),
+          let prepared = current.prepared, prepared.source == nil,
+          self.cliUpdates?.active_work == false, !self.closing else { return }
+        if self.busy { self.scheduleCLIRefresh(); return }
+        self.cliConnections.removeValue(forKey: row.provider)
+        self.saveCLIConnection(provider: current.provider, executable: prepared.executable, percent: percent)
+      }
+      return
+    }
+    guard let row = value.rows.first(where: {
+      $0.prepared?.auto_apply == true && $0.prepared?.source != nil && !cliApplying.contains($0.provider)
+    }) else { return }
+    // Avoid entering the native host from within another response handler.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.cliApplying.contains(row.provider),
+        self.cliUpdates?.rows.first(where: { $0.provider == row.provider })?.prepared?.auto_apply == true
+      else { return }
+      if self.busy { self.scheduleCLIRefresh(); return }
+      self.applyCLIUpdate(row.provider)
+    }
+  }
+  func connectCLI(_ row: CLIRelease, percent: Double) {
+    guard !busy && !closing else { return }
+    cliConnectionErrors.removeValue(forKey: row.provider)
+    if let prepared = row.prepared {
+      if prepared.source != nil { applyCLIUpdate(row.provider); return }
+      cliConnections[row.provider] = percent
+      if let state = cliUpdates { applyCLIStatus(state) }
+    } else {
+      if row.executable == nil { cliConnections[row.provider] = percent }
+      installCLIUpdate(row)
+    }
+  }
+  func configureCLIConnection(_ row: CLIRelease, percent: Double) {
+    guard let current = cliUpdates?.rows.first(where: { $0.provider == row.provider }),
+      current.prepared == nil, let executable = current.executable else { return }
+    saveCLIConnection(provider: row.provider, executable: executable, percent: percent)
+  }
+  private func saveCLIConnection(provider: String, executable: String, percent: Double) {
+    guard !busy && !closing else { return }
+    busy = true
+    error = nil
+    native.call(NativeRequests.Connect(
+      client: .init(provider: provider, executable: executable),
+      workspace: nil, max_percent: percent
+    )) { [weak self] result in
+      guard let self else { return }
+      self.finishedRequest()
+      switch result {
+      case .success(let value):
+        self.cliConnectionErrors.removeValue(forKey: provider)
+        self.cliLoginOpened.remove(provider)
+        self.updateHome(value.home)
+        self.connected = false
+        if let selected = self.selected, self.visible { self.openTask(selected) }
+      case .failure(let failure):
+        self.cliConnectionErrors[provider] = failure.message
+        self.failed(failure)
+      }
+    }
+  }
+  func openCLILogin(_ provider: String) {
+    submit(NativeRequests.PrepareCLILogin(provider: provider)) { launcher in
+      guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+        self.error = "로그인을 열 수 없습니다. Terminal 앱을 확인하세요."
+        return
+      }
+      let configuration = NSWorkspace.OpenConfiguration()
+      NSWorkspace.shared.open([URL(fileURLWithPath: launcher.path)],
+        withApplicationAt: terminal, configuration: configuration) { [weak self] _, failure in
+        Task { @MainActor in
+          guard let self else { return }
+          if let failure { self.error = "로그인을 열지 못했습니다: \(failure.localizedDescription)" }
+          else { self.cliLoginOpened.insert(provider) }
+        }
+      }
+    }
+  }
+  func verifyCLIConnection(_ provider: String) {
+    guard !busy && !closing else { return }
+    busy = true
+    error = nil
+    native.call(NativeRequests.VerifyCLIConnection(provider: provider)) { [weak self] result in
+      guard let self else { return }
+      self.finishedRequest()
+      switch result {
+      case .success(let value):
+        self.cliConnectionErrors.removeValue(forKey: provider)
+        self.cliLoginOpened.remove(provider)
+        self.updateHome(value)
+        self.connected = false
+        if let selected = self.selected, self.visible { self.openTask(selected) }
+      case .failure(let failure):
+        self.cliConnectionErrors[provider] = failure.message
+        self.failed(failure)
+      }
+    }
+  }
+  func checkCLIUpdates(force: Bool = true) {
+    guard opened && !closing else { return }
+    native.call(NativeRequests.CheckCLIUpdates(force: force)) { [weak self] result in
+      guard let self else { return }
+      switch result {
+      case .success(let value): self.applyCLIStatus(value)
+      case .failure(let failure): self.failed(failure)
+      }
+    }
+  }
+  func installCLIUpdate(_ row: CLIRelease) {
+    submit(NativeRequests.InstallCLIUpdate(provider: row.provider, version: row.recommended)) {
+      self.cliApplying.remove(row.provider)
+      self.applyCLIStatus($0)
+    }
+  }
+  func applyCLIUpdate(_ provider: String) {
+    guard !busy && !closing else { return }
+    cliApplying.insert(provider)
+    submit(NativeRequests.ApplyCLIUpdate(provider: provider)) { value in
+      if value.cli_updates?.rows.first(where: { $0.provider == provider })?.prepared != nil {
+        self.cliApplying.remove(provider)
+        self.updateHome(value)
+      } else {
+        self.updateHome(value)
+        self.connected = false
+        if let selected = self.selected { self.openTask(selected) }
+      }
+    }
+    scheduleCLIRefresh()
+  }
+  func rollbackCLIUpdate(_ provider: String) {
+    submit(NativeRequests.RollbackCLIUpdate(provider: provider)) {
+      self.updateHome($0)
       self.connected = false
       if let selected = self.selected { self.openTask(selected) }
     }
+  }
+  func discardCLIUpdate(_ provider: String) {
+    cliConnections.removeValue(forKey: provider)
+    cliConnectionErrors.removeValue(forKey: provider)
+    cliLoginOpened.remove(provider)
+    submit(NativeRequests.DiscardCLIUpdate(provider: provider)) { self.applyCLIStatus($0) }
+  }
+  func cancelCLIUpdate() {
+    cliConnections.removeAll()
+    submit(NativeRequests.CancelCLIUpdate()) { self.applyCLIStatus($0) }
   }
   /// Save per-window ceilings keyed by policy provider (openai, anthropic,
   /// google). One request runs at a time, so providers are saved in sequence.

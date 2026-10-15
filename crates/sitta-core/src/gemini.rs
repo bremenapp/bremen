@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-const CLI_VERSION: &str = "1.2.14";
+pub(crate) const CLI_VERSION: &str = "1.2.14";
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?

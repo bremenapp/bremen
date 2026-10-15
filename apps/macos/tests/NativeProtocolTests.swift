@@ -211,6 +211,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(diff.location.mode == .current && diff.files[0].additions == 1)
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     let home = try decode(HomeReply.self, "home")
+    precondition(home.cli_updates?.rows.count == 3)
+    precondition(home.cli_updates!.rows.allSatisfy { $0.supported.contains($0.recommended) })
+    precondition(home.cli_updates?.rows.first?.latest == nil)
     let view = try decode(TaskViewReply.self, "view")
     precondition(view.timeline.task.initial_delivery?.state == .delivered)
     precondition(view.timeline.task.initial_delivery?.delivered_ms != nil)
@@ -400,6 +403,15 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!, effort: .level("low"))))),
       requestJSON(NativeRequests.CurrentFolderChanges(task_id: id, session: snapshot.session)),
+      requestJSON(NativeRequests.CLIUpdates()),
+      requestJSON(NativeRequests.PrepareCLILogin(provider: "codex")),
+      requestJSON(NativeRequests.VerifyCLIConnection(provider: "codex")),
+      requestJSON(NativeRequests.CheckCLIUpdates(force: true)),
+      requestJSON(NativeRequests.InstallCLIUpdate(provider: "codex", version: "0.159.2")),
+      requestJSON(NativeRequests.ApplyCLIUpdate(provider: "codex")),
+      requestJSON(NativeRequests.RollbackCLIUpdate(provider: "codex")),
+      requestJSON(NativeRequests.DiscardCLIUpdate(provider: "codex")),
+      requestJSON(NativeRequests.CancelCLIUpdate()),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

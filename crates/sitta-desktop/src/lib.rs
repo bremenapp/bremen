@@ -12,3 +12,6 @@ mod test_support;
 
 #[cfg(target_os = "macos")]
 mod storage;
+
+#[cfg(target_os = "macos")]
+mod cli_updates;

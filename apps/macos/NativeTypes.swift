@@ -622,7 +622,58 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   let provider: String
   let executable: String
 }
+// Release availability is independent of the core's validated version allowlist.
+// checked_ms dates the last successful remote check; errors retain that older
+// observation. checking distinguishes optional release lookup from an install so
+// a connection click can preempt the lookup. managed identifies Sitta's private executable, not a global CLI.
+struct CLIUpdateSnapshot: Decodable, Sendable {
+  let rows: [CLIRelease]
+  let busy: String?
+  let active_work: Bool
+  let checking: Bool?
+  var downloading: Bool { busy != nil && checking != true }
+}
+struct CLILoginLauncher: Decodable, Sendable { let path: String }
+struct CLIRelease: Decodable, Sendable, Identifiable {
+  var id: String { provider }
+  var needsSupportedVersion: Bool { installed.map { !supported.contains($0) } ?? false }
+  var needsAttention: Bool { executable != nil && (needsSupportedVersion || installed_error != nil) }
+  var offersUpdate: Bool { executable != nil && prepared == nil && (update_available || needsAttention) }
+  var actionTitle: String {
+    if executable == nil { return "연결" }
+    if needsAttention { return "연결 복구" }
+    return managed ? "업데이트" : "Sitta에서 관리"
+  }
+  let provider: String
+  let name: String
+  let supported: [String]
+  let recommended: String
+  let executable: String?
+  let installed: String?
+  let installed_error: String?
+  let managed: Bool
+  let latest: String?
+  let latest_supported: Bool
+  let update_available: Bool
+  let new_release_available: Bool
+  let checked_ms: UInt64?
+  let check_error: String?
+  let prepared: PreparedCLI?
+  let install_error: String?
+  let can_rollback: Bool
+  let release_url: URL
+}
+// source is the connection selected when the download began; the host rejects
+// applying over a connection changed in the meantime. auto_apply retains the
+// user's install intent until idle, and is revoked by cancellation, failure or app restart.
+struct PreparedCLI: Decodable, Sendable {
+  let version: String
+  let executable: String
+  let source: String?
+  let auto_apply: Bool
+}
 struct HomeReply: Decodable, Sendable {
+  let cli_updates: CLIUpdateSnapshot?
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
   let usage: [ProviderUsage]
