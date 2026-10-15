@@ -6,6 +6,7 @@ import SwiftUI
 
 struct Sidebar: View {
   @ObservedObject var model: AppModel
+  var crewOpen = false
   let newTask: () -> Void
   let openCrew: () -> Void
   let openTrash: () -> Void
@@ -54,7 +55,7 @@ struct Sidebar: View {
       }
       Divider().overlay(Palette.rule)
       VStack(alignment: .leading, spacing: 2) {
-        FootRow(symbol: "person.2", title: "크루", action: openCrew)
+        FootRow(symbol: "person.2", title: "크루", selected: crewOpen, action: openCrew)
         Button {
           usageOpen.toggle()
         } label: {
@@ -119,17 +120,20 @@ struct Sidebar: View {
 private struct FootRow: View {
   let symbol: String
   let title: String
+  var selected = false
   let action: () -> Void
   var body: some View {
     Button(action: action) {
       HStack(spacing: 8) {
         Image(systemName: symbol).font(.system(size: 12))
-        Text(title).font(Typeface.text(12))
+        Text(title).font(Typeface.text(12, selected ? .semibold : .regular))
         Spacer()
       }
-      .foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 28)
+      .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 14).frame(height: 28)
+      .background(selected ? Palette.soft : Color.clear)
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 

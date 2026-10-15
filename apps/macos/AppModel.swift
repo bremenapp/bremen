@@ -19,7 +19,6 @@ final class AppModel: ObservableObject {
   private var cliConnections: [String: Double] = [:]
   @Published var cliConnectionErrors: [String: String] = [:]
   @Published var cliLoginOpened: Set<String> = []
-  @Published var roles: [RoleRevision] = []
   @Published var roleRecommendation: RoleRecommendationPreview?
   @Published var roleRecommendationTask: Int64?
   @Published private(set) var recommendationReadyTask: Int64?
@@ -604,9 +603,6 @@ final class AppModel: ObservableObject {
       self.setLimits(Array(changes.dropFirst()))
     }
   }
-  func refreshRoles() {
-    submit(NativeRequests.Roles()) { self.roles = $0.roles }
-  }
   func recommendRoles(identity: JSON, effort: JSON, done: @escaping @MainActor @Sendable () -> Void) {
     do {
       let identity = try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity))
@@ -625,60 +621,18 @@ final class AppModel: ObservableObject {
     submit(NativeRequests.RoleRecommendations(task_id: task)) { value in
       self.roleRecommendationTask = task
       self.roleRecommendation = value
-      self.refreshRoles()
+      self.loadCrews()
     }
   }
   func applyRoleRecommendation(_ choice: RoleRecommendationPreview.Choice) {
     guard let task = roleRecommendationTask, let preview = roleRecommendation else { return }
-    submit(NativeRequests.ApplyRoleRecommendation(task_id: task, revision: preview.revision, role: choice.role)) { saved in
-      if let index = self.roles.firstIndex(where: { $0.id == saved.id }) { self.roles[index] = saved }
+    submit(NativeRequests.ApplyRoleRecommendation(task_id: task, revision: preview.revision, role: choice.role)) { _ in
+      self.loadCrews()
       self.refreshHome()
     }
   }
   func setClaudeCredits(_ allowed: Bool) {
     submit(NativeRequests.SetClaudeCredits(allowed: allowed)) { self.updateHome($0) }
-  }
-  func setRoleDefaults(_ role: RoleRevision, identity: JSON, effort: JSON, speed: Speed) {
-    do {
-      var definition = role.definition
-      definition.model = try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity))
-      definition.effort = try JSONDecoder().decode(Effort.self, from: JSONEncoder().encode(effort))
-      definition.speed = speed
-      submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
-        self.refreshHome()
-        self.refreshRoles()
-      }
-    } catch { self.error = error.localizedDescription }
-  }
-  func setRoleConversation(_ role: RoleRevision, identity: JSON, effort: JSON) {
-    do {
-      var definition = role.definition
-      definition.conversation = identity == .null ? nil : ConversationModel(
-        model: try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity)),
-        effort: try JSONDecoder().decode(Effort.self, from: JSONEncoder().encode(effort)))
-      submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
-        self.refreshHome()
-        self.refreshRoles()
-      }
-    } catch { self.error = error.localizedDescription }
-  }
-  func setCrewSpeed(_ team: TeamRow, member: JSON, speed: Speed?) {
-    submit(NativeRequests.SetRoleSpeed(expected: team.reference, role: member["definition"]["id"].int,
-      speed: speed)) { _ in self.refreshHome() }
-  }
-  func configureTeam(_ team: TeamRow, model: JSON, effort: JSON) {
-    submit(NativeRequests.ConfigureTeam(expected: team.reference, model: model, effort: effort)) {
-      self.updateHome($0)
-    }
-  }
-  func copyTeam(_ team: TeamRow, name: String) {
-    submit(NativeRequests.CopyTeam(source: team.reference, name: name)) { self.updateHome($0) }
-  }
-  func defaultTeam(_ id: Int64) {
-    submit(NativeRequests.DefaultTeam(id: id)) {
-      self.selectedTeam = id
-      self.updateHome($0)
-    }
   }
   // A saved crew, the Lead alone, or the Lead with chosen roles. Nil uses the
   // selected saved team through the original request.
@@ -732,6 +686,69 @@ final class AppModel: ObservableObject {
       done()
     }
   }
+  // Crew screen edits. Each saved change rereads crews, roles and home rows.
+  private func crewEdited() {
+    loadCrews()
+    refreshHome()
+  }
+  func createRole(
+    _ definition: RoleDefinition, into teams: [ExecutionSnapshot],
+    done: @escaping @MainActor @Sendable (RoleRevision) -> Void
+  ) {
+    submit(NativeRequests.CreateRole(definition: definition)) { role in
+      self.addRole(role.reference, to: teams)
+      done(role)
+    }
+  }
+  private func addRole(_ role: RoleReference, to teams: [ExecutionSnapshot]) {
+    guard let team = teams.first else { return crewEdited() }
+    let bindings = team.config.roles.compactMap(RoleBinding.init) + [RoleBinding(role: role)]
+    submit(NativeRequests.UpdateRoleTeam(expected: team.reference, bindings: bindings)) { _ in
+      self.addRole(role, to: Array(teams.dropFirst()))
+    }
+  }
+  func updateRole(_ role: RoleRevision, _ definition: RoleDefinition) {
+    submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
+      self.crewEdited()
+    }
+  }
+  func deleteRole(_ role: RoleRevision) {
+    submit(NativeRequests.DeleteRole(expected: role.reference)) { value in
+      self.crews = value
+      self.refreshHome()
+    }
+  }
+  func setCrewMembers(_ team: ExecutionSnapshot, _ bindings: [RoleBinding]) {
+    submit(NativeRequests.UpdateRoleTeam(expected: team.reference, bindings: bindings)) { _ in
+      self.crewEdited()
+    }
+  }
+  func createCrew(name: String, bindings: [RoleBinding]) {
+    submit(NativeRequests.CreateRoleTeam(name: name, bindings: bindings)) { _ in self.crewEdited() }
+  }
+  func copyCrew(_ team: ExecutionSnapshot, name: String) {
+    submit(NativeRequests.CopyTeam(source: team.reference, name: name)) {
+      self.updateHome($0)
+      self.loadCrews()
+    }
+  }
+  func makeDefaultCrew(_ team: ExecutionSnapshot) {
+    submit(NativeRequests.DefaultTeam(id: team.reference.id)) {
+      self.selectedTeam = team.reference.id
+      self.updateHome($0)
+      self.loadCrews()
+    }
+  }
+  // Nil values restore the role's own setting for that field.
+  func setCrewExecution(
+    _ team: ExecutionSnapshot, role: Int64, model: ModelIdentity?, effort: Effort?, speed: Speed?
+  ) {
+    submit(
+      NativeRequests.SetRoleExecution(
+        expected: team.reference, role: role, model: model, effort: effort, speed: speed)
+    ) { _ in self.crewEdited() }
+  }
+
   // Saved crews and roles for the new-task picker; read when the picker opens.
   @Published private(set) var crews: CrewsReply?
   func loadCrews() {
