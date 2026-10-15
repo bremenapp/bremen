@@ -310,6 +310,44 @@ fn final_user_snapshot(
     Ok(true)
 }
 
+/// Startup Git transfers have no task attempt yet, but use the same local
+/// writer observations before permitting a current-folder fallback.
+pub(crate) struct WriterObservation(Vec<Observed>);
+impl WriterObservation {
+    pub(crate) fn capture() -> Result<Self> {
+        Ok(Self(user_processes()?))
+    }
+    pub(crate) fn stopped(&self) -> Result<bool> {
+        writers_stopped(&self.0)
+    }
+}
+
+fn writers_stopped(baseline: &[Observed]) -> Result<bool> {
+    let current = user_processes()?;
+    if unexplained_processes(baseline, &current)? {
+        return Ok(false);
+    }
+    // As with group_stopped, a second enumerate-then-inspect loop can miss
+    // successive fork/exit generations. Every PID in this later raw list
+    // must have stable observations or freshly established provenance;
+    // disappearance remains uncertain.
+    let final_pids = list_pids(4, unsafe { libc::getuid() })?;
+    ensure!(
+        final_pids.contains(&(std::process::id() as i32)),
+        "process enumeration omitted the supervisor"
+    );
+    final_user_snapshot(baseline, &current, &final_pids, observe)
+}
+
+pub(crate) fn utility_group_stopped(child: &Child) -> Result<bool> {
+    if peek_exit(child)?.is_none() {
+        return Ok(false);
+    }
+    let pgid = child.id() as i32;
+    // The terminal child is still unreaped, so its PID cannot be reused.
+    group_stopped(pgid, &group(pgid)?, Some(pgid))
+}
+
 /// Negative evidence only: these hints never establish that a command stopped.
 /// Opaque scripts still need process observations; remote work hidden within one
 /// is outside the local observation boundary.
@@ -546,11 +584,7 @@ fn group(pgid: i32) -> Result<Vec<Observed>> {
     Ok(result)
 }
 
-fn group_stopped(
-    pgid: i32,
-    observed: &[Observed],
-    pinned_terminal: Option<&ProcessIdentity>,
-) -> Result<bool> {
+fn group_stopped(pgid: i32, observed: &[Observed], pinned_terminal: Option<i32>) -> Result<bool> {
     if observed.iter().any(|p| !p.zombie) {
         return Ok(false);
     }
@@ -561,7 +595,7 @@ fn group_stopped(
     for pid in group_pids(pgid)? {
         // waitid(WNOWAIT) already proved this exact original child exited and
         // keeps its PID allocated, even when libproc omits its zombie record.
-        if pinned_terminal.is_some_and(|leader| leader.pid == pid) {
+        if pinned_terminal == Some(pid) {
             continue;
         }
         let Some(previous) = observed.iter().find(|p| p.identity.pid == pid) else {
@@ -667,7 +701,7 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
             } else {
                 false
             };
-            if group_stopped(leader.pid, &members, terminal.then_some(leader))? {
+            if group_stopped(leader.pid, &members, terminal.then_some(leader.pid))? {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -786,7 +820,7 @@ fn cleanup_group(
             }
             let leader = record.leader.as_ref().context("missing group identity")?;
             if leader_finished
-                && group_stopped(leader.pid, &members, child.as_ref().map(|_| leader))?
+                && group_stopped(leader.pid, &members, child.as_ref().map(|_| leader.pid))?
             {
                 let mut stopped = record.clone();
                 stopped.phase = ProcessPhase::GroupStopped;
@@ -1100,20 +1134,7 @@ impl RunningProcess {
         let Some(baseline) = &self.baseline else {
             return Ok(false);
         };
-        let current = user_processes()?;
-        if unexplained_processes(baseline, &current)? {
-            return Ok(false);
-        }
-        // As with group_stopped, a second enumerate-then-inspect loop can miss
-        // successive fork/exit generations. Every PID in this later raw list
-        // must have stable observations or freshly established provenance;
-        // disappearance remains uncertain.
-        let final_pids = list_pids(4, unsafe { libc::getuid() })?;
-        ensure!(
-            final_pids.contains(&(std::process::id() as i32)),
-            "process enumeration omitted the supervisor"
-        );
-        final_user_snapshot(baseline, &current, &final_pids, observe)
+        writers_stopped(baseline)
     }
 
     /// Normal command exit is not task completion. Remaining group members are

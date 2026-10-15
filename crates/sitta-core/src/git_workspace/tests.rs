@@ -7,6 +7,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "tests_creation.rs"]
+mod creation;
 #[path = "tests_delivery.rs"]
 mod delivery;
 
@@ -149,17 +151,17 @@ fn source_summary_lists_branches_and_uncommitted_paths_without_changes() {
     p.git(&["mv", "moved.txt", "renamed.txt"]);
     let before = p.git(&["status", "--porcelain=v1", "-z"]);
     let summary = p.store.git_source_summary(&p.source).unwrap().unwrap();
-    // No remote HEAD, so no branch is presented as the default.
-    assert!(summary.branches.iter().all(|b| !b.default));
-    assert_eq!(summary.branches[0].name, "feature/a");
-    assert!(summary.branches[0].current);
+    // Without origin/HEAD, the local default is preferred over the checkout.
+    assert!(summary.branches[0].default);
+    assert_eq!(summary.branches[0].name, "main");
+    assert!(summary.branches[1].current);
     assert_eq!(
         summary
             .branches
             .iter()
             .map(|b| b.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["feature/a", "main"]
+        vec!["main", "feature/a"]
     );
     assert_eq!(summary.uncommitted, 3);
     assert!(!summary.truncated);

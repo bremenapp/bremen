@@ -132,6 +132,9 @@ pub struct GitWorkspace {
     pub source_head: String,
     #[serde(default)]
     pub base_branch: Option<String>,
+    /// Exact starting branch ref; absent in historical records.
+    #[serde(default)]
+    pub base_reference: Option<String>,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,
@@ -142,13 +145,13 @@ pub struct GitWorkspace {
     pub owner_token: String,
 }
 
-/// A bounded binary-capable Git patch, relative to the task's starting files.
-/// A truncated patch is a preview and must not be used to apply changes.
-/// A local branch a new task can start from. `default` is set only when the
-/// repository's remote HEAD names it; otherwise no branch is marked default.
+/// A local or cached remote branch a new task can start from. The default is
+/// origin/HEAD, then the configured local default, main/master, or current branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranch {
     pub name: String,
+    /// Unambiguous selection value, even when a tag or another ref shares a name.
+    pub reference: String,
     pub commit: String,
     pub current: bool,
     pub default: bool,
