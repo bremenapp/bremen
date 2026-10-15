@@ -7,7 +7,7 @@
 use crate::*;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -236,36 +236,76 @@ fn user_processes() -> Result<Vec<Observed>> {
     );
     Ok(observed)
 }
-fn unexplained_processes(baseline: &[Observed], current: &[Observed]) -> bool {
-    current.iter().filter(|p| !p.zombie).any(|process| {
-        let mut ancestor = process;
-        for _ in 0..=current.len() {
-            if baseline.iter().any(|p| p.identity == ancestor.identity) {
-                return false;
-            }
-            // Reparenting to launchd loses ancestry. Never classify that as safe.
-            if ancestor.parent <= 1 {
-                return true;
-            }
-            let Some(parent) = current
-                .iter()
-                .find(|p| p.identity.pid == ancestor.parent && !p.zombie)
-            else {
-                return true;
-            };
-            if (
+fn baseline_origin(
+    baseline: &[Observed],
+    mut process: Observed,
+    mut inspect_parent: impl FnMut(i32) -> Result<Option<Observed>>,
+) -> Result<bool> {
+    let mut visited = HashSet::new();
+    loop {
+        if baseline.iter().any(|p| p.identity == process.identity) {
+            return Ok(true);
+        }
+        // Reparenting to launchd loses ancestry. Missing parents, PID reuse
+        // and inconsistent/cyclic observations cannot establish provenance.
+        if process.parent <= 1 || !visited.insert(process.identity.pid) {
+            return Ok(false);
+        }
+        let Some(parent) = inspect_parent(process.parent)? else {
+            return Ok(false);
+        };
+        if parent.zombie
+            || (
                 parent.identity.started_seconds,
                 parent.identity.started_microseconds,
             ) > (
-                ancestor.identity.started_seconds,
-                ancestor.identity.started_microseconds,
-            ) {
-                return true;
-            }
-            ancestor = parent;
+                process.identity.started_seconds,
+                process.identity.started_microseconds,
+            )
+        {
+            return Ok(false);
         }
-        true
-    })
+        process = parent;
+    }
+}
+
+fn unexplained_processes(baseline: &[Observed], current: &[Observed]) -> Result<bool> {
+    for process in current.iter().filter(|p| !p.zombie) {
+        if !baseline_origin(baseline, process.clone(), |pid| {
+            Ok(current.iter().find(|p| p.identity.pid == pid).cloned())
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn final_user_snapshot(
+    baseline: &[Observed],
+    current: &[Observed],
+    pids: &[i32],
+    mut inspect: impl FnMut(i32) -> Result<Option<Observed>>,
+) -> Result<bool> {
+    for &pid in pids {
+        let Some(process) = inspect(pid)? else {
+            return Ok(false);
+        };
+        if let Some(previous) = current.iter().find(|p| p.identity.pid == pid) {
+            if process.identity != previous.identity
+                || process.parent != previous.parent
+                || process.pgid != previous.pgid
+                || previous.zombie && !process.zombie
+            {
+                return Ok(false);
+            }
+        } else if !baseline_origin(baseline, process, &mut inspect)? {
+            // Another app may fork between observations. Trace the new PID's
+            // live ancestry to an identity recorded before our execution;
+            // never replace the baseline or infer safety from disappearance.
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Negative evidence only: these hints never establish that a command stopped.
@@ -1059,31 +1099,19 @@ impl RunningProcess {
             return Ok(false);
         };
         let current = user_processes()?;
-        if unexplained_processes(baseline, &current) {
+        if unexplained_processes(baseline, &current)? {
             return Ok(false);
         }
         // As with group_stopped, a second enumerate-then-inspect loop can miss
         // successive fork/exit generations. Every PID in this later raw list
-        // must already have a classified identity; disappearance is uncertain.
+        // must have stable observations or freshly established provenance;
+        // disappearance remains uncertain.
         let final_pids = list_pids(4, unsafe { libc::getuid() })?;
         ensure!(
             final_pids.contains(&(std::process::id() as i32)),
             "process enumeration omitted the supervisor"
         );
-        for pid in final_pids {
-            let Some(previous) = current.iter().find(|p| p.identity.pid == pid) else {
-                return Ok(false);
-            };
-            if !observe(pid)?.is_some_and(|p| {
-                p.identity == previous.identity
-                    && p.parent == previous.parent
-                    && p.pgid == previous.pgid
-                    && (!previous.zombie || p.zombie)
-            }) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        final_user_snapshot(baseline, &current, &final_pids, observe)
     }
 
     /// Normal command exit is not task completion. Remaining group members are
