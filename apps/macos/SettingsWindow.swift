@@ -172,7 +172,7 @@ private struct ConnectionsTab: View {
   }
 }
 
-private struct ProviderConnection: View {
+struct ProviderConnection: View {
   @ObservedObject var model: AppModel
   let row: CLIRelease
   let state: CLIUpdateSnapshot
@@ -402,7 +402,7 @@ private struct LimitsTab: View {
   }
 }
 
-private struct ProviderLimits: View {
+struct ProviderLimits: View {
   @ObservedObject var model: AppModel
   let provider: String
   var first = false
