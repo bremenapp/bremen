@@ -204,6 +204,22 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(receipt.state == .delivered && receipt.attempt_id == 42)
     let usage = try decode([ProviderUsage].self, "usage")
     precondition(usage[0].plan == nil && usage[0].observedMS == 100)
+    // Rebinding a crew keeps only each member's own overrides; inherited values
+    // and members without a role definition are not turned into overrides.
+    let members = try JSONDecoder().decode([ExecutionSnapshot.Configuration.Member].self, from: Data(#"""
+      [{"id":"impl","definition":{"id":3,"revision":2},"name":"Implementation","instructions":"",
+        "conversation":null,"kind":null,"symbol":"code","required":false,"inherits_role_model":false,
+        "inherits_role_effort":true,"inherits_role_speed":false,"effort_requires_selection":false,
+        "execution":{"model":{"mode":"fixed","value":{"provider":"openai","account":"a","product":"codex","model":"gpt-6-mini"}},
+        "effort":{"mode":"fixed","value":{"kind":"level","value":"high"}},"speed":"fast"}},
+       {"id":"old","definition":null,"name":"Old","instructions":"","conversation":null,"kind":null,
+        "symbol":"sparkles","required":true,"inherits_role_model":true,"inherits_role_effort":true,
+        "effort_requires_selection":false,"execution":{"model":null,"effort":null}}]
+      """#.utf8))
+    let binding = RoleBinding(members[0])
+    precondition(binding?.role == RoleReference(id: 3, revision: 2) && binding?.model?.model == "gpt-6-mini")
+    precondition(binding?.effort == nil && binding?.speed == .fast && binding?.required == false)
+    precondition(RoleBinding(members[1]) == nil && members[1].inherits_role_speed == nil)
     let unknownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"Max","plan":null,"windows":[]}"#.utf8))
     precondition(unknownUsage.plan == nil && unknownUsage.observedMS == nil)
     let knownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"fixture","plan":"pro","windows":[]}"#.utf8))

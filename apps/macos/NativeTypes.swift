@@ -221,6 +221,19 @@ struct RoleBinding: Encodable, Sendable {
   var speed: Speed? = nil
   var required = false
 }
+extension RoleBinding {
+  // A saved member as a binding, keeping only the crew's own overrides.
+  // Members without a role definition cannot be rebound.
+  init?(_ member: ExecutionSnapshot.Configuration.Member) {
+    guard let role = member.definition else { return nil }
+    self.init(
+      role: role,
+      model: member.inherits_role_model ? nil : member.execution.model?.model,
+      effort: member.inherits_role_effort ? nil : member.execution.effort?.effort,
+      speed: member.inherits_role_speed == false ? member.execution.speed : nil,
+      required: member.required)
+  }
+}
 
 enum Effort: Codable, Equatable, Hashable, Sendable {
   case level(String)
@@ -350,6 +363,8 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       struct Execution: Decodable, Sendable {
         let model: ModelPreference?
         let effort: EffortPreference?
+        // A crew's own speed; older snapshots have none.
+        let speed: Speed?
       }
       let id: String
       let definition: RoleReference?
@@ -363,6 +378,7 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let required: Bool
       let inherits_role_model: Bool
       let inherits_role_effort: Bool
+      let inherits_role_speed: Bool?
       // A model/effort mismatch blocks new tasks until the user selects a supported value.
       let effort_requires_selection: Bool
       let execution: Execution
