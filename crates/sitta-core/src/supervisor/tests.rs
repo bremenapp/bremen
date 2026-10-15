@@ -1278,3 +1278,133 @@ fn process_query_failure_never_confirms_observed_writers() {
         .unwrap()
         .confirmed());
 }
+
+fn observed(pid: i32, parent: i32, started: u64) -> Observed {
+    Observed {
+        identity: ProcessIdentity {
+            pid,
+            started_seconds: started,
+            started_microseconds: 0,
+        },
+        pgid: parent,
+        parent,
+        zombie: false,
+    }
+}
+
+#[test]
+fn final_snapshot_classifies_a_new_child_of_a_preexisting_process() {
+    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
+    let current = baseline.clone();
+    // An unrelated app forks after the first cleanup observation. Its live
+    // parent still has the identity recorded before our command was launched.
+    let child = observed(30, 20, 3);
+    let mut reads = Vec::new();
+    let confirmed = final_user_snapshot(&baseline, &current, &[10, 20, 30], |pid| {
+        reads.push(pid);
+        Ok(current
+            .iter()
+            .chain(std::iter::once(&child))
+            .find(|p| p.identity.pid == pid)
+            .cloned())
+    })
+    .unwrap();
+    assert!(
+        confirmed,
+        "a new PID alone does not establish an escaped writer"
+    );
+    assert_eq!(reads, [10, 20, 30, 20]);
+}
+
+#[test]
+fn new_process_provenance_requires_live_ancestry_and_original_identities() {
+    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
+    let current = baseline.clone();
+    let leaf = observed(40, 30, 4);
+    let middle = observed(30, 20, 3);
+    let mut zombie_parent = baseline[1].clone();
+    zombie_parent.zombie = true;
+    for (name, fresh, expected) in [
+        (
+            "live multi-generation ancestry",
+            vec![leaf.clone(), middle.clone(), baseline[1].clone()],
+            true,
+        ),
+        ("orphan", vec![observed(40, 1, 4)], false),
+        ("parent disappeared", vec![leaf.clone()], false),
+        (
+            "parent is a zombie",
+            vec![leaf.clone(), middle.clone(), zombie_parent],
+            false,
+        ),
+        (
+            "parent PID reused before child",
+            vec![leaf.clone(), observed(30, 20, 5), baseline[1].clone()],
+            false,
+        ),
+        (
+            "baseline PID reused",
+            vec![leaf.clone(), middle.clone(), observed(20, 1, 3)],
+            false,
+        ),
+        (
+            "ancestry cycle",
+            vec![observed(40, 30, 4), observed(30, 40, 4)],
+            false,
+        ),
+        ("new PID disappeared", vec![], false),
+    ] {
+        let result = final_user_snapshot(&baseline, &current, &[40], |pid| {
+            Ok(fresh.iter().find(|p| p.identity.pid == pid).cloned())
+        })
+        .unwrap();
+        assert_eq!(result, expected, "{name}");
+    }
+    for failed_pid in [40, 30, 20] {
+        let error = final_user_snapshot(&baseline, &current, &[40], |pid| {
+            ensure!(pid != failed_pid, "injected query failure");
+            Ok([&leaf, &middle, &baseline[1]]
+                .into_iter()
+                .find(|p| p.identity.pid == pid)
+                .cloned())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("injected query failure"));
+    }
+}
+
+#[test]
+fn final_snapshot_does_not_reclassify_changed_or_missing_known_processes() {
+    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
+    let child = observed(30, 20, 3);
+    let current = vec![baseline[0].clone(), baseline[1].clone(), child.clone()];
+    for changed in [
+        None,
+        Some(observed(30, 20, 4)),
+        Some(observed(30, 10, 3)),
+        Some(Observed {
+            pgid: 99,
+            ..child.clone()
+        }),
+    ] {
+        assert!(!final_user_snapshot(&baseline, &current, &[30], |_| Ok(changed.clone())).unwrap());
+    }
+    let mut zombie = child.clone();
+    zombie.zombie = true;
+    assert!(
+        !final_user_snapshot(&baseline, &[zombie], &[30], |_| Ok(Some(child.clone()))).unwrap()
+    );
+}
+
+#[test]
+fn first_snapshot_also_requires_baseline_ancestry() {
+    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
+    let mut current = baseline.clone();
+    current.push(observed(30, 20, 3));
+    current.push(observed(40, 30, 4));
+    assert!(!unexplained_processes(&baseline, &current).unwrap());
+    current[3].parent = 1;
+    assert!(unexplained_processes(&baseline, &current).unwrap());
+    current[3].zombie = true;
+    assert!(!unexplained_processes(&baseline, &current).unwrap());
+}
