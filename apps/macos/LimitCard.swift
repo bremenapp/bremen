@@ -1,0 +1,262 @@
+import SwiftUI
+
+// The usage-limit question (canvas board 11): the role and model that hit a
+// cap, its windows against the saved ceilings, and the four answers. Sitta
+// never picks one; the user chooses, and switching models re-asks for effort.
+struct LimitCard: View {
+  @ObservedObject var model: AppModel
+  let question: LimitQuestion
+
+  private enum Pick: Equatable {
+    case continueTo100, wait, stop
+    case other(ModelIdentity)
+  }
+  @State private var pick: Pick?
+  @State private var effort: Effort?
+
+  private var usage: ProviderUsage? {
+    model.home?.usage.first { $0.provider == question.model.provider }
+  }
+  private var hit: ProviderUsage.Window? {
+    usage?.windows.first { $0.window == question.window }
+  }
+  private var others: [ModelCapability] { question.models.filter { $0.model != question.model } }
+  private var chosenOther: ModelCapability? {
+    guard case .other(let identity) = pick else { return nil }
+    return others.first { $0.model == identity }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      header.padding(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
+      VStack(spacing: 0) {
+        if question.can_continue {
+          option(.continueTo100, "이 작업만 100%까지 계속") {
+            if let used = hit?.used_percent {
+              Text("\(Int(used.rounded())) → 100%").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+            }
+          }
+        }
+        option(.wait, question.waiting ? "리셋까지 기다리는 중" : "리셋까지 기다리기") {
+          Text(Stamp.time(question.resets_ms)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+        }
+        if !others.isEmpty { otherModels }
+        option(.stop, "멈추기") { EmptyView() }
+      }
+      footer
+    }
+    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.black, lineWidth: 1.5))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .onChange(of: question) { _, _ in
+      pick = nil
+      effort = nil
+    }
+  }
+
+  private var header: some View {
+    let role = model.roleLabel(question.role)
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13))
+          .foregroundStyle(Palette.black)
+        if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
+        Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Circle().fill(Palette.provider(question.model.provider)).frame(width: 6, height: 6)
+        Text(question.model.model).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+        Spacer()
+        if let window = question.window, let cap = model.cap(provider: question.model.provider, window: window) {
+          Text("상한 \(Int(cap.rounded()))%").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
+        }
+      }
+      if !question.reason.isEmpty {
+        Text(question.reason).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      ForEach(usage?.windows ?? [], id: \.window) { window in meter(window) }
+    }
+  }
+
+  private func meter(_ window: ProviderUsage.Window) -> some View {
+    let cap = model.cap(provider: question.model.provider, window: window.window)
+    let used = window.used_percent
+    let over = used.flatMap { used in cap.map { used >= $0 } } ?? false
+    return HStack(spacing: 10) {
+      Text(UsageWindowLabel.text(window)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+        .frame(width: 30, alignment: .leading)
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule().fill(Palette.soft).frame(height: 6)
+          if let used {
+            Capsule().fill(over ? Palette.red : Palette.ink)
+              .frame(width: geo.size.width * min(max(used, 0), 100) / 100, height: 6)
+          }
+          if let cap {
+            RoundedRectangle(cornerRadius: 1).fill(Palette.red).frame(width: 2, height: 14)
+              .offset(x: geo.size.width * min(max(cap, 0), 100) / 100 - 1)
+          }
+        }
+        .frame(maxHeight: .infinity)
+      }
+      .frame(height: 14)
+      Text(used.map { "\(Int($0.rounded()))%" } ?? "모름").font(Typeface.mono(11.5))
+        .foregroundStyle(over ? Palette.red : Palette.ink).frame(width: 40, alignment: .trailing)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func option<Trailing: View>(
+    _ value: Pick, _ title: String, @ViewBuilder trailing: () -> Trailing
+  ) -> some View {
+    let on = pick == value
+    return Button {
+      pick = value
+    } label: {
+      HStack(spacing: 12) {
+        Radio(on: on)
+        Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        trailing()
+      }
+      .padding(.horizontal, 14).frame(minHeight: 42)
+      .background(on ? Palette.paper : Palette.sheet)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+
+  private var otherModels: some View {
+    let on: Bool = if case .other = pick { true } else { false }
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 12) {
+        Radio(on: on)
+        Text("다른 모델로").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+      }
+      ForEach(others, id: \.model) { capability in
+        Button {
+          pick = .other(capability.model)
+          effort = Self.keep(question.effort, for: capability)
+        } label: {
+          HStack(spacing: 8) {
+            Circle().fill(Palette.provider(capability.model.provider)).frame(width: 7, height: 7)
+            Text(capability.model.model).font(Typeface.mono(12))
+              .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
+            Spacer()
+            if let hot = hottest(capability.model.provider) {
+              Text(hot).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            }
+          }
+          .padding(.horizontal, 8).frame(height: 26)
+          .background(
+            RoundedRectangle(cornerRadius: 5).fill(
+              pick == .other(capability.model) ? Palette.soft : Color.clear))
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.leading, 30)
+      if let chosen = chosenOther, case .levels(let values) = chosen.effort {
+        HStack(spacing: 8) {
+          Text("effort").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
+          Menu {
+            ForEach(values, id: \.self) { value in Button(value) { effort = .level(value) } }
+          } label: {
+            HStack(spacing: 6) {
+              Text(EffortText.text(effort) ?? "고르기").font(Typeface.mono(12))
+                .foregroundStyle(effort == nil ? Palette.faint : Palette.black)
+              Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Palette.fog)
+            }
+            .padding(.horizontal, 9).frame(height: 26)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+            .contentShape(Rectangle())
+          }
+          .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+          if effort == nil {
+            Text("이 모델에 맞는 effort를 골라 주세요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+          }
+        }
+        .padding(.leading, 38).padding(.top, 2)
+      }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 10)
+    .background(on ? Palette.paper : Palette.sheet)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+
+  private var footer: some View {
+    HStack(spacing: 8) {
+      Text("설정한 상한은 그대로예요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      Spacer()
+      Button(action: answer) {
+        Text(actionTitle).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.sheet)
+          .padding(.horizontal, 12).frame(height: 30)
+          .background(RoundedRectangle(cornerRadius: 6).fill(Palette.black))
+          .opacity(ready ? 1 : 0.35)
+      }
+      .buttonStyle(.plain).disabled(!ready || !model.canAct)
+    }
+    .padding(.horizontal, 14).padding(.vertical, 10)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+
+  private var actionTitle: String {
+    switch pick {
+    case .continueTo100: "100%까지 계속"
+    case .wait: "기다리기"
+    case .stop: "멈추기"
+    case .other: "이 모델로 이어 가기"
+    case nil: "골라 주세요"
+    }
+  }
+
+  private var ready: Bool {
+    switch pick {
+    case nil: false
+    case .wait: !question.waiting
+    case .other:
+      if case .levels = chosenOther?.effort { effort != nil } else { true }
+    default: true
+    }
+  }
+
+  private func answer() {
+    switch pick {
+    case .continueTo100: model.action(.answerLimit(.continueTo100))
+    case .wait: model.action(.answerLimit(.wait))
+    case .stop: model.action(.answerLimit(.stop))
+    case .other(let identity):
+      let value: Effort? = if case .modelDefined = chosenOther?.effort { .modelDefined } else { effort }
+      model.action(.answerLimit(.switchModel(identity, effort: value)))
+    case nil: break
+    }
+  }
+
+  // The current effort carries over only when the new model offers it.
+  private static func keep(_ effort: Effort?, for capability: ModelCapability) -> Effort? {
+    switch capability.effort {
+    case .modelDefined: return .modelDefined
+    case .levels(let values):
+      if case .level(let value) = effort, values.contains(value) { return effort }
+      return nil
+    }
+  }
+
+  private func hottest(_ provider: String) -> String? {
+    guard let usage = model.home?.usage.first(where: { $0.provider == provider }),
+      let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }),
+      let used = top.used_percent
+    else { return nil }
+    return "\(UsageWindowLabel.text(top)) \(Int(used.rounded()))%"
+  }
+}
+
+private struct Radio: View {
+  let on: Bool
+  var body: some View {
+    Circle().strokeBorder(on ? Palette.black : Palette.faint, lineWidth: on ? 5 : 1.5)
+      .frame(width: 16, height: 16)
+  }
+}

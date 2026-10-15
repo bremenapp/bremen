@@ -343,6 +343,12 @@ final class AppModel: ObservableObject {
   enum Action {
     case run, cancel, recover
     case respond(Bool)
+    case answerLimit(LimitChoice)
+  }
+  // A task role's saved name and mark, from the attempts seen in this task.
+  func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
+    let attempt = timeline.chapters.values.first { $0.source.role == id && $0.role_name != nil }
+    return (attempt?.role_name ?? id, attempt?.role_symbol)
   }
   func action(_ name: Action) {
     guard canAct, let selected, let control else { return }
@@ -361,6 +367,11 @@ final class AppModel: ObservableObject {
       guard let prompt = control.pending else { return }
       action = .respond(
         session: control.session, revision: control.revision, request: prompt.id, accept: accept)
+    case .answerLimit(let choice):
+      guard control.limit_question != nil else { return }
+      action = .answerLimit(
+        session: control.session, revision: control.revision, workflow: control.workflow_revision,
+        choice: choice)
     }
     submit(NativeRequests.Action(task_id: selected, action: action)) {
       self.control = $0.control
