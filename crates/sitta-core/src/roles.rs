@@ -747,10 +747,21 @@ impl Store {
         definition: RoleDefinition,
         catalog: &[ModelCapabilities],
     ) -> Result<RoleRevision> {
+        self.update_role_when(expected, definition, catalog, |_| Ok(()))
+    }
+
+    pub(crate) fn update_role_when(
+        &mut self,
+        expected: RoleRef,
+        definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
+        guard: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<RoleRevision> {
         validate_definition(&definition)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        guard(&tx)?;
         let mut role = current(&tx, expected.id)?;
         ensure!(
             role.reference == expected,
