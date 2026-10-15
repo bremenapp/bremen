@@ -18,7 +18,8 @@ struct WorkspaceView: View {
         openTrash: {
           model.refreshTrash()
           showingTrash = true
-        }, openLimits: { settings = true }, opened: { newTask = false })
+        }, openLimits: { SettingsWindowController.shared.show(model, tab: .limits) },
+        opened: { newTask = false })
       if newTask || model.selected == nil {
         NewTaskScreen(model: model) { newTask = false }
       } else if let id = model.selected {
@@ -62,7 +63,7 @@ struct WorkspaceView: View {
         HStack {
           Text("제공사를 연결하면 작업을 시작할 수 있어요.").font(.caption)
           Spacer()
-          Button("제공사 연결") { settings = true }
+          Button("제공사 연결") { SettingsWindowController.shared.show(model) }
         }.padding(10).background(Palette.sheet)
       } else if model.cliUpdates?.rows.contains(where: { $0.offersUpdate }) == true {
         HStack {
@@ -70,7 +71,7 @@ struct WorkspaceView: View {
             ? "제공사 연결을 복구해야 합니다."
             : "제공사 업데이트가 준비됐어요.").font(.caption)
           Spacer()
-          Button("업데이트 보기") { settings = true }
+          Button("업데이트 보기") { SettingsWindowController.shared.show(model) }
         }.padding(10).background(Palette.sheet)
       }
     }
@@ -91,7 +92,7 @@ struct WorkspaceView: View {
       Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
     }
     .sheet(isPresented: $showingTrash) { TrashView(model: model, showing: $showingTrash) }
-    .sheet(isPresented: $settings) { SettingsView(model: model, showing: $settings) }
+    .sheet(isPresented: $settings) { CrewSheet(model: model, showing: $settings) }
     .sheet(isPresented: $model.showDetail) {
       VStack(alignment: .leading) {
         Text(model.detailTitle).font(.headline)
@@ -168,15 +169,16 @@ private struct TrashView: View {
   }
 }
 
-private struct SettingsView: View {
+// Crew settings until the crew screen replaces them: teams, role defaults,
+// speeds and model recommendations. Connections and limits are in the
+// settings window.
+private struct CrewSheet: View {
   @ObservedObject var model: AppModel
   @Binding var showing: Bool
-  @State private var percent = 90.0
   @State private var teamID: Int64 = 0
   @State private var modelIndex = -1
   @State private var effort = ""
   @State private var copyName = ""
-  @State private var limits: [String: Double] = [:]
   var team: TeamRow? { model.teams.first { $0.id == teamID } }
   var chosen: JSON {
     model.catalog.indices.contains(modelIndex) ? model.catalog[modelIndex] : .null
@@ -188,56 +190,10 @@ private struct SettingsView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
-        Text("연결 및 팀 설정").font(.title2.bold())
-        Text("공식 CLI에 로그인된 구독을 사용합니다. 연결 확인은 모델을 호출하지 않으며 API 과금은 차단됩니다.").font(.caption)
-        CLIUpdatesView(model: model, percent: $percent)
-        GroupBox("계정 사용률") { ProviderUsageView(usage: model.home?.usage ?? []) }
-        GroupBox("Claude 추가 크레딧") {
-          VStack(alignment: .leading) {
-            Toggle("추가 크레딧 사용 허용", isOn: Binding(
-              get: { model.home?.policy.allow_claude_credits == true },
-              set: { model.setClaudeCredits($0) }))
-              .disabled(model.busy)
-            Text("Claude 구독의 usage credits로 Fast를 실행하도록 허용합니다. 계정에서 크레딧이 켜져 있고 CLI가 가용 여부를 확인한 경우에만 선택할 수 있습니다. 상한은 Anthropic 계정 설정을 따르며 비용은 추정으로 표시합니다.")
-              .font(.caption).foregroundStyle(.secondary)
-          }.padding(8)
-        }
+        Text("크루 설정").font(.title2.bold())
+        Text("연결과 사용 한도는 설정 창(⌘,)에서 바꿔요.").font(.caption)
         RoleRecommendationsView(model: model) { showing = false }
         RoleSpeedsView(model: model, team: team)
-        GroupBox("사용률 상한") {
-          VStack(alignment: .leading, spacing: 8) {
-            let windows = model.home?.policy.windows ?? []
-            if windows.isEmpty { Text("연결한 계정이 보고한 한도 구간이 없습니다.").font(.caption) }
-            ForEach(Array(windows.enumerated()), id: \.offset) { _, entry in
-              let key = entry.provider + "\u{0}" + entry.window
-              let value = Binding(
-                get: { limits[key] ?? entry.percent }, set: { limits[key] = $0.rounded() })
-              HStack {
-                Text("\(entry.provider) \(entry.window)").frame(width: 170, alignment: .leading)
-                Slider(value: value, in: 1...100, step: 1)
-                  .accessibilityLabel("\(entry.provider) \(entry.window) 사용률 상한")
-                TextField("상한", value: value, format: .number).frame(width: 52)
-                Text("%")
-              }
-            }
-            HStack {
-              Text("실행 중인 작업은 다음 모델 호출이나 명령부터 새 상한을 적용합니다.").font(.caption)
-                .foregroundStyle(.secondary)
-              Spacer()
-              Button("상한 저장") {
-                var byProvider: [String: [String: Double]] = [:]
-                for entry in windows {
-                  let key = entry.provider + "\u{0}" + entry.window
-                  if let value = limits[key], value != entry.percent {
-                    byProvider[entry.provider, default: [:]][entry.window] = min(max(value, 1), 100)
-                  }
-                }
-                model.setLimits(byProvider.map { (provider: $0.key, limits: $0.value) })
-                limits = [:]
-              }.disabled(model.busy || limits.isEmpty)
-            }
-          }.padding(8)
-        }
         GroupBox("팀") {
           VStack(alignment: .leading, spacing: 10) {
             Picker("팀", selection: $teamID) {
@@ -310,7 +266,6 @@ private struct SettingsView: View {
     }.frame(width: 650, height: 680)
       .onAppear {
         teamID = model.home?.default_team.id ?? 0
-        model.checkCLIUpdates(force: false)
         model.refreshRoles()
       }
       .onChange(of: modelIndex) { _, _ in effort = "" }
@@ -386,40 +341,6 @@ private struct TaskUsageView: View {
   }
 }
 
-
-private struct ProviderUsageView: View {
-  let usage: [ProviderUsage]
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if usage.isEmpty { Text("확인한 사용률이 없습니다.").foregroundStyle(.secondary) }
-      ForEach(Array(usage.enumerated()), id: \.offset) { _, provider in
-        VStack(alignment: .leading, spacing: 5) {
-          HStack {
-            Text(["openai": "Codex", "anthropic": "Claude", "google": "Antigravity"][provider.provider] ?? provider.provider).bold()
-            if let plan = provider.plan, !plan.isEmpty {
-              Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
-                .background(.quaternary, in: Capsule())
-            }
-            Spacer()
-            if let observed = provider.observedMS {
-              Text(Date(timeIntervalSince1970: Double(observed) / 1000), format: .dateTime.month().day().hour().minute())
-                .font(.caption).foregroundStyle(.secondary).help("최근 사용률 확인 시각")
-            }
-          }
-          ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
-            HStack {
-              Text(window.window)
-              Spacer()
-              Text(window.used_percent.map { String(format: "%.1f%%", $0) } ?? "확인 불가")
-              Text(Date(timeIntervalSince1970: Double(window.observed_ms) / 1000), format: .dateTime.hour().minute())
-                .foregroundStyle(.secondary)
-            }.font(.caption)
-          }
-        }
-      }
-    }.padding(8)
-  }
-}
 
 private struct SpeedChoices: View {
   let capability: JSON

@@ -60,7 +60,7 @@ Git·GitHub 전달은 제공사 기본 도구를 사용한다. 로컬 Git·구�
 
 같은 작업 안의 Sitta 역할은 현재 직렬로 인계하며, 역할 간 동시 실행은 미구현이다.
 
-작업 화면(사이드바·리드 줄기와 역할 가지·역할 노트·입력창·응답 카드·변경 패널)과 새 작업·담당 고르기는 캔버스 디자인으로 바꿨고, 크루·설정·휴지통·한도 질문·첫 실행 화면은 아직 기능 검증용이다. 담당 고르기에서 새 역할을 만드는 기능은 아직 없다. 글꼴은 캔버스의 Geist·IBM Plex Sans KR 대신 시스템 글꼴을 쓴다. 실제 제공사 실행으로 작업 화면을 확인하지는 않았다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
+작업 화면(사이드바·리드 줄기와 역할 가지·역할 노트·입력창·응답 카드·변경 패널)과 새 작업·담당 고르기는 캔버스 디자인으로 바꿨고, 설정 창(연결·사용 한도)도 캔버스 디자인으로 바꿨다. 크루·휴지통·한도 질문·첫 실행 화면은 아직 기능 검증용이며, 팀·역할 기본값·speed·추천은 임시 크루 시트에 있다. 담당 고르기에서 새 역할을 만드는 기능은 아직 없다. 글꼴은 캔버스의 Geist·IBM Plex Sans KR 대신 시스템 글꼴을 쓴다. 실제 제공사 실행으로 작업 화면을 확인하지는 않았다. Claude·Antigravity의 native 단계 목록 수집은 미검증이다. [#61](https://github.com/getsitta/sitta/pull/61), [#66](https://github.com/getsitta/sitta/pull/66), [#68](https://github.com/getsitta/sitta/pull/68)
 
 공유 작업 노트의 문맥 손실·재탐색 감소와 결과 품질 개선 효과는 미검증이다. 실제 구독으로 도입 전후를 비교하는 실측은 별도 사용자 승인 뒤에 진행한다. 노트의 사실·근거 참조는 모델이 남긴 주장이며 실행부가 그 내용의 진실성을 보증하지 않는다.
 
