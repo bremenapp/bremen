@@ -41,9 +41,41 @@ impl RoleSymbol {
     }
 }
 
+/// Optional prose-only execution owned by Lead. An unset value adds no call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationModel {
+    pub model: ModelId,
+    pub effort: Effort,
+}
+
+pub const LEAD_CONVERSATION_FUNCTION: &str = "__lead_conversation";
+
+impl ConversationModel {
+    pub(crate) fn preferences(&self) -> ExecutionPreferences {
+        ExecutionPreferences {
+            model: Preference::Fixed(self.model.clone()),
+            effort: Preference::Fixed(self.effort.clone()),
+            speed: Speed::Standard,
+        }
+    }
+    fn validate(&self, catalog: &[ModelCapabilities]) -> Result<()> {
+        ExecutionSelection::resolve(
+            self.preferences(),
+            &self.model,
+            self.effort.clone(),
+            "Lead conversation",
+            catalog,
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedRoleDefinition")]
 pub struct RoleDefinition {
+    #[serde(default)]
+    pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
     /// None is retained for initial or historical roles not yet configured.
     #[serde(default)]
@@ -75,6 +107,8 @@ impl RoleDefinition {
 
 #[derive(Deserialize)]
 struct SavedRoleDefinition {
+    #[serde(default)]
+    conversation: Option<ConversationModel>,
     model: Option<ModelId>,
     effort: Option<Effort>,
     #[serde(default)]
@@ -87,6 +121,7 @@ struct SavedRoleDefinition {
 impl From<SavedRoleDefinition> for RoleDefinition {
     fn from(saved: SavedRoleDefinition) -> Self {
         Self {
+            conversation: saved.conversation,
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -187,6 +222,7 @@ pub enum CompositionKind {
 
 fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
+        conversation: role.conversation.clone(),
         speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
         model: match config.execution_preferences(&role.id, None)?.model {
@@ -225,6 +261,10 @@ fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefi
 
 fn validate_definition(definition: &RoleDefinition) -> Result<()> {
     ensure!(!definition.name.trim().is_empty(), "role name is required");
+    ensure!(
+        definition.conversation.is_none() || definition.name == "Lead",
+        "대화 모델은 Lead 역할에서만 설정할 수 있습니다"
+    );
     let mut ids = std::collections::HashSet::new();
     for f in &definition.functions {
         ensure!(
@@ -628,6 +668,7 @@ fn compose(
             config.functions.push(function);
         }
         config.roles.push(ExecutionRole {
+            conversation: role.definition.conversation.clone(),
             symbol: role.definition.symbol,
             definition: Some(*reference),
             inherits_role_model: models
@@ -760,6 +801,11 @@ impl Store {
             (role.definition.name == "Lead") == (definition.name == "Lead"),
             "Lead 역할의 이름이나 다른 역할의 Lead 지정은 변경할 수 없습니다"
         );
+        if definition.conversation != role.definition.conversation {
+            if let Some(conversation) = &definition.conversation {
+                conversation.validate(catalog)?;
+            }
+        }
         if definition.model != role.definition.model
             || definition.effort != role.definition.effort
             || definition.speed != role.definition.speed
@@ -882,6 +928,7 @@ impl Store {
                 member.definition = Some(role.reference);
                 member.name = role.definition.name.clone();
                 member.symbol = role.definition.symbol;
+                member.conversation = role.definition.conversation.clone();
                 member.instructions = role.definition.instructions.clone();
                 member.kind = None;
             }

@@ -59,6 +59,8 @@ impl Session {
                     self.run.interrupt(store, Outcome::Fallback)?;
                     self.handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
+                } else if super::conversation::is_assignment(&attempt.assignment) {
+                    self.answer = Some((request.clone(), ApprovalDecision::Decline));
                 } else if self.answer.is_none() {
                     self.answer = host
                         .approval(&request)?

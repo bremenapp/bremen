@@ -38,7 +38,7 @@ struct FileTouch: Equatable {
 }
 
 enum TrunkBlock: Equatable, Identifiable {
-  case prose(id: String, text: String, streaming: Bool, interrupted: Bool)
+  case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: String? = nil)
   // Seconds stay nil when the provider gave no observed start and end.
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
   case tools(id: String, tally: ToolTally)
@@ -49,7 +49,7 @@ enum TrunkBlock: Equatable, Identifiable {
 
   var id: String {
     switch self {
-    case .prose(let id, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
+    case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
       .modelChange(let id, _), .error(let id, _), .files(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
@@ -114,7 +114,7 @@ enum TrunkItem: Equatable, Identifiable {
   case notice(id: String, text: String)
   // A failure outside any attempt, drawn as a red node on the trunk.
   case problem(id: String, text: String)
-  case question(id: String, text: String)
+  case question(id: String, text: String, author: String? = nil)
 
   var isFinalLead: Bool {
     if case .lead(let lead) = self { return lead.kind == .final && lead.assessment != nil }
@@ -124,7 +124,7 @@ enum TrunkItem: Equatable, Identifiable {
   var id: String {
     switch self {
     case .gap(let id, _), .user(let id, _, _), .notice(let id, _), .problem(let id, _),
-      .question(let id, _):
+      .question(let id, _, _):
       id
     case .lead(let lead): "lead-\(lead.attemptID)"
     case .branch(let branch): "branch-\(branch.attemptID)"
@@ -171,7 +171,8 @@ enum TrunkBuilder {
     if let question = input.question?.trimmingCharacters(in: .whitespacesAndNewlines),
       !question.isEmpty
     {
-      items.append(.question(id: "question", text: question))
+      let author = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }?.source
+      items.append(.question(id: "question", text: question, author: author))
     }
     return items
   }
@@ -317,7 +318,7 @@ enum TrunkBuilder {
         out.append(
           .prose(
             id: row.id, text: row.text, streaming: row.status == .streaming,
-            interrupted: row.status == .interrupted))
+            interrupted: row.status == .interrupted, author: row.source == "Sitta" ? nil : row.source))
       case "handoff":
         flushTools()
         out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))

@@ -4,6 +4,7 @@
 //! There is no task time/iteration cap,
 //! idle worker or model call merely to interpret another model's decision.
 mod activity;
+pub(crate) mod conversation;
 pub(crate) mod followup;
 mod notes;
 mod repair;
@@ -176,6 +177,11 @@ pub enum ActiveStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
+    #[serde(default)]
+    pub pending_conversation: Option<conversation::PendingConversation>,
+    /// Display-only wording. The accepted Ask action remains authoritative.
+    #[serde(default)]
+    pub conversation_question: Option<String>,
     /// Old saved proposals need explicit replanning into the responsibility contract.
     #[serde(default)]
     pub contract: u32,
@@ -370,7 +376,11 @@ impl ModelRequest {
             function: function.map(str::to_owned),
             model,
             effort,
-            purpose: team.config.initial_purpose(role)?,
+            purpose: if function == Some(LEAD_CONVERSATION_FUNCTION) {
+                Purpose::ReadOnly
+            } else {
+                team.config.initial_purpose(role)?
+            },
             instructions: instructions.into(),
             reason: reason.into(),
         };
@@ -421,6 +431,12 @@ impl ModelRequest {
                         .speed,
             "model request changed the configured team execution"
         );
+        if self.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION) {
+            ensure!(
+                self.purpose == Purpose::ReadOnly && self.note_refs.is_empty(),
+                "Lead conversation is prose-only"
+            );
+        }
         if self.purpose == Purpose::FollowUp {
             ensure!(
                 team.config.orchestrator.as_deref() == Some(self.role.as_str()),
@@ -487,6 +503,10 @@ impl IncomingRequest {
                 request
             }
         };
+        ensure!(
+            request.function.as_deref() != Some(LEAD_CONVERSATION_FUNCTION),
+            "conversation calls are scheduled only by Sitta"
+        );
         request.note_refs.sort_unstable();
         request.note_refs.dedup();
         Ok(request)
@@ -660,7 +680,11 @@ pub fn advance_at(
         return Ok(Status::Advanced);
     }
     if let Action::Ask { question } = &flow.action {
-        return Ok(Status::AwaitingInput(question.clone()));
+        return Ok(Status::AwaitingInput(
+            flow.conversation_question
+                .clone()
+                .unwrap_or_else(|| question.clone()),
+        ));
     }
     store.claim_workflow(&mut flow)?;
     let result = match flow.action.clone() {
@@ -750,7 +774,12 @@ fn model_step(
             }
         };
         let policy = &current_policy;
-        let (mut prompt, input_command, mut message_ids) = prompt(store, flow, &candidate)?;
+        let is_conversation = candidate.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION);
+        let (mut prompt, input_command, mut message_ids) = if is_conversation {
+            (conversation::prompt(flow)?, None, vec![])
+        } else {
+            prompt(store, flow, &candidate)?
+        };
         let admitted = store.start_attempt_in_workflow(
             flow.task_id,
             assignment,
@@ -861,10 +890,56 @@ fn model_step(
 
                         break 'execution error;
                     }
+                    if is_conversation {
+                        let evidence = session.abort(store)?;
+                        ensure!(
+                            evidence.confirmed(),
+                            "conversation cleanup remains unconfirmed"
+                        );
+                        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                            return Ok(Status::Interrupted);
+                        }
+                        return conversation::finish(store, flow, None, Err(error));
+                    }
                     let _ = session.abort(store);
                     return Err(error);
                 }
             };
+            if is_conversation {
+                settle_or_abort(store, &mut session, host)?;
+                let evidence = session.close(store, host)?;
+                observe(
+                    store,
+                    host,
+                    Activity::Stopped {
+                        attempt: &attempt,
+                        evidence: &evidence,
+                    },
+                )?;
+                ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
+                if store.apply_pending_messages(flow)? {
+                    return Ok(Status::Advanced);
+                }
+                if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                    return Ok(Status::Interrupted);
+                }
+                if let Some(limit) = store.quota_stop(attempt.id)? {
+                    flow.active = Some(ActiveStep::Dispatching);
+                    store.save_workflow(flow)?;
+                    break 'execution anyhow::Error::new(limit);
+                }
+                let prose = if terminal == Terminal::Completed {
+                    conversation::parse(
+                        &text,
+                        flow.pending_conversation
+                            .as_ref()
+                            .context("missing conversation")?,
+                    )
+                } else {
+                    Err(anyhow::anyhow!("Lead conversation did not complete"))
+                };
+                return conversation::finish(store, flow, Some(attempt.id), prose);
+            }
             let decision = if terminal == Terminal::Completed
                 && store.attempt(attempt.id)?.stop_requested.is_none()
             {
@@ -1036,6 +1111,9 @@ fn model_step(
     };
     if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
         return store.ask_limit(flow, catalog, limit, format!("{error:#}"));
+    }
+    if flow.pending_conversation.is_some() {
+        return conversation::finish(store, flow, None, Err(error));
     }
     Err(error)
 }

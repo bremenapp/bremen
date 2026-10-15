@@ -37,6 +37,8 @@ pub enum RoleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedExecutionRole")]
 pub struct ExecutionRole {
+    #[serde(default)]
+    pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
@@ -63,6 +65,8 @@ pub struct ExecutionRole {
 // when reading old JSON while preserving the original task revision on disk.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
+    #[serde(default)]
+    conversation: Option<ConversationModel>,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
     inherits_role_model: bool,
@@ -92,6 +96,7 @@ impl From<SavedExecutionRole> for ExecutionRole {
             execution.speed = Some(Speed::Standard);
         }
         Self {
+            conversation: saved.conversation,
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -447,6 +452,7 @@ impl ExecutionConfig {
                 ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
                 ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
             ].into_iter().take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
+                conversation: None,
     inherits_role_speed: Default::default(),
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
@@ -733,6 +739,21 @@ impl ExecutionConfig {
             .iter()
             .find(|value| value.id == role)
             .context("role is not in the selected team")?;
+        if function == Some(LEAD_CONVERSATION_FUNCTION) {
+            ensure!(
+                self.orchestrator.as_deref() == Some(role.id.as_str()),
+                "only Lead has a conversation model"
+            );
+            let conversation = role
+                .conversation
+                .as_ref()
+                .context("Lead conversation model is not configured")?;
+            return Ok(self
+                .runtime_models
+                .get(&format!("{}/{}", role.id, LEAD_CONVERSATION_FUNCTION))
+                .cloned()
+                .unwrap_or_else(|| conversation.preferences()));
+        }
         let mut choices = self.preferences.clone();
         role.execution.apply(&mut choices);
         if let Some(id) = function {
@@ -922,7 +943,18 @@ pub(crate) fn bind_assignment(
             assignment.model == model && selection.effort == effort,
             "assignment changed the configured team execution"
         );
-        crate::task_plan::authorize_role(db, task, &assignment.role)?;
+        if binding.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION) {
+            let flow = crate::orchestration::storage::read(db, task.id)?
+                .context("missing conversation workflow")?;
+            ensure!(
+                flow.pending_conversation.is_some()
+                    && assignment.purpose == Some(Purpose::ReadOnly)
+                    && !assignment.writes_workspace,
+                "conversation requires an accepted Lead decision and read-only execution"
+            );
+        } else {
+            crate::task_plan::authorize_role(db, task, &assignment.role)?;
+        }
     }
     ensure!(
         config.permission_contract == PermissionContract::PerCall

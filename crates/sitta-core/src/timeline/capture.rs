@@ -155,6 +155,10 @@ impl Store {
         Ok(())
     }
     fn capture_content(&mut self, a: &Attempt, content: &ContentEvent) -> Result<()> {
+        // Prose is published once its strict response envelope is accepted.
+        if crate::orchestration::conversation::is_assignment(&a.assignment) {
+            return Ok(());
+        }
         ensure!(
             !content.turn_id.is_empty()
                 && content.turn_id.len() <= 1024

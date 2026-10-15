@@ -353,6 +353,8 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
+            pending_conversation: None,
+            conversation_question: None,
             contract: 3,
             task_id,
             revision: 1,
@@ -657,7 +659,7 @@ impl Store {
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
-        next.action = decision.action;
+        next.action = decision.action.clone();
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
             next.last_response = decision.response.clone();
@@ -667,13 +669,15 @@ impl Store {
         next.decision_repair = None;
         next.verification = None;
         next.checkpoint = Some(saved.id);
+        let response_pending =
+            super::conversation::queue(&team, &mut next, &decision, attempt_id, false)?;
         update(&tx, &mut next)?;
         crate::timeline::audit(
             &tx,
             flow.task_id,
             Some(attempt_id),
             "decision_accepted",
-            &json!({"action":next.action,"continuing":next.active.is_some(),"response":decision.response,"contribution":decision.contribution}),
+            &json!({"action":decision.action,"continuing":next.active.is_some(),"response":decision.response,"contribution":decision.contribution,"response_pending":response_pending}),
         )?;
         tx.commit()?;
         *flow = next;
@@ -982,6 +986,8 @@ impl Store {
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         flow.contract = 3;
+        flow.pending_conversation = None;
+        flow.conversation_question = None;
         flow.decision_repair = None;
         flow.team = team.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
@@ -1074,6 +1080,8 @@ impl Store {
         )?;
         let mut next = flow.clone();
         next.contract = 3;
+        next.pending_conversation = None;
+        next.conversation_question = None;
         next.decision_repair = None;
         next.team = team.reference;
         next.checkpoint = Some(saved.id);

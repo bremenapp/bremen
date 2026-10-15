@@ -30,6 +30,7 @@ pub(crate) fn audit(
             | "command_process_transition"
             | "command_stop_requested"
             | "decision_accepted"
+            | "conversation_response"
             | "decision_rejected"
             | "agent_tool"
             | "workspace_reconciled"
@@ -302,6 +303,17 @@ pub(crate) fn audit(
             e.detail = raw["reason"].as_str().unwrap_or_default().into();
             e
         }
+        "conversation_response" => {
+            let mut e = if let Some(question) = raw["question"].as_str() {
+                entry(TimelineKind::Waiting, question)
+            } else {
+                entry(TimelineKind::Handoff, "Lead 대화 작성 완료")
+            };
+            if let Some(failure) = raw["failure"].as_str() {
+                e.detail = format!("대화 호출 실패로 Lead 원문을 사용했습니다: {failure}");
+            }
+            e
+        }
         "decision_accepted" => {
             let action = &raw["action"];
             match action["kind"].as_str() {
@@ -323,7 +335,11 @@ pub(crate) fn audit(
                 }
                 Some("ask") => entry(
                     TimelineKind::Waiting,
-                    action["question"].as_str().unwrap_or("사용자 답변 대기"),
+                    if raw["response_pending"] == true {
+                        "사용자 질문 문장 작성 중"
+                    } else {
+                        action["question"].as_str().unwrap_or("사용자 답변 대기")
+                    },
                 ),
                 Some("publish") => entry(TimelineKind::Handoff, "검증된 결과의 PR 게시 요청 수락"),
                 Some("reply") => entry(TimelineKind::Handoff, "완료 결과에 대한 답변 수락"),
@@ -406,7 +422,9 @@ pub(crate) fn audit(
     }
     let response_source = e.source.clone();
     append(db, task_id, e)?;
-    if kind == "decision_accepted" {
+    if (kind == "decision_accepted" && raw["response_pending"] != true)
+        || kind == "conversation_response"
+    {
         let legacy_answer = if raw["action"]["kind"] == "complete"
             && raw.get("response").is_none_or(Value::is_null)
         {

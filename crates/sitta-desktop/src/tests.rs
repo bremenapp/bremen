@@ -601,6 +601,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            conversation: None,
             speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
@@ -1391,6 +1392,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        conversation: None,
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         effort: Some(Effort::Level("low".into())),
@@ -2003,6 +2005,7 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
         },
         Request::CreateRole {
             definition: RoleDefinition {
+                conversation: None,
                 name: "Unsupported".into(),
                 model: Some(model.clone()),
                 effort: Some("ultra".into()),
@@ -2577,6 +2580,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         assert!(host
             .dispatch(Request::CreateRole {
                 definition: RoleDefinition {
+                    conversation: None,
                     name: "Fast worker".into(),
                     ..definition.clone()
                 }

@@ -244,7 +244,11 @@ impl TaskController {
                 .as_ref()
                 .map(|q| q.text())
                 .or_else(|| match &flow.action {
-                    flow::Action::Ask { question } => Some(question.clone()),
+                    flow::Action::Ask { question } => Some(
+                        flow.conversation_question
+                            .clone()
+                            .unwrap_or_else(|| question.clone()),
+                    ),
                     _ => None,
                 })
         } else {

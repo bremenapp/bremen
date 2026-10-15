@@ -14,6 +14,8 @@ const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.st
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
+#[path = "lead_conversation/mod.rs"]
+mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
 #[path = "shared_notes/mod.rs"]
@@ -2576,6 +2578,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            conversation: None,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,

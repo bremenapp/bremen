@@ -169,7 +169,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     // A running chapter shows no file chips or running-tool counts yet.
     precondition(!current.blocks.contains { if case .files = $0 { true } else { false } })
     precondition(!current.blocks.contains { if case .tools = $0 { true } else { false } })
-    guard case .question(_, "정책을 알려 주세요") = later.last else { fatalError("question last") }
+    guard case .question(_, "정책을 알려 주세요", _) = later.last else { fatalError("question last") }
 
     // A running attempt with no rows yet still appears.
     var fresh = TimelineModel()
