@@ -18,6 +18,17 @@ struct RoleMarkShape: Shape {
     case .magnifyingGlass:
       circle(7, 7, 4.4)
       line(pt(10.3, 10.3), pt(13.8, 13.8))
+    case .layers:
+      line(pt(8, 2), pt(14, 5.5), pt(8, 9), pt(2, 5.5), pt(8, 2))
+      line(pt(2, 8.5), pt(8, 12), pt(14, 8.5))
+      line(pt(2, 11.5), pt(8, 15), pt(14, 11.5))
+    case .nodes:
+      line(pt(8, 4), pt(3, 11))
+      line(pt(8, 4), pt(13, 11))
+      line(pt(3, 11), pt(13, 11))
+      circle(8, 3, 2)
+      circle(3, 12, 2)
+      circle(13, 12, 2)
     case .code:
       line(pt(5.3, 4.6), pt(1.9, 8), pt(5.3, 11.4))
       line(pt(10.7, 4.6), pt(14.1, 8), pt(10.7, 11.4))

@@ -138,11 +138,13 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
     tests::check_observation(pid)?;
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     // Apple's proc_info.h defines PROC_PIDTBSDINFO and the start-time fields.
+    // Nonzero arg also looks up unreaped zombies. They remain in proc_listpids;
+    // omitting them would turn a stable exited process into missing evidence.
     let len = unsafe {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            1,
             info.as_mut_ptr().cast(),
             size_of::<libc::proc_bsdinfo>() as i32,
         )

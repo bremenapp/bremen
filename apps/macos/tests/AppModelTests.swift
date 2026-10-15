@@ -84,6 +84,7 @@ final class FakeNative: NativeCalling {
     precondition(model.closing && !model.canAct)
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
+    checkRoleRecommendationCompletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -94,6 +95,50 @@ final class FakeNative: NativeCalling {
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkRoleRecommendationCompletion() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.newRequest = "Keep my unsent project request"
+  let identity = fixtureJSON(#"{"provider":"fixture","account":"a","product":"subscription","model":"m"}"#)
+  let effort = fixtureJSON(#"{"kind":"level","value":"high"}"#)
+  func recommendationView(_ state: String) -> JSON {
+    guard case .object(var fields) = view("recommendation"),
+      case .object(var page) = fixturePage(state: state),
+      case .object(var task) = page["task"] else { preconditionFailure() }
+    task["request"] = .string("역할별 모델 추천\n연결된 모델로 추천해 주세요")
+    page["task"] = .object(task)
+    fields["timeline"] = .object(page)
+    return .object(fields)
+  }
+  var started = false
+  model.recommendRoles(identity: identity, effort: effort) { started = true }
+  native.reply("recommend_roles", .object([
+    "task_id": .integer(1), "view": recommendationView("Running"),
+    "home": fixtureHome(), "run_error": .null,
+  ]))
+  precondition(started && model.selected == 1 && model.recommendationReadyTask == nil)
+  precondition(model.newRequest == "Keep my unsent project request")
+  model.poll()
+  native.reply("poll", recommendationView("Completed"))
+  precondition(model.taskRows.isEmpty && model.recommendationReadyTask == 1)
+  model.previewRoleRecommendations(1)
+  let choice: JSON = .object(["role": fixtureJSON(#"{"id":7,"revision":2}"#),
+    "model": identity, "effort": effort, "reason": .string("역할 지침과 지원 범위를 비교했습니다")])
+  native.reply("role_recommendations", .object(["revision": .integer(9), "roles": .array([choice])]))
+  precondition(model.roleRecommendationTask == 1 && model.roleRecommendation?.revision == 9)
+  native.reply("roles", .object(["roles": .array([]), "models": .array([])]))
+  model.applyRoleRecommendation(model.roleRecommendation!.roles[0])
+  let applied = native.request("apply_role_recommendation")
+  precondition(applied["task_id"].int == 1 && applied["revision"].int == 9)
+  precondition(applied["role"]["revision"].int == 2)
+  native.reply("apply_role_recommendation", error: "역할 설정이 바뀌었습니다")
+  precondition(model.error != nil && model.roleRecommendation?.roles.count == 1)
 }
 
 @MainActor
@@ -406,7 +451,18 @@ private func checkNativeBridge() async throws {
   }
   let pidText = try String(
     contentsOf: peer.deletingPathExtension().appendingPathExtension("pid"), encoding: .utf8)
-  precondition(kill(Int32(pidText)!, 0) == -1 && errno == ESRCH)
+  let childPID = Int32(pidText)!
+  // Metadata cleanup signals the owned child before returning and reaps it on
+  // another thread. Observe its disappearance instead of racing that thread.
+  let cleanupDeadline = ContinuousClock.now + .seconds(5)
+  while true {
+    let result = kill(childPID, 0)
+    let error = errno
+    if result == -1 && error == ESRCH { break }
+    precondition(ContinuousClock.now < cleanupDeadline,
+      "Metadata child still exists: pid=\(childPID), kill=\(result), errno=\(error)")
+    try await Task.sleep(nanoseconds: 1_000_000)
+  }
   _ = try await call(NativeRequests.Home()).get()
   let stopped = try await call(NativeRequests.Shutdown()).get()
   precondition(stopped.stopped)

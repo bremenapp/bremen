@@ -581,6 +581,23 @@ fn native_contract_matches_swift() -> Result<()> {
         }])?,
     );
 
+    replies.insert(
+        "role_symbols".into(),
+        serde_json::to_value([
+            RoleSymbol::Compass,
+            RoleSymbol::MagnifyingGlass,
+            RoleSymbol::Code,
+            RoleSymbol::ShieldCheck,
+            RoleSymbol::Sparkles,
+            RoleSymbol::Pen,
+            RoleSymbol::Eye,
+            RoleSymbol::Flask,
+            RoleSymbol::Book,
+            RoleSymbol::Bug,
+            RoleSymbol::Layers,
+            RoleSymbol::Nodes,
+        ])?,
+    );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
@@ -2580,5 +2597,157 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         Speed::Fast
     );
     assert!(!directory.join("session-launches").exists());
+    Ok(())
+}
+
+#[test]
+fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_choices(
+) -> Result<()> {
+    let p = Project::new()?;
+    let client = p.fixture(FixtureProvider::Codex)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: Client {
+            provider: Provider::Codex,
+            executable: client.executable,
+        },
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    let roles = host.store.roles()?;
+    assert_eq!(roles.len(), 7);
+    assert!(roles.iter().all(|role| role.definition.model.is_none()));
+    let original_teams = host.store.teams()?;
+    let original_task = host.store.task_execution_snapshot(p.task.id)?;
+    let model = host.settings.catalog[0].model.clone();
+    let choices = RoleModelRecommendations {
+        roles: roles
+            .iter()
+            .map(|role| RoleModelRecommendation {
+                role: role.reference,
+                model: model.clone(),
+                effort: "high".into(),
+                reason: "연결된 모델의 지원 effort와 역할 지침을 확인했습니다.".into(),
+            })
+            .collect(),
+    };
+    let assessment = Assessment {
+        summary: "역할별 추천을 검토했습니다".into(),
+        evidence: "요청에 포함된 일곱 역할과 모델 목록을 비교했습니다".into(),
+        limitations: vec!["성능 측정은 하지 않았습니다".into()],
+    };
+    let decision = flow::Decision {
+        notes: vec![],
+        pull_request: None,
+        response: Some(serde_json::to_string(&choices)?),
+        plan: Some(TaskPlan {
+            responsibilities: vec![RoleResponsibility {
+                role: "orchestrator".into(),
+                scope: "모든 역할의 모델과 effort 추천".into(),
+                acceptance: "연결된 모델 목록에서 각 역할에 맞는 값을 제안".into(),
+                requires_review: false,
+            }],
+            omitted: vec![],
+            reason: "Lead가 제공된 목록으로 추천할 수 있습니다".into(),
+        }),
+        contribution: Some(assessment.clone()),
+        progress: Progress {
+            completed: vec!["역할별 추천 작성".into()],
+            remaining: vec![],
+            constraints: vec![],
+        },
+        action: flow::Action::Complete { assessment },
+    };
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({"text":serde_json::to_string(&decision)?,"write":null}))?,
+    )?;
+    let created = host.dispatch(Request::RecommendRoles {
+        model: model.clone(),
+        effort: "high".into(),
+    })?;
+    let task_id = created["task_id"].as_i64().unwrap();
+    assert!(created["run_error"].is_null(), "{created}");
+    let settled = wait(&host, |s| !s.running)?;
+    assert_eq!(
+        host.store.task(task_id)?.state,
+        TaskState::Completed,
+        "{settled:?}"
+    );
+    assert_eq!(host.store.roles()?, roles);
+    assert_eq!(host.store.teams()?, original_teams);
+    assert!(host.settings.projects.is_empty());
+    let report = host.store.report(task_id)?;
+    assert_eq!(report.attempts.len(), 1);
+    assert_eq!(report.attempts[0].attempt.assignment.model, model);
+    let preview = host.dispatch(Request::RoleRecommendations { task_id })?;
+    assert_eq!(preview["roles"].as_array().unwrap().len(), 7);
+    let revision = preview["revision"].as_i64().unwrap();
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    assert_eq!(
+        host.dispatch(Request::RoleRecommendations { task_id })?,
+        preview
+    );
+    // Stale previews cannot apply even if the proposed model remains supported.
+    assert!(host
+        .dispatch(Request::ApplyRoleRecommendation {
+            task_id,
+            revision: revision - 1,
+            role: roles[0].reference
+        })
+        .is_err());
+    for role in &roles {
+        let saved = host.dispatch(Request::ApplyRoleRecommendation {
+            task_id,
+            revision,
+            role: role.reference,
+        })?;
+        let saved: RoleRevision = serde_json::from_value(saved)?;
+        assert_eq!(saved.definition.model, Some(model.clone()));
+        let mut expected = role.definition.clone();
+        expected.model = Some(model.clone());
+        expected.effort = Some("high".into());
+        assert_eq!(saved.definition, expected);
+    }
+    assert!(host
+        .dispatch(Request::ApplyRoleRecommendation {
+            task_id,
+            revision,
+            role: roles[0].reference
+        })
+        .is_err());
+    assert_eq!(
+        host.store.task_execution_snapshot(p.task.id)?,
+        original_task
+    );
+    assert_eq!(host.store.teams()?.len(), 1);
+    assert_eq!(host.store.default_team()?.config.roles.len(), 4);
+    assert!(host
+        .store
+        .default_team()?
+        .config
+        .roles
+        .iter()
+        .all(|role| role.execution.model == Some(Preference::Fixed(model.clone()))));
+    // The same entry point must stop on a subscription limit before a model call.
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let blocked = host.dispatch(Request::RecommendRoles {
+        model,
+        effort: "high".into(),
+    })?;
+    let blocked_id = blocked["task_id"].as_i64().unwrap();
+    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    assert!(question.limit_question.is_some());
+    assert!(host.store.report(blocked_id)?.attempts.is_empty());
+    assert!(host
+        .dispatch(Request::RoleRecommendations {
+            task_id: blocked_id
+        })
+        .is_err());
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

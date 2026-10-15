@@ -17,6 +17,8 @@ pub struct RoleRef {
 pub enum RoleSymbol {
     Compass,
     MagnifyingGlass,
+    Layers,
+    Nodes,
     Code,
     ShieldCheck,
     #[default]
@@ -53,6 +55,22 @@ pub struct RoleDefinition {
     pub name: String,
     pub instructions: String,
     pub functions: Vec<RoleFunction>,
+}
+
+impl RoleDefinition {
+    /// First-run recommendations include the three roles outside the saved crew.
+    /// Only discovered, supported choices are accepted; this performs no calls.
+    pub fn recommended(
+        recommendations: &[TeamRecommendation],
+        catalog: &[ModelCapabilities],
+    ) -> Result<Vec<Self>> {
+        let config = ExecutionConfig::starter("Default".into(), recommendations, catalog, true)?;
+        config
+            .roles
+            .iter()
+            .map(|role| definition(&config, role))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -467,16 +485,11 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
         // Old task references keep their exact JSON, including retired settings.
         crate::teams::write_revision(db, reference, config)?;
     }
-    // A general role is available even when upgrading a customized installation.
-    insert(db, RoleDefinition {
-    speed: Default::default(),
-        symbol: RoleSymbol::Sparkles,
-        model: None,
-        effort: None,
-        name: "General".into(),
-        instructions: "Handle the request from planning through completion. Verify the result with evidence appropriate to the work.".into(),
-        functions: vec![],
-    })?;
+    if fresh {
+        for role in RoleDefinition::recommended(&[], &[])?.into_iter().skip(4) {
+            insert(db, role)?;
+        }
+    }
     Ok(())
 }
 
@@ -734,10 +747,21 @@ impl Store {
         definition: RoleDefinition,
         catalog: &[ModelCapabilities],
     ) -> Result<RoleRevision> {
+        self.update_role_when(expected, definition, catalog, |_| Ok(()))
+    }
+
+    pub(crate) fn update_role_when(
+        &mut self,
+        expected: RoleRef,
+        definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
+        guard: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<RoleRevision> {
         validate_definition(&definition)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        guard(&tx)?;
         let mut role = current(&tx, expected.id)?;
         ensure!(
             role.reference == expected,

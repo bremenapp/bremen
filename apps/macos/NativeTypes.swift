@@ -34,7 +34,7 @@ struct RoleReference: Codable, Equatable, Sendable {
 }
 
 enum RoleSymbol: String, Codable, CaseIterable, Sendable {
-  case compass, code, sparkles, pen, eye, flask, book, bug
+  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }
@@ -75,6 +75,23 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
   let reference: RoleReference
   let definition: RoleDefinition
   var id: Int64 { reference.id }
+}
+
+// A completed model's advice, bound to the role revisions it saw. A preview
+// does not change settings; each Apply action rechecks the saved task and role.
+struct RoleRecommendationPreview: Decodable, Sendable {
+  struct Choice: Decodable, Sendable, Identifiable {
+    let role: RoleReference
+    let model: ModelIdentity
+    let effort: Effort
+    let reason: String
+    var id: Int64 { role.id }
+    var effortLabel: String {
+      switch effort { case .modelDefined: return "모델 기본"; case .level(let value): return value }
+    }
+  }
+  let revision: Int64
+  let roles: [Choice]
 }
 
 struct ModelCapability: Codable, Equatable, Sendable {
