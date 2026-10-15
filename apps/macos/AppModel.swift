@@ -743,6 +743,16 @@ final class AppModel: ObservableObject {
       self.loadCrews()
     }
   }
+  // The host keeps one default: with several crews left, deleting the default
+  // needs the user's replacement; with one left, the host picks it.
+  func deleteCrew(_ team: ExecutionSnapshot, replacement: Int64?) {
+    submit(NativeRequests.DeleteTeam(expected: team.reference, replacement_default: replacement)) {
+      value in
+      self.crews = value
+      if self.selectedTeam == team.reference.id { self.selectedTeam = value.default_team.id }
+      self.refreshHome()
+    }
+  }
   func makeDefaultCrew(_ team: ExecutionSnapshot) {
     submit(NativeRequests.DefaultTeam(id: team.reference.id)) {
       self.selectedTeam = team.reference.id

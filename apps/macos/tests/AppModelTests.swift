@@ -86,6 +86,7 @@ final class FakeNative: NativeCalling {
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkRoleRecommendationCompletion()
     checkLimitAnswer()
+    checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -174,6 +175,32 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// Deleting the default with several crews left sends the user's replacement;
+// the reply alone updates the crew list and the default.
+@MainActor
+private func checkCrewDeletion() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  func team(_ id: Int) -> String {
+    #"{"kind":"team","value":{"reference":{"id":\#(id),"revision":4},"config":{"name":"T\#(id)","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}"#
+  }
+  model.loadCrews()
+  native.reply("crews", fixtureJSON("{\"crews\":[\(team(1)),\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":1,\"revision\":4}}"))
+  func teams() -> [ExecutionSnapshot] {
+    model.crews?.crews.compactMap { if case .team(let team) = $0 { team } else { nil } } ?? []
+  }
+  guard let deleted = teams().first else { preconditionFailure("crews loaded") }
+  model.deleteCrew(deleted, replacement: 3)
+  let sent = native.request("delete_team")
+  precondition(sent["expected"]["id"].int == 1 && sent["expected"]["revision"].int == 4)
+  precondition(sent["replacement_default"].int == 3)
+  native.reply("delete_team", fixtureJSON("{\"crews\":[\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":3,\"revision\":4}}"))
+  precondition(teams().map(\.reference.id) == [2, 3] && model.crews?.default_team.id == 3)
 }
 
 @MainActor

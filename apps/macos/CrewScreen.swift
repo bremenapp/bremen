@@ -21,6 +21,7 @@ struct CrewScreen: View {
   @State private var editing: Editing?
   @State private var naming: NamePrompt?
   @State private var recommending = false
+  @State private var deleting: ExecutionSnapshot?
 
   private var teams: [ExecutionSnapshot] { model.savedTeams }
   private var roles: [RoleRevision] { model.roleList }
@@ -71,6 +72,12 @@ struct CrewScreen: View {
     }
     .background(Palette.sheet)
     .onAppear { model.loadCrews() }
+    .sheet(item: $deleting) { team in
+      DeleteCrewDialog(
+        model: model, team: team, others: teams.filter { $0.id != team.id },
+        isDefault: team.reference.id == model.home?.default_team.id
+      ) { deleting = nil }
+    }
     .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
       TextField("이름", text: Binding(get: { naming?.text ?? "" }, set: { naming?.text = $0 }))
       Button("취소", role: .cancel) { naming = nil }
@@ -95,7 +102,8 @@ struct CrewScreen: View {
             naming = NamePrompt(title: "크루 복제", action: "복제", text: team.config.name + " 사본") {
               model.copyCrew(team, name: $0)
             }
-          })
+          },
+          delete: teams.count > 1 ? { deleting = team } : nil)
         Rectangle().fill(Palette.rule).frame(height: 1)
       }
       Text("리드가 계획하고 다른 역할의 결과를 확인해요. 리드는 빠질 수 없고, 다른 역할은 넣거나 뺄 수 있어요. 모델이 함께 보이면 이 크루에서만 바꾼 값이에요.")
@@ -168,6 +176,8 @@ private struct CrewRow: View {
   let selected: Editing?
   let select: (Editing) -> Void
   let copy: () -> Void
+  // Nil while this is the only saved crew: the last one cannot be deleted.
+  let delete: (() -> Void)?
 
   private var lead: Member? {
     team.config.orchestrator.flatMap { id in team.config.roles.first { $0.id == id } }
@@ -229,6 +239,8 @@ private struct CrewRow: View {
       Menu {
         Button("기본 크루로 지정") { model.makeDefaultCrew(team) }.disabled(isDefault)
         Button("복제…", action: copy)
+        Divider()
+        Button("삭제…", role: .destructive) { delete?() }.disabled(delete == nil)
       } label: {
         Image(systemName: "ellipsis").font(.system(size: 12)).foregroundStyle(Palette.fog)
           .frame(width: 26, height: 30)
@@ -250,6 +262,74 @@ private struct CrewRow: View {
   private func add(_ role: RoleRevision) {
     model.setCrewMembers(
       team, team.config.roles.compactMap(RoleBinding.init) + [RoleBinding(role: role.reference)])
+  }
+}
+
+// Confirms a crew deletion. Deleting the default with several crews left asks
+// which one becomes the default; the host never chooses among several.
+private struct DeleteCrewDialog: View {
+  @ObservedObject var model: AppModel
+  let team: ExecutionSnapshot
+  let others: [ExecutionSnapshot]
+  let isDefault: Bool
+  let close: () -> Void
+  @State private var replacement: Int64?
+
+  private var choosing: Bool { isDefault && others.count > 1 }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("‘\(team.config.name)’ 크루를 삭제할까요?").font(Typeface.text(14, .bold))
+        .foregroundStyle(Palette.black)
+      Text("이 크루로 시작한 작업과 크루에 있던 역할은 그대로 남아요. 삭제한 크루는 되돌릴 수 없어요.")
+        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+      if choosing {
+        Text("새 기본 크루").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
+          .padding(.top, 4)
+        VStack(spacing: 0) {
+          ForEach(others) { other in
+            Button {
+              replacement = other.reference.id
+            } label: {
+              HStack(spacing: 10) {
+                Circle().strokeBorder(
+                  replacement == other.reference.id ? Palette.black : Palette.faint,
+                  lineWidth: replacement == other.reference.id ? 5 : 1.5
+                ).frame(width: 16, height: 16)
+                Text(other.config.name).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+                Spacer()
+              }
+              .padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(replacement == other.reference.id ? .isSelected : [])
+            if other.id != others.last?.id { Rectangle().fill(Palette.rule).frame(height: 1) }
+          }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+      } else if isDefault, let next = others.first {
+        Text("‘\(next.config.name)’ 크루가 새 기본 크루가 돼요.").font(Typeface.text(12))
+          .foregroundStyle(Palette.fog)
+      }
+      HStack(spacing: 8) {
+        Spacer()
+        CrewButton(title: "취소", action: close)
+        Button {
+          model.deleteCrew(team, replacement: choosing ? replacement : nil)
+          close()
+        } label: {
+          Text("삭제").font(Typeface.text(12.5, .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 12).frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.red))
+            .opacity(choosing && replacement == nil ? 0.4 : 1)
+        }
+        .buttonStyle(.plain).disabled(model.busy || (choosing && replacement == nil))
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(.top, 6)
+    }
+    .padding(20).frame(width: 360)
   }
 }
 
