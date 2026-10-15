@@ -311,8 +311,10 @@ enum TrunkBuilder {
           attemptID: lead.attemptID, kind: lead.kind, startedMs: lead.startedMs,
           endedMs: lead.endedMs, handoff: lead.handoff, handoffName: lead.handoffName,
           handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
+          handoffNotes: lead.handoffNotes,
           assessment: lead.assessment,
-          blocks: blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous),
+          blocks: blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous,
+            note: { noteLine($0, input) }),
           live: lead.live))
     case .branch(let b):
       let previous = b.blocks.filter {

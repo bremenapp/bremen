@@ -227,7 +227,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       if case .branch(let b) = $0 { return b.attemptID == 2 } else { return false }
     }) else { fatalError("noted branch: \(notedItems)") }
     precondition(!writer.blocks.contains {
-      if case .prose(_, let text, _, _) = $0 { text.hasPrefix("공유 작업 노트") } else { false }
+      if case .prose(_, let text, _, _, _) = $0 { text.hasPrefix("공유 작업 노트") } else { false }
     })
     precondition(writer.notes.map(\.id) == [11, 12, 13])
     precondition(writer.notes[0].references == ["src/retry.ts:88"] && writer.notes[0].target == nil)
@@ -238,6 +238,26 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       if case .lead(let l) = $0 { return l.attemptID == 3 } else { return false }
     }) else { fatalError("routing lead") }
     precondition(router.handoffNotes.map(\.text) == ["재시도 상한이 지켜지는지"])
+
+    // Interleaved host rows merge back into the Lead without losing shared notes.
+    guard case .object(var leadNoteRow) = row(
+      6, attempt: 3, role: "orchestrator", kind: "explanation", text: "공유 작업 노트")
+    else { fatalError() }
+    leadNoteRow["notes"] = fixtureJSON(notesJSON)
+    noted.apply(page([
+      row(5, attempt: nil, kind: "notice", text: "실행 상태 확인"), .object(leadNoteRow),
+    ], seq: 6))
+    guard case .lead(let mergedRouter) = build(noted, lead: "orchestrator").first(where: {
+      if case .lead(let l) = $0 { return l.attemptID == 3 } else { return false }
+    }) else { fatalError("merged routing lead") }
+    precondition(mergedRouter.handoffNotes.map(\.id) == [12])
+    let mergedNotes = mergedRouter.blocks.flatMap { block -> [NoteLine] in
+      if case .notes(_, let notes) = block { return notes }
+      return []
+    }
+    precondition(mergedNotes.map(\.id) == [11, 12, 13])
+    precondition(mergedNotes[1].target == "Verification"
+      && mergedNotes[1].targetSymbol == .shieldCheck && mergedNotes[1].passed)
 
     // Durations format as minutes and seconds.
     precondition(Clock.format(134_000) == "2:14" && Clock.format(5_000) == "0:05")
