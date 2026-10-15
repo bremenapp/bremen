@@ -546,7 +546,24 @@ struct TimelineStream: Codable, Equatable, Sendable {
   let operation: Operation
   let status: Status
 }
+// Optional public model claims. Missing notes on older entries means no notes;
+// they are never completion, check, or review evidence.
+struct SharedWorkNote: Codable, Equatable, Sendable {
+  struct Note: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case fact, question, concern }
+    let kind: Kind
+    let text: String
+    // Facts carry source references; questions carry a team role ID (including Lead).
+    let references: [String]?
+    let target: String?
+  }
+  let id: Int64
+  let attempt_id: Int64
+  let role: String
+  let note: Note
+}
 struct TimelineEntry: Codable, Equatable, Sendable {
+  let notes: [SharedWorkNote]?
   let payload: TimelinePayload?
   let seq: Int64
   let at_ms: Int64
@@ -766,6 +783,9 @@ enum AttemptEndReason: String, Codable, Sendable {
   case awaitingResponse = "awaiting_response", cancelled, error
 }
 struct RoleHandoff: Codable, Equatable, Sendable {
+  // Lead-selected note IDs. Question IDs link this handoff to the questions it
+  // should address; the link does not establish that they have been answered.
+  let note_refs: [Int64]?
   let from: String
   let to: String
   let reason: String

@@ -263,6 +263,7 @@ impl Store {
             "commands",
             "verifications",
             "checkpoints",
+            "shared_notes",
             "attempts",
             "orchestrations",
             "task_plans",

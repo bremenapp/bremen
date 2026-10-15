@@ -351,6 +351,7 @@ impl CompletedCheck {
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let task = store.create_task("verify current files", &workspace)?;
         let request = ModelRequest {
+            note_refs: vec![],
             speed: Default::default(),
             role: "orchestrator".into(),
             function: None,
@@ -413,6 +414,7 @@ impl CompletedCheck {
             attempt_id,
             None,
             Decision {
+                notes: vec![],
                 pull_request: None,
                 response: None,
                 plan: Some(plan),
@@ -659,6 +661,9 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     proposal.reason = "Updated scope requires a fresh decision".into();
     proposal.responsibilities[0].scope = "New fixture scope".into();
     let decision = Decision {
+        notes: vec![WorkNote::Concern {
+            text: "Public concern for the new scope".into(),
+        }],
         pull_request: None,
         response: None,
         plan: Some(proposal),
@@ -675,6 +680,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     f.store.db.execute_batch("CREATE TRIGGER reject_decision BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(FAIL,'injected decision save failure'); END;")?;
     let revision = f.flow.revision;
     let events = f.store.events(id)?.len();
+    let timeline = serde_json::to_value(f.store.timeline(id, None, 100)?)?;
     assert!(f
         .store
         .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision.clone())
@@ -686,6 +692,17 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
         serde_json::to_value(before)?
     );
     assert_eq!(f.store.events(id)?.len(), events);
+    assert_eq!(
+        serde_json::to_value(f.store.timeline(id, None, 100)?)?,
+        timeline
+    );
+    assert_eq!(
+        f.store
+            .db
+            .query_row("SELECT count(*) FROM shared_notes", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
     f.store.db.execute_batch("DROP TRIGGER reject_decision")?;
     f.store
         .accept_workflow_decision(&mut f.flow, attempt, Some(f.command), decision)?;
@@ -693,6 +710,13 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     assert_eq!(accepted.evidence.len(), 1);
     assert_eq!(accepted.evidence[0].attempt_id, attempt);
     assert_eq!(accepted.plan.responsibilities[0].scope, "New fixture scope");
+    assert_eq!(
+        f.store
+            .db
+            .query_row("SELECT count(*) FROM shared_notes", [], |r| r
+                .get::<_, i64>(0))?,
+        1
+    );
     Ok(())
 }
 
@@ -746,6 +770,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             failed_check(&mut f.store, task_id)?;
         }
         let decision = Decision {
+            notes: vec![],
             pull_request: None,
             response: None,
             plan: None,
@@ -946,6 +971,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
     let request = f.flow.source.clone();
     let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
     let decision = Decision {
+        notes: vec![],
         pull_request: None,
         response: None,
         plan: None,
@@ -1093,6 +1119,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
             attempt,
             input_command,
             Decision {
+                notes: vec![],
                 pull_request: None,
                 response: Some("Prepared the requested response".into()),
                 plan: None,
@@ -1138,6 +1165,7 @@ fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
         attempt,
         input,
         Decision {
+            notes: vec![],
             pull_request: None,
             response: None,
             plan: None,
@@ -1181,6 +1209,7 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
                 attempt,
                 input,
                 Decision {
+                    notes: vec![],
                     pull_request: None,
                     response: None,
                     plan,
@@ -1400,6 +1429,7 @@ fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Resul
         attempt,
         input_command,
         Decision {
+            notes: vec![],
             pull_request: None,
             response: None,
             plan: None,
@@ -1425,6 +1455,7 @@ fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Resul
         attempt,
         input_command,
         Decision {
+            notes: vec![],
             pull_request: None,
             response: Some("The result remains verified".into()),
             plan: None,
@@ -1615,6 +1646,7 @@ fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Resul
             attempt,
             Some(f.command),
             Decision {
+                notes: vec![],
                 pull_request: None,
                 response: Some("Done".into()),
                 plan: None,
@@ -1853,6 +1885,7 @@ fn legacy_review_lead_stays_read_only_for_completed_followup() -> Result<()> {
         attempt,
         Some(f.command),
         Decision {
+            notes: vec![],
             pull_request: None,
             response: Some("The saved result remains unchanged".into()),
             plan: None,
@@ -1865,3 +1898,5 @@ fn legacy_review_lead_stays_read_only_for_completed_followup() -> Result<()> {
     assert_eq!(f.store.task_execution_snapshot(id)?.config, team.config);
     Ok(())
 }
+
+mod shared_notes;

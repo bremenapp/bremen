@@ -366,6 +366,8 @@ pub(crate) fn audit(
             };
             let handoff =
                 (action["kind"] == "model" && raw["continuing"] != true).then(|| RoleHandoff {
+                    note_refs: serde_json::from_value(action["request"]["note_refs"].clone())
+                        .unwrap_or_default(),
                     from: s.role.clone(),
                     to: action["request"]["role"]
                         .as_str()

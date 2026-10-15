@@ -97,6 +97,7 @@ pub(super) fn accept(
         decision.pull_request.as_deref(),
     )
     .map_err(|e| Rejected::new(Issue::Format, e))?;
+    notes::save(&tx, task.id, attempt_id, &decision.notes)?;
     next.action = decision.action;
     next.consumed_user_message = flow.user_message;
     if decision.response.is_some() {

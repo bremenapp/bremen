@@ -79,6 +79,9 @@ pub struct TimelineStream {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineEntry {
+    /// Public model claims, separate from verification and assessment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::SharedNote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<TimelinePayload>,
     pub seq: i64,
@@ -133,6 +136,7 @@ pub(crate) fn clip(value: &str, limit: usize) -> (String, bool) {
 }
 pub(crate) fn entry(kind: TimelineKind, text: impl Into<String>) -> TimelineEntry {
     TimelineEntry {
+        notes: vec![],
         seq: 0,
         payload: None,
         stream: None,
@@ -335,8 +339,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=29).contains(&version),
-            "timeline requires a Sitta schema v14 through v29 database"
+            app == 0x53495454 && (14..=30).contains(&version),
+            "timeline requires a Sitta schema v14 through v30 database"
         );
         Ok(Self { db })
     }

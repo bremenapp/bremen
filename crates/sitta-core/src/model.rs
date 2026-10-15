@@ -586,3 +586,29 @@ mod tests {
         assert!(!new.same_execution(&review));
     }
 }
+
+/// Optional public model claims in the task journal. These are not verification
+/// results or role evidence, even when a fact cites a check or another artifact.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkNote {
+    Fact {
+        text: String,
+        references: Vec<String>,
+    },
+    Question {
+        text: String,
+        target: String,
+    },
+    Concern {
+        text: String,
+    },
+}
+/// Stable task-local reference with its original author and execution attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedNote {
+    pub id: i64,
+    pub attempt_id: i64,
+    pub role: String,
+    pub note: WorkNote,
+}
