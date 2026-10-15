@@ -68,23 +68,91 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
         _ => return Ok(None),
     };
     let saved: Display = serde_json::from_str(raw)?;
+    let mut windows = saved.display_windows.unwrap_or_else(|| {
+        saved
+            .observations
+            .iter()
+            .map(UsageWindow::from_observation)
+            .collect()
+    });
+    // Codex persists slot names so sparse updates can replace the right meter.
+    // The screen joins supported meters to policy and limit-question window IDs.
+    // Normalize only this projection; keep unknown durations and products intact.
+    if matches!(provider, Provider::Codex) {
+        for index in 0..windows.len() {
+            let window = &windows[index];
+            if window.product == "codex"
+                && matches!(window.window.as_str(), "primary" | "secondary")
+            {
+                if let Some(minutes) = window.duration_minutes.filter(|n| *n > 0) {
+                    if windows
+                        .iter()
+                        .filter(|w| w.product == "codex" && w.duration_minutes == Some(minutes))
+                        .count()
+                        == 1
+                    {
+                        windows[index].window = format!("{minutes}m");
+                    }
+                }
+            }
+        }
+    }
     Ok(Some(ProviderUsage {
         plan: saved.plan,
         provider: provider.identity().0.into(),
         account,
-        windows: saved.display_windows.unwrap_or_else(|| {
-            saved
-                .observations
-                .iter()
-                .map(UsageWindow::from_observation)
-                .collect()
-        }),
+        windows,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_window_mapping_does_not_guess_unknown_or_unrelated_scopes() {
+        for (key, product, window, minutes, expected) in [
+            ("openai", "codex", "primary", Some(300), "300m"),
+            ("openai", "codex", "secondary", Some(10080), "10080m"),
+            ("openai", "codex", "primary", None, "primary"),
+            ("openai", "codex", "primary", Some(0), "primary"),
+            ("openai", "codex", "300m", Some(300), "300m"),
+            ("openai", "codex", "custom", Some(300), "custom"),
+            ("openai", "other", "primary", Some(300), "primary"),
+            ("anthropic", "claude-code", "primary", Some(300), "primary"),
+            (
+                "google:antigravity-cli",
+                "antigravity-cli",
+                "3p-weekly",
+                Some(10080),
+                "3p-weekly",
+            ),
+        ] {
+            let original = UsageWindow::observed(product, window.into(), minutes, None, None, 123);
+            let raw = serde_json::json!({"observations":[], "display_windows":[original]});
+            let usage = saved_usage(key, "fixture".into(), &raw.to_string())
+                .unwrap()
+                .unwrap();
+            let mut projected = original;
+            projected.window = expected.into();
+            assert_eq!(usage.windows, vec![projected]);
+            assert_eq!(raw["display_windows"][0]["window"], window);
+        }
+        let duplicate: Vec<_> = ["primary", "secondary"]
+            .into_iter()
+            .map(|slot| {
+                UsageWindow::observed("codex", slot.into(), Some(300), Some(90.), None, 123)
+            })
+            .collect();
+        let raw = serde_json::json!({"observations":[], "display_windows":duplicate});
+        assert_eq!(
+            saved_usage("openai", "fixture".into(), &raw.to_string())
+                .unwrap()
+                .unwrap()
+                .windows,
+            duplicate
+        );
+    }
+
     #[test]
     fn usage_plan_is_only_metadata_and_missing_values_stay_empty() {
         for plan in [None, Some("pro"), Some("max")] {

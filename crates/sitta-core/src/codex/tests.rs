@@ -1732,6 +1732,20 @@ fn screen_windows_preserve_reported_values_without_weakening_high_water() {
         assert_eq!(display[0].used_percent, Some(40.));
         assert_eq!(display[1].observed_ms, 200);
         assert_eq!(display[1].duration_minutes, Some(10080));
+        // Screen IDs must join the policy and limit question while showing the
+        // latest display value, not the conservative admission high-water mark.
+        let usage = crate::providers::saved_usage(
+            "openai",
+            "display".into(),
+            &serde_json::to_string(&q).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(usage.windows[0].window, "300m");
+        assert_eq!(usage.windows[0].used_percent, Some(40.));
+        assert_eq!(usage.windows[1].window, "10080m");
+        assert_eq!(usage.windows[1].observed_ms, 200);
+        assert_eq!(q.display_windows.as_ref().unwrap()[0].window, "primary");
     }
 }
 #[test]
@@ -1865,10 +1879,15 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 let usage = store.usage_windows().unwrap();
                 assert_eq!(usage.len(), 1);
                 assert_eq!(usage[0].windows.len(), 2);
+                let expected_window = if expected_duration.is_some() {
+                    "300m"
+                } else {
+                    "primary"
+                };
                 let primary = usage[0]
                     .windows
                     .iter()
-                    .find(|w| w.window == "primary")
+                    .find(|w| w.window == expected_window)
                     .unwrap();
                 assert_eq!(primary.duration_minutes, expected_duration);
                 assert_eq!(primary.used_percent, expected_percent);
@@ -1901,7 +1920,8 @@ fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
     let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap();
-    let old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
+    let mut old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
+    old_secondary.window = "10080m".into();
     let event = json!({"limitId":"codex", "primary":{
         "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
     let mut strict = before.clone();
@@ -1962,7 +1982,7 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
     assert!(update_quota_snapshot(&mut store, "display", &event).is_err());
     let usage = store.usage_windows().unwrap();
     assert_eq!(usage[0].windows.len(), 2);
-    assert_eq!(usage[0].windows[0].window, "primary");
+    assert_eq!(usage[0].windows[0].window, "300m");
     assert_eq!(usage[0].windows[0].duration_minutes, Some(300));
     assert_eq!(usage[0].windows[1].window, "10080m");
     assert_eq!(usage[0].windows[1].observed_ms, 100);
