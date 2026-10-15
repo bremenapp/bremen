@@ -109,7 +109,7 @@ struct WorkspaceView: View {
             if let report = model.report, !report.tokens.isEmpty,
               !model.trunk.contains(where: \.isFinalLead)
             {
-              TaskUsageView(report: report).id(id)
+              TaskUsageView(report: report) { model.roleLabel($0).name }.id(id)
             }
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
             if model.recommendationReadyTask == id {
@@ -181,63 +181,83 @@ private struct ErrorLine: View {
   }
 }
 
+// Usage while a task runs, in the result card's line; the detail opens below it.
 private struct TaskUsageView: View {
   let report: TaskUsageReport
+  let roleName: (String) -> String
   @State private var expanded = false
   var body: some View {
-    DisclosureGroup(isExpanded: $expanded) {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("호출 수는 배정 모델에 보낸 턴 요청 수이며 재시도와 연속 요청을 포함합니다. 제공사 내부 호출 수와 전송 여부가 불확실한 기록은 미보고로 둡니다.")
-          .font(.caption).foregroundStyle(.secondary)
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-          GridRow {
-            Text("역할 · 모델 / 과금 경로")
-            Text("호출")
-            Text("입력")
-            Text("출력")
-          }.font(.caption.bold())
-          ForEach(report.rows) { row in
-            GridRow {
-              VStack(alignment: .leading, spacing: 3) {
-                Text("\(row.roleLabel) · \(row.modelLabel)")
-                if let reported = row.id.reportedModel, reported != row.id.assigned.model {
-                  Text("배정 모델: \(row.id.assigned.model)").foregroundStyle(.secondary)
-                }
-                Text("\(row.id.assigned.provider) · \(row.id.assigned.product) · \(row.id.billing.label) · effort \(row.effortLabel)")
-                  .foregroundStyle(.secondary)
-                Text("요청 speed: " + (row.id.speed?.label ?? "미보고"))
-                if row.speedObservations.isEmpty { Text("실제 적용 speed: 확인 불가").foregroundStyle(.secondary) }
-                ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
-                  Text("적용: " + (observation.applied?.label ?? "확인 불가") + (observation.reason.map { " · " + $0 } ?? ""))
-                  if observation.billing == "claude_usage_credits", observation.estimated_cost == nil { Text("Claude usage credits · 비용 추정 미보고") }
-                  if let cost = observation.estimated_cost {
-                    Text("Claude usage credits · 확인된 Fast 요청 비용: " + cost.label)
-                  }
-                }
-                if row.incomplete { Text("미완료 · 확인된 소계").foregroundStyle(.secondary) }
-              }
-              Text(row.callsLabel)
-              Text(TaskUsageReport.count(row.input))
-              Text(TaskUsageReport.count(row.output))
-            }
-            GridRow {
-              VStack(alignment: .leading, spacing: 3) {
-                if row.meters.isEmpty { Text("토큰·비용 미보고") }
-                ForEach(Array(row.meters.enumerated()), id: \.offset) { _, meter in
-                  Text("캐시 읽기 \(TaskUsageReport.count(meter.cached_input_tokens)) · 캐시 생성 \(TaskUsageReport.count(meter.cache_creation_input_tokens)) · 추론 \(TaskUsageReport.count(meter.reasoning_output_tokens))")
-                  Text("비용: \(meter.cost?.label ?? "미보고")\(meter.is_final ? "" : " · 미완료")")
-                }
-              }.foregroundStyle(.secondary).gridCellColumns(4)
-            }
-          }
-        }.font(.caption).textSelection(.enabled)
-        Text("캐시·추론 토큰은 입력·출력의 세부값입니다. 비용은 보고별로 표시하며 미보고분은 포함하지 않습니다.")
-          .font(.caption).foregroundStyle(.secondary)
-      }.padding(.top, 8)
-    } label: {
-      Text(report.summary).font(.caption).lineLimit(expanded ? nil : 1).help(report.summary)
+    VStack(alignment: .leading, spacing: 10) {
+      Button {
+        withAnimation(Motion.ease) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 8) {
+          Chevron(open: expanded)
+          UsageTotals(report: report)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      if expanded {
+        VStack(alignment: .leading, spacing: 12) {
+          ForEach(report.rows) { row in UsageRow(row: row, roleName: roleName) }
+          Text("호출은 배정 모델에 보낸 턴 요청 수로, 재시도와 연속 요청을 포함해요. 캐시와 추론 토큰은 입력과 출력에 들어 있는 값이고, 비용은 보고된 것만 표시해요.")
+            .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, 20).textSelection(.enabled)
+      }
     }
-    .padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
+    .padding(.horizontal, 12).padding(.vertical, 9)
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.rule))
+  }
+}
+
+private struct UsageRow: View {
+  let row: TaskUsageReport.Row
+  let roleName: (String) -> String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 8) {
+        Circle().fill(Palette.provider(row.id.assigned.provider)).frame(width: 6, height: 6)
+        Text(row.roleLabel == row.id.role ? roleName(row.id.role) : row.roleLabel)
+          .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+        Text(row.modelLabel).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
+        if row.incomplete { CutTag(text: "미완료") }
+        Spacer(minLength: 8)
+        pair("호출", row.callsLabel)
+        pair("입력", TaskUsageReport.count(row.input))
+        pair("출력", TaskUsageReport.count(row.output))
+      }
+      Group {
+        if let reported = row.id.reportedModel, reported != row.id.assigned.model {
+          Text("배정 모델 \(row.id.assigned.model)")
+        }
+        Text("\(ProviderName.text(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
+        Text("요청한 speed \(row.id.speed?.label ?? "미보고")")
+        if row.speedObservations.isEmpty { Text("실제 speed는 확인할 수 없어요") }
+        ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
+          Text("적용된 speed \(observation.applied?.label ?? "확인 불가")" + (observation.reason.map { ", \($0)" } ?? ""))
+          if let cost = observation.estimated_cost {
+            Text("Claude usage credits, 확인된 Fast 요청 비용 \(cost.label)")
+          } else if observation.billing == "claude_usage_credits" {
+            Text("Claude usage credits, 비용 추정 미보고")
+          }
+        }
+        if row.meters.isEmpty { Text("토큰과 비용 미보고") }
+        ForEach(Array(row.meters.enumerated()), id: \.offset) { _, meter in
+          Text("캐시 읽기 \(TaskUsageReport.count(meter.cached_input_tokens)), 캐시 생성 \(TaskUsageReport.count(meter.cache_creation_input_tokens)), 추론 \(TaskUsageReport.count(meter.reasoning_output_tokens))")
+          Text("비용 \(meter.cost?.label ?? "미보고")" + (meter.is_final ? "" : ", 미완료"))
+        }
+      }
+      .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.leading, 14)
+    }
+  }
+  private func pair(_ label: String, _ value: String) -> some View {
+    HStack(spacing: 4) {
+      Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      Text(value).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
+    }
   }
 }
 

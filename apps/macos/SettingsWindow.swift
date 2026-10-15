@@ -463,8 +463,9 @@ private struct LimitSlider: View {
 
   var body: some View {
     HStack(spacing: 10) {
+      // A window without a known duration keeps its ID on one line.
       Text(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)).font(Typeface.text(11.5))
-        .foregroundStyle(Palette.fog).frame(width: 26, alignment: .leading)
+        .foregroundStyle(Palette.fog).lineLimit(1).fixedSize().frame(minWidth: 26, alignment: .leading)
       VStack(spacing: 2) {
         Slider(
           value: Binding(get: { shown }, set: { value = $0.rounded() }), in: 1...100,

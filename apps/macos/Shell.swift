@@ -468,6 +468,7 @@ struct Composer: View {
             .font(Typeface.text(13)).scrollContentBackground(.hidden).scrollIndicators(.never)
             .frame(minHeight: 20, maxHeight: 120).fixedSize(horizontal: false, vertical: true)
             .focused($focused)
+            .onKeyPress(.return, phases: .down, action: returnPressed)
             .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
         }
         .padding(.vertical, 6)
@@ -485,7 +486,7 @@ struct Composer: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
         }
         .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("보내기, ⌘↩")
+        .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈")
       }
       .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
     }
@@ -504,6 +505,17 @@ struct Composer: View {
   }
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  // Return sends; Shift- or Option-Return adds a line. A Hangul syllable still
+  // being composed is committed into the draft first so it is not lost.
+  private func returnPressed(_ press: KeyPress) -> KeyPress.Result {
+    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
+      editor.unmarkText()
+      model.draft = editor.string
+    }
+    if sendable { model.sendMessage() }
+    return .handled
   }
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty { return "답장" }
@@ -561,17 +573,15 @@ private struct StopCard: View {
         .font(Typeface.text(12.5)).foregroundStyle(Color(white: 0.79)).padding(.leading, 34)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
-              .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
-              Button("명령 \(index + 1) 원문 보기") { inspect(reference) }
-                .buttonStyle(.plain).font(Typeface.text(12)).disabled(!enabled)
-            }
+        // Short details take their own height; long ones scroll.
+        Group {
+          if detail.split(separator: "\n").count + references.count > 8 {
+            ScrollView { commands(detail) }.frame(height: 140)
+          } else {
+            commands(detail)
           }
         }
-        .frame(maxHeight: 140).padding(8)
+        .padding(8)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
         .padding(.leading, 34)
       }
@@ -589,6 +599,16 @@ private struct StopCard: View {
     .foregroundStyle(.white)
     .padding(14)
     .background(RoundedRectangle(cornerRadius: 12).fill(Color.black))
+  }
+  private func commands(_ detail: String) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
+        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
+        Button("명령 \(index + 1) 원문 보기") { inspect(reference) }
+          .buttonStyle(.plain).font(Typeface.text(12)).disabled(!enabled)
+      }
+    }
   }
 }
 
@@ -746,8 +766,7 @@ private struct FileRow: View {
         Group {
           if let patch = file.patch, !file.patch_omitted {
             ScrollView(.horizontal) {
-              Text(patch).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
-                .textSelection(.enabled).fixedSize()
+              PatchText(patch: patch)
             }
           } else {
             Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(11.5))
@@ -781,5 +800,25 @@ private struct FileRow: View {
         }.font(Typeface.mono(11))
       }
     }
+  }
+}
+
+// A unified diff with added and removed lines in their colors. One Text keeps
+// selection across lines.
+private struct PatchText: View {
+  let patch: String
+  var body: some View {
+    patch.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
+      .reduce(Text("")) { text, item in
+        let line = item.element
+        let tone: Color =
+          line.hasPrefix("+++") || line.hasPrefix("---") ? Palette.fog
+          : line.hasPrefix("+") ? Palette.added
+          : line.hasPrefix("-") ? Palette.red
+          : line.hasPrefix("@@") ? Palette.fog
+          : Palette.ink
+        return text + Text(item.offset == 0 ? "" : "\n") + Text(String(line)).foregroundColor(tone)
+      }
+      .font(Typeface.mono(10.5)).textSelection(.enabled).fixedSize()
   }
 }

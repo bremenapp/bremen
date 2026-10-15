@@ -41,7 +41,6 @@ struct FileTouch: Equatable {
   // Nil when the provider reports no verified line counts for this file.
   var additions: UInt64?
   var deletions: UInt64?
-  var added: Bool
   var name: String { (path as NSString).lastPathComponent }
 }
 
@@ -77,6 +76,10 @@ enum TrunkBlock: Equatable, Identifiable {
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
   case tools(id: String, tally: ToolTally)
   case modelChange(id: String, text: String)
+  // Sitta's own step between turns, such as an accepted decision.
+  case status(id: String, text: String)
+  // Command output, folded by default.
+  case output(id: String, text: String, streaming: Bool)
   case error(id: String, text: String)
   case files(id: String, files: [FileTouch])
   case check(TimelineCheck)
@@ -85,7 +88,8 @@ enum TrunkBlock: Equatable, Identifiable {
   var id: String {
     switch self {
     case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
-      .modelChange(let id, _), .error(let id, _), .files(let id, _), .notes(let id, _):
+      .modelChange(let id, _), .status(let id, _), .output(let id, _, _), .error(let id, _),
+      .files(let id, _), .notes(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
     }
@@ -441,7 +445,11 @@ enum TrunkBuilder {
         let seconds = both(row.startedMs, row.endedMs).map { Int(max(0, $0.1 - $0.0) / 1000) }
         out.append(
           .thinking(id: row.id, seconds: seconds, text: row.text, streaming: row.status == .streaming))
-      case "explanation", "answer", "output", "response", "result":
+      case "output":
+        flushTools()
+        guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+        out.append(.output(id: row.id, text: row.text, streaming: row.status == .streaming))
+      case "explanation", "answer", "response", "result":
         flushTools()
         // A notes entry carries its notes; its text is only the host's caption.
         if !row.notes.isEmpty {
@@ -455,7 +463,13 @@ enum TrunkBuilder {
             interrupted: row.status == .interrupted, author: author(row)))
       case "handoff":
         flushTools()
-        out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
+        // Only a task model change is a model change; the core's other handoff rows
+        // are accepted decisions and role transitions the trunk already draws.
+        if row.text == "작업 모델 변경" {
+          out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
+        } else {
+          out.append(.status(id: row.id, text: row.text))
+        }
       case "error":
         flushTools()
         out.append(.error(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
@@ -497,9 +511,8 @@ enum TrunkBuilder {
       files[index].deletions = both(files[index].deletions, target.deletions).map { $0.0 + $0.1 }
     } else {
       files.append(
-        FileTouch(
-          path: target.path, additions: target.additions, deletions: target.deletions,
-          added: target.deletions == 0 && (target.additions ?? 0) > 0))
+        // Tool metadata does not say whether a file is new; the changes pane does.
+        FileTouch(path: target.path, additions: target.additions, deletions: target.deletions))
     }
   }
 

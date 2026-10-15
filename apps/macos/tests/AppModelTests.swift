@@ -86,6 +86,7 @@ final class FakeNative: NativeCalling {
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkRoleRecommendationCompletion()
     checkLimitAnswer()
+    checkSidebarRefresh()
     checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
@@ -168,6 +169,16 @@ private func checkLimitAnswer() {
   fields["control"] = .object(control)
   native.reply("open_task", .object(fields))
   precondition(model.control?.limit_question?.role == "writing")
+  // The card names the role from the task's pinned crew, even before it has run.
+  native.reply("task_execution", fixtureJSON(#"""
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
+     "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
+       "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,
+       "effort_requires_selection":false,"execution":{"model":null,"effort":null}}],
+     "composition":"saved_team","runtime_models":null}}
+    """#))
+  precondition(model.roleLabel("writing").name == "Writing")
   precondition(model.control?.question == nil)
   model.draft = "기다리기"
   model.sendMessage()
@@ -181,6 +192,35 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// Home is not polled, so the open task's state change rereads it for the
+// sidebar; an unchanged state does not.
+@MainActor
+private func checkSidebarRefresh() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  func state(running: Bool, status: String?) -> JSON {
+    guard case .object(var fields) = view("s"), case .object(var control) = fields["control"] else {
+      preconditionFailure()
+    }
+    control["running"] = .bool(running)
+    control["status"] = status.map(JSON.string) ?? .null
+    fields["control"] = .object(control)
+    return .object(fields)
+  }
+  native.reply("open_task", state(running: true, status: nil))
+  let homeRequests = { native.pending.filter { $0.request["op"].text == "home" }.count }
+  model.poll()
+  native.reply("poll", state(running: true, status: nil))
+  precondition(homeRequests() == 0)
+  model.poll()
+  native.reply("poll", state(running: false, status: "작업을 완료했습니다"))
+  precondition(homeRequests() == 1)
 }
 
 // Deleting the default with several crews left sends the user's replacement;
