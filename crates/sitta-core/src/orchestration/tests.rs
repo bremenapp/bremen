@@ -1900,3 +1900,42 @@ fn legacy_review_lead_stays_read_only_for_completed_followup() -> Result<()> {
 }
 
 mod shared_notes;
+
+#[test]
+fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
+    let mut config = ExecutionConfig::starter("All roles".into(), &[], &[], true)?;
+    assert_eq!(config.roles[4].id, "computer_use");
+    assert_eq!(config.roles[4].symbol, RoleSymbol::Cursor);
+    config.preferences.effort = Preference::Fixed("high".into());
+    for (provider, product) in [
+        ("openai", "codex"),
+        ("anthropic", "claude-code"),
+        ("google", "antigravity-cli"),
+    ] {
+        config.preferences.model = Preference::Fixed(ModelId {
+            provider: provider.into(),
+            product: product.into(),
+            account: "fixture".into(),
+            model: "configured".into(),
+        });
+        let team = ExecutionSnapshot {
+            reference: ExecutionRef { id: 1, revision: 1 },
+            config: config.clone(),
+        };
+        let context = prompt_team(&team);
+        assert!(context["roles"][4]["unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("Computer Use"));
+        assert!(context["roles"][0]["unavailable"].is_null());
+        for purpose in ["work", "read_only", "review"] {
+            let action = json!({"kind":"model","request":{"role":"computer_use", "function":null,
+                "purpose":purpose,"instructions":"Check the running app","reason":"Needs the screen"}});
+            assert!(parse_action(action, &team)
+                .unwrap_err()
+                .to_string()
+                .contains("Computer Use"));
+        }
+    }
+    Ok(())
+}

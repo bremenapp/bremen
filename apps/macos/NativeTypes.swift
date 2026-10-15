@@ -34,7 +34,7 @@ struct RoleReference: Codable, Equatable, Sendable {
 }
 
 enum RoleSymbol: String, Codable, CaseIterable, Sendable {
-  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes
+  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes, cursor
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }
@@ -67,6 +67,9 @@ struct ConversationModel: Codable, Equatable, Sendable {
 }
 
 struct RoleDefinition: Codable, Equatable, Sendable {
+  // Internal tool requirement, preserved through edits, not a user permission.
+  // Missing on historical roles means false.
+  var requires_computer_use: Bool? = nil
   var conversation: ConversationModel? = nil
   var speed: Speed = .standard
   var model: ModelIdentity?
@@ -377,6 +380,7 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let conversation: ConversationModel?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
+      let requires_computer_use: Bool?
       let symbol: RoleSymbol
       let required: Bool
       let inherits_role_model: Bool
@@ -940,13 +944,17 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   case transition(AttemptEndReason, TaskPlanState.Evidence.Assessment?, RoleHandoff?, AssignedWork?)
   case messageDelivery([Int64])
   case tool(ToolActivity)
+  // Stable event identity; display text may change independently.
+  case taskModelChanged
   private enum Key: String, CodingKey {
     case kind, planned_work, end_reason, assessment, handoff, ids, activity
   }
-  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool }
+  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(Kind.self, forKey: .kind) {
+    case .task_model_changed:
+      self = .taskModelChanged
     case .assignment:
       self = .assignment(try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
     case .transition:
@@ -964,6 +972,8 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .taskModelChanged:
+      try fields.encode(Kind.task_model_changed, forKey: .kind)
     case .assignment(let work):
       try fields.encode(Kind.assignment, forKey: .kind)
       try fields.encode(work, forKey: .planned_work)

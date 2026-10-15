@@ -1007,3 +1007,41 @@ fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_
         Some(MessageDeliveryState::Pending)
     );
 }
+
+#[test]
+fn model_change_projection_carries_a_stable_payload() {
+    let (_root, store, task) = project();
+    let model = ModelId {
+        provider: "openai".into(),
+        product: "codex".into(),
+        account: "fixture".into(),
+        model: "before".into(),
+    };
+    projection::audit(
+        &store.db,
+        task.id,
+        None,
+        "task_model_changed",
+        &TaskModelChange {
+            function: None,
+            speed: Speed::Standard,
+            role: "implementation".into(),
+            previous: model.clone(),
+            model: ModelId {
+                model: "after".into(),
+                ..model
+            },
+            effort: "high".into(),
+            at_ms: 1,
+            reason: "User choice".into(),
+        },
+    )
+    .unwrap();
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let entry = page.entries.last().unwrap();
+    assert_eq!(entry.kind, TimelineKind::Handoff);
+    assert_eq!(
+        serde_json::to_value(&entry.payload).unwrap(),
+        serde_json::json!({"kind":"task_model_changed"})
+    );
+}

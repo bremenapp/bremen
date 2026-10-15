@@ -2578,6 +2578,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            requires_computer_use: false,
             conversation: None,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,

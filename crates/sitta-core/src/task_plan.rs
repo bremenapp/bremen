@@ -534,6 +534,7 @@ mod tests {
             }],
         )?;
         team.roles.push(ExecutionRole {
+            requires_computer_use: false,
             conversation: None,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,

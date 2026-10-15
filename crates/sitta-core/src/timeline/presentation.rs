@@ -29,6 +29,7 @@ pub struct RoleHandoff {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimelinePayload {
+    TaskModelChanged,
     Assignment {
         planned_work: Option<AssignedWork>,
     },

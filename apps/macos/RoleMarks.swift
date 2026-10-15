@@ -42,6 +42,10 @@ struct RoleMarkShape: Shape {
       p.addLine(to: pt(2.8, 3.7))
       p.closeSubpath()
       line(pt(5.6, 8.1), pt(7.3, 9.8), pt(10.5, 6.4))
+    case .cursor:
+      line(pt(3.6, 2.2), pt(3.6, 12.6), pt(6.3, 10.1), pt(8.3, 14.3),
+        pt(10.2, 13.4), pt(8.2, 9.3), pt(11.9, 9.3))
+      p.closeSubpath()
     case .sparkles:
       p.move(to: pt(8, 1.6))
       p.addCurve(to: pt(14.4, 8), control1: pt(8.5, 5), control2: pt(11, 7.5))

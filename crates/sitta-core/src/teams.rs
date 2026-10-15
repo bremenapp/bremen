@@ -37,6 +37,9 @@ pub enum RoleKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedExecutionRole")]
 pub struct ExecutionRole {
+    /// Requires a provider screen tool with host approval and cleanup support.
+    #[serde(default)]
+    pub requires_computer_use: bool,
     #[serde(default)]
     pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
@@ -65,6 +68,8 @@ pub struct ExecutionRole {
 // when reading old JSON while preserving the original task revision on disk.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
+    #[serde(default)]
+    requires_computer_use: bool,
     #[serde(default)]
     conversation: Option<ConversationModel>,
     symbol: Option<RoleSymbol>,
@@ -96,6 +101,7 @@ impl From<SavedExecutionRole> for ExecutionRole {
             execution.speed = Some(Speed::Standard);
         }
         Self {
+            requires_computer_use: saved.requires_computer_use,
             conversation: saved.conversation,
             symbol: saved
                 .symbol
@@ -448,14 +454,17 @@ impl ExecutionConfig {
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
                 ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
+                ("computer_use", "Computer Use", "Operate the real app, browser or desktop when the work needs the screen: check a running UI, reproduce a reported problem, or complete a step no API covers. Use only computer use tools supplied by the provider CLI. Report what you observed with screenshots. Request approval through Sitta before signing in, buying, sending messages, deleting data or changing settings. If the tools are unavailable, report the limitation instead of claiming screen verification."),
                 ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
                 ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
                 ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
-            ].into_iter().take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
+            ].into_iter().take(if all_roles { 8 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
+                requires_computer_use: id == "computer_use",
                 conversation: None,
     inherits_role_speed: Default::default(),
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
+                    "Computer Use" => RoleSymbol::Cursor,
                     "Design" => RoleSymbol::Eye,
                     "Writing" => RoleSymbol::Pen,
                     "Diagram" => RoleSymbol::Nodes,
@@ -709,6 +718,7 @@ impl ExecutionConfig {
         role: &str,
         function: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
+        self.ensure_role_tools(role)?;
         ensure!(
             !self.role(role)?.effort_requires_selection,
             "choose an effort supported by the role's current model before starting work"
@@ -719,6 +729,17 @@ impl ExecutionConfig {
             anyhow::bail!("configure a concrete team model and effort before orchestration");
         };
         Ok((model, effort))
+    }
+
+    // No supported adapter currently exposes screen tools under Sitta's
+    // headless, per-call approval and confirmed-stop contract. Keep this check
+    // shared by Lead availability, handoffs, resumes and direct admission.
+    fn ensure_role_tools(&self, role: &str) -> Result<()> {
+        ensure!(
+            !self.role(role)?.requires_computer_use,
+            "Computer Use를 실행할 수 없습니다. 현재 Sitta의 Codex·Claude·Gemini 연결에는 호출별 승인과 종료 확인을 지원하는 화면 도구가 없습니다. 화면 작업은 직접 수행하고 결과를 알려 주세요"
+        );
+        Ok(())
     }
 
     pub(crate) fn role(&self, id: &str) -> Result<&ExecutionRole> {
@@ -931,6 +952,7 @@ pub(crate) fn bind_assignment(
         "assignment uses a different team or configuration revision"
     );
     let config = crate::limits::effective_execution(db, task.id)?.config;
+    config.ensure_role_tools(&assignment.role)?;
     let orchestrated: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
         [task.id],

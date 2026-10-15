@@ -597,11 +597,27 @@ fn native_contract_matches_swift() -> Result<()> {
             RoleSymbol::Bug,
             RoleSymbol::Layers,
             RoleSymbol::Nodes,
+            RoleSymbol::Cursor,
         ])?,
+    );
+    replies.insert(
+        "model_change_payload".into(),
+        serde_json::to_value(sitta_core::timeline::TimelinePayload::TaskModelChanged)?,
+    );
+    replies.insert(
+        "computer_use_role".into(),
+        serde_json::to_value(
+            host.store
+                .roles()?
+                .into_iter()
+                .find(|r| r.definition.name == "Computer Use")
+                .unwrap(),
+        )?,
     );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            requires_computer_use: false,
             conversation: None,
             speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
@@ -1441,6 +1457,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        requires_computer_use: false,
         conversation: None,
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
@@ -2851,7 +2868,7 @@ fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_c
         limits: BTreeMap::new(),
     })?;
     let roles = host.store.roles()?;
-    assert_eq!(roles.len(), 7);
+    assert_eq!(roles.len(), 8);
     assert!(roles.iter().all(|role| role.definition.model.is_none()));
     let original_teams = host.store.teams()?;
     let original_task = host.store.task_execution_snapshot(p.task.id)?;
@@ -2918,7 +2935,7 @@ fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_c
     assert_eq!(report.attempts.len(), 1);
     assert_eq!(report.attempts[0].attempt.assignment.model, model);
     let preview = host.dispatch(Request::RoleRecommendations { task_id })?;
-    assert_eq!(preview["roles"].as_array().unwrap().len(), 7);
+    assert_eq!(preview["roles"].as_array().unwrap().len(), 8);
     let revision = preview["revision"].as_i64().unwrap();
     host.dispatch(Request::Shutdown {})?;
     drop(host);

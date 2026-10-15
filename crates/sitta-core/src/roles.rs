@@ -21,6 +21,7 @@ pub enum RoleSymbol {
     Nodes,
     Code,
     ShieldCheck,
+    Cursor,
     #[default]
     Sparkles,
     Pen,
@@ -74,6 +75,9 @@ impl ConversationModel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedRoleDefinition")]
 pub struct RoleDefinition {
+    /// Requires a provider screen tool with host approval and cleanup support.
+    #[serde(default)]
+    pub requires_computer_use: bool,
     #[serde(default)]
     pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
@@ -90,7 +94,7 @@ pub struct RoleDefinition {
 }
 
 impl RoleDefinition {
-    /// First-run recommendations include the three roles outside the saved crew.
+    /// First-run recommendations include the four roles outside the saved crew.
     /// Only discovered, supported choices are accepted; this performs no calls.
     pub fn recommended(
         recommendations: &[TeamRecommendation],
@@ -108,6 +112,8 @@ impl RoleDefinition {
 #[derive(Deserialize)]
 struct SavedRoleDefinition {
     #[serde(default)]
+    requires_computer_use: bool,
+    #[serde(default)]
     conversation: Option<ConversationModel>,
     model: Option<ModelId>,
     effort: Option<Effort>,
@@ -121,6 +127,7 @@ struct SavedRoleDefinition {
 impl From<SavedRoleDefinition> for RoleDefinition {
     fn from(saved: SavedRoleDefinition) -> Self {
         Self {
+            requires_computer_use: saved.requires_computer_use,
             conversation: saved.conversation,
             symbol: saved
                 .symbol
@@ -222,6 +229,7 @@ pub enum CompositionKind {
 
 fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
+        requires_computer_use: role.requires_computer_use,
         conversation: role.conversation.clone(),
         speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
@@ -668,6 +676,7 @@ fn compose(
             config.functions.push(function);
         }
         config.roles.push(ExecutionRole {
+            requires_computer_use: role.definition.requires_computer_use,
             conversation: role.definition.conversation.clone(),
             symbol: role.definition.symbol,
             definition: Some(*reference),
@@ -939,6 +948,7 @@ impl Store {
                 member.definition = Some(role.reference);
                 member.name = role.definition.name.clone();
                 member.symbol = role.definition.symbol;
+                member.requires_computer_use = role.definition.requires_computer_use;
                 member.conversation = role.definition.conversation.clone();
                 member.instructions = role.definition.instructions.clone();
                 member.kind = None;
