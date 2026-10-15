@@ -156,7 +156,7 @@ struct NewTaskScreen: View {
         }
         Menu("시작 지점") {
           ForEach(git.branches) { branch in
-            Button(mark(branch.name + (branch.default ? " · 기본" : branch.current ? " · 현재" : ""),
+            Button(mark(branch.name + (branch.default ? " (기본)" : branch.current ? " (현재)" : ""),
               model.workspaceMode == "git_worktree" && model.base == branch.name)) {
               model.workspaceMode = "git_worktree"
               model.base = branch.name

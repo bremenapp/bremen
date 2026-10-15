@@ -9,6 +9,8 @@ struct EventRow: Identifiable, Equatable {
   var reference: TimelineReference?
   var attemptID: Int64? = nil
   var payload: TimelinePayload? = nil
+  // Shared work notes are model claims, kept apart from checks and assessments.
+  var notes: [SharedWorkNote] = []
   // Observed stream boundaries; nil when the provider did not report them.
   var startedMs: Int64? = nil
   var endedMs: Int64? = nil
@@ -88,6 +90,7 @@ struct TimelineModel {
       }
       rows[index].lastSequence = sequence
       if let payload = entry.payload { rows[index].payload = payload }
+      if let notes = entry.notes, !notes.isEmpty { rows[index].notes = notes }
       if let started = stream?.started_ms { rows[index].startedMs = started }
       if let ended = stream?.ended_ms { rows[index].endedMs = ended }
       guard let stream else {
