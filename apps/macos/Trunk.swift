@@ -1,0 +1,432 @@
+import Foundation
+
+// Maps the saved timeline onto the center panel: the Lead is the trunk, every
+// other role is a branch that leaves the trunk and returns to it. Pure data, so
+// the mapping is tested without SwiftUI. Values the host leaves nil stay unknown
+// here; nothing is parsed from text or invented.
+
+struct TrunkInput {
+  var task: TimelineTask?
+  var rows: [EventRow] = []
+  var chapters: [Int64: AttemptChapter] = [:]
+  var checks: [Int64: TimelineCheck] = [:]
+  var messages: [Int64: MessageDelivery] = [:]
+  // Member ID of the task's Lead from its execution snapshot. Without it no
+  // attempt is treated as the Lead; role names are user-editable and not used.
+  var leadRole: String?
+  var historyGap = false
+  var running = false
+  var question: String?
+}
+
+struct ToolTally: Equatable {
+  var read = 0
+  var modified = 0
+  var commands = 0
+  var failed = 0
+  var declined = 0
+  var isEmpty: Bool { read + modified + commands + failed + declined == 0 }
+}
+
+struct FileTouch: Equatable {
+  let path: String
+  // Nil when the provider reports no verified line counts for this file.
+  var additions: UInt64?
+  var deletions: UInt64?
+  var added: Bool
+  var name: String { (path as NSString).lastPathComponent }
+}
+
+enum TrunkBlock: Equatable, Identifiable {
+  case prose(id: String, text: String, streaming: Bool, interrupted: Bool)
+  // Seconds stay nil when the provider gave no observed start and end.
+  case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
+  case tools(id: String, tally: ToolTally)
+  case modelChange(id: String, text: String)
+  case error(id: String, text: String)
+  case files(id: String, files: [FileTouch])
+  case check(TimelineCheck)
+
+  var id: String {
+    switch self {
+    case .prose(let id, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
+      .modelChange(let id, _), .error(let id, _), .files(let id, _):
+      id
+    case .check(let check): "check-\(check.command_id)"
+    }
+  }
+}
+
+struct TrunkBranch: Equatable {
+  enum State: Equatable { case now, done }
+  let attemptID: Int64
+  let title: String
+  let role: String
+  let symbol: RoleSymbol
+  let model: String
+  let provider: String
+  let state: State
+  let startedMs: Int64?
+  let endedMs: Int64?
+  let endReason: AttemptEndReason?
+  let summary: String?
+  // Earlier attempts of the same role on the same assigned scope.
+  var redo = 0
+  let blocks: [TrunkBlock]
+  // What the running attempt is doing now, from its latest running tool.
+  var liveLabel: String?
+  // Expanded by default when something needs a look: work in progress, a failed
+  // check or an error. The rest fold to one line.
+  var foldedByDefault: Bool {
+    guard state == .done else { return false }
+    return !blocks.contains {
+      switch $0 {
+      case .check(let check): check.state == .failed
+      case .error: true
+      default: false
+      }
+    }
+  }
+}
+
+struct TrunkLead: Equatable {
+  enum Kind: Equatable { case plan, check, final }
+  let attemptID: Int64
+  let kind: Kind
+  let startedMs: Int64?
+  let endedMs: Int64?
+  // A Lead handoff: why, and to which role.
+  let handoff: RoleHandoff?
+  let handoffName: String?
+  let handoffSymbol: RoleSymbol?
+  // The handoff target is working now.
+  var handoffLive = false
+  let assessment: TaskPlanState.Evidence.Assessment?
+  let blocks: [TrunkBlock]
+  let live: Bool
+}
+
+enum TrunkItem: Equatable, Identifiable {
+  case gap(id: String, text: String)
+  case user(id: String, text: String, delivery: String?)
+  case lead(TrunkLead)
+  case branch(TrunkBranch)
+  case notice(id: String, text: String)
+  // A failure outside any attempt, drawn as a red node on the trunk.
+  case problem(id: String, text: String)
+  case question(id: String, text: String)
+
+  var isFinalLead: Bool {
+    if case .lead(let lead) = self { return lead.kind == .final && lead.assessment != nil }
+    return false
+  }
+
+  var id: String {
+    switch self {
+    case .gap(let id, _), .user(let id, _, _), .notice(let id, _), .problem(let id, _),
+      .question(let id, _):
+      id
+    case .lead(let lead): "lead-\(lead.attemptID)"
+    case .branch(let branch): "branch-\(branch.attemptID)"
+    }
+  }
+}
+
+enum TrunkBuilder {
+  static func items(_ input: TrunkInput) -> [TrunkItem] {
+    var items: [TrunkItem] = []
+    if input.historyGap {
+      items.append(.gap(id: "gap", text: "앞부분 기록 일부는 화면에 없음"))
+    }
+    // Rows grouped into consecutive runs of one attempt, in journal order.
+    var segments: [(attempt: Int64?, rows: [EventRow])] = []
+    for row in input.rows {
+      if let last = segments.last, last.attempt == row.attemptID, row.attemptID != nil {
+        segments[segments.count - 1].rows.append(row)
+      } else {
+        segments.append((row.attemptID, [row]))
+      }
+    }
+    var seen = Set<Int64>()
+    let lastLeadAttempt = input.chapters.values
+      .filter { isLead($0, input) }.max { $0.started_ms < $1.started_ms }?.attempt_id
+    for segment in segments {
+      guard let attempt = segment.attempt, let chapter = input.chapters[attempt] else {
+        items += segment.rows.compactMap { trunkLevel($0, input) }
+        continue
+      }
+      if seen.contains(attempt) {
+        // A later run of an attempt already shown (interleaved Sitta rows) joins it.
+        merge(segment.rows, into: &items, attempt: attempt, input: input)
+        continue
+      }
+      seen.insert(attempt)
+      items.append(section(chapter, rows: segment.rows, input: input, lastLead: lastLeadAttempt))
+    }
+    // The running attempt may not have produced a row yet.
+    for chapter in input.chapters.values.sorted(by: { $0.started_ms < $1.started_ms })
+    where !seen.contains(chapter.attempt_id) && chapter.ended_ms == nil {
+      items.append(section(chapter, rows: [], input: input, lastLead: lastLeadAttempt))
+    }
+    if let question = input.question?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !question.isEmpty
+    {
+      items.append(.question(id: "question", text: question))
+    }
+    return items
+  }
+
+  static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
+    guard let lead = input.leadRole else { return false }
+    return chapter.source.role == lead
+  }
+
+  private static func section(
+    _ chapter: AttemptChapter, rows: [EventRow], input: TrunkInput, lastLead: Int64?
+  ) -> TrunkItem {
+    let checks = input.checks.values.filter { $0.after_attempt_id == chapter.attempt_id }
+      .sorted { $0.started_ms < $1.started_ms }
+    let live = chapter.ended_ms == nil && input.running
+    if isLead(chapter, input) {
+      let firstLead = input.chapters.values.filter { isLead($0, input) }
+        .min { $0.started_ms < $1.started_ms }?.attempt_id
+      let kind: TrunkLead.Kind =
+        chapter.end_reason == .completed && chapter.attempt_id == lastLead && chapter.handoff == nil
+        ? .final : chapter.attempt_id == firstLead ? .plan : .check
+      let target = chapter.handoff.flatMap { handoff in
+        input.chapters.values.first { $0.source.role == handoff.to }
+      }
+      return .lead(
+        TrunkLead(
+          attemptID: chapter.attempt_id, kind: kind, startedMs: chapter.started_ms,
+          endedMs: chapter.ended_ms, handoff: chapter.handoff,
+          handoffName: target?.role_name ?? chapter.handoff?.to, handoffSymbol: target?.role_symbol,
+          handoffLive: input.running && nextChapter(after: chapter, input)?.ended_ms == nil
+            && nextChapter(after: chapter, input)?.source.role == chapter.handoff?.to,
+          assessment: chapter.assessment,
+          blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil), live: live))
+    }
+    return .branch(
+      TrunkBranch(
+        attemptID: chapter.attempt_id,
+        title: chapter.planned_work?.responsibility.scope ?? chapter.role_name
+          ?? chapter.source.role,
+        role: chapter.role_name ?? chapter.source.role,
+        symbol: chapter.role_symbol ?? .sparkles,
+        model: chapter.source.model, provider: chapter.source.provider,
+        state: live ? .now : .done,
+        startedMs: chapter.started_ms, endedMs: chapter.ended_ms,
+        endReason: chapter.end_reason,
+        summary: chapter.assessment?.summary ?? endLabel(chapter.end_reason),
+        redo: input.chapters.values.filter {
+          $0.source.role == chapter.source.role && $0.started_ms < chapter.started_ms
+            && $0.planned_work?.responsibility.scope != nil
+            && $0.planned_work?.responsibility.scope == chapter.planned_work?.responsibility.scope
+        }.count,
+        blocks: blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
+        liveLabel: live ? liveLabel(rows) : nil))
+  }
+
+  // The attempt that started right after this one, which a Lead handoff starts.
+  private static func nextChapter(after chapter: AttemptChapter, _ input: TrunkInput)
+    -> AttemptChapter?
+  {
+    input.chapters.values.filter { $0.started_ms > chapter.started_ms }
+      .min { $0.started_ms < $1.started_ms }
+  }
+
+  private static func merge(
+    _ rows: [EventRow], into items: inout [TrunkItem], attempt: Int64, input: TrunkInput
+  ) {
+    guard let index = items.lastIndex(where: { $0.id.hasSuffix("-\(attempt)") }) else { return }
+    let checks = input.checks.values.filter { $0.after_attempt_id == attempt }
+      .sorted { $0.started_ms < $1.started_ms }
+    switch items[index] {
+    case .branch(let b):
+      let previous = b.blocks.filter {
+        if case .check = $0 { return false }
+        if case .files = $0 { return false }
+        return true
+      }
+      let merged = blocks(rows, checks: checks, ended: b.endedMs != nil, before: previous)
+      items[index] = .branch(
+        TrunkBranch(
+          attemptID: b.attemptID, title: b.title, role: b.role, symbol: b.symbol, model: b.model,
+          provider: b.provider, state: b.state, startedMs: b.startedMs, endedMs: b.endedMs,
+          endReason: b.endReason, summary: b.summary, redo: b.redo, blocks: merged,
+          liveLabel: b.state == .now ? liveLabel(rows) ?? b.liveLabel : nil))
+    default: break
+    }
+  }
+
+  // Ordered blocks of one attempt. Consecutive tool rows fold into one tally;
+  // when the attempt ends, its modified files and Sitta checks close the chapter.
+  // Running tools are left to the live line, and an ended chapter's file chips
+  // replace its edit counts.
+  static func blocks(
+    _ rows: [EventRow], checks: [TimelineCheck], ended: Bool, before: [TrunkBlock] = []
+  ) -> [TrunkBlock] {
+    var out = before
+    var files: [FileTouch] = []
+    var toolItems: [String: ToolActivity] = [:]
+    var toolOrder: [String] = []
+    var toolBlockID: String?
+    func flushTools() {
+      guard let id = toolBlockID else { return }
+      var tally = ToolTally()
+      for key in toolOrder {
+        guard let activity = toolItems[key] else { continue }
+        switch activity.status {
+        case .failed: tally.failed += 1
+        case .declined: tally.declined += 1
+        case .running: continue
+        case .completed:
+          switch activity.metadata.kind {
+          case .read, .search: tally.read += 1
+          case .modify: tally.modified += 1
+          case .command, .other: tally.commands += 1
+          }
+        }
+      }
+      if ended { tally.modified = 0 }
+      if !tally.isEmpty { out.append(.tools(id: id, tally: tally)) }
+      toolItems = [:]
+      toolOrder = []
+      toolBlockID = nil
+    }
+    for row in rows {
+      if case .tool(let activity) = row.payload {
+        if toolBlockID == nil { toolBlockID = "tools-\(row.id)" }
+        let key = activity.turn_id + "\u{0}" + activity.item_id
+        if toolItems[key] == nil { toolOrder.append(key) }
+        toolItems[key] = activity
+        if activity.status == .completed && activity.metadata.kind == .modify {
+          for target in activity.metadata.targets { touch(target, in: &files) }
+        }
+        continue
+      }
+      switch row.kind {
+      case "thinking":
+        flushTools()
+        let seconds = both(row.startedMs, row.endedMs).map { Int(max(0, $0.1 - $0.0) / 1000) }
+        out.append(
+          .thinking(id: row.id, seconds: seconds, text: row.text, streaming: row.status == .streaming))
+      case "explanation", "answer", "output", "response", "result":
+        flushTools()
+        guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+        out.append(
+          .prose(
+            id: row.id, text: row.text, streaming: row.status == .streaming,
+            interrupted: row.status == .interrupted))
+      case "handoff":
+        flushTools()
+        out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
+      case "error":
+        flushTools()
+        out.append(.error(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
+      default:
+        continue
+      }
+    }
+    flushTools()
+    if ended && !files.isEmpty { out.append(.files(id: "files", files: files)) }
+    out += checks.map(TrunkBlock.check)
+    return out
+  }
+
+  static func liveLabel(_ rows: [EventRow]) -> String? {
+    var latest: [String: ToolActivity] = [:]
+    var order: [String] = []
+    for row in rows {
+      guard case .tool(let activity) = row.payload else { continue }
+      let key = activity.turn_id + "\u{0}" + activity.item_id
+      if latest[key] == nil { order.append(key) }
+      latest[key] = activity
+    }
+    guard let key = order.last(where: { latest[$0]?.status == .running }),
+      let activity = latest[key]
+    else { return nil }
+    let name = activity.metadata.targets.first.map { ($0.path as NSString).lastPathComponent }
+    switch activity.metadata.kind {
+    case .modify: return name.map { "\($0) 쓰는 중" } ?? "파일 쓰는 중"
+    case .read: return name.map { "\($0) 읽는 중" } ?? "파일 읽는 중"
+    case .search: return "찾는 중"
+    case .command, .other: return "명령 실행 중"
+    }
+  }
+
+  private static func touch(_ target: ToolMetadata.Target, in files: inout [FileTouch]) {
+    if let index = files.firstIndex(where: { $0.path == target.path }) {
+      // Counts add up only while every patch reported them; otherwise unknown.
+      files[index].additions = both(files[index].additions, target.additions).map { $0.0 + $0.1 }
+      files[index].deletions = both(files[index].deletions, target.deletions).map { $0.0 + $0.1 }
+    } else {
+      files.append(
+        FileTouch(
+          path: target.path, additions: target.additions, deletions: target.deletions,
+          added: target.deletions == 0 && (target.additions ?? 0) > 0))
+    }
+  }
+
+  // Rows outside any attempt: the request, follow-ups, waits and gaps.
+  private static func trunkLevel(_ row: EventRow, _ input: TrunkInput) -> TrunkItem? {
+    switch row.kind {
+    case "task":
+      if let reference = row.reference, reference.kind == .message {
+        let id = reference.id
+        return .user(
+          id: row.id, text: row.detail, delivery: deliveryLabel(input.messages[id]?.state))
+      }
+      if row.text == "작업 요청" || row.text.hasPrefix("작업 요청 ·") {
+        let text = row.detail.isEmpty ? (input.task?.request ?? "") : row.detail
+        return text.isEmpty
+          ? nil
+          : .user(
+            id: row.id, text: text,
+            delivery: input.task?.initial_delivery?.state == .pending
+              ? "시작 전" : deliveryLabel(input.task?.initial_delivery?.state))
+      }
+      return row.text == "작업 재개" ? .notice(id: row.id, text: row.text) : nil
+    case "waiting":
+      return .notice(id: row.id, text: row.detail.isEmpty ? row.text : row.detail)
+    case "error":
+      return .problem(id: row.id, text: row.detail.isEmpty ? row.text : row.detail)
+    case "gap":
+      return .gap(id: row.id, text: row.text)
+    default:
+      return nil
+    }
+  }
+
+  static func deliveryLabel(_ state: MessageDelivery.State?) -> String? {
+    switch state {
+    case .pending: "다음 차례에 전달"
+    case .cancelled: "보내지 않음"
+    case .delivered, .handled, nil: nil
+    }
+  }
+
+  static func endLabel(_ reason: AttemptEndReason?) -> String? {
+    switch reason {
+    case .completed: "리드에게 돌아감"
+    case .continuing: "이어짐"
+    case .checksFailedReturn: "검사 실패로 돌아옴"
+    case .awaitingResponse: "응답을 기다림"
+    case .cancelled: "중단됨"
+    case .error: "오류로 멈춤"
+    case nil: nil
+    }
+  }
+}
+
+enum Clock {
+  static func format(_ ms: Int64) -> String {
+    let seconds = max(0, ms / 1000)
+    return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+  }
+}
+
+private func both<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
+  guard let a, let b else { return nil }
+  return (a, b)
+}

@@ -6,75 +6,53 @@ struct WorkspaceView: View {
   @State private var newTask = false
   @State private var settings = false
   @State private var showingTrash = false
-  @State private var showingUsage = false
   @State private var deleteTask: TaskRow?
+  // The changes pane opens by itself once a task has changed files; a user's
+  // own toggle for a task wins.
+  @State private var paneChoice: [Int64: Bool] = [:]
 
   var body: some View {
-    VStack(spacing: 0) {
-      HSplitView {
-        VStack(alignment: .leading, spacing: 12) {
-          HStack {
-            Text("작업").font(.title2.bold())
-            Spacer()
-            Button {
-              model.refreshHome()
-            } label: {
-              Image(systemName: "arrow.clockwise")
-            }.help("작업 목록 새로 고침")
+    HStack(spacing: 0) {
+      Sidebar(
+        model: model, newTask: { newTask = true }, openCrew: { settings = true },
+        openTrash: {
+          model.refreshTrash()
+          showingTrash = true
+        }, openLimits: { settings = true }, opened: { newTask = false })
+      if newTask || model.selected == nil {
+        NewTaskScreen(model: model) { newTask = false }
+      } else if let id = model.selected {
+        VStack(spacing: 0) {
+          TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id)) {
+            deleteTask = model.taskRows.first { $0.id == id }
           }
-          Button("새 작업") { newTask = true }.disabled(!model.opened || model.busy || model.closing)
-          ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
-              ForEach(model.taskRows) { task in
-                Button {
-                  model.openTask(task.id, prepare: !task.prepared)
-                } label: {
-                  VStack(alignment: .leading, spacing: 4) {
-                    Text(task.request).lineLimit(3).frame(
-                      maxWidth: .infinity, alignment: .leading)
-                    Text("#\(task.id) · \(stateName(task.state))").font(.caption)
-                      .foregroundStyle(.secondary)
-                    if !task.prepared { Text("선택하면 실행 준비").font(.caption) }
-                  }.padding(8).background(
-                    model.selected == task.id ? Color.accentColor.opacity(0.12) : Color.clear
-                  ).cornerRadius(6)
-                }.buttonStyle(.plain).disabled(model.busy || model.closing)
-                  .contextMenu { Button("휴지통으로 이동", role: .destructive) { deleteTask = task } }
-              }
+          TrunkView(items: model.trunk, usage: model.report).id(id)
+          VStack(alignment: .leading, spacing: 10) {
+            if let report = model.report, !report.tokens.isEmpty,
+              !model.trunk.contains(where: \.isFinalLead)
+            {
+              TaskUsageView(report: report).id(id)
             }
+            if let error = model.error { ErrorLine(text: error) { model.error = nil } }
+            ResponseCard(model: model)
+            Composer(model: model)
           }
-          if model.taskRows.count == 50, let last = model.taskRows.last {
-            Button("이전 작업") { model.refreshHome(before: last.id) }
-          }
-          Spacer(minLength: 0)
-          Button("사용률") { showingUsage = true }
-            .popover(isPresented: $showingUsage) { ProviderUsageView(usage: model.home?.usage ?? []).padding().frame(width: 360) }
-          Button("연결 및 팀 설정") { settings = true }.disabled(!model.opened || model.closing)
-          Button("휴지통") {
-            model.refreshTrash()
-            showingTrash = true
-          }.disabled(!model.opened || model.closing)
-          Text(model.storageLabel).font(.caption).foregroundStyle(.secondary).help(
-            model.storageHelp)
-          if model.storage?.error != nil {
-            Text("저장 공간 확인 필요").font(.caption).foregroundStyle(.orange).help(model.storageHelp)
-          }
-          Text("기능 검증용 화면").font(.caption).foregroundStyle(.secondary)
-        }.padding().frame(minWidth: 220, idealWidth: 260, maxWidth: 330)
-        TaskView(model: model).frame(minWidth: 520)
-      }
-      if model.busy { ProgressView().progressViewStyle(.linear) }
-      if model.closing {
-        Text("작업을 멈추고 종료 상태를 저장하고 있습니다…").frame(maxWidth: .infinity, alignment: .leading).padding(
-          10)
-      } else if let error = model.error {
-        HStack(alignment: .top) {
-          Text(error).textSelection(.enabled).foregroundStyle(.red).frame(
-            maxWidth: .infinity, alignment: .leading)
-          Button("닫기") { model.error = nil }
-        }.padding(10)
+          .padding(EdgeInsets(top: 8, leading: 24, bottom: 16, trailing: 24))
+        }
+        .frame(minWidth: 480, maxWidth: .infinity)
+        .background(Palette.sheet)
+        if paneBinding(id).wrappedValue {
+          ChangesPane(
+            changes: model.changes, workspace: model.workspace,
+            pullRequest: model.taskRows.first { $0.id == id }?.status?.pull_request_url,
+            openAll: model.diff
+          )
+          .transition(.move(edge: .trailing))
+        }
       }
     }
+    .background(Palette.sheet)
+    .ignoresSafeArea(.container, edges: .top)
     .confirmationDialog(
       "작업을 휴지통으로 이동할까요?",
       isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
@@ -86,10 +64,9 @@ struct WorkspaceView: View {
       }
       Button("취소", role: .cancel) { deleteTask = nil }
     } message: {
-      Text("실행 중인 작업은 멈춥니다. 기록과 Sitta 전용 작업 폴더는 30일 동안 복구할 수 있습니다. 원래 프로젝트 폴더는 유지됩니다.")
+      Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
     }
     .sheet(isPresented: $showingTrash) { TrashView(model: model, showing: $showingTrash) }
-    .sheet(isPresented: $newTask) { NewTaskView(model: model, showing: $newTask) }
     .sheet(isPresented: $settings) { SettingsView(model: model, showing: $settings) }
     .sheet(isPresented: $model.showDetail) {
       VStack(alignment: .leading) {
@@ -98,6 +75,31 @@ struct WorkspaceView: View {
         Button("닫기") { model.showDetail = false }.keyboardShortcut(.cancelAction)
       }.padding().frame(width: 760, height: 550)
     }
+  }
+
+  private func title(_ id: Int64) -> String {
+    let request = model.taskRows.first { $0.id == id }?.request ?? ""
+    return request.split(separator: "\n").first.map(String.init) ?? request
+  }
+  private func paneBinding(_ id: Int64) -> Binding<Bool> {
+    Binding(
+      get: { paneChoice[id] ?? !(model.changes?.files.isEmpty ?? true) },
+      set: { paneChoice[id] = $0 })
+  }
+}
+
+private struct ErrorLine: View {
+  let text: String
+  let close: () -> Void
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+      Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+        .buttonStyle(.plain).help("닫기")
+    }
+    .foregroundStyle(Palette.red)
   }
 }
 
@@ -139,199 +141,6 @@ private struct TrashView: View {
         Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
       }
     }.padding().frame(width: 650, height: 460)
-  }
-}
-
-private func stateName(_ value: String) -> String {
-  [
-    "Ready": "준비", "Running": "실행 중", "Stopping": "정리 중", "Waiting": "대기",
-    "Blocked": "확인 필요", "Interrupted": "중단", "Completed": "완료",
-  ][value] ?? value
-}
-
-private struct TaskView: View {
-  @ObservedObject var model: AppModel
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if let id = model.selected {
-        HStack {
-          Text("작업 #\(id)").font(.title2.bold())
-          Spacer()
-          Button("변경 보기") { model.diff() }.disabled(
-            !model.canAct || (model.control?.running ?? false))
-          Button("새로 연결") { model.openTask(id) }.disabled(model.busy || model.closing)
-        }
-        Text(
-          (model.control?.status ?? "").isEmpty
-            ? ((model.control?.running ?? false) ? "실행 중" : "명시적으로 실행하거나 메시지를 보내세요")
-            : (model.control?.status ?? "")
-        )
-        .foregroundStyle(.secondary).textSelection(.enabled)
-        if !model.connected { Text("작업 상태를 확인할 때까지 실행과 승인을 사용할 수 없습니다.").font(.caption) }
-        if !model.historyNotice.isEmpty {
-          Text(model.historyNotice).font(.caption).foregroundStyle(.secondary)
-        }
-        HStack {
-          Button("이전 기록") { model.history(before: model.firstSequence) }.disabled(
-            !model.canAct || !model.historyHasPrevious || model.firstSequence <= 1)
-          if model.browsingHistory {
-            Button("다음 기록") { model.history(before: model.lastSequence + 101) }.disabled(
-              !model.canAct || !model.historyHasMore)
-            Button("최신 기록") { model.openTask(id) }.disabled(model.busy || model.closing)
-          } else {
-            Button("기록 페이지 보기") { model.history(before: model.lastSequence + 1) }.disabled(
-              !model.canAct || model.lastSequence == 0)
-          }
-        }
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 12) {
-            ForEach(model.events) { entry in
-              VStack(alignment: .leading, spacing: 4) {
-                Text("\(entry.source) · \(entry.kind)").font(.caption).foregroundStyle(.secondary)
-                if !entry.notice.isEmpty {
-                  Text(entry.notice).font(.caption).foregroundStyle(.secondary)
-                }
-                if !entry.text.isEmpty {
-                  Text(entry.text).textSelection(.enabled).frame(
-                    maxWidth: .infinity, alignment: .leading)
-                }
-                if !entry.detail.isEmpty {
-                  DisclosureGroup("상세") {
-                    Text(entry.detail).textSelection(.enabled).font(.caption)
-                  }
-                }
-                if let reference = entry.reference {
-                  Button("실행 근거 보기") { model.inspect(reference) }.disabled(!model.canAct)
-                }
-              }.padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
-            }
-            if let report = model.report {
-              TaskUsageView(report: report).id(model.selected)
-            }
-          }
-        }
-        if model.control?.pending != nil { ApprovalView(model: model) }
-        if !(model.control?.question ?? "").isEmpty {
-          Text((model.control?.question ?? "")).font(.headline).textSelection(.enabled)
-        }
-        HStack {
-          Button("실행") { model.action(.run) }.disabled(
-            !model.canAct || !(model.control?.can_run ?? false))
-          Button("취소") { model.action(.cancel) }.disabled(
-            !model.canAct || !(model.control?.can_cancel ?? false))
-          if model.control?.recovery != nil {
-            Button("중단된 실행 확인") { model.action(.recover) }.disabled(
-              !model.canAct || (model.control?.running ?? false))
-          }
-          Spacer()
-          if (model.control?.pending_messages ?? 0) > 0 {
-            Text("대기 메시지 \((model.control?.pending_messages ?? 0))개").font(.caption)
-          }
-        }
-        TextEditor(text: $model.draft).frame(minHeight: 70, maxHeight: 100).border(
-          Color.secondary.opacity(0.3)
-        )
-        .accessibilityLabel("후속 메시지")
-        HStack {
-          Text("메시지는 다음 실행 경계에서 반영됩니다. 즉시 멈추려면 취소하세요.").font(.caption).foregroundStyle(.secondary)
-          Spacer()
-          Button(model.control?.question == nil ? "메시지 보내기" : "답변 보내기") { model.sendMessage() }
-            .disabled(
-              !model.canAct || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-      } else {
-        Spacer()
-        Text("프로젝트와 팀을 선택해 작업을 만드세요").font(.title2)
-        Text("저장된 작업을 열어도 모델이 자동으로 실행되지는 않습니다.").foregroundStyle(.secondary)
-        Spacer()
-      }
-    }.padding()
-  }
-}
-
-private struct ApprovalView: View {
-  @ObservedObject var model: AppModel
-  var cleanup: Bool { model.control?.pending?.kind.contains("cleanup") ?? false }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(cleanup ? "실행 종료 확인" : "실행 승인 요청").font(.headline)
-      if cleanup {
-        Text("이 실행의 제공사 작업과 분리·원격 쓰기가 모두 끝났음을 확인한 경우에만 종료를 확인하세요.").font(.caption)
-      }
-      ScrollView {
-        Text(model.control?.pending?.detail.pretty ?? "").font(
-          .system(.caption, design: .monospaced)
-        )
-        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .frame(maxHeight: 170)
-      HStack {
-        Button(cleanup ? "종료 미확인" : "거부") { model.action(.respond(false)) }
-        Button(cleanup ? "모두 종료됨 확인" : "이 요청 허용") { model.action(.respond(true)) }
-      }.disabled(!model.canAct)
-    }.padding(12).background(Color.orange.opacity(0.08)).cornerRadius(8)
-  }
-}
-
-private struct NewTaskView: View {
-  @ObservedObject var model: AppModel
-  @Binding var showing: Bool
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("새 작업").font(.title2.bold())
-      HStack {
-        Text(model.project.isEmpty ? "프로젝트를 선택하세요" : model.project).lineLimit(2).textSelection(
-          .enabled)
-        Spacer()
-        Button("폴더 선택") { model.pickFolder() }
-      }
-      Picker("팀", selection: $model.selectedTeam) {
-        ForEach(model.teams) { team in
-          Text(team.config["name"].text).tag(team.id)
-        }
-      }
-      let git = model.projectInfo?.git
-      Picker("작업 위치", selection: $model.workspaceMode) {
-        Text("직접 선택하세요").tag("")
-        Text("현재 폴더").tag("current")
-        if git != nil { Text("새 Git worktree").tag("git_worktree") }
-      }
-      if model.workspaceMode == "git_worktree", let git {
-        Picker("시작 지점", selection: $model.base) {
-          ForEach(git.branches) { branch in
-            Text(
-              branch.name + (branch.default ? " (기본 브랜치)" : branch.current ? " (현재 브랜치)" : "")
-            ).tag(branch.name)
-          }
-        }
-        Text(
-          git.uncommitted > 0
-            ? "원본 폴더의 커밋하지 않은 변경 \(git.uncommitted)개 파일은 이 작업에 들어가지 않습니다."
-            : "선택한 브랜치의 커밋에서 새 작업 공간을 만듭니다."
-        ).font(.caption)
-      } else if model.workspaceMode == "current" {
-        Text(
-          git == nil
-            ? "Git 저장소가 아니어서 현재 폴더에서만 작업합니다."
-            : "현재 폴더에서 커밋하지 않은 변경 \(git?.uncommitted ?? 0)개 파일과 함께 작업합니다."
-        ).font(.caption)
-      }
-      Text("작업 요청").font(.headline)
-      TextEditor(text: $model.newRequest).frame(height: 150).border(Color.secondary.opacity(0.3))
-        .accessibilityLabel("새 작업 요청")
-      Text("보내면 작업을 만들고 바로 실행합니다. 저장된 작업을 다시 열 때는 실행하지 않습니다.").font(.caption)
-        .foregroundStyle(.secondary)
-      if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-      HStack {
-        Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
-        Spacer()
-        if model.busy { ProgressView().controlSize(.small) }
-        Button("보내고 실행") { model.createTask { showing = false } }
-          .disabled(
-            model.busy || model.project.isEmpty || model.workspaceMode.isEmpty
-              || model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      }
-    }.padding(24).frame(width: 600)
   }
 }
 
