@@ -1223,7 +1223,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        31
+        32
     );
     Ok(())
 }
@@ -2578,6 +2578,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            requires_computer_use: false,
             conversation: None,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,

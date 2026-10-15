@@ -12,7 +12,7 @@ private enum Editing: Equatable {
 
 // Glyph order in the symbol picker: the default roles first, then the rest.
 private let pickerSymbols: [RoleSymbol] = [
-  .compass, .layers, .code, .shieldCheck, .eye, .pen,
+  .compass, .layers, .code, .shieldCheck, .cursor, .eye, .pen,
   .nodes, .magnifyingGlass, .sparkles, .flask, .book, .bug,
 ]
 

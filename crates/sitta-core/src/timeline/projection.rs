@@ -69,6 +69,7 @@ pub(crate) fn audit(
         "task_model_changed" => {
             let change: crate::TaskModelChange = serde_json::from_value(raw.clone())?;
             let mut e = entry(TimelineKind::Handoff, "작업 모델 변경");
+            e.payload = Some(TimelinePayload::TaskModelChanged);
             e.detail = format!(
                 "{}: {} → {}. 시작 구성은 유지합니다.",
                 change.role, change.previous.model, change.model.model

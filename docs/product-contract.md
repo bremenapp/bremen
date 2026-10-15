@@ -18,8 +18,9 @@
 
 ## 역할·팀과 리드
 
-- 역할은 목적·지침·기호·기본 모델·effort·speed를 가진 독립 단위다. 팀은 역할을 묶어 재사용하며, 크루는 역할과 저장 팀을 함께 선택·관리하는 개념이다. 처음 제공하는 역할은 Lead·Architecture·Implementation·Verification·Design·Writing·Diagram이다. 새 작업의 기본 저장 크루에는 Lead·Architecture·Implementation·Verification을 넣고, 나머지 셋은 역할 목록에 둔다. 새 기본값은 처음 설치하거나 기본 역할이 없을 때만 만들며, 저장된 역할·크루·작업은 이름을 바꾸거나 소급 변환하지 않는다. 기존 Explore·General은 사용자 역할로 남는다.
-- Architecture는 코드·문서·이력을 조사하고 구조와 접근 방식을 정하며 역할 안에서 읽기 전용 하위 에이전트로 조사할 수 있다. Design은 화면 흐름·UI·시각 디자인, Writing은 문서·PR·화면 문구, Diagram은 구조도·흐름도·데이터 차트를 맡는다. 역할 지침의 문구는 모델이 판단한다. Architecture의 기호는 Layers, Diagram은 Nodes, Design은 Eye, Writing은 Pen이며 Swift가 모양을 그린다. 첫 실행의 모델 추천은 일곱 역할 모두에 적용한다.
+- 역할은 목적·지침·기호·기본 모델·effort·speed를 가진 독립 단위다. 팀은 역할을 묶어 재사용하며, 크루는 역할과 저장 팀을 함께 선택·관리하는 개념이다. 처음 제공하는 역할은 Lead·Architecture·Implementation·Verification·Computer Use·Design·Writing·Diagram이다. 새 작업의 기본 저장 크루에는 Lead·Architecture·Implementation·Verification을 넣고, 나머지 넷은 역할 목록에 둔다. 새 기본값은 처음 설치하거나 기본 역할이 없을 때만 만들며, 저장된 역할·크루·작업은 이름을 바꾸거나 소급 변환하지 않는다. 기존 Explore·General은 사용자 역할로 남는다.
+- Architecture는 코드·문서·이력을 조사하고 구조와 접근 방식을 정하며 역할 안에서 읽기 전용 하위 에이전트로 조사할 수 있다. Design은 화면 흐름·UI·시각 디자인, Writing은 문서·PR·화면 문구, Diagram은 구조도·흐름도·데이터 차트를 맡는다. 역할 지침의 문구는 모델이 판단한다. Architecture의 기호는 Layers, Diagram은 Nodes, Design은 Eye, Writing은 Pen이며 Swift가 모양을 그린다. 첫 실행의 모델 추천은 여덟 역할 모두에 적용한다.
+- Computer Use(`computer_use`, 기호 Cursor)는 실제 앱·브라우저·데스크톱을 조작해 실행 중인 UI를 확인하고 문제를 재현하거나 화면으로만 가능한 일을 처리한다. 전체 기본 역할에서 Verification 다음에 두며 기본 4개 크루는 유지한다. 호출 여부는 Lead가 판단하고 관측 결과는 스크린샷과 함께 보고한다. 제공사 CLI가 실제로 제공하며 Sitta의 headless·`per_call` 권한·종료 확인 계약을 지킬 수 있는 화면 도구만 쓴다. 지원 경로가 없으면 호출 전에 차단하고 사유를 알리며 지원하는 것처럼 실행하지 않는다. 로그인·결제·메시지 전송·삭제·설정 변경은 기존 승인 요청 흐름을 거친다. 별도 사용자 설정은 추가하지 않는다.
 - 모든 크루와 작업의 리드는 반드시 **Lead 역할**이다. Lead를 생략·삭제하거나 다른 역할을 리드로 지정할 수 없다. Lead만으로도 작업할 수 있으며 나머지 역할은 추가·수정·삭제할 수 있다. 이전 작업의 리드 연결은 소급해서 바꾸지 않는다.
 - Lead 역할에는 선택 항목으로 대화 모델을 둔다. 모델·effort는 다른 모델 선택과 같은 규칙으로 검사한다. 비어 있으면 Lead가 직접 쓰며 호출을 추가하지 않는다. 판단은 Lead가 하고, 대화 모델은 Lead의 구조화된 결정과 근거를 받아 사용자 질문과 최종 응답의 문장만 쓴다. 결정·상태·근거·사실을 바꾸거나 덧붙이지 않으며 화면의 상태와 근거는 구조화된 데이터를 따른다.
 - 대화 모델에도 같은 사용량 검사와 한도 질문을 적용하고 다른 모델로 자동 대체하지 않는다. 대화 호출이 실패하면 Lead가 이미 만든 응답을 그대로 보여 주고 실제 글을 쓴 모델을 기록한다. 사용량 명세에는 Lead 대화를 따로 세며, 타임라인과 프로토콜에는 메시지마다 글을 쓴 모델을 노출한다.

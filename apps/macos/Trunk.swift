@@ -465,7 +465,7 @@ enum TrunkBuilder {
         flushTools()
         // Only a task model change is a model change; the core's other handoff rows
         // are accepted decisions and role transitions the trunk already draws.
-        if row.text == "작업 모델 변경" {
+        if case .taskModelChanged = row.payload {
           out.append(.modelChange(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
         } else {
           out.append(.status(id: row.id, text: row.text))

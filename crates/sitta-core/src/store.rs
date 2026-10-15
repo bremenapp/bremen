@@ -488,7 +488,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 31, "database requires a newer Sitta version");
+            ensure!(version <= 32, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -509,7 +509,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 31, "database requires a newer Sitta version");
+        ensure!(version <= 32, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -671,6 +671,17 @@ impl Store {
         if version < 31 {
             // Older writers would discard optional conversation settings and pending prose.
             tx.pragma_update(None, "user_version", 31)?;
+        }
+        if version < 32 {
+            // Older writers would discard the Computer Use tool requirement.
+            // Identify the old host-owned caption once, so readers need only the
+            // stable payload and retain the model names in historical rows.
+            tx.execute_batch("UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_model_changed\"}'))
+                WHERE json_extract(data,'$.kind')='handoff'
+                AND json_extract(data,'$.text')='작업 모델 변경'
+                AND json_extract(data,'$.source') IS NULL
+                AND json_extract(data,'$.payload') IS NULL;
+                PRAGMA user_version=32;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
