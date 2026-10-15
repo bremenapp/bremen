@@ -14,24 +14,30 @@ struct WorkspaceView: View {
   var body: some View {
     HStack(spacing: 0) {
       Sidebar(
-        model: model, crewOpen: crewOpen && !newTask,
+        model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
         newTask: {
           newTask = true
           crewOpen = false
+          showingTrash = false
         },
         openCrew: {
           crewOpen = true
           newTask = false
+          showingTrash = false
         },
         openTrash: {
-          model.refreshTrash()
           showingTrash = true
+          newTask = false
+          crewOpen = false
         }, openLimits: { SettingsWindowController.shared.show(model, tab: .limits) },
         opened: {
           newTask = false
           crewOpen = false
+          showingTrash = false
         })
-      if crewOpen && !newTask {
+      if showingTrash && !newTask {
+        TrashScreen(model: model)
+      } else if crewOpen && !newTask {
         CrewScreen(model: model)
       } else if newTask || model.selected == nil {
         NewTaskScreen(model: model) { newTask = false }
@@ -94,6 +100,7 @@ struct WorkspaceView: View {
       if value != nil {
         newTask = false
         crewOpen = false
+        showingTrash = false
       }
     }
     .confirmationDialog(
@@ -109,7 +116,6 @@ struct WorkspaceView: View {
     } message: {
       Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
     }
-    .sheet(isPresented: $showingTrash) { TrashView(model: model, showing: $showingTrash) }
     .sheet(isPresented: $model.showDetail) {
       VStack(alignment: .leading) {
         Text(model.detailTitle).font(.headline)
@@ -142,47 +148,6 @@ private struct ErrorLine: View {
         .buttonStyle(.plain).help("닫기")
     }
     .foregroundStyle(Palette.red)
-  }
-}
-
-private struct TrashView: View {
-  @ObservedObject var model: AppModel
-  @Binding var showing: Bool
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("휴지통").font(.title2.bold())
-      Text("삭제한 날부터 30일 동안 복구할 수 있습니다. 기간이 지나면 앱이 실행 중일 때 기록과 전용 작업 폴더를 정리합니다.").foregroundStyle(
-        .secondary)
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 12) {
-          ForEach(model.trash?.tasks ?? []) { row in
-            HStack {
-              VStack(alignment: .leading) {
-                Text(row.task.request).lineLimit(3)
-                Text(
-                  "복구 기한: "
-                    + Date(timeIntervalSince1970: Double(row.expires_ms) / 1000).formatted()
-                ).font(.caption)
-              }
-              Spacer()
-              Button("복구") { model.restoreTask(row.task.id) }
-                .disabled(
-                  model.busy || model.closing || row.purging
-                    || Double(row.expires_ms) <= Date().timeIntervalSince1970 * 1000)
-            }
-          }
-        }
-      }
-      if model.trash?.tasks.isEmpty != false { Text("휴지통이 비어 있습니다.") }
-      HStack {
-        Button("새로 고침") { model.refreshTrash() }
-        if model.trash?.tasks.count == 50, let last = model.trash?.tasks.last {
-          Button("이전 작업") { model.refreshTrash(before: last.task.id) }
-        }
-        Spacer()
-        Button("닫기") { showing = false }.keyboardShortcut(.cancelAction)
-      }
-    }.padding().frame(width: 650, height: 460)
   }
 }
 

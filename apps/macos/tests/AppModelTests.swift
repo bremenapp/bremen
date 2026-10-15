@@ -85,6 +85,7 @@ final class FakeNative: NativeCalling {
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkRoleRecommendationCompletion()
+    checkLimitAnswer()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -142,6 +143,36 @@ private func checkRoleRecommendationCompletion() {
   precondition(applied["role"]["revision"].int == 2)
   native.reply("apply_role_recommendation", error: "역할 설정이 바뀌었습니다")
   precondition(model.error != nil && model.roleRecommendation?.roles.count == 1)
+}
+
+// A limit answer goes back as the user's structured choice against the current
+// control revision; switching models carries the effort the user picked.
+@MainActor
+private func checkLimitAnswer() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var fields) = view("limit"), case .object(var control) = fields["control"] else {
+    preconditionFailure()
+  }
+  control["limit_question"] = fixtureJSON(#"""
+    {"window":"five_hour","can_continue":false,"role":"writing",
+     "model":{"provider":"anthropic","account":"b","product":"claude-code","model":"claude-sonnet-5-5"},
+     "effort":{"kind":"level","value":"high"},"resets_ms":100,"reason":"","models":[],"waiting":false}
+    """#)
+  fields["control"] = .object(control)
+  native.reply("open_task", .object(fields))
+  precondition(model.control?.limit_question?.role == "writing")
+  let other = ModelIdentity(provider: "openai", account: "a", product: "codex", model: "gpt-6-astra")
+  model.action(.answerLimit(.switchModel(other, effort: .level("medium"))))
+  let sent = native.request("action")["action"]
+  precondition(sent["action"].text == "answer_limit" && sent["revision"].int == 7)
+  precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
+  precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
+  precondition(sent["choice"]["effort"]["value"].text == "medium")
 }
 
 @MainActor

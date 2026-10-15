@@ -7,6 +7,7 @@ import SwiftUI
 struct Sidebar: View {
   @ObservedObject var model: AppModel
   var crewOpen = false
+  var trashOpen = false
   let newTask: () -> Void
   let openCrew: () -> Void
   let openTrash: () -> Void
@@ -80,9 +81,11 @@ struct Sidebar: View {
             }
           }
           .foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 28)
+          .background(trashOpen ? Palette.soft : Color.clear)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(model.storageHelp)
+        .buttonStyle(.plain).help(model.storageHelp).accessibilityLabel("휴지통")
+        .accessibilityAddTraits(trashOpen ? .isSelected : [])
       }
       .padding(.vertical, 6)
     }
@@ -526,6 +529,9 @@ struct ResponseCard: View {
       }
     } else if model.control?.recovery != nil && model.control?.running != true {
       StopCard(detail: nil, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct)
+    } else if let question = model.control?.limit_question {
+      // Stop confirmation comes first; the limit question waits behind it.
+      LimitCard(model: model, question: question)
     }
   }
 }
