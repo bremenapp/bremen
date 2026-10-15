@@ -680,6 +680,20 @@ fn native_contract_matches_swift() -> Result<()> {
             expected: removed.reference,
         })?,
     );
+    let original_default = host.store.default_team()?.reference;
+    let deleted_team = host.store.copy_team(original_default, "Deleted crew")?;
+    host.store.set_default_team(deleted_team.reference.id)?;
+    replies.insert(
+        "deleted_team_target".into(),
+        serde_json::to_value(&deleted_team)?,
+    );
+    replies.insert(
+        "deleted_team".into(),
+        host.dispatch(Request::DeleteTeam {
+            expected: deleted_team.reference,
+            replacement_default: Some(original_default.id),
+        })?,
+    );
     replies.insert("effort_override".into(), effort_override);
     replies.insert(
         "task_execution".into(),
@@ -794,7 +808,12 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 64);
+    assert_eq!(requests.len(), 66);
+    for replacement in [None, Some(original_default.id)] {
+        assert!(requests.iter().any(|request| matches!(request,
+            Request::DeleteTeam { expected, replacement_default }
+                if *expected == deleted_team.reference && *replacement_default == replacement)));
+    }
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::DeleteRole { .. })));
@@ -1864,6 +1883,94 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn saved_team_deletion_returns_current_crews_and_default_without_changing_history() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let first = host.store.default_team()?;
+    let roles = host.store.roles()?;
+    let task = host.store.create_task_with_team(
+        "Pinned crew",
+        workspace.path(),
+        Some(first.reference.id),
+    )?;
+    assert!(host
+        .dispatch(Request::DeleteTeam {
+            expected: first.reference,
+            replacement_default: None,
+        })
+        .is_err());
+    let second = host.store.copy_team(first.reference, "Second")?;
+    let third = host.store.copy_team(first.reference, "Third")?;
+    let mut renamed = second.config.clone();
+    renamed.name = "Renamed".into();
+    let second_current = host.store.update_team(second.reference, renamed)?;
+    assert!(host
+        .dispatch(Request::DeleteTeam {
+            expected: second.reference,
+            replacement_default: None,
+        })
+        .is_err());
+    for replacement_default in [None, Some(-1), Some(first.reference.id)] {
+        assert!(host
+            .dispatch(Request::DeleteTeam {
+                expected: first.reference,
+                replacement_default,
+            })
+            .is_err());
+        assert_eq!(host.store.default_team()?, first);
+        assert_eq!(host.store.teams()?.len(), 3);
+    }
+    let deleted = host.dispatch(Request::DeleteTeam {
+        expected: first.reference,
+        replacement_default: Some(second_current.reference.id),
+    })?;
+    assert_eq!(deleted, host.dispatch(Request::Crews {})?);
+    assert_eq!(
+        deleted["default_team"],
+        serde_json::to_value(second_current.reference)?
+    );
+    assert!(!deleted["crews"].as_array().unwrap().iter().any(
+        |crew| crew["kind"] == "team" && crew["value"]["reference"]["id"] == first.reference.id
+    ));
+    assert_eq!(host.store.task_execution_snapshot(task.id)?, first);
+    assert_eq!(host.store.roles()?, roles);
+    let automatic = host.dispatch(Request::DeleteTeam {
+        expected: second_current.reference,
+        replacement_default: None,
+    })?;
+    assert_eq!(
+        automatic["default_team"],
+        serde_json::to_value(third.reference)?
+    );
+    let fourth = host.store.copy_team(third.reference, "Fourth")?;
+    assert!(host
+        .dispatch(Request::DeleteTeam {
+            expected: fourth.reference,
+            replacement_default: Some(third.reference.id),
+        })
+        .is_err());
+    let unchanged_default = host.dispatch(Request::DeleteTeam {
+        expected: fourth.reference,
+        replacement_default: None,
+    })?;
+    assert_eq!(unchanged_default, automatic);
+    assert!(host
+        .dispatch(Request::DeleteTeam {
+            expected: third.reference,
+            replacement_default: None,
+        })
+        .is_err());
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let reopened = AppHost::open(root.path())?;
+    assert_eq!(reopened.crews()?, automatic);
+    assert_eq!(reopened.store.task_execution_snapshot(task.id)?, first);
+    assert_eq!(reopened.store.roles()?, roles);
     Ok(())
 }
 

@@ -135,7 +135,8 @@ private func checkRoleRecommendationCompletion() {
     "model": identity, "effort": effort, "reason": .string("역할 지침과 지원 범위를 비교했습니다")])
   native.reply("role_recommendations", .object(["revision": .integer(9), "roles": .array([choice])]))
   precondition(model.roleRecommendationTask == 1 && model.roleRecommendation?.revision == 9)
-  native.reply("crews", .object(["crews": .array([]), "models": .array([])]))
+  native.reply("crews", .object(["crews": .array([]), "models": .array([]),
+    "default_team": fixtureHome()["default_team"]]))
   model.applyRoleRecommendation(model.roleRecommendation!.roles[0])
   let applied = native.request("apply_role_recommendation")
   precondition(applied["task_id"].int == 1 && applied["revision"].int == 9)

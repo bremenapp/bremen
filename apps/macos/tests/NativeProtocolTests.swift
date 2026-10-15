@@ -265,6 +265,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(Set(crews.crews.map(\.id)).count == crews.crews.count)
     precondition(crews.crews.contains { $0.id == .role(1) })
     precondition(crews.crews.contains { $0.id == .team(1) })
+    precondition(crews.default_team == home.default_team)
+    try rejects(CrewsReply.self, changing(fixtures["crews"]!, "default_team", to: nil))
     precondition(crews.crews.allSatisfy { !$0.name.isEmpty })
     try rejects(Crew.self, fixtureJSON(#"{"kind":"unknown","value":{}}"#))
     for crew in crews.crews {
@@ -285,6 +287,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let inheritedTeam = try decode(ExecutionSnapshot.self, "inherited_role_team")
     let updatedTeam = try decode(ExecutionSnapshot.self, "updated_team")
     let afterDeletion = try decode(CrewsReply.self, "deleted_role")
+    let deletedTeam = try decode(ExecutionSnapshot.self, "deleted_team_target")
+    let afterTeamDeletion = try decode(CrewsReply.self, "deleted_team")
+    precondition(afterTeamDeletion.default_team == home.default_team)
+    precondition(afterTeamDeletion.crews.contains { $0.id == .team(home.default_team.id) })
+    precondition(!afterTeamDeletion.crews.contains { $0.id == .team(deletedTeam.id) })
+    precondition(afterTeamDeletion.crews.filter { if case .role = $0 { true } else { false } }.count == roles.roles.count)
+    precondition(afterDeletion.default_team == home.default_team)
     precondition(updatedTeam.config.instructions == inheritedTeam.config.instructions)
     precondition(updatedTeam.config.effort(for: updatedTeam.config.roles[0]) == .level("high"))
     precondition(!afterDeletion.crews.contains { $0.name == "Removed role" })
@@ -410,6 +419,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.CreateRole(definition: updatedRole.definition)),
       requestJSON(NativeRequests.UpdateRole(expected: updatedRole.reference, definition: updatedRole.definition)),
       requestJSON(NativeRequests.DeleteRole(expected: updatedRole.reference)),
+      requestJSON(NativeRequests.DeleteTeam(expected: deletedTeam.reference)),
+      requestJSON(NativeRequests.DeleteTeam(expected: deletedTeam.reference, replacement_default: home.default_team.id)),
       requestJSON(NativeRequests.UpdateRoleTeam(expected: updatedTeam.reference, bindings: [.init(role: updatedRole.reference, effort: .level("high"))])),
       requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
