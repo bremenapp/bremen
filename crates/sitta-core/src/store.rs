@@ -600,7 +600,8 @@ impl Store {
             crate::trash::migrate(&tx)?;
         }
         if version < 19 {
-            crate::roles::migrate(&tx, version == 0)?;
+            // Pre-team stores receive their first default crew in this migration.
+            crate::roles::migrate(&tx, version < 9)?;
             crate::limits::migrate(&tx)?;
         }
         if version < 20 {
