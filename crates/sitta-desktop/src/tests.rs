@@ -509,6 +509,7 @@ fn native_contract_matches_swift() -> Result<()> {
             attempt_id: 42,
             source: TimelineSource {
                 attempt_id: 42,
+                function: None,
                 role: "review".into(),
                 provider: "openai".into(),
                 model: "fixture".into(),

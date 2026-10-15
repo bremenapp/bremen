@@ -90,7 +90,7 @@ struct TrunkBranch: Equatable {
 }
 
 struct TrunkLead: Equatable {
-  enum Kind: Equatable { case plan, check, final }
+  enum Kind: Equatable { case plan, check, final, conversation }
   let attemptID: Int64
   let kind: Kind
   let startedMs: Int64?
@@ -149,7 +149,8 @@ enum TrunkBuilder {
     }
     var seen = Set<Int64>()
     let lastLeadAttempt = input.chapters.values
-      .filter { isLead($0, input) }.max { $0.started_ms < $1.started_ms }?.attempt_id
+      .filter { isLead($0, input) && !isConversation($0) }
+      .max { $0.started_ms < $1.started_ms }?.attempt_id
     for segment in segments {
       guard let attempt = segment.attempt, let chapter = input.chapters[attempt] else {
         items += segment.rows.compactMap { trunkLevel($0, input) }
@@ -168,8 +169,8 @@ enum TrunkBuilder {
     where !seen.contains(chapter.attempt_id) && chapter.ended_ms == nil {
       items.append(section(chapter, rows: [], input: input, lastLead: lastLeadAttempt))
     }
-    if let question = input.question?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !question.isEmpty
+    if let question = input.question,
+      !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
       let author = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }?.source
       items.append(.question(id: "question", text: question, author: author))
@@ -182,6 +183,10 @@ enum TrunkBuilder {
     return chapter.source.role == lead
   }
 
+  private static func isConversation(_ chapter: AttemptChapter) -> Bool {
+    chapter.source.function == "__lead_conversation"
+  }
+
   private static func section(
     _ chapter: AttemptChapter, rows: [EventRow], input: TrunkInput, lastLead: Int64?
   ) -> TrunkItem {
@@ -192,6 +197,7 @@ enum TrunkBuilder {
       let firstLead = input.chapters.values.filter { isLead($0, input) }
         .min { $0.started_ms < $1.started_ms }?.attempt_id
       let kind: TrunkLead.Kind =
+        isConversation(chapter) ? .conversation :
         chapter.end_reason == .completed && chapter.attempt_id == lastLead && chapter.handoff == nil
         ? .final : chapter.attempt_id == firstLead ? .plan : .check
       let target = chapter.handoff.flatMap { handoff in
@@ -243,6 +249,20 @@ enum TrunkBuilder {
     let checks = input.checks.values.filter { $0.after_attempt_id == attempt }
       .sorted { $0.started_ms < $1.started_ms }
     switch items[index] {
+    case .lead(let lead):
+      let previous = lead.blocks.filter {
+        if case .check = $0 { return false }
+        if case .files = $0 { return false }
+        return true
+      }
+      items[index] = .lead(
+        TrunkLead(
+          attemptID: lead.attemptID, kind: lead.kind, startedMs: lead.startedMs,
+          endedMs: lead.endedMs, handoff: lead.handoff, handoffName: lead.handoffName,
+          handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
+          assessment: lead.assessment,
+          blocks: blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous),
+          live: lead.live))
     case .branch(let b):
       let previous = b.blocks.filter {
         if case .check = $0 { return false }

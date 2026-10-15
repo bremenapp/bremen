@@ -17,7 +17,7 @@ effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else Non
 if session!='metadata':(root/'launch-effort').write_text(effort)
 native='--permission-prompt-tool' in sys.argv
 native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent']
-model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer=''
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
@@ -33,7 +33,7 @@ def reply(i,v):
   os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
  else:send(response)
 def quota():
- q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
+ q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
  if mode() in ['missing-extra','fast-missing-extra']:q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
@@ -182,6 +182,7 @@ for line in sys.stdin:
   if mode()=='ultracode-still-enabled':ultracode=True
   reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
  elif name=='get_usage':
+  usage_reads+=1
   count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
   if active and mode()=='native-refresh-cancel':
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)

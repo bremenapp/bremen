@@ -531,6 +531,8 @@ struct TimelineCursor: Codable, Equatable, Sendable {
 struct TimelineSource: Codable, Equatable, Sendable {
   let attempt_id: Int64
   let role: String
+  // Distinguishes prose authorship from the Lead's accepted decisions.
+  var function: String? = nil
   let provider: String
   let model: String
 }

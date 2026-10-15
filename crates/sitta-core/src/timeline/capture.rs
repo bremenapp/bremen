@@ -134,6 +134,7 @@ impl Store {
                 e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
                     attempt_id: a.id,
+                    function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
                     role: a.assignment.role.clone(),
                     provider: a.assignment.model.provider.clone(),
                     model: a.assignment.model.model.clone(),
@@ -196,6 +197,7 @@ impl Store {
         e.truncated = content.truncated;
         e.source = Some(TimelineSource {
             attempt_id: a.id,
+            function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
             role: a.assignment.role.clone(),
             provider: a.assignment.model.provider.clone(),
             model: a.assignment.model.model.clone(),
