@@ -278,7 +278,7 @@ private struct UsageMeters: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       Text("사용률").font(Typeface.text(11)).foregroundStyle(Palette.fog)
-      ForEach(model.home?.usage ?? [], id: \.provider) { usage in
+      ForEach(model.activeUsage, id: \.provider) { usage in
         if let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }) {
           let over = isOver(usage.provider, top)
           HStack(spacing: 6) {
@@ -332,7 +332,7 @@ private struct UsagePopover: View {
   let openLimits: () -> Void
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      ForEach(model.home?.usage ?? [], id: \.provider) { usage in
+      ForEach(model.activeUsage, id: \.provider) { usage in
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 7) {
             Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)

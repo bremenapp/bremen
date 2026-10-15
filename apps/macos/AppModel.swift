@@ -68,6 +68,26 @@ final class AppModel: ObservableObject {
   var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
 
+  // Snapshots retain earlier accounts. Provider summaries show only accounts
+  // in the connected catalog; task questions can still read their own account.
+  var activeUsage: [ProviderUsage] {
+    (home?.usage ?? []).filter { usage in
+      catalog.contains {
+        $0["model"]["provider"].text == usage.provider
+          && $0["model"]["account"].text == usage.account
+      }
+    }
+  }
+
+  func usage(for identity: ModelIdentity) -> ProviderUsage? {
+    guard let saved = home?.usage.first(where: {
+      $0.provider == identity.provider && $0.account == identity.account
+    }) else { return nil }
+    return ProviderUsage(
+      provider: saved.provider, account: saved.account, plan: saved.plan,
+      windows: saved.windows.filter { $0.product == identity.product })
+  }
+
   func open() {
     let root: URL
     if let value = ProcessInfo.processInfo.environment["SITTA_APP_DATA"] {

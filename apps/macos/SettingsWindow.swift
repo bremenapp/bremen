@@ -239,7 +239,7 @@ struct ProviderConnection: View {
       return "터미널에 설치된 CLI로 연결돼 있어요. Sitta에서 관리하면 이후 설치와 버전을 Sitta가 맡아요."
     }
     let models = (model.home?.catalog ?? []).filter { $0["model"]["provider"].text == usageID }.count
-    let plan = model.home?.usage.first { $0.provider == usageID }?.plan
+    let plan = model.activeUsage.first { $0.provider == usageID }?.plan
     return [plan, models > 0 ? "모델 \(models)개" : nil].compactMap { $0 }.joined(separator: ", ")
   }
 
@@ -371,7 +371,7 @@ private struct LimitsTab: View {
 
   private var providers: [String] {
     var order: [String] = []
-    for usage in model.home?.usage ?? [] where !order.contains(usage.provider) { order.append(usage.provider) }
+    for usage in model.activeUsage where !order.contains(usage.provider) { order.append(usage.provider) }
     for entry in model.home?.policy.windows ?? [] where !order.contains(entry.provider) {
       order.append(entry.provider)
     }
@@ -407,7 +407,7 @@ struct ProviderLimits: View {
   let provider: String
   var first = false
 
-  private var usage: ProviderUsage? { model.home?.usage.first { $0.provider == provider } }
+  private var usage: ProviderUsage? { model.activeUsage.first { $0.provider == provider } }
   private var windows: [PolicyReply.Window] {
     (model.home?.policy.windows ?? []).filter { $0.provider == provider }
   }

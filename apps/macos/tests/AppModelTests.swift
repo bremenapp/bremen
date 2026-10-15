@@ -86,6 +86,7 @@ final class FakeNative: NativeCalling {
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkRoleRecommendationCompletion()
     checkLimitAnswer()
+    checkUsageAccountSelection()
     checkSidebarRefresh()
     checkCrewDeletion()
     checkCreateTaskDrafts()
@@ -101,6 +102,43 @@ final class FakeNative: NativeCalling {
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkUsageAccountSelection() {
+  let model = AppModel(native: FakeNative())
+  guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
+  fields["catalog"] = fixtureJSON(#"""
+    [{"model":{"provider":"openai","account":"current","product":"codex","model":"gpt"}},
+     {"model":{"provider":"openai","account":"current","product":"codex","model":"gpt-other"}}]
+    """#)
+  fields["usage"] = fixtureJSON(#"""
+    [{"provider":"openai","account":"aaa-old","plan":"Old plan","windows":[
+       {"product":"codex","window":"300m","duration_minutes":300,"used_percent":20,"resets_ms":10,"observed_ms":1}]},
+     {"provider":"openai","account":"current","plan":"Current plan","windows":[
+       {"product":"other","window":"300m","duration_minutes":300,"used_percent":10,"resets_ms":10,"observed_ms":1},
+       {"product":"codex","window":"300m","duration_minutes":300,"used_percent":95,"resets_ms":10,"observed_ms":2},
+       {"product":"codex","window":"10080m","duration_minutes":10080,"used_percent":null,"resets_ms":null,"observed_ms":1}]},
+     {"provider":"anthropic","account":"current","plan":null,"windows":[]}]
+    """#)
+  model.home = fixtureDecode(HomeReply.self, .object(fields))
+  let identity = ModelIdentity(provider: "openai", account: "current", product: "codex", model: "gpt")
+  let selected = model.usage(for: identity)!
+  precondition(selected.plan == "Current plan" && selected.windows.count == 2)
+  precondition(selected.windows[0].used_percent == 95 && selected.windows[1].used_percent == nil)
+  // Multiple models share one account row; unsupported scopes remain visible in
+  // the provider summary, but never stand in for a model's product windows.
+  precondition(model.activeUsage.count == 1 && model.activeUsage[0].windows.count == 3)
+  precondition(model.activeUsage[0].account == "current")
+  let old = ModelIdentity(provider: "openai", account: "aaa-old", product: "codex", model: "gpt")
+  precondition(model.usage(for: old)?.windows.first?.used_percent == 20)
+  let missing = ModelIdentity(provider: "openai", account: "absent", product: "codex", model: "gpt")
+  precondition(model.usage(for: missing) == nil)
+  let otherProduct = ModelIdentity(provider: "openai", account: "current", product: "absent", model: "gpt")
+  precondition(model.usage(for: otherProduct)?.windows.isEmpty == true)
+  fields["catalog"] = .array([])
+  model.home = fixtureDecode(HomeReply.self, .object(fields))
+  precondition(model.activeUsage.isEmpty && model.usage(for: old)?.windows.first?.used_percent == 20)
 }
 
 @MainActor

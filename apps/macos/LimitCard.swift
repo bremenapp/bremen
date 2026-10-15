@@ -15,7 +15,7 @@ struct LimitCard: View {
   @State private var effort: Effort?
 
   private var usage: ProviderUsage? {
-    model.home?.usage.first { $0.provider == question.model.provider }
+    model.usage(for: question.model)
   }
   private var hit: ProviderUsage.Window? {
     usage?.windows.first { $0.window == question.window }
@@ -152,7 +152,7 @@ struct LimitCard: View {
             Text(capability.model.model).font(Typeface.mono(12))
               .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
             Spacer()
-            if let hot = hottest(capability.model.provider) {
+            if let hot = hottest(capability.model) {
               Text(hot).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
             }
           }
@@ -252,8 +252,8 @@ struct LimitCard: View {
     }
   }
 
-  private func hottest(_ provider: String) -> String? {
-    guard let usage = model.home?.usage.first(where: { $0.provider == provider }),
+  private func hottest(_ identity: ModelIdentity) -> String? {
+    guard let usage = model.usage(for: identity),
       let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }),
       let used = top.used_percent
     else { return nil }
