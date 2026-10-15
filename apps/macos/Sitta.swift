@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     model.shown()
     NSApp.activate(ignoringOtherApps: true)
   }
+  @objc func showSettings() { SettingsWindowController.shared.show(model) }
   func windowWillClose(_ notification: Notification) {
     model.detached()
     window = nil
@@ -74,6 +75,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private func installMenus() {
     let bar = NSMenu()
     let appMenu = NSMenu()
+    let settings = NSMenuItem(title: "설정…", action: #selector(showSettings), keyEquivalent: ",")
+    settings.target = self
+    appMenu.addItem(settings)
+    appMenu.addItem(.separator())
     appMenu.addItem(
       withTitle: "Sitta 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let appItem = NSMenuItem()
