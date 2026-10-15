@@ -796,7 +796,7 @@ private struct ConversationField: View {
 
 // MARK: - Recommendations
 
-private struct RecommendStart: View {
+struct RecommendStart: View {
   @ObservedObject var model: AppModel
   let started: () -> Void
   @State private var chosen: ModelIdentity?

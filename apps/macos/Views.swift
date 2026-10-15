@@ -10,8 +10,66 @@ struct WorkspaceView: View {
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
+  // First run is shown while no provider was connected and the user has not
+  // started yet; existing setups skip it.
+  @AppStorage("onboarded") private var onboarded = false
+  @State private var onboarding = false
 
   var body: some View {
+    Group {
+      if onboarding {
+        OnboardingScreen(model: model) {
+          onboarded = true
+          onboarding = false
+        }
+      } else {
+        workspace
+      }
+    }
+    .safeAreaInset(edge: .bottom, spacing: 0) { if !onboarding { banner } }
+    .background(Palette.sheet)
+    .ignoresSafeArea(.container, edges: .top)
+    .onAppear(perform: decideOnboarding)
+    .onChange(of: model.home?.clients.isEmpty) { _, _ in decideOnboarding() }
+    .onChange(of: model.selected) { _, value in
+      if value != nil {
+        newTask = false
+        crewOpen = false
+        showingTrash = false
+      }
+    }
+    .confirmationDialog(
+      "작업을 휴지통으로 이동할까요?",
+      isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("휴지통으로 이동", role: .destructive) {
+        if let deleteTask { model.trashTask(deleteTask.id) }
+        deleteTask = nil
+      }
+      Button("취소", role: .cancel) { deleteTask = nil }
+    } message: {
+      Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
+    }
+    .sheet(isPresented: $model.showDetail) {
+      VStack(alignment: .leading) {
+        Text(model.detailTitle).font(.headline)
+        TextEditor(text: .constant(model.detail)).font(.system(.body, design: .monospaced))
+        Button("닫기") { model.showDetail = false }.keyboardShortcut(.cancelAction)
+      }.padding().frame(width: 760, height: 550)
+    }
+  }
+
+  private func decideOnboarding() {
+    guard !onboarded, let home = model.home else { return }
+    if home.clients.isEmpty {
+      onboarding = true
+    } else if !onboarding {
+      onboarded = true
+    }
+  }
+
+  private var workspace: some View {
     HStack(spacing: 0) {
       Sidebar(
         model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
@@ -77,51 +135,23 @@ struct WorkspaceView: View {
         }
       }
     }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if model.home?.clients.isEmpty == true {
-        HStack {
-          Text("제공사를 연결하면 작업을 시작할 수 있어요.").font(.caption)
-          Spacer()
-          Button("제공사 연결") { SettingsWindowController.shared.show(model) }
-        }.padding(10).background(Palette.sheet)
-      } else if model.cliUpdates?.rows.contains(where: { $0.offersUpdate }) == true {
-        HStack {
-          Text(model.cliUpdates?.rows.contains(where: \.needsAttention) == true
-            ? "제공사 연결을 복구해야 합니다."
-            : "제공사 업데이트가 준비됐어요.").font(.caption)
-          Spacer()
-          Button("업데이트 보기") { SettingsWindowController.shared.show(model) }
-        }.padding(10).background(Palette.sheet)
-      }
-    }
-    .background(Palette.sheet)
-    .ignoresSafeArea(.container, edges: .top)
-    .onChange(of: model.selected) { _, value in
-      if value != nil {
-        newTask = false
-        crewOpen = false
-        showingTrash = false
-      }
-    }
-    .confirmationDialog(
-      "작업을 휴지통으로 이동할까요?",
-      isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
-      titleVisibility: .visible
-    ) {
-      Button("휴지통으로 이동", role: .destructive) {
-        if let deleteTask { model.trashTask(deleteTask.id) }
-        deleteTask = nil
-      }
-      Button("취소", role: .cancel) { deleteTask = nil }
-    } message: {
-      Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
-    }
-    .sheet(isPresented: $model.showDetail) {
-      VStack(alignment: .leading) {
-        Text(model.detailTitle).font(.headline)
-        TextEditor(text: .constant(model.detail)).font(.system(.body, design: .monospaced))
-        Button("닫기") { model.showDetail = false }.keyboardShortcut(.cancelAction)
-      }.padding().frame(width: 760, height: 550)
+  }
+
+  @ViewBuilder private var banner: some View {
+    if model.home?.clients.isEmpty == true {
+      HStack {
+        Text("제공사를 연결하면 작업을 시작할 수 있어요.").font(.caption)
+        Spacer()
+        Button("제공사 연결") { SettingsWindowController.shared.show(model) }
+      }.padding(10).background(Palette.sheet)
+    } else if model.cliUpdates?.rows.contains(where: { $0.offersUpdate }) == true {
+      HStack {
+        Text(model.cliUpdates?.rows.contains(where: \.needsAttention) == true
+          ? "제공사 연결을 복구해야 합니다."
+          : "제공사 업데이트가 준비됐어요.").font(.caption)
+        Spacer()
+        Button("업데이트 보기") { SettingsWindowController.shared.show(model) }
+      }.padding(10).background(Palette.sheet)
     }
   }
 
