@@ -217,7 +217,7 @@ struct StatusIcon: View {
     case (.responseNeeded, _): "응답 필요"
     case (.waiting, _): "리셋 대기"
     case (.stopped, .error): "오류"
-    case (.stopped, _): "중단됨"
+    case (.stopped, _): "멈춤"
     case (.done, .pullRequestOpen): "완료, PR 열림"
     case (.done, _): "완료"
     default: "상태 모름"
@@ -329,9 +329,9 @@ private struct UsagePopover: View {
             Text(ProviderName.text(usage.provider)).font(Typeface.text(12.5, .semibold))
               .foregroundStyle(Palette.black)
             if let plan = usage.plan {
-              Text(plan).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(Capsule().fill(Palette.soft))
+              Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
             }
             Spacer()
             if let seen = usage.windows.map(\.observed_ms).max() {

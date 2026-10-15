@@ -139,6 +139,7 @@ private struct LeadView: View {
             HStack(spacing: 8) {
               Text("확인").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
               Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
+              ForEach(lead.handoffNotes) { NoteRef(line: $0) }
               if let name = lead.handoffName {
                 HandoffTarget(name: name, symbol: lead.handoffSymbol, live: lead.handoffLive)
               }
@@ -224,7 +225,7 @@ private struct BranchView: View {
           LiveLine(text: label)
         }
       } else if let summary = branch.summary {
-        FoldLine(text: summary, problem: branch.endReason == .error)
+        FoldLine(text: summary, problem: branch.endReason == .error, notes: branch.notes)
       }
     }
     .padding(.leading, Geometry.branchInset)
@@ -302,7 +303,10 @@ private struct BlockList: View {
     VStack(alignment: .leading, spacing: 12) {
       ForEach(blocks) { block in
         view(block).frame(maxWidth: .infinity, alignment: .leading)
-          .overlay(alignment: .topLeading) { dot }
+          .overlay(alignment: .topLeading) {
+            // Note rows put their own marks on the spine.
+            if case .notes = block {} else { dot }
+          }
       }
     }
   }
@@ -378,7 +382,120 @@ private struct BlockList: View {
       FlowChips(files: files)
     case .check(let check):
       CheckBlock(check: check)
+    case .notes(_, let lines):
+      NoteBlock(lines: lines, onSpine: spine != .none)
     }
+  }
+}
+
+// What a role left at the end of its work: facts with their sources, questions
+// for another role, and concerns. Marks sit where the spine dots would be.
+private struct NoteBlock: View {
+  let lines: [NoteLine]
+  let onSpine: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 8) {
+        Text("노트").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Rectangle().fill(Palette.rule).frame(height: 1)
+      }.padding(.bottom, 2)
+      ForEach(lines) { line in
+        HStack(alignment: .top, spacing: 8) {
+          if !onSpine { NoteMark(kind: line.kind) }
+          row(line)
+        }
+        .overlay(alignment: .topLeading) {
+          if onSpine {
+            NoteMark(kind: line.kind).offset(x: Geometry.branchX - Geometry.branchInset - 8, y: 3)
+          }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.label(line))
+      }
+    }
+  }
+
+  private func row(_ line: NoteLine) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(line.text)
+        .font(Typeface.text(12.5, line.kind == .question ? .medium : .regular))
+        .foregroundStyle(line.kind == .question ? Palette.black : Palette.ink)
+        .lineSpacing(2).textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+      if !line.references.isEmpty || line.target != nil { chips(line) }
+    }
+  }
+
+  private func chips(_ line: NoteLine) -> some View {
+    FlowLayout(spacing: 6) {
+      ForEach(line.references, id: \.self) { reference in
+        Text(reference).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
+          .padding(.horizontal, 7).frame(height: 20)
+          .background(RoundedRectangle(cornerRadius: 5).fill(Palette.paper))
+      }
+      if let target = line.target {
+        HStack(spacing: 5) {
+          if let symbol = line.targetSymbol {
+            Circle().fill(Palette.sheet)
+              .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.6))
+              .overlay(RoleMark(symbol: symbol, size: 9, color: Palette.ink))
+              .frame(width: 16, height: 16)
+          }
+          Text(target)
+          if line.passed {
+            Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold))
+            Text("넘김")
+          }
+        }.font(Typeface.text(11.5)).foregroundStyle(Palette.fog).frame(height: 20)
+      }
+    }
+  }
+
+  private static func label(_ line: NoteLine) -> String {
+    let kind = switch line.kind {
+    case .fact: "사실"
+    case .question: "질문"
+    case .concern: "우려"
+    }
+    return [kind, line.text, line.target.map { "\($0)에게" } ?? "", line.passed ? "넘김" : ""]
+      .filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+}
+
+private struct NoteMark: View {
+  let kind: SharedWorkNote.Note.Kind
+  var body: some View {
+    ZStack {
+      Circle().fill(Palette.sheet)
+      switch kind {
+      case .fact:
+        Circle().strokeBorder(Palette.faint, lineWidth: 1.5)
+        Image(systemName: "checkmark").font(.system(size: 7, weight: .heavy)).foregroundStyle(Palette.ink)
+      case .question:
+        Circle().strokeBorder(Palette.ink, lineWidth: 2)
+        Text("?").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+      case .concern:
+        Circle().strokeBorder(Palette.faint, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
+        Text("!").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+      }
+    }
+    .frame(width: 16, height: 16)
+    .accessibilityHidden(true)
+  }
+}
+
+// A shared note the Lead put into a handoff.
+private struct NoteRef: View {
+  let line: NoteLine
+  var body: some View {
+    HStack(spacing: 5) {
+      NoteMark(kind: line.kind).scaleEffect(0.875).frame(width: 14, height: 14)
+      Text(line.text).font(Typeface.text(11.5)).foregroundStyle(Palette.ink).lineLimit(1)
+        .frame(maxWidth: 260, alignment: .leading)
+    }
+    .padding(.leading, 4).padding(.trailing, 9).frame(height: 22).fixedSize()
+    .overlay(Capsule().strokeBorder(Palette.rule))
+    .help(line.text)
   }
 }
 
@@ -584,16 +701,36 @@ private struct UsageLine: View {
 private struct FoldLine: View {
   let text: String
   var problem = false
+  var notes: [NoteLine] = []
   var body: some View {
     HStack(spacing: 8) {
       Text(text).lineLimit(1).truncationMode(.tail)
         .foregroundStyle(problem ? Palette.red : Palette.fog)
+      if !notes.isEmpty { CountChip(text: "노트 \(notes.count)") }
+      let questions = notes.filter { $0.kind == .question }.count
+      if questions > 0 { CountChip(text: "질문 \(questions)", question: true) }
       Spacer(minLength: 8)
       Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
         .foregroundStyle(Palette.faint)
     }
     .font(Typeface.text(12.5))
     .padding(.top, -8)
+  }
+}
+
+private struct CountChip: View {
+  let text: String
+  var question = false
+  var body: some View {
+    HStack(spacing: 4) {
+      if question {
+        Text("?").font(Typeface.text(8, .bold)).frame(width: 12, height: 12)
+          .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.4))
+      }
+      Text(text).font(Typeface.text(11))
+    }
+    .foregroundStyle(Palette.ink).padding(.horizontal, 7).frame(height: 20)
+    .background(Capsule().fill(Palette.soft)).fixedSize()
   }
 }
 
