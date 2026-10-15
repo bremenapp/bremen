@@ -1045,3 +1045,57 @@ fn model_change_projection_carries_a_stable_payload() {
         serde_json::json!({"kind":"task_model_changed"})
     );
 }
+
+#[test]
+fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
+    let (root, store, task) = project();
+    let mut change = entry(TimelineKind::Handoff, "작업 모델 변경");
+    change.detail = "implementation: before → after. 시작 구성은 유지합니다.".into();
+    append(&store.db, task.id, change).unwrap();
+    append(
+        &store.db,
+        task.id,
+        entry(
+            TimelineKind::Handoff,
+            "완료 판단 수락 · 최종 상태 확인 대기",
+        ),
+    )
+    .unwrap();
+    let mut provider = entry(TimelineKind::Handoff, "작업 모델 변경");
+    provider.source = Some(TimelineSource {
+        attempt_id: 1,
+        role: "implementation".into(),
+        function: None,
+        provider: "openai".into(),
+        model: "before".into(),
+    });
+    append(&store.db, task.id, provider).unwrap();
+    let mut marked = entry(TimelineKind::Handoff, "작업 모델 변경");
+    marked.payload = Some(TimelinePayload::Assignment { planned_work: None });
+    append(&store.db, task.id, marked).unwrap();
+    let before = store.timeline(task.id, None, 100).unwrap();
+    store.db.pragma_update(None, "user_version", 31).unwrap();
+    drop(store);
+
+    let path = root.path().join("tasks.sqlite");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store
+            .db
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        32
+    );
+    let reader = TimelineReader::open(&path).unwrap();
+    let after = reader.page(task.id, None, 100).unwrap();
+    let mut expected = serde_json::to_value(&before).unwrap();
+    expected["entries"][1]["payload"] = serde_json::json!({"kind":"task_model_changed"});
+    assert_eq!(serde_json::to_value(&after).unwrap(), expected);
+    drop(store);
+    drop(reader);
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened.timeline(task.id, None, 100).unwrap()).unwrap(),
+        expected
+    );
+}

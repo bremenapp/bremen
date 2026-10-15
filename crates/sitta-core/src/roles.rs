@@ -803,7 +803,7 @@ impl Store {
     pub(crate) fn update_role_when(
         &mut self,
         expected: RoleRef,
-        definition: RoleDefinition,
+        mut definition: RoleDefinition,
         catalog: &[ModelCapabilities],
         guard: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<RoleRevision> {
@@ -817,6 +817,8 @@ impl Store {
             role.reference == expected,
             "role changed; reload before editing"
         );
+        // Tool requirements are internal metadata, not editable role settings.
+        definition.requires_computer_use = role.definition.requires_computer_use;
         ensure!(
             (role.definition.name == "Lead") == (definition.name == "Lead"),
             "Lead 역할의 이름이나 다른 역할의 Lead 지정은 변경할 수 없습니다"

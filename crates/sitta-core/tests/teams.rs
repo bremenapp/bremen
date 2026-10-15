@@ -1629,7 +1629,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        31
+        32
     );
     assert_eq!(
         p.store
@@ -2137,7 +2137,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        31
+        32
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2636,7 +2636,7 @@ fn v25_role_deletion_migration_preserves_saved_json() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        31
+        32
     );
     assert!(p
         .store
@@ -3384,6 +3384,8 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
         .unwrap();
     assert!(screen.definition.requires_computer_use);
     let mut definition = screen.definition;
+    // A client rebuilding editable fields must not clear internal requirements.
+    definition.requires_computer_use = false;
     definition.name = "Screen check".into();
     definition.symbol = RoleSymbol::Eye;
     definition.model = Some(model("a"));

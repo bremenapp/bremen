@@ -52,6 +52,8 @@ Antigravity의 [CLI reference](https://antigravity.google/docs/cli/reference)는
 
 2026-10-15에 공식 문서와 지원 버전의 Sitta 실행 옵션·도구 허용 목록을 대조했다. 현재 세 어댑터 모두 headless·`per_call` 승인·종료 확인 계약을 만족하는 화면 도구 경로가 없으므로 Computer Use 호출을 시작 전에 차단한다. Lead에는 기존 `unavailable`로 사유를 전달한다. 모델 지정은 저장할 수 있지만 실행 지원을 뜻하지 않는다. 내부 도구 요구사항은 역할 이름·기호를 바꿔도 역할·크루·작업 스냅샷에 보존한다. 짧은 기본 크루와 기존 저장 역할은 바꾸지 않는다.
 
+역할 편집 요청은 내부 도구 요구사항을 변경하지 못한다. 이 값을 모르는 이전 앱이 저장 과정에서 지우지 못하도록 저장소 버전을 32로 올렸다. 한 번 업그레이드한 저장소는 이전 앱에서 열 수 없다.
+
 - **Codex 0.159.0·0.159.2:** [공식 Computer Use 문서](https://learn.chatgpt.com/docs/computer-use)는 데스크톱 앱의 플러그인과 앱 접근 승인을 설명한다. Sitta의 `app-server --listen stdio://` 연결은 `computer_use`·`browser_use`·플러그인·MCP를 끈다. 플래그가 있다는 사실만으로 해당 연결에서 화면 도구와 Sitta의 승인이 작동한다고 볼 수 없어 현재 경로는 지원하지 않는다.
 - **Claude Code 2.1.286:** [공식 CLI Computer Use 문서](https://code.claude.com/docs/en/computer-use)는 대화형 세션이 필요하며 `-p`에서는 사용할 수 없다고 명시한다. [Chrome 연동](https://code.claude.com/docs/en/chrome)은 별도 브라우저 확장·연결·사이트 승인을 사용한다. Sitta는 print/stream-json, `--safe-mode`, `--no-chrome`과 개발 도구 허용 목록을 사용하며 이 경로의 화면 도구 승인은 지원하지 않는다.
 - **Gemini / Antigravity CLI 1.2.14:** [브라우저 문서](https://www.antigravity.google/docs/ide/browser)는 Chrome 조작을 설명하지만 [headless 문서](https://www.antigravity.google/docs/cli/headless/)와 함께 보아도 Sitta의 gate에서 화면 동작별 승인·종료까지 보장하는 경로는 확인되지 않았다. 현재 어댑터의 개발 도구 허용 목록에 브라우저·데스크톱 도구는 없다. 제공사 전체의 미지원으로 일반화하지 않는다.
