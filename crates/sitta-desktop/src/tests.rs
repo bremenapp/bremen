@@ -105,6 +105,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
             reason: "Local app host test".into(),
         });
     let text = serde_json::to_string(&flow::Decision {
+        notes: vec![],
         pull_request: None,
         response: Some("로컬 앱 실행 확인".into()),
         plan,
@@ -467,7 +468,37 @@ fn native_contract_matches_swift() -> Result<()> {
         evidence: "Inspected changed files".into(),
         limitations: vec!["No live CLI run".into()],
     };
+    let shared_notes = vec![
+        flow::SharedNote {
+            id: 7,
+            attempt_id: 42,
+            role: "review".into(),
+            note: flow::WorkNote::Fact {
+                text: "The file contains a greeting".into(),
+                references: vec!["api.py:1".into()],
+            },
+        },
+        flow::SharedNote {
+            id: 8,
+            attempt_id: 42,
+            role: "review".into(),
+            note: flow::WorkNote::Question {
+                text: "Should empty names be rejected?".into(),
+                target: "implementation".into(),
+            },
+        },
+        flow::SharedNote {
+            id: 9,
+            attempt_id: 42,
+            role: "review".into(),
+            note: flow::WorkNote::Concern {
+                text: "Empty names need a decision".into(),
+            },
+        },
+    ];
+    replies.insert("shared_notes".into(), serde_json::to_value(&shared_notes)?);
     let handoff = RoleHandoff {
+        note_refs: vec![7, 8],
         from: "review".into(),
         to: "implementation".into(),
         reason: "Apply findings".into(),

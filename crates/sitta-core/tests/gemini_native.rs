@@ -52,6 +52,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         p.store.start_workflow(
             p.task.id,
             sitta_core::orchestration::ModelRequest {
+                note_refs: vec![],
                 speed: Default::default(),
                 role,
                 function: None,

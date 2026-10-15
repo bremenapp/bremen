@@ -483,7 +483,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 29, "database requires a newer Sitta version");
+            ensure!(version <= 30, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -504,7 +504,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 29, "database requires a newer Sitta version");
+        ensure!(version <= 30, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -657,6 +657,10 @@ impl Store {
         if version < 29 {
             // Older writers would discard speed and the Claude credit permission.
             tx.execute_batch("CREATE TABLE IF NOT EXISTS speed_observations(attempt_id INTEGER NOT NULL REFERENCES attempts(id),source_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,source_id)); PRAGMA user_version=29;")?;
+        }
+        if version < 30 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS shared_notes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),role TEXT NOT NULL,data TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS shared_notes_task ON shared_notes(task_id,id); PRAGMA user_version=30;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

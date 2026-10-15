@@ -143,6 +143,7 @@ fn previous_orchestration_request(
             .config
             .configured_execution(role, binding.function.as_deref())?;
         return Ok(Some(ModelRequest {
+            note_refs: vec![],
             speed: assignment
                 .selection
                 .as_ref()
@@ -535,6 +536,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (task, saved) = decision_boundary(&tx, flow, attempt_id, input_command)?;
+        notes::authorize(&tx, flow, attempt_id, &mut decision.action)?;
         if let Some(verification) = flow.completed_followup {
             let preserve = match &decision.action {
                 Action::Reply => true, // Invalid completed replies receive repair feedback.
@@ -654,6 +656,7 @@ impl Store {
             decision.pull_request.as_deref(),
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
+        notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
@@ -751,11 +754,12 @@ impl Store {
         flow: &mut Workflow,
         attempt_id: i64,
         input_command: Option<i64>,
-        decision: Decision,
+        mut decision: Decision,
     ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        notes::authorize(&tx, flow, attempt_id, &mut decision.action)?;
         ensure!(
             crate::messages::pending(&tx, flow.task_id)? == 0,
             "new user messages require a fresh decision"
@@ -810,6 +814,7 @@ impl Store {
             decision.pull_request.as_deref(),
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
+        notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {

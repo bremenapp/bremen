@@ -20,6 +20,8 @@ pub enum AttemptEndReason {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleHandoff {
+    #[serde(default)]
+    pub note_refs: Vec<i64>,
     pub from: String,
     pub to: String,
     pub reason: String,
@@ -586,6 +588,7 @@ pub(crate) fn check_handoff(
         },
         assessment: previous.assessment,
         handoff: Some(RoleHandoff {
+            note_refs: request.note_refs.clone(),
             from: previous.source.role,
             to: request.role.clone(),
             reason: request.reason.clone(),

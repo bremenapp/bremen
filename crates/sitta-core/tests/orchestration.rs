@@ -16,6 +16,8 @@ mod conversational_publication;
 mod decision_repair;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
+#[path = "shared_notes/mod.rs"]
+mod shared_notes;
 fn check() -> CommandRequest {
     CommandRequest {
         program: "/usr/bin/python3".into(),
@@ -225,6 +227,7 @@ fn request(
         .find(|c| c.model.provider == provider)
         .unwrap();
     flow::ModelRequest {
+    note_refs: vec![],
     speed: Default::default(),
         role: role.into(), function: None, model: cap.model.clone(),
         effort: if which == Provider::Gemini { Effort::ModelDefined } else { Effort::Level("high".into()) },
@@ -317,6 +320,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     let mut proposal = serde_json::to_value(&flow::Decision {
+        notes: vec![],
         pull_request: None,
         response: Some("사용자에게 전달할 응답입니다.".into()),
         plan,
@@ -1217,7 +1221,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        29
+        30
     );
     Ok(())
 }
@@ -2911,6 +2915,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                     &p,
                     provider,
                     &serde_json::to_string(&flow::Decision {
+                        notes: vec![],
                         pull_request: None,
                         response: Some("Completed result explained".into()),
                         plan: None,
@@ -4114,6 +4119,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
                 &p,
                 Provider::Gemini,
                 &serde_json::to_string(&flow::Decision {
+                    notes: vec![],
                     pull_request: None,
                     response: Some("Completed result explained".into()),
                     plan: None,
