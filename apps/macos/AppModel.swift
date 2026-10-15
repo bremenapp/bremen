@@ -434,38 +434,65 @@ final class AppModel: ObservableObject {
       self.updateHome($0)
     }
   }
-  func createTask(done: @escaping @MainActor @Sendable () -> Void) {
-    guard let team = teams.first(where: { $0.reference.id == selectedTeam }) else {
+  // A saved crew, the Lead alone, or the Lead with chosen roles. Nil uses the
+  // selected saved team through the original request.
+  func createTask(
+    crew: CrewSelection? = nil, done: @escaping @MainActor @Sendable () -> Void
+  ) {
+    let request = newRequest
+    let adopt: @MainActor @Sendable (CreatedTaskReply) -> Void = { value in
+      self.adoptCreated(value, request: request, done: done)
+    }
+    if let crew {
+      submit(
+        NativeRequests.CreateCrewTask(
+          project: project, mode: workspaceMode, base: base, crew: crew, request: request),
+        success: adopt)
       return
     }
-    let request = newRequest
+    guard let team = teams.first(where: { $0.reference.id == selectedTeam }) else { return }
     submit(
       NativeRequests.CreateTask(
-        project: project, mode: workspaceMode, base: base, team: team.reference, request: request)
-    ) { value in
-      if let selected = self.selected { self.drafts[selected] = self.draft }
-      self.generation += 1
-      self.browsingHistory = false
-      self.historyHasPrevious = true
-      self.firstSequence = 0
-      self.lastSequence = 0
-      self.selected = value.task_id
-      self.draft = ""
-      self.events = []
-      self.timeline = TimelineModel()
-      self.leadRole = nil
-      self.executionLoaded = nil
-      self.cursor = nil
-      self.historyNotice = ""
-      self.applyView(value.view)
-      self.updateHome(value.home)
-      if let failure = value.run_error {
-        self.error = "작업을 저장했지만 실행하지 못했습니다: " + failure
-      }
-      if self.newRequest == request {
-        self.newRequest = ""
-        done()
-      }
+        project: project, mode: workspaceMode, base: base, team: team.reference, request: request),
+      success: adopt)
+  }
+  private func adoptCreated(
+    _ value: CreatedTaskReply, request: String, done: @escaping @MainActor @Sendable () -> Void
+  ) {
+    if let selected { drafts[selected] = draft }
+    generation += 1
+    browsingHistory = false
+    historyHasPrevious = true
+    firstSequence = 0
+    lastSequence = 0
+    selected = value.task_id
+    draft = ""
+    events = []
+    timeline = TimelineModel()
+    workspace = nil
+    changes = nil
+    changesKey = nil
+    leadRole = nil
+    executionLoaded = nil
+    cursor = nil
+    historyNotice = ""
+    applyView(value.view)
+    updateHome(value.home)
+    if let failure = value.run_error {
+      error = "작업을 저장했지만 실행하지 못했습니다: " + failure
+    }
+    if newRequest == request {
+      newRequest = ""
+      done()
+    }
+  }
+  // Saved crews and roles for the new-task picker; read when the picker opens.
+  @Published private(set) var crews: CrewsReply?
+  func loadCrews() {
+    guard opened && !closing else { return }
+    native.call(NativeRequests.Crews()) { [weak self] result in
+      guard let self, case .success(let value) = result else { return }
+      self.crews = value
     }
   }
   func inspect(_ reference: TimelineReference) {

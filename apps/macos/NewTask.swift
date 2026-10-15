@@ -1,0 +1,482 @@
+import SwiftUI
+
+// New task (canvas board 1) and the crew picker (board 2).
+
+// What the picker chose. A saved crew, or the Lead with any extra roles.
+enum CrewChoice: Equatable {
+  case team(ExecutionReference)
+  case roles(Set<Int64>)
+}
+
+extension AppModel {
+  // The Lead role: the default crew's orchestrator member. Role names are user
+  // text and never identify the Lead.
+  var leadRoleReference: RoleReference? {
+    guard let crews, let home else { return nil }
+    for crew in crews.crews {
+      guard case .team(let team) = crew, team.reference.id == home.default_team.id,
+        let lead = team.config.orchestrator,
+        let member = team.config.roles.first(where: { $0.id == lead })
+      else { continue }
+      return member.definition
+    }
+    return nil
+  }
+  var savedTeams: [ExecutionSnapshot] {
+    crews?.crews.compactMap { if case .team(let team) = $0 { team } else { nil } } ?? []
+  }
+  var roleList: [RoleRevision] {
+    crews?.crews.compactMap { if case .role(let role) = $0 { role } else { nil } } ?? []
+  }
+  // The most-used window of a model's provider when it is at or over the cap.
+  func hotWindow(_ model: ModelIdentity?) -> String? {
+    guard let model, let usage = home?.usage.first(where: { $0.provider == model.provider }) else {
+      return nil
+    }
+    for window in usage.windows {
+      if let used = window.used_percent, let cap = cap(provider: usage.provider, window: window.window),
+        used >= cap
+      {
+        return "\(UsageWindowLabel.text(window)) \(Int(used.rounded()))%"
+      }
+    }
+    return nil
+  }
+}
+
+enum EffortText {
+  static func text(_ effort: Effort?) -> String? {
+    switch effort {
+    case .level(let value): value
+    case .modelDefined, nil: nil
+    }
+  }
+}
+
+struct NewTaskScreen: View {
+  @ObservedObject var model: AppModel
+  let created: () -> Void
+  @State private var choice: CrewChoice?
+  @State private var picking = false
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      ZStack {
+        Mascot(size: 96)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      VStack(alignment: .leading, spacing: 8) {
+        if let warning = uncommittedWarning {
+          Label(warning, systemImage: "exclamationmark.triangle")
+            .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        if let error = model.error {
+          Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
+            .foregroundStyle(Palette.red).textSelection(.enabled)
+        }
+        composer
+      }
+      .frame(maxWidth: 760)
+      .padding(.horizontal, 24).padding(.bottom, 20)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.sheet)
+    .onAppear {
+      model.loadCrews()
+      focused = true
+    }
+    // The screen can appear before the host connection opens.
+    .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
+  }
+
+  private var header: some View {
+    HStack(spacing: 10) {
+      Menu {
+        ForEach(model.home?.projects ?? [], id: \.self) { path in
+          Button((path as NSString).lastPathComponent) { model.selectProject(path) }
+        }
+        Divider()
+        Button("폴더 열기…") { model.pickFolder() }.keyboardShortcut("o")
+      } label: {
+        Text(model.project.isEmpty ? "프로젝트 고르기" : (model.project as NSString).lastPathComponent)
+          .font(Typeface.text(13, .semibold))
+      }
+      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .foregroundStyle(Palette.black)
+      Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(Palette.ink).padding(.leading, -6).allowsHitTesting(false)
+      if !model.project.isEmpty {
+        Text(abbreviated(model.project)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+          .lineLimit(1).truncationMode(.head)
+      }
+      Spacer()
+    }
+    .padding(.leading, 24).padding(.trailing, 14).frame(height: 52)
+  }
+
+  private var composer: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ZStack(alignment: .topLeading) {
+        if model.newRequest.isEmpty {
+          Text("무엇을 맡길까요?").font(Typeface.text(14)).foregroundStyle(Palette.fog)
+            .allowsHitTesting(false)
+        }
+        TextEditor(text: $model.newRequest)
+          .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
+          .frame(minHeight: 44, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
+          .focused($focused).accessibilityLabel("새 작업 요청")
+      }
+      HStack(spacing: 8) {
+        locationChip
+        crewChip
+        Spacer()
+        Button(action: send) {
+          Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white).frame(width: 34, height: 34)
+            .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
+        }
+        .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!sendable).help("보내고 실행, ⌘↩")
+      }
+    }
+    .padding(14)
+    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.black, lineWidth: 1))
+  }
+
+  private var locationChip: some View {
+    let git = model.projectInfo?.git
+    return Menu {
+      if let git {
+        Button(mark("새 worktree", model.workspaceMode == "git_worktree")) {
+          model.workspaceMode = "git_worktree"
+        }
+        Menu("시작 지점") {
+          ForEach(git.branches) { branch in
+            Button(mark(branch.name + (branch.default ? " · 기본" : branch.current ? " · 현재" : ""),
+              model.workspaceMode == "git_worktree" && model.base == branch.name)) {
+              model.workspaceMode = "git_worktree"
+              model.base = branch.name
+            }
+          }
+        }
+      }
+      Button(mark("현재 폴더", model.workspaceMode == "current")) {
+        model.workspaceMode = "current"
+      }
+    } label: {
+      Label(
+        locationLabel,
+        systemImage: model.workspaceMode == "current" ? "folder" : "arrow.triangle.branch")
+    }
+    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    .font(model.workspaceMode == "git_worktree" ? Typeface.mono(12) : Typeface.text(12))
+    .foregroundStyle(model.workspaceMode.isEmpty ? Palette.red : Palette.ink)
+    .padding(.leading, 10).padding(.trailing, 24).frame(height: 30)
+    .overlay(alignment: .trailing) {
+      Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        .foregroundStyle(Palette.ink).padding(.trailing, 10).allowsHitTesting(false)
+    }
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+    .help(model.projectInfo?.git == nil ? "Git 저장소가 아니어서 현재 폴더에서만 작업해요" : "작업 위치")
+  }
+
+  private func mark(_ title: String, _ on: Bool) -> String { (on ? "✓ " : "   ") + title }
+
+  private var locationLabel: String {
+    switch model.workspaceMode {
+    case "git_worktree": model.base
+    case "current": "현재 폴더"
+    default: "작업 위치 고르기"
+    }
+  }
+
+  private var crewChip: some View {
+    Button {
+      picking.toggle()
+    } label: {
+      HStack(spacing: 6) {
+        ForEach(Array(chosenSymbols.prefix(5).enumerated()), id: \.offset) { _, symbol in
+          RoleMark(symbol: symbol, size: 13)
+        }
+        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+      }
+      .padding(.horizontal, 10).frame(height: 30)
+      .overlay(
+        RoundedRectangle(cornerRadius: 7).strokeBorder(picking ? Palette.black : Palette.rule))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("담당 고르기")
+    .accessibilityLabel("담당 고르기")
+    .popover(isPresented: $picking, arrowEdge: .top) {
+      CrewPicker(model: model, choice: resolvedChoice) { choice = $0 }
+    }
+  }
+
+  private var resolvedChoice: CrewChoice? {
+    if let choice { return choice }
+    guard let id = model.home?.default_team else { return nil }
+    return .team(id)
+  }
+
+  private var chosenSymbols: [RoleSymbol] {
+    switch resolvedChoice {
+    case .team(let reference):
+      return model.savedTeams.first { $0.reference.id == reference.id }?.config.roles.map(\.symbol)
+        ?? [.compass]
+    case .roles(let ids):
+      return [.compass] + model.roleList.filter { ids.contains($0.id) }.map(\.definition.symbol)
+    case nil:
+      return [.compass]
+    }
+  }
+
+  private var selection: CrewSelection? {
+    switch resolvedChoice {
+    case .team(let reference):
+      return .team(reference)
+    case .roles(let ids):
+      guard let lead = model.leadRoleReference else { return nil }
+      let extra = model.roleList.filter { ids.contains($0.id) && $0.id != lead.id }.map(\.reference)
+      return extra.isEmpty ? .role(lead) : .adHoc(roles: [lead] + extra)
+    case nil:
+      return nil
+    }
+  }
+
+  private var sendable: Bool {
+    model.opened && !model.busy && !model.project.isEmpty && !model.workspaceMode.isEmpty
+      && selection != nil
+      && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private var uncommittedWarning: String? {
+    guard model.workspaceMode == "git_worktree", let count = model.projectInfo?.git?.uncommitted,
+      count > 0
+    else { return nil }
+    return "커밋 안 한 변경 \(count)개는 작업에 넣지 않음"
+  }
+
+  private func send() {
+    guard let selection else { return }
+    model.createTask(crew: selection) { created() }
+  }
+
+  private func abbreviated(_ path: String) -> String {
+    let home = NSHomeDirectory()
+    return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+  }
+}
+
+// MARK: Picker
+
+private struct CrewPicker: View {
+  @ObservedObject var model: AppModel
+  let choice: CrewChoice?
+  let choose: (CrewChoice) -> Void
+  @State private var tab = 0
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        Picker("", selection: $tab) {
+          Text("크루").tag(0)
+          Text("역할").tag(1)
+        }
+        .pickerStyle(.segmented).labelsHidden().frame(width: 120)
+        Spacer()
+        Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      }
+      .padding(.horizontal, 12).padding(.vertical, 10)
+      Divider().overlay(Palette.rule)
+      if model.crews == nil {
+        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
+      } else if tab == 0 {
+        teamList
+      } else {
+        roleList
+      }
+    }
+    .frame(width: 520)
+    .background(Palette.sheet)
+    .onAppear {
+      if case .roles = choice { tab = 1 }
+      if model.crews == nil { model.loadCrews() }
+    }
+  }
+
+  private var countLabel: String {
+    switch choice {
+    case .roles(let ids):
+      let extra = ids.subtracting([model.leadRoleReference?.id ?? -1]).count
+      return extra == 0 ? "리드 혼자" : "리드와 \(extra)개"
+    case .team(let reference):
+      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name ?? ""
+    case nil:
+      return ""
+    }
+  }
+
+  private var teamList: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(model.savedTeams) { team in
+        let selected = choice == .team(team.reference)
+        Button {
+          choose(.team(team.reference))
+        } label: {
+          HStack(spacing: 10) {
+            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+              .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.faint)
+            Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+            if team.reference.id == model.home?.default_team.id {
+              Text("기본").font(Typeface.text(10.5, .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Color.black))
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+              ForEach(team.config.roles) { member in
+                RoleMark(symbol: member.symbol, size: 13)
+                  .help(member.name)
+              }
+            }
+          }
+          .padding(.horizontal, 12).frame(height: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        Divider().overlay(Palette.rule).padding(.leading, 12)
+      }
+    }
+  }
+
+  private var roleList: some View {
+    let lead = model.leadRoleReference
+    let roles = model.roleList.sorted { a, b in
+      (a.id == lead?.id ? 0 : 1, a.id) < (b.id == lead?.id ? 0 : 1, b.id)
+    }
+    let ids: Set<Int64> = { if case .roles(let ids) = choice { ids } else { [] } }()
+    let lastChecked = roles.lastIndex { ids.contains($0.id) && $0.id != lead?.id }
+    return VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(roles.enumerated()), id: \.element.id) { index, role in
+        let isLead = role.id == lead?.id
+        let checked = isLead || ids.contains(role.id)
+        Button {
+          guard !isLead else { return }
+          var next = ids
+          if next.contains(role.id) { next.remove(role.id) } else { next.insert(role.id) }
+          choose(.roles(next))
+        } label: {
+          HStack(spacing: 10) {
+            TrunkLane(
+              lead: isLead, trunkDown: isLead && lastChecked != nil, through: !isLead && (lastChecked.map { index < $0 } ?? false),
+              branch: !isLead && ids.contains(role.id),
+              end: lastChecked == index
+            ).frame(width: 22)
+            if isLead {
+              Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Palette.fog)
+                .frame(width: 14)
+            } else {
+              Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .font(.system(size: 13)).foregroundStyle(checked ? Palette.black : Palette.faint)
+                .frame(width: 14)
+            }
+            if !isLead { RoleMark(symbol: role.definition.symbol, size: 14) } else { Color.clear.frame(width: 14) }
+            Text(role.definition.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+            if isLead {
+              Text("항상 포함").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 5).frame(height: 16).background(RoundedRectangle(cornerRadius: 3).fill(Palette.soft))
+            }
+            Spacer(minLength: 8)
+            ModelLine(model: role.definition.model, effort: role.definition.effort)
+              .frame(width: 196, alignment: .leading)
+            Group {
+              if let hot = self.model.hotWindow(role.definition.model) {
+                Label(hot, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
+              } else {
+                Text("")
+              }
+            }
+            .font(Typeface.text(11, .medium)).foregroundStyle(Palette.red).frame(width: 62, alignment: .trailing)
+          }
+          .padding(.horizontal, 12).frame(height: 38).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The Lead row stays at full contrast; pressing it changes nothing.
+        .accessibilityHint(isLead ? "리드는 항상 포함돼요" : "")
+      }
+      Text("역할을 만들거나 고치는 곳은 크루 화면이에요.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+    }
+  }
+}
+
+// The Lead is the trunk node; checked roles join it as branches (canvas board 2).
+private struct TrunkLane: View {
+  let lead: Bool
+  var trunkDown = false
+  let through: Bool
+  let branch: Bool
+  let end: Bool
+  var body: some View {
+    GeometryReader { geometry in
+      let h = geometry.size.height
+      let x: CGFloat = 10.5
+      ZStack(alignment: .topLeading) {
+        if lead {
+          if trunkDown {
+            Path { p in
+              p.move(to: CGPoint(x: x, y: h / 2))
+              p.addLine(to: CGPoint(x: x, y: h))
+            }.stroke(Palette.trunk, lineWidth: 3)
+          }
+          Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 2.5))
+            .overlay(RoleMark(symbol: .compass, size: 11, weight: 1.9, color: Palette.trunk))
+            .frame(width: 20, height: 20).position(x: x, y: h / 2)
+        }
+        if through {
+          Path { p in
+            p.move(to: CGPoint(x: x, y: 0))
+            p.addLine(to: CGPoint(x: x, y: h))
+          }.stroke(Palette.trunk, lineWidth: 3)
+        }
+        if end {
+          Path { p in
+            p.move(to: CGPoint(x: x, y: 0))
+            p.addLine(to: CGPoint(x: x, y: h / 2 - 8))
+          }.stroke(Palette.trunk, lineWidth: 3)
+        }
+        if branch {
+          Path { p in
+            p.move(to: CGPoint(x: x, y: h / 2 - 9))
+            p.addQuadCurve(to: CGPoint(x: x + 9, y: h / 2), control: CGPoint(x: x, y: h / 2))
+            p.addLine(to: CGPoint(x: x + 20, y: h / 2))
+          }.stroke(Palette.trunk, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        }
+      }
+    }
+  }
+}
+
+struct ModelLine: View {
+  let model: ModelIdentity?
+  let effort: Effort?
+  var body: some View {
+    HStack(spacing: 6) {
+      if let model {
+        Circle().fill(Palette.provider(model.provider)).frame(width: 6, height: 6)
+        Text(model.model).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
+        if let effort = EffortText.text(effort) {
+          Text(effort).font(Typeface.mono(10)).foregroundStyle(Palette.fog)
+            .padding(.horizontal, 4)
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+        }
+      } else {
+        Text("모델 고르기").font(Typeface.text(11.5)).foregroundStyle(Palette.red)
+      }
+    }
+  }
+}
