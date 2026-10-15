@@ -863,9 +863,10 @@ fn model_step(
                             Status::Interrupted
                         });
                     }
-                    if session.between_turns() {
-                        // Admission failed before sending another turn. Earlier
-                        // turns close normally before asking about the limit.
+                    if session.between_turns() || (is_conversation && session.turns_started() == 0)
+                    {
+                        // An unsent turn closes normally before asking about
+                        // its limit, including a conversation's first turn.
                         session.request_handoff(store)?;
                         settle_or_abort(store, &mut session, host)?;
                         let evidence = session.close(store, host)?;
@@ -898,6 +899,11 @@ fn model_step(
                         );
                         if store.task(flow.task_id)?.state == TaskState::Interrupted {
                             return Ok(Status::Interrupted);
+                        }
+                        if error.is::<crate::policy::QuotaLimitReached>() {
+                            flow.active = Some(ActiveStep::Dispatching);
+                            store.save_workflow(flow)?;
+                            break 'execution error;
                         }
                         return conversation::finish(store, flow, None, Err(error));
                     }

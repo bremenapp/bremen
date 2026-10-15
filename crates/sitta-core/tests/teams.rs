@@ -601,6 +601,37 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
         .unwrap();
     p.reopen();
     assert_eq!(p.store.teams().unwrap().len(), 1);
+    let roles = p.store.roles().unwrap();
+    assert_eq!(
+        roles
+            .iter()
+            .map(|role| role.definition.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Lead",
+            "Architecture",
+            "Implementation",
+            "Verification",
+            "Design",
+            "Writing",
+            "Diagram"
+        ]
+    );
+    let crew = p.store.default_team().unwrap();
+    assert_eq!(
+        crew.config
+            .roles
+            .iter()
+            .map(|role| role.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Lead", "Architecture", "Implementation", "Verification"]
+    );
+    assert!(roles
+        .iter()
+        .all(|role| role.definition.model.is_none() && role.definition.effort.is_none()));
+    p.reopen();
+    assert_eq!(p.store.roles().unwrap(), roles);
+    assert_eq!(p.store.default_team().unwrap(), crew);
     assert!(p.store.task(task.id).unwrap().team.is_none());
     assert!(p.store.attempt(run.id).unwrap().assignment.team.is_none());
     assert!(p.store.handoff(task.id).unwrap().team.is_none());

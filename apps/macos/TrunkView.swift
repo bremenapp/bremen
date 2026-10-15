@@ -133,6 +133,11 @@ private struct LeadView: View {
 
   var body: some View {
     switch lead.kind {
+    case .conversation:
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Lead 대화").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        BlockList(blocks: lead.blocks, live: lead.live)
+      }.padding(.leading, Geometry.leadInset)
     case .check:
       VStack(alignment: .leading, spacing: 10) {
         TrunkKnot(fill: Palette.sheet, edge: Palette.trunk) {

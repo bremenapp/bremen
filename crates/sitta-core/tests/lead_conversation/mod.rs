@@ -130,9 +130,21 @@ fn unset_conversation_adds_no_call_and_enabled_prose_preserves_decision_evidence
             })
             .collect();
         assert_eq!(conversation.len(), usize::from(enabled));
-        let answers: Vec<_> = p
-            .store
-            .timeline(p.task.id, None, 100)?
+        let page = p.store.timeline(p.task.id, None, 100)?;
+        let lead = &page.chapters[0];
+        assert!(lead.handoff.is_none());
+        assert_eq!(lead.end_reason, Some(timeline::AttemptEndReason::Completed));
+        assert!(lead.assessment.is_some());
+        assert!(lead.source.function.is_none());
+        if enabled {
+            let writer = &page.chapters[1];
+            assert_eq!(
+                writer.source.function.as_deref(),
+                Some(LEAD_CONVERSATION_FUNCTION)
+            );
+            assert!(writer.assessment.is_none());
+        }
+        let answers: Vec<_> = page
             .entries
             .into_iter()
             .filter(|e| e.kind == timeline::TimelineKind::Answer)
@@ -330,5 +342,108 @@ fn completed_followup_uses_conversation_without_replacing_verification() -> Resu
         verification
     );
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn running_conversation_quota_preserves_lead_checkpoint_and_asks_before_retry() -> Result<()> {
+    for mode in ["limited", "quota-before-first-turn"] {
+        let (mut p, models) = configured(true)?;
+        lead_response(&p, lead_supervision::complete())?;
+        models.advance(&mut p, &mut Host::new())?;
+        let checkpoint = p.store.handoff(p.task.id)?.checkpoint.unwrap();
+        let plan = serde_json::to_value(p.store.task_plan(p.task.id)?)?;
+        p.mode(Provider::Claude, mode)?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert!(
+            matches!(status, flow::Status::AwaitingInput(_)),
+            "{status:?}"
+        );
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        assert!(flow.active.is_none());
+        assert!(flow.pending_conversation.is_some());
+        assert!(p.store.limit_question(p.task.id)?.is_some());
+        assert_eq!(
+            p.store.handoff(p.task.id)?.checkpoint.unwrap().id,
+            checkpoint.id
+        );
+        assert_eq!(serde_json::to_value(p.store.task_plan(p.task.id)?)?, plan);
+        p.store
+            .answer_limit(p.task.id, flow.revision, LimitChoice::ContinueTo100)?;
+        response(
+            &p,
+            Provider::Claude,
+            r#"{"response":"완료했습니다.","question":null}"#,
+            None,
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Advanced
+        );
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn conversation_connection_quota_before_launch_preserves_the_accepted_decision() -> Result<()> {
+    struct RaiseQuota(std::path::PathBuf);
+    impl flow::Host for RaiseQuota {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if matches!(event, flow::Activity::Assigned(_)) {
+                fs::write(self.0.join("gemini/mode"), "high").unwrap();
+            }
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let (mut p, models) = configured(true)?;
+    lead_response(&p, lead_supervision::complete())?;
+    models.advance(&mut p, &mut Host::new())?;
+    // Switch explicitly to Gemini so its connect-time quota check can reject
+    // after admission but before a process is prepared.
+    p.mode(Provider::Claude, "high")?;
+    models.advance(&mut p, &mut Host::new())?;
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let writer = request(
+        &models.catalog,
+        Provider::Gemini,
+        "unused",
+        flow::Purpose::ReadOnly,
+    );
+    p.store.answer_limit(
+        p.task.id,
+        flow.revision,
+        LimitChoice::Switch {
+            model: writer.model,
+            effort: Some(writer.effort),
+        },
+    )?;
+    let checkpoint = p.store.handoff(p.task.id)?.checkpoint.unwrap();
+    let root = p.root.path().to_path_buf();
+    let status = models.advance(&mut p, &mut RaiseQuota(root))?;
+    assert!(
+        matches!(status, flow::Status::AwaitingInput(_)),
+        "{status:?}"
+    );
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    assert_eq!(
+        p.store.handoff(p.task.id)?.checkpoint.unwrap().id,
+        checkpoint.id
+    );
+    let attempt = p.store.report(p.task.id)?.attempts.pop().unwrap().attempt;
+    assert_eq!(attempt.outcome, Some(Outcome::Failed));
+    assert!(p.store.process(attempt.id)?.is_none());
+    assert!(p.store.limit_question(p.task.id)?.is_some());
     Ok(())
 }

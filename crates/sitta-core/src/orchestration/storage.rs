@@ -501,8 +501,22 @@ impl Store {
         let previous = read(&tx, task.id)?.context("workflow disappeared")?;
         if let Some(ActiveStep::Model(id)) = previous.active {
             if !matches!(flow.active, Some(ActiveStep::Model(_))) {
+                let owner = attempt(&tx, id)?;
+                let checkpoint_owner = if super::conversation::is_assignment(&owner.assignment) {
+                    let pending = previous
+                        .pending_conversation
+                        .as_ref()
+                        .context("missing accepted Lead decision")?;
+                    ensure!(
+                        saved.as_ref().map(|c| c.id) == previous.checkpoint,
+                        "Lead checkpoint changed during conversation"
+                    );
+                    pending.attempt_id
+                } else {
+                    id
+                };
                 ensure!(
-                    saved.as_ref().and_then(|c| c.attempt_id) == Some(id),
+                    saved.as_ref().and_then(|c| c.attempt_id) == Some(checkpoint_owner),
                     "checkpoint changed after the model response; explicitly replan"
                 );
                 let latest: i64 = tx.query_row(
