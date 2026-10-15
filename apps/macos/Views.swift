@@ -203,6 +203,18 @@ private struct SettingsView: View {
             Text("실행할 때 계정과 한도를 다시 확인합니다. 연결 변경은 실행 중인 작업이 없을 때만 가능합니다.").font(.caption)
           }.padding(8)
         }
+        GroupBox("계정 사용률") { ProviderUsageView(usage: model.home?.usage ?? []) }
+        GroupBox("Claude 추가 크레딧") {
+          VStack(alignment: .leading) {
+            Toggle("추가 크레딧 사용 허용", isOn: Binding(
+              get: { model.home?.policy.allow_claude_credits == true },
+              set: { model.setClaudeCredits($0) }))
+              .disabled(model.busy)
+            Text("Claude 구독의 usage credits로 Fast를 실행하도록 허용합니다. 계정에서 크레딧이 켜져 있고 CLI가 가용 여부를 확인한 경우에만 선택할 수 있습니다. 상한은 Anthropic 계정 설정을 따르며 비용은 추정으로 표시합니다.")
+              .font(.caption).foregroundStyle(.secondary)
+          }.padding(8)
+        }
+        RoleSpeedsView(model: model, team: team)
         GroupBox("사용률 상한") {
           VStack(alignment: .leading, spacing: 8) {
             let windows = model.home?.policy.windows ?? []
@@ -310,6 +322,7 @@ private struct SettingsView: View {
       .onAppear {
         teamID = model.home?.default_team.id ?? 0
         loadExecutable()
+        model.refreshRoles()
       }
       .onChange(of: provider) { _, _ in loadExecutable() }
       .onChange(of: modelIndex) { _, _ in effort = "" }
@@ -353,6 +366,15 @@ private struct TaskUsageView: View {
                 }
                 Text("\(row.id.assigned.provider) · \(row.id.assigned.product) · \(row.id.billing.label) · effort \(row.effortLabel)")
                   .foregroundStyle(.secondary)
+                Text("요청 speed: " + (row.id.speed?.label ?? "미보고"))
+                if row.speedObservations.isEmpty { Text("실제 적용 speed: 확인 불가").foregroundStyle(.secondary) }
+                ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
+                  Text("적용: " + (observation.applied?.label ?? "확인 불가") + (observation.reason.map { " · " + $0 } ?? ""))
+                  if observation.billing == "claude_usage_credits", observation.estimated_cost == nil { Text("Claude usage credits · 비용 추정 미보고") }
+                  if let cost = observation.estimated_cost {
+                    Text("Claude usage credits · 확인된 Fast 요청 비용: " + cost.label)
+                  }
+                }
                 if row.incomplete { Text("미완료 · 확인된 소계").foregroundStyle(.secondary) }
               }
               Text(row.callsLabel)
@@ -377,5 +399,143 @@ private struct TaskUsageView: View {
       Text(report.summary).font(.caption).lineLimit(expanded ? nil : 1).help(report.summary)
     }
     .padding(10).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
+  }
+}
+
+
+private struct ProviderUsageView: View {
+  let usage: [ProviderUsage]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if usage.isEmpty { Text("확인한 사용률이 없습니다.").foregroundStyle(.secondary) }
+      ForEach(Array(usage.enumerated()), id: \.offset) { _, provider in
+        VStack(alignment: .leading, spacing: 5) {
+          HStack {
+            Text(["openai": "Codex", "anthropic": "Claude", "google": "Antigravity"][provider.provider] ?? provider.provider).bold()
+            if let plan = provider.plan, !plan.isEmpty {
+              Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+            }
+            Spacer()
+            if let observed = provider.observedMS {
+              Text(Date(timeIntervalSince1970: Double(observed) / 1000), format: .dateTime.month().day().hour().minute())
+                .font(.caption).foregroundStyle(.secondary).help("최근 사용률 확인 시각")
+            }
+          }
+          ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
+            HStack {
+              Text(window.window)
+              Spacer()
+              Text(window.used_percent.map { String(format: "%.1f%%", $0) } ?? "확인 불가")
+              Text(Date(timeIntervalSince1970: Double(window.observed_ms) / 1000), format: .dateTime.hour().minute())
+                .foregroundStyle(.secondary)
+            }.font(.caption)
+          }
+        }
+      }
+    }.padding(8)
+  }
+}
+
+private struct SpeedChoices: View {
+  let capability: JSON
+  var body: some View {
+    ForEach(capability["speeds"].items.map(\.text), id: \.self) { value in
+      Text(Speed(rawValue: value)?.label ?? value).tag(value)
+    }
+    ForEach(Array(capability["unavailable_speeds"].items.enumerated()), id: \.offset) { _, item in
+      let value = Speed(rawValue: item["value"].text) ?? .standard
+      Text(value.label + " · " + UnavailableSpeed(value: value, reason: item["reason"].text, provider_reason: item["provider_reason"].text).message)
+        .tag(item["value"].text).disabled(true)
+    }
+  }
+}
+
+private struct RoleDefaultsView: View {
+  @ObservedObject var model: AppModel
+  let role: RoleRevision
+  @State private var selectedModel: JSON = .null
+  @State private var effort = ""
+  @State private var speed = Speed.standard
+  private var modelIndex: Int { model.catalog.firstIndex { $0["model"] == selectedModel } ?? -1 }
+  private var chosen: JSON { model.catalog.first { $0["model"] == selectedModel } ?? .null }
+  private func load() {
+    selectedModel = model.catalog.first { entry in
+      guard let identity = role.definition.model else { return false }
+      return entry["model"]["provider"].text == identity.provider && entry["model"]["account"].text == identity.account
+        && entry["model"]["product"].text == identity.product && entry["model"]["model"].text == identity.model
+    }?["model"] ?? .null
+    if case .level(let value) = role.definition.effort { effort = value } else { effort = "" }
+    speed = role.definition.speed
+  }
+  var body: some View {
+    DisclosureGroup(role.definition.name + " 기본값") {
+      Picker("모델", selection: Binding(get: { modelIndex }, set: {
+        selectedModel = model.catalog.indices.contains($0) ? model.catalog[$0]["model"] : .null
+        effort = ""
+      })) {
+        Text("선택 필요").tag(-1)
+        ForEach(Array(model.catalog.enumerated()), id: \.offset) { index, entry in
+          Text(entry["model"]["product"].text + " · " + entry["model"]["model"].text).tag(index)
+        }
+      }
+      if chosen["effort"]["kind"].text == "levels" {
+        Picker("Effort", selection: $effort) {
+          Text("선택 필요").tag("")
+          ForEach(chosen["effort"]["values"].items.map(\.text), id: \.self) { Text($0).tag($0) }
+          ForEach(Array(chosen["unavailable_efforts"].items.enumerated()), id: \.offset) { _, item in
+            Text(item["value"].text + " · " + (EffortUnavailableReason(rawValue: item["reason"].text)?.message ?? "사용 불가"))
+              .tag(item["value"].text).disabled(true)
+          }
+        }
+      }
+      if !chosen["speeds"].items.isEmpty {
+        Picker("Speed", selection: Binding(get: { speed.rawValue }, set: { speed = Speed(rawValue: $0) ?? speed })) {
+          SpeedChoices(capability: chosen)
+        }
+      } else if chosen != .null && speed != .standard {
+        Text("이 모델은 이전 speed 선택을 지원하지 않습니다.").font(.caption)
+        Button("이전 speed 선택 해제") { speed = .standard }
+      }
+      Button("역할 기본값 저장") {
+        let value: JSON = chosen["effort"]["kind"].text == "model_defined"
+          ? .object(["kind": .string("model_defined")])
+          : .object(["kind": .string("level"), "value": .string(effort)])
+        model.setRoleDefaults(role, identity: chosen["model"], effort: value, speed: speed)
+      }.disabled(model.busy || chosen == .null
+        || (chosen["effort"]["kind"].text == "levels" && !chosen["effort"]["values"].items.map(\.text).contains(effort))
+        || (!chosen["speeds"].items.isEmpty && !chosen["speeds"].items.map(\.text).contains(speed.rawValue))
+        || (chosen["speeds"].items.isEmpty && speed != .standard))
+    }.onAppear { load() }.onChange(of: role) { _, _ in load() }
+  }
+}
+
+private struct RoleSpeedsView: View {
+  @ObservedObject var model: AppModel
+  let team: TeamRow?
+  var body: some View {
+    GroupBox("역할 실행 설정") {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("새 작업의 시작 시점에 고정됩니다. 크루 덮어쓰기를 해제하면 역할 기본값을 사용합니다.")
+          .font(.caption).foregroundStyle(.secondary)
+        ForEach(model.roles) { role in
+          RoleDefaultsView(model: model, role: role)
+        }
+        if let team {
+          ForEach(Array(team.config["roles"].items.enumerated()), id: \.offset) { _, member in
+            let selected = (member["execution"]["model"] == .null ? team.config["preferences"]["model"] : member["execution"]["model"])["value"]
+            let available = model.catalog.first { $0["model"] == selected } ?? .null
+            if member["definition"] != .null && !available["speeds"].items.isEmpty {
+              Picker(member["name"].text + " · 이 크루", selection: Binding(
+                get: { member["inherits_role_speed"].flag ? "" : member["execution"]["speed"].text },
+                set: { model.setCrewSpeed(team, member: member, speed: Speed(rawValue: $0)) })) {
+                  Text("역할 기본값").tag("")
+                  SpeedChoices(capability: available)
+              }.disabled(model.busy)
+            }
+          }
+        }
+      }.padding(8)
+    }
   }
 }

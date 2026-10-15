@@ -62,6 +62,7 @@ struct RoleFunction: Codable, Equatable, Sendable {
 }
 
 struct RoleDefinition: Codable, Equatable, Sendable {
+  var speed: Speed = .standard
   var model: ModelIdentity?
   var effort: Effort? = nil
   var name: String
@@ -81,6 +82,28 @@ struct ModelCapability: Codable, Equatable, Sendable {
   let effort: EffortSupport
   // Reported by the provider, but display-only: never offer as executable choices.
   let unavailable_efforts: [UnavailableEffort]
+  var speeds: [Speed] = []
+  var unavailable_speeds: [UnavailableSpeed] = []
+}
+
+// Only advertised and verified speeds are selectable; Antigravity has no picker.
+enum Speed: String, Codable, CaseIterable, Sendable {
+  case standard, fast, ultrafast
+  var label: String { rawValue == "ultrafast" ? "Ultrafast" : rawValue.capitalized }
+}
+struct UnavailableSpeed: Codable, Equatable, Sendable {
+  let value: Speed
+  let reason: String
+  var provider_reason: String? = nil
+  var message: String {
+    switch reason {
+    case "additional_billing": return "추가 크레딧·API 과금 단계는 사용할 수 없습니다."
+    case "credits_not_allowed": return "Claude 추가 크레딧 사용 허용이 필요합니다."
+    case "credits_disabled": return "Anthropic 계정의 usage credits가 꺼져 있습니다."
+    case "provider_disabled": return "제공사가 이 계정의 speed를 허용하지 않습니다."
+    default: return "가용 여부 또는 과금 경로 확인 불가"
+    }
+  }
 }
 
 struct UnavailableEffort: Codable, Equatable, Sendable {
@@ -172,6 +195,7 @@ struct RoleBinding: Encodable, Sendable {
   let role: RoleReference
   var model: ModelIdentity? = nil
   var effort: Effort? = nil
+  var speed: Speed? = nil
   var required = false
 }
 
@@ -596,6 +620,7 @@ struct HomeReply: Decodable, Sendable {
   let storage: StorageStatus
 }
 struct PolicyReply: Decodable, Sendable {
+  let allow_claude_credits: Bool?
   struct Limit: Decodable, Sendable {
     let window: String
     let max_percent: Double
@@ -908,7 +933,10 @@ struct ProviderUsage: Codable, Equatable, Sendable {
   }
   let provider: String
   let account: String
+  // Exact CLI metadata, never derived from account names; nil means unknown.
+  var plan: String? = nil
   let windows: [Window]
+  var observedMS: Int64? { windows.map(\.observed_ms).max() }
 }
 struct WorkspaceLocation: Codable, Equatable, Sendable {
   enum Mode: String, Codable, Sendable { case current, gitWorktree = "git_worktree" }
@@ -987,7 +1015,11 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
   }
   struct Attempt: Codable, Equatable, Sendable {
     struct Assignment: Codable, Equatable, Sendable {
-      struct Selection: Codable, Equatable, Sendable { let effort: Effort }
+      struct Selection: Codable, Equatable, Sendable {
+        struct Preferences: Codable, Equatable, Sendable { let speed: Speed? }
+        let effort: Effort
+        var preferences: Preferences? = nil
+      }
       let role: String
       let model: ModelIdentity
       let billing: Billing
@@ -1013,7 +1045,19 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     @RequiredNullable var stop: Stop?
     var incomplete: Bool { ended_ms == nil || stop?.confirmed != true }
   }
+  // Actual request usage is separate from the requested speed. Missing reports
+  // remain unknown. Fast estimates are per observed request, not extra charges
+  // to add to the cumulative meter costs below.
+  struct SpeedObservation: Codable, Equatable, Sendable {
+    let source_id: String
+    let model: String?
+    let billing: String?
+    let applied: Speed?
+    let reason: String?
+    let estimated_cost: Cost?
+  }
   struct AttemptUsage: Codable, Equatable, Sendable {
+    var speed_observations: [SpeedObservation]? = nil
     let attempt: Attempt
     let usage: [Meter]
     @RequiredNullable var submitted_turns: UInt64?
@@ -1033,6 +1077,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       let reportedModel: String?
       let billing: Billing
       let effort: Effort?
+      let speed: Speed?
     }
     let id: Key
     var calls: UInt64?
@@ -1042,6 +1087,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     var output: Int64?
     var incomplete = false
     var meters: [Meter] = []
+    var speedObservations: [SpeedObservation] = []
     init(id: Key) { self.id = id }
     mutating func addCalls(_ count: UInt64?) {
       guard let count else { callsIncomplete = true; return }
@@ -1077,7 +1123,8 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       for model in models {
         let key = Row.Key(role: assignment.role, assigned: assignment.model,
                           reportedModel: model, billing: assignment.billing,
-                          effort: assignment.selection?.effort)
+                          effort: assignment.selection?.effort,
+                          speed: assignment.selection.map { $0.preferences?.speed ?? .standard })
         let index: Int
         if let existing = positions[key] { index = existing } else {
           index = rows.count
@@ -1095,6 +1142,11 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
             || meter.input_tokens == nil || meter.output_tokens == nil
         }
         rows[index].meters.append(contentsOf: meters)
+        let primaryModel: String? = models.contains(assignment.model.model) ? assignment.model.model : models[0]
+        rows[index].speedObservations.append(contentsOf: (item.speed_observations ?? []).filter {
+          let reported = $0.model.flatMap { models.contains($0) ? $0 : nil }
+          return model == (reported ?? primaryModel)
+        })
       }
     }
     return rows

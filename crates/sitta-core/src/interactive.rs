@@ -727,7 +727,7 @@ fn run(
             && catalog.is_none()
             && matches!(pending.action, flow::Action::Model { .. })
         {
-            catalog = Some(flow::discover(&mut store, task_id, &config.clients)?.0);
+            catalog = Some(flow::discover(&mut store, task_id, &config.clients, &config.policy)?.0);
         }
         let status = flow::advance_at(
             &mut store,

@@ -39,6 +39,9 @@ pub struct ModelPolicy {
 /// Trusted settings for one assignment; model output must not construct this policy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
+    /// Applies only to Claude subscription usage credits, never API billing.
+    #[serde(default)]
+    pub allow_claude_credits: bool,
     pub revision: String,
     pub models: Vec<ModelPolicy>,
 }
@@ -73,6 +76,18 @@ pub fn authorize(
         assignment.billing == Billing::Subscription,
         "API budget reservation is not implemented; paid execution is blocked"
     );
+    if assignment.model.provider == "anthropic"
+        && assignment.model.product == "claude-code"
+        && assignment
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.preferences.speed == crate::Speed::Fast)
+    {
+        ensure!(
+            policy.allow_claude_credits,
+            "Claude Fast는 추가 크레딧 사용 허용이 필요합니다"
+        );
+    }
     ensure!(!assignment.role.trim().is_empty(), "role is required");
     ensure!(
         assignment
@@ -197,6 +212,7 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
+            allow_claude_credits: Default::default(),
             revision: "r".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -216,6 +232,7 @@ mod tests {
             model: model.clone(),
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences {
+                    speed: Default::default(),
                     model: Preference::Fixed(model.clone()),
                     effort: Preference::Fixed(crate::Effort::ModelDefined),
                 },

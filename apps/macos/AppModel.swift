@@ -13,6 +13,7 @@ final class AppModel: ObservableObject {
   private var refreshNeeded = false
   private var refreshScheduled = false
   @Published var home: HomeReply?
+  @Published var roles: [RoleRevision] = []
   @Published var control: ControlSnapshot?
   @Published var report: TaskUsageReport?
   @Published var selected: Int64?
@@ -419,6 +420,28 @@ final class AppModel: ObservableObject {
       self.updateHome($0)
       self.setLimits(Array(changes.dropFirst()))
     }
+  }
+  func refreshRoles() {
+    submit(NativeRequests.Roles()) { self.roles = $0.roles }
+  }
+  func setClaudeCredits(_ allowed: Bool) {
+    submit(NativeRequests.SetClaudeCredits(allowed: allowed)) { self.updateHome($0) }
+  }
+  func setRoleDefaults(_ role: RoleRevision, identity: JSON, effort: JSON, speed: Speed) {
+    do {
+      var definition = role.definition
+      definition.model = try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity))
+      definition.effort = try JSONDecoder().decode(Effort.self, from: JSONEncoder().encode(effort))
+      definition.speed = speed
+      submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
+        self.refreshHome()
+        self.refreshRoles()
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+  func setCrewSpeed(_ team: TeamRow, member: JSON, speed: Speed?) {
+    submit(NativeRequests.SetRoleSpeed(expected: team.reference, role: member["definition"]["id"].int,
+      speed: speed)) { _ in self.refreshHome() }
   }
   func configureTeam(_ team: TeamRow, model: JSON, effort: JSON) {
     submit(NativeRequests.ConfigureTeam(expected: team.reference, model: model, effort: effort)) {

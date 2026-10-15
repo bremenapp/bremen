@@ -21,15 +21,33 @@ impl Project {
         Self::with_access(effort, true)
     }
     fn with_access(effort: &str, writes_workspace: bool) -> Self {
+        Self::with_speed(effort, writes_workspace, Speed::Standard, false, "")
+    }
+    fn with_speed(
+        effort: &str,
+        writes_workspace: bool,
+        speed: Speed,
+        allow_credits: bool,
+        mode: &str,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
         fs::write(&exe, SERVER).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(root.path().join("mode"), "").unwrap();
+        fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let discovery = ClaudeDiscovery::read(&mut store, &exe, &workspace).unwrap();
+        let discovery =
+            ClaudeDiscovery::read_with_credits(&mut store, &exe, &workspace, allow_credits)
+                .unwrap();
+        let team = store.default_team().unwrap();
+        let mut config = team.config;
+        for role in &mut config.roles {
+            role.execution.speed = Some(speed);
+            role.inherits_role_speed = false;
+        }
+        store.update_team(team.reference, config).unwrap();
         let task = store.create_task("fixture", &workspace).unwrap();
         let model = ModelId {
             provider: "anthropic".into(),
@@ -38,6 +56,7 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
+            allow_claude_credits: allow_credits,
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -60,7 +79,10 @@ impl Project {
                     purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
-                        preferences: ExecutionPreferences::default(),
+                        preferences: ExecutionPreferences {
+                            speed,
+                            ..ExecutionPreferences::default()
+                        },
                         effort: Effort::Level(effort.into()),
                         reason: "fixture execution selection".into(),
                     }),
@@ -572,6 +594,7 @@ fn v3_migration_preserves_tasks_and_new_account_snapshots() {
         &mut reopened,
         &p.discovery.account,
         p.discovery.quota.clone(),
+        false,
     )
     .unwrap();
     assert_eq!(q.observations.len(), 2);
@@ -581,6 +604,7 @@ fn v3_migration_preserves_tasks_and_new_account_snapshots() {
         &mut reopened,
         &p.discovery.account,
         p.discovery.quota.clone(),
+        false,
     )
     .unwrap();
     assert_eq!(q.observations.len(), 2);
@@ -621,6 +645,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             })
             .collect();
         let policy = Policy {
+            allow_claude_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -817,7 +842,7 @@ fn stale_reset_and_overage_snapshots_cannot_reauthorize_a_connection() {
         } else {
             q.overage.as_mut().unwrap().disabled = false;
         }
-        merge_quota(&mut p.store, &p.discovery.account, q).unwrap();
+        merge_quota(&mut p.store, &p.discovery.account, q, false).unwrap();
         let d = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
             .unwrap();
         assert!(d
@@ -1032,13 +1057,13 @@ fn exhausted_session_recovers_only_after_reset_with_fresh_weekly_and_overage_evi
     exhausted.observations[0].used_percent = 100.;
     let after_reset = exhausted.observations[0].resets_ms + 1;
     let weekly_reset = exhausted.observations[1].resets_ms;
-    let stored = merge_quota(&mut p.store, &p.discovery.account, exhausted.clone()).unwrap();
+    let stored = merge_quota(&mut p.store, &p.discovery.account, exhausted.clone(), false).unwrap();
     assert!(stored
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
     drop(p.store);
     let mut store = Store::open(&p.root.path().join("tasks.sqlite")).unwrap();
-    let stale = merge_quota(&mut store, &p.discovery.account, exhausted.clone()).unwrap();
+    let stale = merge_quota(&mut store, &p.discovery.account, exhausted.clone(), false).unwrap();
     assert!(stale
         .authorize(&p.attempt.assignment, &p.policy, after_reset)
         .is_err());
@@ -1090,6 +1115,7 @@ fn live_subscription_quota_admission() {
         writes_workspace: true,
     };
     let p = Policy {
+        allow_claude_credits: Default::default(),
         revision: "metadata-fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -1530,9 +1556,37 @@ fn screen_partial_claude_observations_survive_strict_errors_without_changing_aut
                 let mut before = serde_json::to_value(&before).unwrap();
                 saved.as_object_mut().unwrap().remove("display_windows");
                 before.as_object_mut().unwrap().remove("display_windows");
+                saved.as_object_mut().unwrap().remove("plan");
+                before.as_object_mut().unwrap().remove("plan");
+                assert_eq!(
+                    usage[0].plan.as_deref(),
+                    if event && !with_previous {
+                        None
+                    } else {
+                        Some("pro")
+                    }
+                );
                 assert_eq!(saved, before);
             }
         }
+    }
+}
+
+#[test]
+fn partial_claude_quota_replaces_or_clears_the_displayed_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    observe_quota(&mut store, "display", &quota_reply(10., 20.), 100).unwrap();
+    let mut raw = quota_reply(10., 20.);
+    raw["rate_limits"]["five_hour"]["utilization"] = Value::Null;
+    for (plan, expected) in [
+        (json!("max"), Some("max")),
+        (Value::Null, None),
+        (json!("unknown"), None),
+    ] {
+        raw["subscription_type"] = plan;
+        assert!(observe_quota(&mut store, "display", &raw, 200).is_err());
+        assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
     }
 }
 
@@ -1661,4 +1715,199 @@ fn additional_models_still_enabled_are_rejected_with_feature_specific_errors() {
         assert!(!p.root.path().join("submitted").exists());
         assert!(!p.task.workspace.join("result.txt").exists());
     }
+}
+
+#[test]
+fn claude_fast_requires_permission_and_confirmed_metadata() {
+    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-enabled");
+    assert!(p.discovery.capabilities()[0].speeds.contains(&Speed::Fast));
+    for allow in [false, true] {
+        for enabled in [None, Some(false), Some(true)] {
+            let mut policy = p.policy.clone();
+            policy.allow_claude_credits = allow;
+            let mut quota = p.discovery.quota.clone();
+            quota.credits_enabled = enabled;
+            assert_eq!(
+                quota
+                    .authorize(&p.attempt.assignment, &policy, now().unwrap())
+                    .is_ok(),
+                allow && enabled == Some(true)
+            );
+        }
+    }
+    p.discovery
+        .fast_models
+        .get_mut(&p.attempt.assignment.model.model)
+        .unwrap()
+        .ready = false;
+    assert_eq!(
+        p.discovery.capabilities()[0].unavailable_speeds[0].reason,
+        SpeedUnavailableReason::Unknown
+    );
+    assert!(ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(!p.root.path().join("session-launches").exists());
+    p.discovery
+        .fast_models
+        .get_mut(&p.attempt.assignment.model.model)
+        .unwrap()
+        .ready = true;
+    p.mode("fast-unknown");
+    assert!(ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(
+        ClaudeAttempt::saved(&p.store, p.attempt.id)
+            .unwrap()
+            .unwrap()
+            .turns_started
+            == 0
+    );
+}
+#[test]
+fn claude_fast_fresh_unknown_credit_setting_revokes_previous_evidence() {
+    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-enabled");
+    let mut session = p.connect();
+    p.mode("fast-missing-extra");
+    assert!(session.refresh(&mut p.store).is_err());
+    assert_eq!(session.state.quota.credits_enabled, None);
+    assert!(session
+        .state
+        .quota
+        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .is_err());
+    assert!(session.start_turn(&mut p.store, "must not submit").is_err());
+    assert!(!p.root.path().join("submitted").exists());
+    session.abort(&mut p.store, Outcome::Failed).unwrap();
+}
+#[test]
+fn claude_fast_starts_in_settings_and_records_actual_fallback_separately() {
+    for mode in ["fast-enabled", "fast-fallback"] {
+        let mut p = Project::with_speed("low", true, Speed::Fast, true, mode);
+        let mut session = p.connect();
+        let settings: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("launch-settings")).unwrap())
+                .unwrap();
+        assert_eq!(settings["fastMode"], true);
+        session
+            .start_turn(&mut p.store, "protocol fixture, not a real account")
+            .unwrap();
+        completed(&mut session, &mut p.store);
+        let report = p.store.report(p.task.id).unwrap();
+        let row = &report.attempts[0];
+        assert_eq!(
+            row.attempt
+                .assignment
+                .selection
+                .as_ref()
+                .unwrap()
+                .preferences
+                .speed,
+            Speed::Fast
+        );
+        assert!(row.speed_observations.iter().any(|o| o.applied
+            == Some(if mode == "fast-fallback" {
+                Speed::Standard
+            } else {
+                Speed::Fast
+            })));
+        if mode == "fast-fallback" {
+            assert!(row.speed_observations.iter().any(|o| o
+                .reason
+                .as_ref()
+                .is_some_and(|r| r.contains("credits exhausted"))));
+        }
+        assert!(session.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn claude_fast_availability_is_scoped_to_each_advertised_model() {
+    let mut p = Project::new();
+    p.mode("fast-model-specific");
+    let discovery = ClaudeDiscovery::read_with_credits(
+        &mut p.store,
+        &p.discovery.executable,
+        &p.task.workspace,
+        true,
+    )
+    .unwrap();
+    let catalog = discovery.capabilities();
+    let fast = catalog
+        .iter()
+        .find(|m| m.model.model == "opus-fast")
+        .unwrap();
+    assert!(fast.speeds.contains(&Speed::Fast));
+    let blocked = catalog
+        .iter()
+        .find(|m| m.model.model == "opus-blocked")
+        .unwrap();
+    assert_eq!(
+        blocked.unavailable_speeds[0].provider_reason.as_deref(),
+        Some("model_not_allowed")
+    );
+    assert!(blocked.validate_speed(Speed::Fast).is_err());
+    assert!(catalog
+        .iter()
+        .find(|m| m.model.model == "sonnet-model")
+        .unwrap()
+        .unavailable_speeds
+        .is_empty());
+    let probes = fs::read_to_string(p.root.path().join("metadata-models")).unwrap();
+    assert_eq!(
+        probes.lines().collect::<Vec<_>>(),
+        ["sonnet-model", "opus-fast", "opus-blocked"]
+    );
+    assert!(!p.root.path().join("session-launches").exists());
+    assert!(!p.root.path().join("submitted").exists());
+}
+
+#[test]
+fn claude_fast_probe_failure_only_disables_the_affected_model() {
+    let mut p = Project::new();
+    p.mode("fast-model-probe-fails");
+    let discovery = ClaudeDiscovery::read_with_credits(
+        &mut p.store,
+        &p.discovery.executable,
+        &p.task.workspace,
+        true,
+    )
+    .unwrap();
+    let catalog = discovery.capabilities();
+    assert!(catalog
+        .iter()
+        .find(|m| m.model.model == "opus-fast")
+        .unwrap()
+        .speeds
+        .contains(&Speed::Fast));
+    let blocked = catalog
+        .iter()
+        .find(|m| m.model.model == "opus-blocked")
+        .unwrap();
+    assert!(blocked.validate_speed(Speed::Standard).is_ok());
+    assert!(blocked.validate_speed(Speed::Fast).is_err());
+    assert_eq!(
+        blocked.unavailable_speeds[0].reason,
+        SpeedUnavailableReason::Unknown
+    );
+    assert_eq!(blocked.unavailable_speeds[0].provider_reason, None);
+    assert!(!p.root.path().join("submitted").exists());
+}
+
+#[test]
+fn claude_fast_retry_notice_without_usage_does_not_claim_standard_execution() {
+    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-fallback-no-retry");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "local failed-retry fixture")
+        .unwrap();
+    completed(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    let report = p.store.report(p.task.id).unwrap();
+    let observations = &report.attempts[0].speed_observations;
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].applied, None);
+    assert_eq!(observations[0].estimated_cost, None);
+    assert!(observations[0]
+        .reason
+        .as_ref()
+        .unwrap()
+        .contains("credits exhausted"));
 }

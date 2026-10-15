@@ -328,6 +328,11 @@ private struct UsagePopover: View {
             Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
             Text(ProviderName.text(usage.provider)).font(Typeface.text(12.5, .semibold))
               .foregroundStyle(Palette.black)
+            if let plan = usage.plan {
+              Text(plan).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Capsule().fill(Palette.soft))
+            }
             Spacer()
             if let seen = usage.windows.map(\.observed_ms).max() {
               Text("\(Stamp.time(seen))에 확인").font(Typeface.text(11)).foregroundStyle(Palette.faint)

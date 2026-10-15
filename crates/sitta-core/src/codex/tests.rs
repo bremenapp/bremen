@@ -83,6 +83,9 @@ impl Project {
         Self::with_effort(mode, "low")
     }
     fn with_effort(mode: &str, effort: &str) -> Self {
+        Self::with_speed(mode, effort, Speed::Standard)
+    }
+    fn with_speed(mode: &str, effort: &str, speed: Speed) -> Self {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
         fs::write(&executable, SERVER).unwrap();
@@ -93,6 +96,13 @@ impl Project {
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
+        let team = store.default_team().unwrap();
+        let mut config = team.config;
+        for role in &mut config.roles {
+            role.execution.speed = Some(speed);
+            role.inherits_role_speed = false;
+        }
+        store.update_team(team.reference, config).unwrap();
         let task = store
             .create_task("test the product Codex adapter", &workspace)
             .unwrap();
@@ -103,6 +113,7 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
+            allow_claude_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -130,7 +141,10 @@ impl Project {
                     purpose: None,
                     model,
                     selection: Some(ExecutionSelection {
-                        preferences: ExecutionPreferences::default(),
+                        preferences: ExecutionPreferences {
+                            speed,
+                            ..ExecutionPreferences::default()
+                        },
                         effort: Effort::Level(effort.into()),
                         reason: "fixture execution selection".into(),
                     }),
@@ -650,6 +664,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             })
             .collect();
         let policy = Policy {
+            allow_claude_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -1831,7 +1846,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 let root = tempfile::tempdir().unwrap();
                 let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
                 let before = if with_previous {
-                    read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap()
+                    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap()
                 } else {
                     CodexQuota::default()
                 };
@@ -1845,7 +1860,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                     raw["rateLimitsByLimitId"] = json!({"codex":bucket});
                 }
                 let strict_error = protocol::quota("display", &raw, now().unwrap()).unwrap_err();
-                let error = read_quota_snapshot(&mut store, "display", &raw).unwrap_err();
+                let error = read_quota_snapshot(&mut store, "display", &raw, None).unwrap_err();
                 assert_eq!(error.to_string(), strict_error.to_string());
                 let usage = store.usage_windows().unwrap();
                 assert_eq!(usage.len(), 1);
@@ -1868,10 +1883,24 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
 }
 
 #[test]
+fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), Some("pro")).unwrap();
+    let mut raw = screen_quota_reply();
+    raw["rateLimits"]["primary"]["usedPercent"] = Value::Null;
+    for (plan, expected) in [("plus", Some("plus")), ("unknown", None)] {
+        assert!(read_quota_snapshot(&mut store, "display", &raw, Some(plan)).is_err());
+        assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
+        assert!(saved_screen_quota(&store).check_included_usage().is_err());
+    }
+}
+
+#[test]
 fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply()).unwrap();
+    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap();
     let old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
     let event = json!({"limitId":"codex", "primary":{
         "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
@@ -1906,7 +1935,7 @@ fn screen_partial_codex_reads_do_not_attribute_other_accounts_or_buckets() {
             let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
             raw["rateLimitsByLimitId"] = json!({"other":bucket});
         }
-        assert!(read_quota_snapshot(&mut store, "display", &raw).is_err());
+        assert!(read_quota_snapshot(&mut store, "display", &raw, None).is_err());
         assert!(store.usage_windows().unwrap().is_empty());
     }
 }
@@ -2150,4 +2179,75 @@ fn approval_refresh_tail_is_observed_before_retrying_the_same_receipt() {
         }
         s.abort(&mut p.store, Outcome::Cancelled).unwrap();
     }
+}
+
+#[test]
+fn advertised_subscription_speeds_are_sent_without_rewriting_requested_values() {
+    for speed in [Speed::Standard, Speed::Fast, Speed::Ultrafast] {
+        let mut p = Project::with_speed("speed-supported", "low", speed);
+        assert_eq!(
+            p.discovery.capabilities()[0].speeds,
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast]
+        );
+        let mut session = p.connect();
+        session
+            .start_turn(&mut p.store, "protocol speed fixture")
+            .unwrap();
+        completed(&mut session, &mut p.store);
+        let sent: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("turn-params")).unwrap()).unwrap();
+        assert_eq!(sent["serviceTierForTurn"], speed.codex_tier());
+        assert!(session.close(&mut p.store).unwrap().confirmed());
+        let report = p.store.report(p.task.id).unwrap();
+        assert_eq!(
+            report.attempts[0]
+                .attempt
+                .assignment
+                .selection
+                .as_ref()
+                .unwrap()
+                .preferences
+                .speed,
+            speed
+        );
+        // The app-server setting is not a report of the actual inference tier.
+        assert!(report.attempts[0].speed_observations.is_empty());
+    }
+}
+#[test]
+fn speed_billing_and_missing_capabilities_fail_before_codex_execution() {
+    let mut p = Project::with_speed("speed-supported", "low", Speed::Ultrafast);
+    for plan in ["enterprise", "edu", "unknown"] {
+        p.discovery.plan = plan.into();
+        let capability = &p.discovery.capabilities()[0];
+        assert!(capability.validate_speed(Speed::Ultrafast).is_err());
+        assert!(!capability.unavailable_speeds.is_empty());
+        assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    }
+    p.discovery.plan = "pro".into();
+    p.discovery.models[0].service_tiers.clear();
+    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(!p.root.path().join("turn-requests").exists());
+}
+
+#[test]
+fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn() {
+    let mut p = Project::with_speed("speed-supported", "low", Speed::Ultrafast);
+    assert_eq!(p.discovery.quota.plan.as_deref(), Some("pro"));
+    let mut session = p.connect();
+    for plan in ["plus", "unknown", "enterprise"] {
+        p.mode(&format!("plan-{plan}"));
+        assert!(session.start_turn(&mut p.store, "must not submit").is_err());
+        assert!(!p.root.path().join("turn-requests").exists());
+        let expected = (plan != "unknown").then_some(plan);
+        assert_eq!(session.state.quota.plan.as_deref(), expected);
+        let usage = p.store.usage_windows().unwrap();
+        assert_eq!(usage[0].plan.as_deref(), expected);
+    }
+    session.abort(&mut p.store, Outcome::Failed).unwrap();
+    p.mode("plan-plus");
+    let fresh =
+        CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
+    assert_eq!(fresh.plan, "plus");
+    assert_eq!(fresh.quota.plan.as_deref(), Some("plus"));
 }

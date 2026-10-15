@@ -112,6 +112,35 @@ fn command(
     s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }
+fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
+    let i = spec
+        .args
+        .iter()
+        .position(|v| v == "--settings")
+        .context("missing Claude settings")?
+        + 1;
+    let mut settings: Value =
+        serde_json::from_str(spec.args[i].to_str().context("invalid Claude settings")?)?;
+    settings["fastMode"] = fast.into();
+    spec.args[i] = serde_json::to_string(&settings)?.into();
+    Ok(())
+}
+fn validate_fast_settings(v: &Value, model: Option<(&str, &str)>, fast: bool) -> Result<()> {
+    ensure!(
+        v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
+        "Claude speed 설정이 바뀌었습니다"
+    );
+    // Reuse every existing isolation check, including the Standard default.
+    let mut standard = v.clone();
+    standard["effective"]["fastMode"] = false.into();
+    validate_settings(&standard, model)
+}
+fn fast_ready(init: &Value) -> bool {
+    init.get("fast_mode_state").and_then(Value::as_str) == Some("on")
+        && init
+            .get("fast_mode_disabled_reason")
+            .is_none_or(Value::is_null)
+}
 struct MetadataProcess(Option<Child>);
 impl Drop for MetadataProcess {
     fn drop(&mut self) {
@@ -127,6 +156,28 @@ impl Drop for MetadataProcess {
         }
     }
 }
+fn metadata_wire(spec: ProcessCommand, workspace: &Path) -> Result<(MetadataProcess, Wire)> {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(spec.args)
+        .current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .envs(spec.env);
+    for key in spec.env_remove {
+        cmd.env_remove(key);
+    }
+    let mut child = cmd.spawn().context("Claude 조회를 시작할 수 없습니다")?;
+    let wire = Wire::new(
+        child.stdin.take().context("Claude 입력이 없습니다")?,
+        child.stdout.take().context("Claude 출력이 없습니다")?,
+        child.stderr.take().context("Claude 오류 출력이 없습니다")?,
+    );
+    let guard = MetadataProcess(Some(child));
+    Ok((guard, wire?))
+}
+
 fn initialize(wire: &mut Wire) -> Result<Value> {
     wire.call(
         "initialize",
@@ -217,18 +268,34 @@ fn validate_mcp(v: &Value) -> Result<bool> {
     );
     Ok(true)
 }
-fn merge_quota(store: &mut Store, account: &str, q: ClaudeQuota) -> Result<ClaudeQuota> {
+fn merge_quota(
+    store: &mut Store,
+    account: &str,
+    quota: ClaudeQuota,
+    full_metadata: bool,
+) -> Result<ClaudeQuota> {
     let at = now()?;
-    store.merge_provider_snapshot("anthropic", account, |old| Ok(q.merge(old, at)))
+    store.merge_provider_snapshot("anthropic", account, |old| {
+        let credits_enabled = quota.credits_enabled;
+        let mut merged = quota.merge(old, at);
+        if full_metadata {
+            // A fresh unknown setting revokes previous opt-in evidence.
+            // Only sparse rate events may retain the previous setting.
+            merged.credits_enabled = credits_enabled;
+        }
+        Ok(merged)
+    })
 }
 fn save_quota_snapshot(
     store: &mut Store,
     account: &str,
     result: Result<ClaudeQuota>,
+    full_metadata: bool,
+    plan: Option<String>,
     display: impl FnOnce() -> Vec<UsageWindow>,
 ) -> Result<ClaudeQuota> {
     match result {
-        Ok(quota) => merge_quota(store, account, quota),
+        Ok(quota) => merge_quota(store, account, quota, full_metadata),
         Err(error) => {
             let mut windows = Some(display());
             if windows.as_ref().is_some_and(|w| !w.is_empty()) {
@@ -244,6 +311,9 @@ fn save_quota_snapshot(
                             &snapshot.observations,
                         );
                         snapshot.display_windows = windows;
+                        if full_metadata {
+                            snapshot.plan = plan;
+                        }
                         Ok(snapshot)
                     },
                 )?;
@@ -253,9 +323,18 @@ fn save_quota_snapshot(
     }
 }
 fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Result<ClaudeQuota> {
-    save_quota_snapshot(store, account, protocol::quota(account, value, at), || {
-        protocol::display_quota(value, at, &[])
-    })
+    save_quota_snapshot(
+        store,
+        account,
+        protocol::quota(account, value, at),
+        true,
+        value
+            .get("subscription_type")
+            .and_then(Value::as_str)
+            .filter(|plan| !plan.is_empty() && *plan != "unknown")
+            .map(str::to_owned),
+        || protocol::display_quota(value, at, &[]),
+    )
 }
 fn observe_rate_event(
     store: &mut Store,
@@ -267,9 +346,65 @@ fn observe_rate_event(
         store,
         account,
         protocol::rate_event(account, value, at),
+        false,
+        None,
         || protocol::display_rate_event(value, at, &[]),
     )
 }
+#[derive(Clone, Debug)]
+struct FastAvailability {
+    ready: bool,
+    reason: Option<String>,
+}
+impl FastAvailability {
+    fn from_init(init: &Value) -> Self {
+        Self {
+            ready: fast_ready(init),
+            reason: init
+                .get("fast_mode_disabled_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+}
+
+// initialize.fast_mode_state is scoped to the selected model. Probe only an
+// advertised Fast model when credits are explicitly enabled; never send input.
+fn probe_fast_model(
+    executable: &Path,
+    workspace: &Path,
+    account: &str,
+    model: &str,
+    effort: &str,
+) -> Result<FastAvailability> {
+    let mut spec = command(executable, Some((model, effort)), None)?;
+    configure_speed(&mut spec, true)?;
+    let (_guard, mut wire) = metadata_wire(spec, workspace)?;
+    let init = initialize(&mut wire)?;
+    ensure!(
+        text(
+            &wire.call("get_binary_version", json!({}), wire::metadata)?,
+            "version"
+        )? == CLI_VERSION,
+        "검증하지 않은 Claude CLI 버전입니다"
+    );
+    ensure!(
+        protocol::account(&init)?.0 == account,
+        "Claude Fast 조회 계정이 바뀌었습니다"
+    );
+    validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
+    validate_fast_settings(
+        &wire.call("get_settings", json!({}), wire::metadata)?,
+        Some((model, effort)),
+        true,
+    )?;
+    let mut available = FastAvailability::from_init(&init);
+    available.ready &= protocol::models(&init)?
+        .iter()
+        .any(|m| m.model == model && m.supports_fast);
+    Ok(available)
+}
+
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     executable: PathBuf,
@@ -277,11 +412,52 @@ pub struct ClaudeDiscovery {
     pub plan: String,
     pub models: Vec<ClaudeModel>,
     pub quota: ClaudeQuota,
+    fast_models: BTreeMap<String, FastAvailability>,
+    pub allow_credits: bool,
 }
 impl ClaudeDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            let fast = self.fast_models.get(&model.model);
+            let ready = self.allow_credits
+                && fast.is_some_and(|f| f.ready)
+                && self.quota.credits_enabled == Some(true);
+            let provider_reason = fast.and_then(|f| f.reason.clone());
+            let mut speeds = vec![Speed::Standard];
+            let mut unavailable_speeds = Vec::new();
+            if model.supports_fast {
+                if ready {
+                    speeds.push(Speed::Fast);
+                } else {
+                    unavailable_speeds.push(UnavailableSpeed {
+                        value: Speed::Fast,
+                        provider_reason: provider_reason.clone(),
+                        reason: if self.quota.credits_enabled == Some(false) {
+                            SpeedUnavailableReason::CreditsDisabled
+                        } else if !self.allow_credits {
+                            SpeedUnavailableReason::CreditsNotAllowed
+                        } else if provider_reason.as_deref().is_some_and(|r| {
+                            matches!(
+                                r,
+                                "free"
+                                    | "preference"
+                                    | "not_first_party"
+                                    | "disabled_by_env"
+                                    | "model_not_allowed"
+                                    | "sdk_opt_in_required"
+                            )
+                        }) {
+                            SpeedUnavailableReason::ProviderDisabled
+                        } else {
+                            SpeedUnavailableReason::Unknown
+                        },
+                    });
+                }
+            }
             ModelCapabilities {
+                speeds,
+                unavailable_speeds,
+
                 unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "anthropic".into(),
@@ -295,26 +471,17 @@ impl ClaudeDiscovery {
     }
     /// Reads metadata only. Account quota high-water marks persist across runs.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
-        let spec = command(executable, None, None)?;
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(spec.args)
-            .current_dir(workspace)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .envs(spec.env);
-        for key in spec.env_remove {
-            cmd.env_remove(key);
-        }
-        let mut child = cmd.spawn().context("Claude 조회를 시작할 수 없습니다")?;
-        let wire = Wire::new(
-            child.stdin.take().context("Claude 입력이 없습니다")?,
-            child.stdout.take().context("Claude 출력이 없습니다")?,
-            child.stderr.take().context("Claude 오류 출력이 없습니다")?,
-        );
-        let _guard = MetadataProcess(Some(child));
-        let mut wire = wire?;
+        Self::read_with_credits(store, executable, workspace, false)
+    }
+    pub fn read_with_credits(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+    ) -> Result<Self> {
+        let mut spec = command(executable, None, None)?;
+        configure_speed(&mut spec, allow_credits)?;
+        let (_guard, mut wire) = metadata_wire(spec, workspace)?;
         let init = initialize(&mut wire)?;
         ensure!(
             text(
@@ -326,14 +493,39 @@ impl ClaudeDiscovery {
         let (account, plan) = protocol::account(&init)?;
         let models = protocol::models(&init)?;
         validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
-        validate_settings(&wire.call("get_settings", json!({}), wire::metadata)?, None)?;
+        let settings = wire.call("get_settings", json!({}), wire::metadata)?;
+        validate_fast_settings(&settings, None, allow_credits)?;
         let quota = observe_quota(
             store,
             &account,
             &wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?,
             now()?,
         )?;
+        drop(_guard);
+        drop(wire);
+        let mut fast_models = BTreeMap::new();
+        for model in models.iter().filter(|m| m.supports_fast) {
+            if fast_models.contains_key(&model.model) {
+                continue;
+            }
+            if settings.pointer("/applied/model").and_then(Value::as_str) == Some(&model.model) {
+                fast_models.insert(model.model.clone(), FastAvailability::from_init(&init));
+            } else if allow_credits && quota.credits_enabled == Some(true) {
+                if let Some(effort) = model.efforts.first() {
+                    fast_models.insert(
+                        model.model.clone(),
+                        probe_fast_model(executable, workspace, &account, &model.model, effort)
+                            .unwrap_or(FastAvailability {
+                                ready: false,
+                                reason: None,
+                            }),
+                    );
+                }
+            }
+        }
         Ok(Self {
+            fast_models,
+            allow_credits,
             executable: executable.into(),
             account,
             plan,
@@ -391,6 +583,13 @@ impl ClaudeAttempt {
             anyhow::bail!("Claude 추론 강도를 먼저 배정해야 합니다");
         };
         let effort = effort.clone();
+        let fast = a
+            .selection
+            .as_ref()
+            .context("missing speed")?
+            .preferences
+            .speed
+            == Speed::Fast;
         let policy = store.admission_policy(id)?;
         d.quota.authorize(a, &policy, now()?)?;
         let hash = format!(
@@ -418,6 +617,7 @@ impl ClaudeAttempt {
             Some((&a.model.model, &effort)),
             Some(&session),
         )?;
+        configure_speed(&mut spec, fast)?;
         if native {
             native::configure(&mut spec)?;
         }
@@ -564,11 +764,30 @@ impl ClaudeAttempt {
             )? == CLI_VERSION,
             "Claude CLI 버전이 바뀌었습니다"
         );
+        if self
+            .assignment
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.preferences.speed == Speed::Fast)
+        {
+            ensure!(
+                self.policy.allow_claude_credits
+                    && fast_ready(&init)
+                    && protocol::models(&init)?
+                        .iter()
+                        .any(|m| m.model == self.assignment.model.model && m.supports_fast),
+                "Claude Fast 가용 여부를 확인할 수 없습니다"
+            );
+        }
         validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
         let settings = self.rpc(store, "get_settings", json!({}))?;
-        validate_settings(
+        validate_fast_settings(
             &settings,
             Some((&self.assignment.model.model, &self.effort)),
+            self.assignment
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.preferences.speed == Speed::Fast),
         )?;
         if self.state.native_tools {
             native::validate_rules(&self.rpc(store, "list_permission_rules", json!({}))?)?;
@@ -773,7 +992,30 @@ impl ClaudeAttempt {
                 }
             }
             "system" => self.system(store, &value)?,
-            "assistant" => self.assistant(store, &value)?,
+            "assistant" => {
+                self.assistant(store, &value)?;
+                if let Some(mut observed) = value
+                    .get("message")
+                    .and_then(crate::speed::claude_speed_observation)
+                {
+                    let requested = self
+                        .assignment
+                        .selection
+                        .as_ref()
+                        .context("missing speed selection")?
+                        .preferences
+                        .speed;
+                    if observed.applied != Some(requested) {
+                        observed.reason = Some("요청과 다른 speed가 적용됐습니다. 이 사용량 보고에는 변경 사유가 없습니다.".into());
+                    }
+                    let unauthorized =
+                        observed.applied == Some(Speed::Fast) && !self.policy.allow_claude_credits;
+                    store.record_speed_observation(self.state.attempt_id, observed)?;
+                    if unauthorized {
+                        self.interrupt(store, Outcome::Fallback)?;
+                    }
+                }
+            }
             "result" => self.result(store, &value)?,
             "stream_event" => {
                 self.check_session(&value)?;
@@ -873,6 +1115,29 @@ impl ClaudeAttempt {
                             .any(|v| v.as_str() == Some("interrupt_cancel_queued_v1"))),
                     "Claude 대기열 취소를 지원하지 않습니다"
                 );
+            }
+            "notification"
+                if v.get("key").and_then(Value::as_str) == Some("fast-mode-overage-rejected") =>
+            {
+                // The retry has not run yet. Only usage.speed confirms its speed.
+                let source_id = format!(
+                    "{}:fast-mode-overage-rejected",
+                    self.state.turn_id.as_deref().unwrap_or("unknown")
+                );
+                store.record_speed_observation(
+                    self.state.attempt_id,
+                    SpeedObservation {
+                        source_id,
+                        model: None,
+                        applied: None,
+                        reason: v
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(|s| s.chars().take(2048).collect()),
+                        estimated_cost: None,
+                        billing: None,
+                    },
+                )?;
             }
             "status" | "compact_boundary" => {}
             "permission_denied" if self.state.native_tools => self.native_denied(v)?,

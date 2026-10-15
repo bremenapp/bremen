@@ -108,6 +108,7 @@ impl Discovery {
             },
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences {
+                    speed: Default::default(),
                     model: Preference::Sitta,
                     effort: if client.provider == Provider::Gemini {
                         Preference::Sitta
@@ -132,6 +133,7 @@ impl Discovery {
         let assignment = self.assignment(client);
         // Explicit test policy, not a product default or an exact spending cap.
         Policy {
+            allow_claude_credits: Default::default(),
             revision: "provider-handoff-fixture".into(),
             models: vec![ModelPolicy {
                 model: assignment.model.clone(),

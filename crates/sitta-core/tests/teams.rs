@@ -41,11 +41,15 @@ fn model(name: &str) -> ModelId {
 fn catalog() -> Vec<ModelCapabilities> {
     vec![
         ModelCapabilities {
+            speeds: Default::default(),
+            unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),
             model: model("a"),
             effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
         },
         ModelCapabilities {
+            speeds: Default::default(),
+            unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),
             model: model("b"),
             effort: EffortSupport::ModelDefined,
@@ -101,6 +105,7 @@ fn with_function(mut config: ExecutionConfig, execution: ExecutionOverrides) -> 
 }
 fn policy() -> Policy {
     Policy {
+        allow_claude_credits: Default::default(),
         revision: "fixture".into(),
         models: ["a", "b"]
             .into_iter()
@@ -181,6 +186,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     let recommended = with_function(
         recommended,
         ExecutionOverrides {
+            speed: Default::default(),
             model: Some(Preference::Fixed(model("b"))),
             effort: Some(Preference::Fixed(Effort::ModelDefined)),
         },
@@ -204,6 +210,7 @@ fn initial_team_recommendations_and_user_edits_are_independent() {
     let mut edited = copy.config;
     edited.roles.retain(|role| role.id != "verification");
     edited.roles.push(ExecutionRole {
+        inherits_role_speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         inherits_role_effort: false,
         effort_requires_selection: false,
@@ -557,6 +564,7 @@ fn explicit_choices_can_narrow_automatic_team_settings_but_never_relax_fixed_cho
     let task = p.task("explicit-choice", None);
     let mut chosen = proposal("a");
     chosen.selection.as_mut().unwrap().preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(model("a")),
         effort: Preference::Fixed("high".into()),
     };
@@ -877,6 +885,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         .store
         .create_role(
             RoleDefinition {
+                speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
                 model: Some(model("a")),
@@ -890,6 +899,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     let lead = configured_lead(&mut p.store, "a");
     let bindings = [
         RoleBinding {
+            speed: Default::default(),
             effort: None,
             role: role.reference,
             model: Some(model("a")),
@@ -971,6 +981,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
     let initial = p.store.default_team().unwrap();
     let mut config = initial.config;
     config.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(model("a")),
         effort: Preference::Fixed("high".into()),
     };
@@ -1078,6 +1089,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         .store
         .create_role(
             RoleDefinition {
+                speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
                 model: Some(model("a")),
@@ -1095,6 +1107,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
             "UX",
             &[
                 RoleBinding {
+                    speed: Default::default(),
                     effort: None,
                     role: role.reference,
                     model: Some(model("a")),
@@ -1235,6 +1248,7 @@ fn configured_lead(store: &mut Store, selected: &str) -> RoleRevision {
 }
 fn lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
+        speed: Default::default(),
         role,
         model: None,
         effort: None,
@@ -1246,6 +1260,7 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
     store
         .create_role(
             RoleDefinition {
+                speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(if selected == "b" {
                     Effort::ModelDefined
@@ -1271,6 +1286,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
         .create_role_team(
             "Inherited",
             &[RoleBinding {
+                speed: Default::default(),
                 effort: None,
                 role: role.reference,
                 model: None,
@@ -1287,6 +1303,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
         .create_role_team(
             "Explicit A",
             &[RoleBinding {
+                speed: Default::default(),
                 effort: Some("low".into()),
                 role: role.reference,
                 model: Some(model("a")),
@@ -1396,10 +1413,12 @@ fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_t
     let team = p.store.default_team().unwrap();
     let mut configuration = team.config;
     configuration.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(model("b")),
         effort: Preference::Fixed(Effort::ModelDefined),
     };
     configuration.roles[0].execution = ExecutionOverrides {
+        speed: Default::default(),
         model: Some(Preference::Fixed(model("b"))),
         effort: Some(Preference::Fixed(Effort::ModelDefined)),
     };
@@ -1477,6 +1496,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
         .create_role_team(
             "Old explicit team",
             &[RoleBinding {
+                speed: Default::default(),
                 effort: None,
                 role: role.reference,
                 model: Some(model("a")),
@@ -1498,6 +1518,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
         .unwrap()
         .remove("effort");
     legacy_role["defaults"] = serde_json::to_value(ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(model("a")),
         effort: Preference::Fixed("low".into()),
     })
@@ -1539,7 +1560,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        28
+        29
     );
     assert_eq!(
         p.store
@@ -1698,6 +1719,7 @@ fn effort_inheritance_is_independent_and_incompatible_crews_wait_for_user_select
                 .create_role_team(
                     name,
                     &[RoleBinding {
+                        speed: Default::default(),
                         role: role.reference,
                         model,
                         effort,
@@ -1830,6 +1852,8 @@ fn compatible_model_change_retains_effort_and_reset_changes_only_requested_dimen
     let role = configured_lead(&mut p.store, "a");
     let mut catalog = catalog();
     catalog.push(ModelCapabilities {
+        speeds: Default::default(),
+        unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
         model: model("c"),
         effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
@@ -1839,6 +1863,7 @@ fn compatible_model_change_retains_effort_and_reset_changes_only_requested_dimen
         .create_role_team(
             "Crew",
             &[RoleBinding {
+                speed: Default::default(),
                 role: role.reference,
                 model: None,
                 effort: Some("high".into()),
@@ -1895,6 +1920,7 @@ fn v21_effort_and_inheritance_project_without_rewriting_task_or_role_json() {
         .create_role_team(
             "Old crew",
             &[RoleBinding {
+                speed: Default::default(),
                 role: role.reference,
                 model: None,
                 effort: None,
@@ -2042,7 +2068,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        28
+        29
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2061,6 +2087,7 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
         .create_role_team(
             "Saved crew",
             &[RoleBinding {
+                speed: Default::default(),
                 role: role.reference,
                 model: None,
                 effort: None,
@@ -2361,6 +2388,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
     let bindings: Vec<_> = [lead.reference, specialist.reference]
         .into_iter()
         .map(|role| RoleBinding {
+            speed: Default::default(),
             role,
             model: None,
             effort: None,
@@ -2458,6 +2486,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .create_role_team(
             "Deleted",
             &[RoleBinding {
+                speed: Default::default(),
                 role: latest.reference,
                 model: None,
                 effort: None,
@@ -2513,7 +2542,7 @@ fn v25_role_deletion_migration_preserves_saved_json() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        28
+        29
     );
     assert!(p
         .store
@@ -2557,6 +2586,7 @@ fn v27_upgrade_repairs_current_crews_and_preserves_task_compositions() {
         let db = rusqlite::Connection::open(&p.db).unwrap();
         // These team-wide choices must not configure a newly added Lead.
         team.config.preferences = ExecutionPreferences {
+            speed: Default::default(),
             model: Preference::Fixed(model("b")),
             effort: Preference::Fixed(Effort::ModelDefined),
         };
@@ -2569,6 +2599,7 @@ fn v27_upgrade_repairs_current_crews_and_preserves_task_compositions() {
         implementation.inherits_role_model = false;
         implementation.inherits_role_effort = false;
         implementation.execution = ExecutionOverrides {
+            speed: Default::default(),
             model: Some(Preference::Fixed(model("a"))),
             effort: Some(Preference::Fixed("high".into())),
         };
@@ -2597,6 +2628,7 @@ fn v27_upgrade_repairs_current_crews_and_preserves_task_compositions() {
             name: "Existing function".into(),
             instructions: "Keep this choice".into(),
             execution: Some(ExecutionOverrides {
+                speed: Default::default(),
                 model: Some(Preference::Fixed(model("a"))),
                 effort: Some(Preference::Fixed("high".into())),
             }),
@@ -2752,6 +2784,7 @@ fn v27_upgrade_repairs_current_crews_and_preserves_task_compositions() {
                 .roles
                 .iter()
                 .map(|r| RoleBinding {
+                    speed: Default::default(),
                     role: r.definition.unwrap(),
                     model: None,
                     effort: None,
@@ -2968,6 +3001,7 @@ fn membership_edits_preserve_function_execution_until_its_role_settings_change()
             .unwrap();
         let extra = user_role(&mut p.store, "Additional role", "a");
         let mut binding = RoleBinding {
+            speed: Default::default(),
             role: role.reference,
             model: Some(model("a")),
             effort: Some("high".into()),
@@ -2984,6 +3018,7 @@ fn membership_edits_preserve_function_execution_until_its_role_settings_change()
             .unwrap();
         let mut config = team.config;
         config.functions[0].execution = Some(ExecutionOverrides {
+            speed: Default::default(),
             model: Some(Preference::Fixed(model("b"))),
             effort: Some(Preference::Fixed(Effort::ModelDefined)),
         });
@@ -3012,6 +3047,7 @@ fn membership_edits_preserve_function_execution_until_its_role_settings_change()
                 &[
                     binding,
                     RoleBinding {
+                        speed: Default::default(),
                         role: extra.reference,
                         model: None,
                         effort: None,

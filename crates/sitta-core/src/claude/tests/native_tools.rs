@@ -422,6 +422,7 @@ pub(super) fn live_native_fixture_with_sample(
         model: std::env::var("SITTA_CLAUDE_MODEL").unwrap(),
     };
     let policy = Policy {
+        allow_claude_credits: Default::default(),
         revision: "live-native-fixture".into(),
         models: vec![ModelPolicy {
             model: model.clone(),

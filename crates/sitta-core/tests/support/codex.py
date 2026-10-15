@@ -43,7 +43,7 @@ def complete(state):
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def metadata(method, i):
     if method == 'account/read':
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
+        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         if mode() == 'cancel-before-submit':
@@ -185,6 +185,7 @@ for line in sys.stdin:
     elif metadata(method, i): pass
     elif method == 'model/list':
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
+        if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
         if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):
             reply(i, {'data':[row], 'nextCursor':'second-page'})
         elif mode() in ['duplicate-models','conflicting-models']:

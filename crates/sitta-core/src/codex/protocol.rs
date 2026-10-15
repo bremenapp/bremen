@@ -17,10 +17,14 @@ pub struct CodexModel {
     pub model: String,
     pub efforts: Vec<String>,
     pub default_effort: String,
+    #[serde(default)]
+    pub service_tiers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CodexQuota {
+    #[serde(default)]
+    pub plan: Option<String>,
     #[serde(default)]
     pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
@@ -161,6 +165,9 @@ impl CodexQuota {
     /// Missing windows retain their original freshness and reset evidence.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         if let Some(mut old) = previous {
+            if self.plan.is_none() {
+                self.plan = old.plan.clone();
+            }
             let windows = self.display_windows.take().unwrap_or_else(|| {
                 self.observations
                     .iter()
@@ -243,6 +250,11 @@ impl CodexQuota {
         let product = text(value, "limitId")?;
         let (observations, blocked, exhausted) = bucket(account, product, value, now)?;
         let mut next = Self {
+            plan: value
+                .get("planType")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| self.plan.clone()),
             display_windows: Some(display_bucket(value, now)),
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
@@ -359,6 +371,11 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         "Codex usage belongs to another account"
     );
     let mut result = CodexQuota {
+        plan: value
+            .pointer("/rateLimits/planType")
+            .and_then(Value::as_str)
+            .filter(|plan| !plan.is_empty() && *plan != "unknown")
+            .map(str::to_owned),
         display_windows: None,
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
@@ -474,6 +491,16 @@ pub(super) fn models(value: &Value) -> Result<Vec<CodexModel>> {
                 model: text(v, "model")?.into(),
                 efforts,
                 default_effort: text(v, "defaultReasoningEffort")?.into(),
+                service_tiers: v
+                    .get("serviceTiers")
+                    .and_then(Value::as_array)
+                    .map(|tiers| {
+                        tiers
+                            .iter()
+                            .filter_map(|t| t.get("id").and_then(Value::as_str).map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect()

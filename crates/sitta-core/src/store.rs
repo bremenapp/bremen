@@ -483,7 +483,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 28, "database requires a newer Sitta version");
+            ensure!(version <= 29, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -504,7 +504,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 28, "database requires a newer Sitta version");
+        ensure!(version <= 29, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -653,6 +653,10 @@ impl Store {
         if version < 28 {
             tx.execute_batch("ALTER TABLE tasks ADD COLUMN observed_cleanup INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=28;")?;
             crate::roles::migrate_lead(&tx)?;
+        }
+        if version < 29 {
+            // Older writers would discard speed and the Claude credit permission.
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS speed_observations(attempt_id INTEGER NOT NULL REFERENCES attempts(id),source_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,source_id)); PRAGMA user_version=29;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1221,6 +1225,49 @@ impl Store {
         Ok(Some(saved))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_speed_observation(
+        &mut self,
+        id: i64,
+        observation: crate::SpeedObservation,
+    ) -> Result<()> {
+        ensure!(
+            !observation.source_id.is_empty() && observation.source_id.len() <= 1024,
+            "invalid speed observation identity"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let attempt = attempt(&tx, id)?;
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT data FROM speed_observations WHERE attempt_id=?1 AND source_id=?2",
+                params![id, observation.source_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let data = encode(&observation)?;
+        if let Some(prior) = &prior {
+            let saved: crate::SpeedObservation = decode(prior.clone())?;
+            ensure!(
+                saved.applied == observation.applied,
+                "provider changed a request's reported speed"
+            );
+        }
+        if prior.as_ref() != Some(&data) {
+            tx.execute("INSERT INTO speed_observations VALUES(?1,?2,?3) ON CONFLICT(attempt_id,source_id) DO UPDATE SET data=excluded.data", params![id, observation.source_id, data])?;
+            audit(
+                &tx,
+                attempt.task_id,
+                Some(id),
+                "speed_observed",
+                &observation,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn record_usage(&mut self, id: i64, seq: i64, usage: Usage) -> Result<bool> {
         let tx = self
             .db
@@ -1472,6 +1519,13 @@ impl Store {
             }
             let saved: Option<Submissions> = provider_state.map(decode).transpose()?;
             let process: Option<ProcessRecord> = process.map(decode).transpose()?;
+            let mut speeds = tx.prepare(
+                "SELECT data FROM speed_observations WHERE attempt_id=?1 ORDER BY rowid",
+            )?;
+            let speed_observations = speeds
+                .query_map([attempt.id], |r| r.get::<_, String>(0))?
+                .map(|r| decode(r?))
+                .collect::<Result<Vec<crate::SpeedObservation>>>()?;
             let submitted_turns = if process
                 .as_ref()
                 .is_some_and(|p| p.phase == ProcessPhase::NeverExecuted)
@@ -1526,6 +1580,7 @@ impl Store {
                 }
             }
             attempts.push(AttemptReport {
+                speed_observations,
                 attempt,
                 usage,
                 submitted_turns,

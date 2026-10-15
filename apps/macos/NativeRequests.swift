@@ -116,6 +116,11 @@ enum NativeRequests {
     let workspace: String?
     let max_percent: Double
   }
+  struct SetClaudeCredits: NativeRequest {
+    static let operation = "set_claude_credits"
+    typealias Reply = HomeReply
+    let allowed: Bool
+  }
   struct SetLimits: NativeRequest {
     static let operation = "set_limits"
     typealias Reply = HomeReply
@@ -184,6 +189,13 @@ enum NativeRequests {
     // nil removes this team's override and restores the role model.
     let model: ModelIdentity?
   }
+  struct SetRoleSpeed: NativeRequest {
+    static let operation = "set_role_speed"
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
+    let role: Int64
+    let speed: Speed?
+  }
   struct SetRoleExecution: NativeRequest {
     static let operation = "set_role_execution"
     typealias Reply = ExecutionSnapshot
@@ -192,6 +204,7 @@ enum NativeRequests {
     // Each nil independently restores the corresponding role setting.
     let model: ModelIdentity?
     let effort: Effort?
+    var speed: Speed? = nil
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"

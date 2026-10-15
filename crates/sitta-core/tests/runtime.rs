@@ -38,6 +38,7 @@ fn assignment(name: &str) -> Assignment {
 }
 fn policy() -> Policy {
     Policy {
+        allow_claude_credits: Default::default(),
         revision: "settings-1".into(),
         models: ["primary", "fallback"]
             .into_iter()
@@ -105,6 +106,8 @@ fn tokens<'a>(report: &'a TaskReport, provider: &str) -> &'a TokenSubtotal {
 fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinations() {
     let selected = model("primary");
     let catalog = vec![ModelCapabilities {
+        speeds: Default::default(),
+        unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
         model: selected.clone(),
         effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
@@ -112,6 +115,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
     for model_choice in [Preference::Sitta, Preference::Fixed(selected.clone())] {
         for effort_choice in [Preference::Sitta, Preference::Fixed("high".into())] {
             let preferences = ExecutionPreferences {
+                speed: Default::default(),
                 model: model_choice.clone(),
                 effort: effort_choice,
             };
@@ -130,6 +134,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
     for (preferences, effort) in [
         (
             ExecutionPreferences {
+                speed: Default::default(),
                 model: Preference::Fixed(model("fallback")),
                 effort: Preference::Sitta,
             },
@@ -137,6 +142,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         ),
         (
             ExecutionPreferences {
+                speed: Default::default(),
                 model: Preference::Sitta,
                 effort: Preference::Fixed("low".into()),
             },
@@ -154,6 +160,8 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         );
     }
     let model_defined = vec![ModelCapabilities {
+        speeds: Default::default(),
+        unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
         model: selected.clone(),
         effort: EffortSupport::ModelDefined,
@@ -186,6 +194,8 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         vec![],
         vec![catalog[0].clone(), catalog[0].clone()],
         vec![ModelCapabilities {
+            speeds: Default::default(),
+            unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),
             model: selected.clone(),
             effort: EffortSupport::Levels(vec!["high".into(), "high".into()]),
@@ -213,6 +223,8 @@ fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
             Effort::Level("high".into()),
             "Sitta selected high effort for the requested diagnosis",
             &[ModelCapabilities {
+                speeds: Default::default(),
+                unavailable_speeds: Default::default(),
                 unavailable_efforts: Vec::new(),
                 model: a.model.clone(),
                 effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
@@ -270,6 +282,7 @@ fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
         .is_err());
     let mut changed = a.clone();
     changed.selection.as_mut().unwrap().preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(a.model.clone()),
         effort: Preference::Fixed("high".into()),
     };

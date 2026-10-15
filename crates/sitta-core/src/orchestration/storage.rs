@@ -143,6 +143,12 @@ fn previous_orchestration_request(
             .config
             .configured_execution(role, binding.function.as_deref())?;
         return Ok(Some(ModelRequest {
+            speed: assignment
+                .selection
+                .as_ref()
+                .map(|s| s.preferences.speed)
+                .unwrap_or_default(),
+
             role: role.into(),
             function: binding.function,
             model: assignment.model,

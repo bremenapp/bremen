@@ -55,6 +55,8 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
     // historical fallback here; enforcement reads each adapter's full quota.
     #[derive(Deserialize)]
     struct Display {
+        #[serde(default)]
+        plan: Option<String>,
         observations: Vec<QuotaObservation>,
         #[serde(default)]
         display_windows: Option<Vec<UsageWindow>>,
@@ -67,6 +69,7 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
     };
     let saved: Display = serde_json::from_str(raw)?;
     Ok(Some(ProviderUsage {
+        plan: saved.plan,
         provider: provider.identity().0.into(),
         account,
         windows: saved.display_windows.unwrap_or_else(|| {
@@ -77,4 +80,26 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
                 .collect()
         }),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn usage_plan_is_only_metadata_and_missing_values_stay_empty() {
+        for plan in [None, Some("pro"), Some("max")] {
+            let raw = serde_json::json!({"plan":plan,"observations":[],"display_windows":[{"product":"claude-code","window":"300m","duration_minutes":300,"used_percent":null,"resets_ms":null,"observed_ms":123}]}).to_string();
+            let usage = saved_usage("anthropic", "account-named-max".into(), &raw)
+                .unwrap()
+                .unwrap();
+            assert_eq!(usage.plan.as_deref(), plan);
+            assert_eq!(usage.windows[0].observed_ms, 123);
+            assert_eq!(usage.windows[0].used_percent, None);
+        }
+        let old = saved_usage("openai", "Pro".into(), r#"{"observations":[]}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.plan, None);
+        assert!(old.windows.is_empty());
+    }
 }

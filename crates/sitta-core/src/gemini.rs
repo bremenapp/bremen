@@ -122,6 +122,11 @@ impl GeminiDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
+                // 1.2.14 metadata exposes no inference speed tier. Legacy /fast
+                // is a planning mode; runningLightSpeed controls animation.
+                // Neither advertises a Fast tier, even as an unavailable choice.
+                speeds: Vec::new(),
+                unavailable_speeds: Vec::new(),
                 unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "google".into(),

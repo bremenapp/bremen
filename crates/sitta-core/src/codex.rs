@@ -165,21 +165,40 @@ impl Drop for MetadataProcess {
     }
 }
 
-fn merge_quota(store: &mut Store, account: &str, quota: CodexQuota) -> Result<CodexQuota> {
-    let at = now()?;
-    store.merge_provider_snapshot("openai", account, |old| Ok(quota.merge(old, at)))
-}
-
-fn read_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Result<CodexQuota> {
+fn read_quota_snapshot(
+    store: &mut Store,
+    account: &str,
+    value: &Value,
+    account_plan: Option<&str>,
+) -> Result<CodexQuota> {
     let at = now()?;
     match protocol::quota(account, value, at) {
-        Ok(quota) => merge_quota(store, account, quota),
+        Ok(mut quota) => {
+            // Resolve this read's metadata before merging historical evidence.
+            // A sparse quota reply must not hide a freshly changed account plan.
+            if quota.plan.is_none() {
+                quota.plan = account_plan
+                    .filter(|plan| !plan.is_empty() && *plan != "unknown")
+                    .map(str::to_owned);
+            }
+            let plan = quota.plan.clone();
+            store.merge_provider_snapshot("openai", account, |old| {
+                let mut merged = quota.merge(old, at);
+                // This is a full read; unknown current metadata must not retain
+                // a historical plan. Sparse rate events retain it separately.
+                merged.plan = plan;
+                Ok(merged)
+            })
+        }
         Err(error) => {
             let windows = protocol::display_quota(account, value, at);
             if !windows.is_empty() {
                 store.merge_provider_snapshot("openai", account, |old: Option<CodexQuota>| {
                     let mut snapshot = old.unwrap_or_default();
                     snapshot.update_display(windows);
+                    snapshot.plan = account_plan
+                        .filter(|plan| !plan.is_empty() && *plan != "unknown")
+                        .map(str::to_owned);
                     Ok(snapshot)
                 })?;
             }
@@ -215,10 +234,57 @@ pub struct CodexDiscovery {
     pub models: Vec<CodexModel>,
     pub quota: CodexQuota,
 }
+fn included_speed(speed: Speed, plan: &str, ordinary_usage_allowed: Option<bool>) -> bool {
+    speed == Speed::Standard
+        || (ordinary_usage_allowed == Some(true)
+            && (matches!(plan, "pro" | "prolite" | "promax")
+                || (speed == Speed::Fast
+                    && matches!(plan, "plus" | "team" | "business" | "enterprise"))))
+}
 impl CodexDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
+            let mut speeds = vec![Speed::Standard];
+            let mut unavailable_speeds = Vec::new();
+            for tier in &model.service_tiers {
+                let speed = match tier.as_str() {
+                    "priority" => Speed::Fast,
+                    "ultrafast" => Speed::Ultrafast,
+                    _ => continue,
+                };
+                let included = included_speed(speed, &self.plan, self.quota.ordinary_usage_allowed);
+                // Ultrafast on Enterprise/Edu is explicitly credit/usage based;
+                // an unknown plan is not proof of a subscription billing path.
+                if included {
+                    if !speeds.contains(&speed) {
+                        speeds.push(speed);
+                    }
+                } else {
+                    unavailable_speeds.push(UnavailableSpeed {
+                        provider_reason: Default::default(),
+
+                        value: speed,
+                        reason: if (speed == Speed::Ultrafast && self.plan == "enterprise")
+                            || matches!(
+                                self.plan.as_str(),
+                                "edu"
+                                    | "edu_plus"
+                                    | "edu_pro"
+                                    | "ent26"
+                                    | "enterprise_cbp_usage_based"
+                                    | "enterprise_cbp_automation"
+                                    | "self_serve_business_usage_based"
+                            ) {
+                            SpeedUnavailableReason::AdditionalBilling
+                        } else {
+                            SpeedUnavailableReason::Unknown
+                        },
+                    });
+                }
+            }
             ModelCapabilities {
+                speeds,
+                unavailable_speeds,
                 unavailable_efforts: if model.efforts.iter().any(|v| v == "ultra") {
                     vec![UnavailableEffort {
                         value: "ultra".into(),
@@ -279,6 +345,7 @@ impl CodexDiscovery {
             store,
             &account,
             &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
+            Some(&plan),
         )?;
         quota.check_included_usage()?;
         let mut models = Vec::new();
@@ -599,16 +666,29 @@ impl CodexAttempt {
             store.attempt(self.state.attempt_id)?.task_id,
             &mut self.policy,
         )?;
-        let (account, _) =
+        let (account, plan) =
             protocol::account(&self.rpc(store, "account/read", json!({"refreshToken":false}))?)?;
         ensure!(
             account == self.state.account,
             "Codex authenticated account changed"
         );
         let value = self.rpc(store, "account/rateLimits/read", json!({}))?;
-        self.state.quota = read_quota_snapshot(store, &account, &value)?;
+        self.state.quota = read_quota_snapshot(store, &account, &value, Some(&plan))?;
         // A policy rejection must not hide the observation that caused it.
         store.save_provider_state(self.state.attempt_id, &self.state)?;
+        ensure!(
+            included_speed(
+                self.assignment
+                    .selection
+                    .as_ref()
+                    .context("missing speed selection")?
+                    .preferences
+                    .speed,
+                &plan,
+                self.state.quota.ordinary_usage_allowed,
+            ),
+            "Codex speed의 구독 포함 과금을 현재 요금제에서 확인할 수 없습니다"
+        );
         self.state
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
@@ -653,7 +733,7 @@ impl CodexAttempt {
             .context("Codex turn count overflow")?;
         let mut params = json!({"threadId":self.state.thread_id,
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
-            "effort":self.effort, "summary":"auto", "serviceTierForTurn":"default"});
+            "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
         if self.state.native_tools {
             let workspace = store.task(attempt.task_id)?.workspace;
             params["approvalPolicy"] = json!("on-request");

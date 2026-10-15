@@ -17,6 +17,8 @@ pub enum Preference<T> {
 pub struct ExecutionPreferences {
     pub model: Preference<ModelId>,
     pub effort: Preference<Effort>,
+    #[serde(default)]
+    pub speed: crate::Speed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,6 +81,11 @@ pub struct ModelCapabilities {
     /// Provider-advertised values excluded by Sitta; never selection candidates.
     #[serde(default)]
     pub unavailable_efforts: Vec<UnavailableEffort>,
+    /// Empty means the adapter exposes no independent speed control.
+    #[serde(default)]
+    pub speeds: Vec<crate::Speed>,
+    #[serde(default)]
+    pub unavailable_speeds: Vec<crate::UnavailableSpeed>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +109,8 @@ pub(crate) fn normalize_capabilities(
     for entry in catalog {
         let equivalent = result.iter_mut().find(|existing| {
             existing.model == entry.model
+                && existing.speeds == entry.speeds
+                && existing.unavailable_speeds == entry.unavailable_speeds
                 && match (&existing.effort, &entry.effort) {
                     (EffortSupport::ModelDefined, EffortSupport::ModelDefined) => true,
                     (EffortSupport::Levels(a), EffortSupport::Levels(b)) => {
@@ -203,6 +212,7 @@ impl ExecutionSelection {
             matches.next().is_none(),
             "selected model has ambiguous capabilities"
         );
+        capability.validate_speed(self.preferences.speed)?;
         if let Effort::Level(level) = &self.effort {
             ensure!(
                 !capability
@@ -243,6 +253,8 @@ mod tests {
             model: "fixture-model".into(),
         };
         let plain = ModelCapabilities {
+            speeds: Default::default(),
+            unavailable_speeds: Default::default(),
             model: model.clone(),
             effort: EffortSupport::Levels(vec!["high".into()]),
             unavailable_efforts: vec![],

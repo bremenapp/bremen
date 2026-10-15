@@ -28,6 +28,7 @@ fn assignment() -> Assignment {
 }
 fn policy(a: &Assignment) -> Policy {
     Policy {
+        allow_claude_credits: Default::default(),
         revision: "fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -74,6 +75,93 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
         .unwrap();
     assert!(GeminiAttempt::connect(&mut store, attempt.id, &discovery).is_err());
     assert!(store.process(attempt.id).unwrap().is_none());
+}
+
+#[test]
+fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
+    for speed in [Speed::Fast, Speed::Ultrafast] {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut store = Store::open(&root.path().join("state.sqlite")).unwrap();
+        let mut a = assignment();
+        a.model.model = "gemini-3.8-flash-low".into();
+        let discovery = GeminiDiscovery {
+            executable: root.path().join("must-not-launch"),
+            account: a.model.account.clone(),
+            models: vec![a.model.model.clone()],
+            quota: protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap(),
+        };
+        let catalog = discovery.capabilities();
+        let screen = serde_json::to_value(&catalog[0]).unwrap();
+        assert_eq!(screen["speeds"], json!([]));
+        assert_eq!(screen["unavailable_speeds"], json!([]));
+        catalog[0].validate_speed(Speed::Standard).unwrap();
+        assert!(catalog[0].validate_speed(speed).is_err());
+
+        let lead = store
+            .roles()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.definition.name == "Lead")
+            .unwrap();
+        let mut definition = lead.definition.clone();
+        definition.model = Some(a.model.clone());
+        definition.effort = Some(Effort::ModelDefined);
+        let lead = store
+            .update_role(lead.reference, definition.clone(), &catalog)
+            .unwrap();
+        let team = store
+            .create_role_team(
+                "Gemini crew",
+                &[RoleBinding {
+                    role: lead.reference,
+                    model: None,
+                    effort: None,
+                    speed: None,
+                    required: false,
+                }],
+                None,
+                &catalog,
+            )
+            .unwrap();
+        definition.speed = speed;
+        assert!(store
+            .update_role(lead.reference, definition.clone(), &catalog)
+            .is_err());
+        definition.name = "Unsupported speed".into();
+        assert!(store.create_role(definition, &catalog).is_err());
+        assert!(store
+            .set_role_speed(team.reference, lead.reference.id, Some(speed), &catalog)
+            .is_err());
+        assert_eq!(store.execution_snapshot(team.reference).unwrap(), team);
+
+        // Simulate a stale configuration that previously admitted this speed.
+        // Current adapter evidence must reject it before any process starts.
+        let stale = store.default_team().unwrap();
+        let mut config = stale.config;
+        for role in &mut config.roles {
+            role.execution.speed = Some(speed);
+            role.inherits_role_speed = false;
+        }
+        store.update_team(stale.reference, config).unwrap();
+        let task = store
+            .create_task("reject unsupported speed", &workspace)
+            .unwrap();
+        a.selection.as_mut().unwrap().preferences.speed = speed;
+        let mut p = policy(&a);
+        p.allow_claude_credits = true; // Claude's opt-in grants nothing to Gemini.
+        let attempt = store
+            .start_attempt(task.id, a, &p, &discovery.quota.observations, "fixture")
+            .unwrap();
+        for native in [false, true] {
+            let error = GeminiAttempt::connect_mode(&mut store, attempt.id, &discovery, native)
+                .err()
+                .expect("unadvertised speed must fail");
+            assert!(error.to_string().contains("speed"), "{error:#}");
+            assert!(store.process(attempt.id).unwrap().is_none());
+        }
+    }
 }
 
 #[test]

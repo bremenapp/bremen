@@ -55,6 +55,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
         config: Arc::new(RuntimeSettings::new(RuntimeConfig {
             clients: vec![],
             policy: Policy {
+                allow_claude_credits: Default::default(),
                 revision: "fixture".into(),
                 models: vec![],
             },

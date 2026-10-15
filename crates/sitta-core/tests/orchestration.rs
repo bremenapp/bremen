@@ -207,6 +207,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
         clients,
         catalog,
         policy: Policy {
+            allow_claude_credits: Default::default(),
             revision: "fixture".into(),
             models: policies,
         },
@@ -224,6 +225,7 @@ fn request(
         .find(|c| c.model.provider == provider)
         .unwrap();
     flow::ModelRequest {
+    speed: Default::default(),
         role: role.into(), function: None, model: cap.model.clone(),
         effort: if which == Provider::Gemini { Effort::ModelDefined } else { Effort::Level("high".into()) },
         purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
@@ -237,6 +239,7 @@ fn start(
     let team = p.store.default_team()?;
     let mut config = team.config;
     config.preferences = ExecutionPreferences {
+        speed: Default::default(),
         model: Preference::Fixed(initial.model.clone()),
         effort: Preference::Fixed(initial.effort.clone()),
     };
@@ -249,6 +252,7 @@ fn start(
         role.definition = None;
         role.inherits_role_model = false;
         role.inherits_role_effort = false;
+        role.inherits_role_speed = false;
         role.execution.model = Some(Preference::Fixed(request.model.clone()));
         role.execution.effort = Some(Preference::Fixed(request.effort.clone()));
         role.required = true;
@@ -332,7 +336,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
             .and_then(|v| v.as_object_mut())
         {
             if request.contains_key("role") {
-                for execution in ["model", "effort"] {
+                for execution in ["model", "effort", "speed"] {
                     request.remove(execution);
                 }
             }
@@ -736,6 +740,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     config.roles[0].definition = None;
     config.roles[0].inherits_role_model = false;
     config.roles[0].inherits_role_effort = false;
+    config.roles[0].inherits_role_speed = false;
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
     p.pin_fixture_team(updated.reference)?;
@@ -1212,7 +1217,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        28
+        29
     );
     Ok(())
 }
@@ -1267,6 +1272,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         .find(|c| c.model.model == live.model)
         .ok_or_else(|| anyhow::anyhow!("explicit live model is not discovered"))?;
     let policy = Policy {
+        allow_claude_credits: Default::default(),
         revision: "orchestration-live-fixture".into(),
         models: vec![ModelPolicy {
             model: selected.model.clone(),
@@ -1633,7 +1639,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
 
 #[test]
 fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
-    for mode in ["replan", "finish", "model", "effort", "unassigned"] {
+    for mode in ["replan", "finish", "model", "effort", "speed", "unassigned"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
         let initial = request(
@@ -1681,7 +1687,7 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
         ))?;
         // Resumed old conversations may still emit a full execution request.
         // Compatibility cannot turn a model-authored override into authority.
-        if matches!(mode, "model" | "effort") {
+        if matches!(mode, "model" | "effort" | "speed") {
             invalid["action"]["request"] = serde_json::to_value(&review)?;
         }
         match mode {
@@ -1696,6 +1702,9 @@ fn implementation_cannot_reassign_skip_or_override_team_roles() -> Result<()> {
             }
             "effort" => {
                 invalid["action"]["request"]["effort"] = json!({"kind":"level","value":"low"});
+            }
+            "speed" => {
+                invalid["action"]["request"]["speed"] = json!("fast");
             }
             _ => {
                 let mut unused = initial;
@@ -2563,6 +2572,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let team = p.store.default_team()?;
         let mut config = team.config;
         config.roles.push(ExecutionRole {
+            inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,
             effort_requires_selection: false,
@@ -4318,6 +4328,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let team = p.store.create_role_team(
         "Inherited",
         &[RoleBinding {
+            speed: Default::default(),
             effort: None,
             role: role.reference,
             model: None,

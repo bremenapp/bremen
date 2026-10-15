@@ -23,7 +23,9 @@ def workflow():
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
 settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
 settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
+if session!='metadata':(root/'launch-settings').write_text(json.dumps(settings))
 def mode():return (root/'mode').read_text()
+if mode() in ['fast-model-specific','fast-model-probe-fails']:model=sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else 'sonnet-model'
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):
  response={'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}}
@@ -31,14 +33,16 @@ def reply(i,v):
   os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
  else:send(response)
 def quota():
- q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
+ q={'five_hour':{'utilization':90 if mode()=='high' else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
- if mode()=='missing-extra':q.pop('extra_usage')
+ if mode() in ['missing-extra','fast-missing-extra']:q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
  return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
 def models():
- rows=[{'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
+ if mode() in ['fast-model-specific','fast-model-probe-fails']:
+  return [{'value':alias,'resolvedModel':name,'supportsFastMode':fast,'supportedEffortLevels':['low','high']} for alias,name,fast in [('sonnet','sonnet-model',False),('opus','opus-fast',True),('opus-alias','opus-fast',True),('blocked','opus-blocked',True)]]
+ rows=[{'supportsFastMode':mode().startswith('fast-'),'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
  if mode() in ['duplicate-models','conflicting-models']:
   rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
  return rows
@@ -51,6 +55,13 @@ def complete(error=False):
  if mode()=='zero-error':
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
+ if mode()=='fast-fallback-no-retry':
+  usage={};error=True
+  send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
+ if mode() in ['fast-enabled','fast-fallback']:
+  if mode()=='fast-fallback':send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
+  message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
+  send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
  send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
 def native_tool(name,args):
  global native_name,native_args
@@ -158,7 +169,10 @@ for line in sys.stdin:
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
   (root/'initialize').write_text(json.dumps(r))
-  reply(i,{'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  if mode() in ['fast-model-specific','fast-model-probe-fails']:
+   with (root/'metadata-models').open('a') as log:log.write(model+'\n')
+  fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':
@@ -166,7 +180,7 @@ for line in sys.stdin:
   ultracode=settings.get('ultracode',False) and os.environ.get('CLAUDE_CODE_DISABLE_WORKFLOWS')!='1'
   if mode()=='advisor-still-enabled':advisor='opus'
   if mode()=='ultracode-still-enabled':ultracode=True
-  reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
+  reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
  elif name=='get_usage':
   count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
   if active and mode()=='native-refresh-cancel':

@@ -526,12 +526,15 @@ mod tests {
                 effort: Effort::ModelDefined,
             }],
             &[ModelCapabilities {
+                speeds: Default::default(),
+                unavailable_speeds: Default::default(),
                 unavailable_efforts: Vec::new(),
                 model,
                 effort: EffortSupport::ModelDefined,
             }],
         )?;
         team.roles.push(ExecutionRole {
+            inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,
             effort_requires_selection: false,
