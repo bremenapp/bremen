@@ -1075,6 +1075,8 @@ struct TaskStatus: Codable, Equatable, Sendable {
 // Saved display observations, including unsupported scopes. Sparse updates retain
 // other windows and their timestamps. Missing values stay nil. Admission uses
 // separate conservative quota evidence; these display values do not authorize calls.
+// Rust projects known Codex slots to policy window IDs; the UI does not infer
+// identity from duration alone because unsupported scopes can share a duration.
 struct ProviderUsage: Codable, Equatable, Sendable {
   struct Window: Codable, Equatable, Sendable {
     let product: String

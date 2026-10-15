@@ -30,7 +30,7 @@ extension AppModel {
   }
   // The most-used window of a model's provider when it is at or over the cap.
   func hotWindow(_ model: ModelIdentity?) -> String? {
-    guard let model, let usage = home?.usage.first(where: { $0.provider == model.provider }) else {
+    guard let model, let usage = usage(for: model) else {
       return nil
     }
     for window in usage.windows {
