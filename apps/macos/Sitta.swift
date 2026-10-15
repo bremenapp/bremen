@@ -12,6 +12,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     showWindow()
     model.open()
   }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    model.checkCLIUpdates(force: false)
+  }
   @objc func showWindow() {
     if let window {
       window.makeKeyAndOrderFront(nil)

@@ -6,7 +6,7 @@ use std::{
     os::{fd::AsRawFd, unix::ffi::OsStringExt},
 };
 
-pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<()> {
+pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<String> {
     let version = initialized
         .get("userAgent")
         .and_then(Value::as_str)
@@ -52,7 +52,8 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
     .any(|name| std::env::var_os(name).is_some());
     let host = host_program(&executable, home, managed)?;
     handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
-        "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))
+        "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
+    Ok(version.unwrap().to_owned())
 }
 
 // Mirrors install-context's Unix resolution in the validated releases. Resolve

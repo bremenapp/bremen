@@ -28,7 +28,7 @@ use std::{
 };
 use wire::{Wire, RPC_WAIT};
 
-const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
+pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
 const DISABLED: &[&str] = &[
     "apps",
     "plugins",
@@ -227,6 +227,7 @@ fn update_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Res
 
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
+    pub(crate) cli_version: String,
     executable: PathBuf,
     mcp_names: Vec<String>,
     pub account: String,
@@ -334,7 +335,7 @@ impl CodexDiscovery {
         let _guard = MetadataProcess(Some(child));
         let mut wire = wire?;
         let initialized = initialize(&mut wire)?;
-        runtime::check(&mut wire, &initialized, workspace)?;
+        let cli_version = runtime::check(&mut wire, &initialized, workspace)?;
         let account_value = wire.call(
             "account/read",
             json!({"refreshToken":false}),
@@ -380,6 +381,7 @@ impl CodexDiscovery {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         Ok(Self {
+            cli_version,
             executable: executable.into(),
             mcp_names,
             account,

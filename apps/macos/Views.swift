@@ -57,6 +57,23 @@ struct WorkspaceView: View {
         }
       }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if model.home?.clients.isEmpty == true {
+        HStack {
+          Text("제공사를 연결하면 작업을 시작할 수 있어요.").font(.caption)
+          Spacer()
+          Button("제공사 연결") { settings = true }
+        }.padding(10).background(Palette.sheet)
+      } else if model.cliUpdates?.rows.contains(where: { $0.offersUpdate }) == true {
+        HStack {
+          Text(model.cliUpdates?.rows.contains(where: \.needsAttention) == true
+            ? "제공사 연결을 복구해야 합니다."
+            : "제공사 업데이트가 준비됐어요.").font(.caption)
+          Spacer()
+          Button("업데이트 보기") { settings = true }
+        }.padding(10).background(Palette.sheet)
+      }
+    }
     .background(Palette.sheet)
     .ignoresSafeArea(.container, edges: .top)
     .onChange(of: model.selected) { _, value in if value != nil { newTask = false } }
@@ -154,8 +171,6 @@ private struct TrashView: View {
 private struct SettingsView: View {
   @ObservedObject var model: AppModel
   @Binding var showing: Bool
-  @State private var provider = "codex"
-  @State private var executable = ""
   @State private var percent = 90.0
   @State private var teamID: Int64 = 0
   @State private var modelIndex = -1
@@ -175,41 +190,7 @@ private struct SettingsView: View {
       VStack(alignment: .leading, spacing: 14) {
         Text("연결 및 팀 설정").font(.title2.bold())
         Text("공식 CLI에 로그인된 구독을 사용합니다. 연결 확인은 모델을 호출하지 않으며 API 과금은 차단됩니다.").font(.caption)
-        GroupBox("제공사 연결") {
-          VStack(alignment: .leading, spacing: 10) {
-            Picker("제공사", selection: $provider) {
-              Text("Codex").tag("codex")
-              Text("Claude Code").tag("claude")
-              Text("Antigravity").tag("gemini")
-            }
-            HStack {
-              TextField("CLI 실행 파일", text: $executable)
-              Button("파일 선택") {
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = true
-                panel.canChooseDirectories = false
-                panel.showsHiddenFiles = true
-                if panel.runModal() == .OK { executable = panel.url?.path ?? "" }
-              }
-            }
-            HStack {
-              Text("처음 연결할 때 모든 한도 구간의 사용률 상한 (%)")
-              TextField("상한", value: $percent, format: .number).frame(width: 70)
-            }
-            Text("동일 계정의 외부 사용과 전파 지연 때문에 정확한 절대 상한을 보장하지는 않습니다.").font(.caption).foregroundStyle(
-              .secondary)
-            Button("연결 확인 및 저장") {
-              model.connect(provider: provider, executable: executable, percent: percent)
-            }
-            .disabled(model.busy || executable.isEmpty)
-            Text(
-              "저장된 연결: "
-                + (model.home?.clients ?? []).map(\.provider).joined(separator: ", ")
-            )
-            .font(.caption).foregroundStyle(.secondary)
-            Text("실행할 때 계정과 한도를 다시 확인합니다. 연결 변경은 실행 중인 작업이 없을 때만 가능합니다.").font(.caption)
-          }.padding(8)
-        }
+        CLIUpdatesView(model: model, percent: $percent)
         GroupBox("계정 사용률") { ProviderUsageView(usage: model.home?.usage ?? []) }
         GroupBox("Claude 추가 크레딧") {
           VStack(alignment: .leading) {
@@ -329,10 +310,9 @@ private struct SettingsView: View {
     }.frame(width: 650, height: 680)
       .onAppear {
         teamID = model.home?.default_team.id ?? 0
-        loadExecutable()
+        model.checkCLIUpdates(force: false)
         model.refreshRoles()
       }
-      .onChange(of: provider) { _, _ in loadExecutable() }
       .onChange(of: modelIndex) { _, _ in effort = "" }
       .onChange(of: model.catalog) { _, _ in
         modelIndex = -1
@@ -343,11 +323,7 @@ private struct SettingsView: View {
         effort = ""
       }
   }
-  private func loadExecutable() {
-    executable =
-      model.home?.clients.first { $0.provider == provider }?.executable
-      ?? ""
-  }
+
 }
 
 private struct TaskUsageView: View {

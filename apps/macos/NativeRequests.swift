@@ -134,6 +134,50 @@ enum NativeRequests {
     let workspace: String?
     let max_percent: Double
   }
+  struct CLIUpdates: NativeRequest {
+    static let operation = "cli_updates"
+    typealias Reply = CLIUpdateSnapshot
+  }
+  struct PrepareCLILogin: NativeRequest {
+    static let operation = "prepare_cli_login"
+    typealias Reply = CLILoginLauncher
+    let provider: String
+  }
+  struct VerifyCLIConnection: NativeRequest {
+    static let operation = "verify_cli_connection"
+    typealias Reply = HomeReply
+    let provider: String
+  }
+  struct CheckCLIUpdates: NativeRequest {
+    static let operation = "check_cli_updates"
+    typealias Reply = CLIUpdateSnapshot
+    let force: Bool
+  }
+  struct InstallCLIUpdate: NativeRequest {
+    static let operation = "install_cli_update"
+    typealias Reply = CLIUpdateSnapshot
+    let provider: String
+    let version: String
+  }
+  struct ApplyCLIUpdate: NativeRequest {
+    static let operation = "apply_cli_update"
+    typealias Reply = HomeReply
+    let provider: String
+  }
+  struct RollbackCLIUpdate: NativeRequest {
+    static let operation = "rollback_cli_update"
+    typealias Reply = HomeReply
+    let provider: String
+  }
+  struct DiscardCLIUpdate: NativeRequest {
+    static let operation = "discard_cli_update"
+    typealias Reply = CLIUpdateSnapshot
+    let provider: String
+  }
+  struct CancelCLIUpdate: NativeRequest {
+    static let operation = "cancel_cli_update"
+    typealias Reply = CLIUpdateSnapshot
+  }
   struct SetClaudeCredits: NativeRequest {
     static let operation = "set_claude_credits"
     typealias Reply = HomeReply
