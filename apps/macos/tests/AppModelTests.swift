@@ -406,7 +406,18 @@ private func checkNativeBridge() async throws {
   }
   let pidText = try String(
     contentsOf: peer.deletingPathExtension().appendingPathExtension("pid"), encoding: .utf8)
-  precondition(kill(Int32(pidText)!, 0) == -1 && errno == ESRCH)
+  let childPID = Int32(pidText)!
+  // Metadata cleanup signals the owned child before returning and reaps it on
+  // another thread. Observe its disappearance instead of racing that thread.
+  let cleanupDeadline = ContinuousClock.now + .seconds(5)
+  while true {
+    let result = kill(childPID, 0)
+    let error = errno
+    if result == -1 && error == ESRCH { break }
+    precondition(ContinuousClock.now < cleanupDeadline,
+      "Metadata child still exists: pid=\(childPID), kill=\(result), errno=\(error)")
+    try await Task.sleep(nanoseconds: 1_000_000)
+  }
   _ = try await call(NativeRequests.Home()).get()
   let stopped = try await call(NativeRequests.Shutdown()).get()
   precondition(stopped.stopped)
