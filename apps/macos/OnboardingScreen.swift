@@ -48,6 +48,19 @@ struct OnboardingScreen: View {
                   first: row.id == state.rows.first?.id,
                   configure: { SettingsWindowController.shared.show(model) })
               }
+              // Installing a CLI takes a while; show what is running and let it stop.
+              if let status = state.busy {
+                HStack(spacing: 6) {
+                  ProgressView().controlSize(.small)
+                  Text(status).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+                  if state.downloading {
+                    Button("취소") { model.cancelCLIUpdate() }.buttonStyle(.plain)
+                      .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
+                      .disabled(model.busy)
+                  }
+                }
+                .padding(.top, 4)
+              }
             } else {
               ProgressView().controlSize(.small)
             }

@@ -66,14 +66,22 @@ struct LimitCard: View {
         Text(question.model.model).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
         Spacer()
         if let window = question.window, let cap = model.cap(provider: question.model.provider, window: window) {
-          Text("상한 \(Int(cap.rounded()))%").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
+          // Red only when this window passed the saved cap; a provider-side limit
+          // can stop work before it.
+          let over = (hit?.used_percent).map { $0 >= cap } ?? false
+          Text("상한 \(Int(cap.rounded()))%").font(Typeface.mono(11.5))
+            .foregroundStyle(over ? Palette.red : Palette.fog)
         }
       }
       if !question.reason.isEmpty {
         Text(question.reason).font(Typeface.text(12)).foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
       }
-      ForEach(usage?.windows ?? [], id: \.window) { window in meter(window) }
+      // Windows the provider reported no usage for say nothing about this limit.
+      ForEach(
+        (usage?.windows ?? []).filter { $0.used_percent != nil || $0.window == question.window },
+        id: \.window
+      ) { window in meter(window) }
     }
   }
 
@@ -83,7 +91,7 @@ struct LimitCard: View {
     let over = used.flatMap { used in cap.map { used >= $0 } } ?? false
     return HStack(spacing: 10) {
       Text(UsageWindowLabel.text(window)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-        .frame(width: 30, alignment: .leading)
+        .lineLimit(1).frame(width: 30, alignment: .leading)
       GeometryReader { geo in
         ZStack(alignment: .leading) {
           Capsule().fill(Palette.soft).frame(height: 6)

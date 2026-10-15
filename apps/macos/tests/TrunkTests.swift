@@ -219,6 +219,25 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       fatalError("problem node")
     }
 
+    // Command output folds instead of reading as prose; only a task model change is
+    // a model change, other handoff rows are quiet status lines.
+    var steps = TimelineModel()
+    steps.apply(
+      page(
+        [
+          row(1, attempt: 5, kind: "output", text: "ok 3 tests\nok 4 tests\n"),
+          row(2, attempt: 5, kind: "handoff", text: "완료 판단 수락 · 최종 상태 확인 대기"),
+          row(3, attempt: 5, kind: "handoff", text: "작업 모델 변경",
+            detail: "implementation: a → b. 시작 구성은 유지합니다."),
+        ], seq: 3,
+        chapters: [chapter(5, role: "implementation", name: "Implementation", symbol: "code", started: 10)]))
+    let stepItems = build(steps, lead: "orchestrator")
+    guard case .branch(let stepBranch) = stepItems.first else { fatalError("steps: \(stepItems)") }
+    precondition(!stepBranch.blocks.contains { if case .prose = $0 { true } else { false } })
+    precondition(stepBranch.blocks.contains { if case .output(_, let t, _) = $0 { t.hasPrefix("ok 3") } else { false } })
+    precondition(stepBranch.blocks.contains { if case .status(_, let t) = $0 { t.hasPrefix("완료 판단") } else { false } })
+    precondition(stepBranch.blocks.contains { if case .modelChange(_, let t) = $0 { t.contains("a → b") } else { false } })
+
     // Shared notes become a notes block; the host caption is never shown as prose.
     // A question counts as passed only when a Lead handoff references its ID.
     let notesJSON = #"""

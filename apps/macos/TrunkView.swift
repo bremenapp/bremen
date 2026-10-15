@@ -307,7 +307,8 @@ private struct BlockList: View {
   let inspect: (TimelineReference) -> Void
   let live: Bool
   var spine: Spine = .none
-  @State private var openThinking: Set<String> = []
+  // Folded blocks the user opened: thinking and command output.
+  @State private var opened: Set<String> = []
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -334,6 +335,11 @@ private struct BlockList: View {
     }
   }
 
+  private func lineCount(_ text: String) -> String {
+    let lines = text.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false)
+    return "\(lines.count)줄"
+  }
+
   @ViewBuilder private func view(_ block: TrunkBlock) -> some View {
     switch block {
     case .prose(_, let text, let streaming, let interrupted, let author):
@@ -348,15 +354,15 @@ private struct BlockList: View {
     case .thinking(let id, let seconds, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
-          if openThinking.contains(id) { openThinking.remove(id) } else { openThinking.insert(id) }
+          if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
         } label: {
           HStack(spacing: 6) {
-            Chevron(open: openThinking.contains(id) || (streaming && live))
+            Chevron(open: opened.contains(id) || (streaming && live))
             Text("생각")
             if let seconds { Text("\(seconds)s").font(Typeface.mono(11.5)) }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
         }.buttonStyle(.plain)
-        if openThinking.contains(id) || (streaming && live) {
+        if opened.contains(id) || (streaming && live) {
           Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
             .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
         }
@@ -373,6 +379,29 @@ private struct BlockList: View {
       .overlay(
         RoundedRectangle(cornerRadius: 8).strokeBorder(
           Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+    case .status(_, let text):
+      Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+    case .output(let id, let text, let streaming):
+      VStack(alignment: .leading, spacing: 6) {
+        Button {
+          if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
+        } label: {
+          HStack(spacing: 6) {
+            Chevron(open: opened.contains(id))
+            Text("명령 출력")
+            Text(lineCount(text)).font(Typeface.mono(11.5))
+            if streaming && live { Text("받는 중") }
+          }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
+        }.buttonStyle(.plain)
+        if opened.contains(id) {
+          ScrollView(.horizontal) {
+            Text(text.trimmingCharacters(in: .newlines)).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
+              .textSelection(.enabled).fixedSize()
+          }
+          .padding(9).frame(maxWidth: 560, alignment: .leading)
+          .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
+        }
+      }
     case .error(_, let text):
       HStack(spacing: 8) {
         Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
@@ -524,7 +553,7 @@ private struct FlowChips: View {
     FlowLayout(spacing: 6) {
       ForEach(files, id: \.path) { file in
         HStack(spacing: 6) {
-          Image(systemName: file.added ? "plus" : "pencil").font(.system(size: 10, weight: .medium))
+          Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
             .foregroundStyle(Palette.ink)
           Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
           if let add = file.additions, add > 0 {
@@ -678,6 +707,16 @@ private struct ResultCard: View {
 private struct UsageLine: View {
   let report: TaskUsageReport
   var body: some View {
+    UsageTotals(report: report)
+      .padding(.top, 8)
+      .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+}
+
+// Token totals per provider, shared by the result card and the running task.
+struct UsageTotals: View {
+  let report: TaskUsageReport
+  var body: some View {
     HStack(spacing: 12) {
       Text("사용량").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
       ForEach(report.tokens, id: \.provider) { entry in
@@ -693,8 +732,6 @@ private struct UsageLine: View {
       Spacer(minLength: 0)
     }
     .font(Typeface.text(12)).foregroundStyle(Palette.black)
-    .padding(.top, 8)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
   }
 }
 
@@ -803,7 +840,7 @@ private struct LiveLine: View {
   }
 }
 
-private struct CutTag: View {
+struct CutTag: View {
   let text: String
   var body: some View {
     Text(text).font(Typeface.text(11)).foregroundStyle(Palette.fog)
@@ -813,7 +850,7 @@ private struct CutTag: View {
   }
 }
 
-private struct Chevron: View {
+struct Chevron: View {
   let open: Bool
   var body: some View {
     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))

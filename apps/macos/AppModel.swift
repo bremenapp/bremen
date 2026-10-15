@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
   private var changesKey: String?
   // The Lead's member ID from the task's pinned execution; nil until loaded.
   private var leadRole: String?
+  @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
   private var executionLoaded: Int64?
   @Published var error: String?
   @Published var busy = false
@@ -204,6 +205,7 @@ final class AppModel: ObservableObject {
     changes = nil
     changesKey = nil
     leadRole = nil
+    executionMembers = [:]
     executionLoaded = nil
     historyNotice = ""
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
@@ -224,9 +226,27 @@ final class AppModel: ObservableObject {
   }
   private func applyState(_ value: ControlSnapshot, storage: StorageStatus) {
     if self.storage != storage { self.storage = storage }
+    // The sidebar status comes from home, which is not polled; reread it when
+    // the open task changes state, such as finishing.
+    let stateChanged = control.map { Self.sidebarState($0) != Self.sidebarState(value) } ?? false
     if control != value { control = value }
+    if stateChanged { refreshHome() }
     connected = true
     rebuildTrunk()
+  }
+  // The parts of a snapshot the sidebar status icon reflects. Status text
+  // changes with task state, not with each turn.
+  private struct SidebarState: Equatable {
+    let running, cancelling, recovering, recovery, limit: Bool
+    let pending: UInt64?
+    let question, status: String?
+    let waitingUntil: Int64?
+  }
+  private static func sidebarState(_ c: ControlSnapshot) -> SidebarState {
+    SidebarState(
+      running: c.running, cancelling: c.cancelling, recovering: c.recovering,
+      recovery: c.recovery != nil, limit: c.limit_question != nil, pending: c.pending?.id,
+      question: c.question, status: c.status, waitingUntil: c.waiting_until)
   }
   private func rebuildTrunk() {
     var rows = timeline.rows
@@ -269,6 +289,9 @@ final class AppModel: ObservableObject {
     native.call(NativeRequests.TaskExecution(task_id: id, session: session)) { [weak self] result in
       guard let self, self.generation == epoch, case .success(let snapshot) = result else { return }
       self.leadRole = snapshot.config.orchestrator
+      self.executionMembers = Dictionary(
+        snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
+        uniquingKeysWith: { first, _ in first })
       self.rebuildTrunk()
     }
   }
@@ -346,7 +369,9 @@ final class AppModel: ObservableObject {
     case answerLimit(LimitChoice)
   }
   // A task role's saved name and mark, from the attempts seen in this task.
+  // The task's pinned crew names every role, including ones that have not run yet.
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
+    if let member = executionMembers[id] { return (member.name, member.symbol) }
     let attempt = timeline.chapters.values.first { $0.source.role == id && $0.role_name != nil }
     return (attempt?.role_name ?? id, attempt?.role_symbol)
   }
@@ -684,6 +709,7 @@ final class AppModel: ObservableObject {
     changes = nil
     changesKey = nil
     leadRole = nil
+    executionMembers = [:]
     executionLoaded = nil
     cursor = nil
     historyNotice = ""
