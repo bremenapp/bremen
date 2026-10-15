@@ -384,7 +384,7 @@ final class AppModel: ObservableObject {
       !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return }
     let text = draft
-    let reply = control.question == nil ? nil : control.workflow_revision
+    let reply = control.question == nil && control.limit_question == nil ? nil : control.workflow_revision
     // A failed response may follow a committed answer. Keep its original
     // question and identity even after a refresh shows the next workflow state.
     if messageReceipts[selected]?.text != text {

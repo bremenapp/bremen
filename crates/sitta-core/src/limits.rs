@@ -22,49 +22,8 @@ pub struct LimitQuestion {
 }
 impl LimitQuestion {
     pub fn text(&self) -> String {
-        let minutes = self
-            .resets_ms
-            .saturating_sub(now().unwrap_or(self.resets_ms))
-            .max(0)
-            .saturating_add(59_999)
-            / 60_000;
-        let reset = if minutes == 0 {
-            "리셋 시각이 지났으므로 다시 확인합니다".into()
-        } else if minutes < 60 {
-            format!("약 {minutes}분 뒤 리셋 예정")
-        } else {
-            format!("약 {}시간 {}분 뒤 리셋 예정", minutes / 60, minutes % 60)
-        };
-        let mut text = format!("{} 역할의 사용 한도에 닿았습니다. {reset}.\n리셋까지 기다리기 / 다른 모델로 이어 가기 / 멈추기 중 선택하세요.\n답변: 기다리기, 모델 번호, 또는 멈추기. 앱을 다시 열면 자동 실행하지 않습니다.", self.role);
-        if self.can_continue {
-            text.push_str(
-                "\n이 작업만 100%까지 계속할 수도 있습니다. 답변: 이 작업만 100%까지 계속",
-            );
-        }
-        if let Some(effort) = &self.effort {
-            text.push_str(&format!("\n현재 effort: {}", effort_label(effort)));
-        }
-        text.push_str(
-            "\n기존 effort를 지원하지 않는 모델은 ‘모델 번호 / effort 값’으로 선택하세요.",
-        );
-        for (index, model) in self.models.iter().enumerate() {
-            text.push_str(&format!(
-                "\n모델 {}: {} / {} / {} / {} · effort: {}",
-                index + 1,
-                model.model.provider,
-                model.model.account,
-                model.model.product,
-                model.model.model,
-                match &model.effort {
-                    EffortSupport::Levels(levels) => levels.join(", "),
-                    EffortSupport::ModelDefined => "model_defined".into(),
-                }
-            ));
-        }
-        if self.models.is_empty() {
-            text.push_str("\n현재 확인된 다른 모델이 없습니다. 모델 연결을 확인한 뒤 다시 선택할 수 있습니다.");
-        }
-        text
+        let window = self.window.as_deref().unwrap_or("알 수 없는 구간");
+        format!("{} 역할이 {window} 사용 한도에 닿았습니다.", self.role)
     }
     fn parse(&self, answer: &str) -> Result<LimitChoice> {
         match answer.trim() {
@@ -94,13 +53,6 @@ impl LimitQuestion {
                 Ok(LimitChoice::Switch { model, effort })
             }
         }
-    }
-}
-
-fn effort_label(effort: &Effort) -> &str {
-    match effort {
-        Effort::Level(level) => level,
-        Effort::ModelDefined => "model_defined",
     }
 }
 
@@ -451,7 +403,6 @@ impl Store {
         flow: &mut crate::orchestration::Workflow,
         catalog: &[ModelCapabilities],
         limit: &crate::policy::QuotaLimitReached,
-        reason: String,
     ) -> Result<crate::orchestration::Status> {
         let tx = self
             .db
@@ -472,7 +423,12 @@ impl Store {
             model: request.model.clone(),
             effort: Some(request.effort.clone()),
             resets_ms: limit.resets_ms,
-            reason,
+            reason: if limit.can_continue {
+                "Sitta에 설정한 사용량 상한에 닿았습니다."
+            } else {
+                "제공사가 알려 준 사용 한도에 닿았습니다."
+            }
+            .into(),
             models: catalog
                 .iter()
                 .filter(|c| c.model != request.model)

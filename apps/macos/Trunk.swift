@@ -19,13 +19,21 @@ struct TrunkInput {
   var question: String?
 }
 
+struct CommandRecord: Equatable, Identifiable {
+  let id: String
+  let command: String?
+  let directory: String?
+  let reference: TimelineReference?
+}
+
 struct ToolTally: Equatable {
+  var records: [CommandRecord] = []
   var read = 0
   var modified = 0
   var commands = 0
   var failed = 0
   var declined = 0
-  var isEmpty: Bool { read + modified + commands + failed + declined == 0 }
+  var isEmpty: Bool { read + modified + commands + failed + declined == 0 && records.isEmpty }
 }
 
 struct FileTouch: Equatable {
@@ -385,12 +393,17 @@ enum TrunkBuilder {
     var files: [FileTouch] = []
     var toolItems: [String: ToolActivity] = [:]
     var toolOrder: [String] = []
+    var references: [String: TimelineReference] = [:]
     var toolBlockID: String?
     func flushTools() {
       guard let id = toolBlockID else { return }
       var tally = ToolTally()
       for key in toolOrder {
         guard let activity = toolItems[key] else { continue }
+        if activity.metadata.kind == .command || activity.metadata.command != nil {
+          tally.records.append(CommandRecord(id: key, command: activity.metadata.command,
+            directory: activity.metadata.working_directory, reference: references[key]))
+        }
         switch activity.status {
         case .failed: tally.failed += 1
         case .declined: tally.declined += 1
@@ -406,6 +419,7 @@ enum TrunkBuilder {
       if ended { tally.modified = 0 }
       if !tally.isEmpty { out.append(.tools(id: id, tally: tally)) }
       toolItems = [:]
+      references = [:]
       toolOrder = []
       toolBlockID = nil
     }
@@ -415,6 +429,7 @@ enum TrunkBuilder {
         let key = activity.turn_id + "\u{0}" + activity.item_id
         if toolItems[key] == nil { toolOrder.append(key) }
         toolItems[key] = activity
+        if let reference = row.reference { references[key] = reference }
         if activity.status == .completed && activity.metadata.kind == .modify {
           for target in activity.metadata.targets { touch(target, in: &files) }
         }

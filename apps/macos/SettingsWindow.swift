@@ -408,7 +408,7 @@ struct ProviderLimits: View {
   var first = false
 
   private var usage: ProviderUsage? { model.home?.usage.first { $0.provider == provider } }
-  private var windows: [(provider: String, window: String, percent: Double)] {
+  private var windows: [PolicyReply.Window] {
     (model.home?.policy.windows ?? []).filter { $0.provider == provider }
   }
 
@@ -440,7 +440,7 @@ struct ProviderLimits: View {
           }
           ForEach(windows, id: \.window) { entry in
             LimitSlider(
-              model: model, provider: provider, window: entry.window, saved: entry.percent,
+              model: model, provider: provider, window: entry.window, saved: entry.percent, durationMinutes: entry.duration_minutes,
               usage: usage?.windows.first { $0.window == entry.window })
           }
         }
@@ -455,6 +455,7 @@ private struct LimitSlider: View {
   let provider: String
   let window: String
   let saved: Double
+  let durationMinutes: Int64?
   let usage: ProviderUsage.Window?
   @State private var value: Double?
 
@@ -462,7 +463,7 @@ private struct LimitSlider: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      Text(usage.map(UsageWindowLabel.text) ?? window).font(Typeface.text(11.5))
+      Text(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)).font(Typeface.text(11.5))
         .foregroundStyle(Palette.fog).frame(width: 26, alignment: .leading)
       VStack(spacing: 2) {
         Slider(
@@ -470,7 +471,7 @@ private struct LimitSlider: View {
           onEditingChanged: { editing in if !editing { save() } }
         )
         .tint(Palette.black)
-        .accessibilityLabel("\(ProviderName.text(provider)) \(usage.map(UsageWindowLabel.text) ?? window) 사용률 상한")
+        .accessibilityLabel("\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) 사용률 상한")
         GeometryReader { geo in
           if let used = usage?.used_percent {
             Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)

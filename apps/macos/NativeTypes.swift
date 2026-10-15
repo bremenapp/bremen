@@ -469,6 +469,33 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
   let id: UInt64
   let kind: String
   let detail: JSON
+
+  // Observed command facts only. Missing facts are explicit; omitted or clipped
+  // targets require consulting the saved tool history. None authorizes cleanup.
+  var cleanupDescription: String { Self.cleanupDescription(detail) }
+  static func cleanupReferences(_ detail: JSON) -> [TimelineReference] {
+    detail["targets"].items.compactMap { target in
+      if target["tool_id"].int > 0 { return TimelineReference(kind: .tool, id: target["tool_id"].int) }
+      if target["command_id"].int > 0 { return TimelineReference(kind: .command, id: target["command_id"].int) }
+      return nil
+    }
+  }
+  static func cleanupDescription(_ detail: JSON) -> String {
+    let targets = detail["targets"].items
+    guard !targets.isEmpty else { return "명령: 알 수 없음\n실행 위치: 알 수 없음" }
+    var lines = targets.map { target in
+      let command = target["command"].text
+      let directory = target["working_directory"].text
+      var text = "명령: \(command.isEmpty ? "알 수 없음" : command)\n실행 위치: \(directory.isEmpty ? "알 수 없음" : directory)"
+      if target["tool_id"].int > 0 { text += "\n도구 기록 #\(target["tool_id"].int)" }
+      if target["truncated"].flag { text += "\n일부만 표시했습니다. 전체 명령은 원문 보기로 확인하세요." }
+      return text
+    }
+    if detail["targets_omitted"].flag {
+      lines.append("표시하지 않은 명령이 더 있습니다. 진행 기록을 확인하세요.")
+    }
+    return lines.joined(separator: "\n\n")
+  }
 }
 
 // Provider-observed steps only. Codex resets the list each turn; Claude and Gemini
@@ -536,10 +563,13 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   let cancelling: Bool
   let recovering: Bool
   @RequiredNullable var recovery: ProcessOwner?
+  // Saved command facts for the blocked owner; never cleanup evidence.
+  @RequiredNullable var recovery_detail: JSON?
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
   let can_run: Bool
   let can_cancel: Bool
+  // A structured limit_question takes precedence and leaves question nil.
   @RequiredNullable var question: String?
   @RequiredNullable var limit_question: LimitQuestion?
   @RequiredNullable var task_plan: TaskPlanState? = nil
@@ -745,19 +775,15 @@ struct PolicyReply: Decodable, Sendable {
   }
   let revision: String
   let models: [Model]
-  /// Each provider's reported windows with their saved ceilings. Models of one
-  /// account share windows; the first saved value per window is shown.
-  var windows: [(provider: String, window: String, percent: Double)] {
-    var seen = Set<String>()
-    var result: [(provider: String, window: String, percent: Double)] = []
-    for entry in models {
-      let provider = entry.model["provider"].text
-      for limit in entry.limits where seen.insert(provider + "\u{0}" + limit.window).inserted {
-        result.append((provider, limit.window, limit.max_percent))
-      }
-    }
-    return result
+  // Rust supplies durations; the screen must not interpret window IDs. Unknown
+  // durations stay nil. The first saved ceiling per provider/window is shown.
+  struct Window: Decodable, Sendable {
+    let provider: String
+    let window: String
+    @RequiredNullable var duration_minutes: Int64?
+    let percent: Double
   }
+  let windows: [Window]
 }
 struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
   let name: String

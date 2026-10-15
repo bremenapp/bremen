@@ -1116,7 +1116,7 @@ fn model_step(
         }
     };
     if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
-        return store.ask_limit(flow, catalog, limit, format!("{error:#}"));
+        return store.ask_limit(flow, catalog, limit);
     }
     if flow.pending_conversation.is_some() {
         return conversation::finish(store, flow, None, Err(error));

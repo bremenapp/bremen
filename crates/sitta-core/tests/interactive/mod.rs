@@ -331,7 +331,7 @@ fn delegated_approval_cannot_overtake_queued_quota_terminal_or_disconnect() -> R
         assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
         assert_ne!(report.task.state, TaskState::Completed);
         if event == "quota" {
-            assert!(stopped.question.is_some());
+            assert!(stopped.limit_question.is_some());
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
         }
     }
@@ -932,7 +932,9 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
         assert_ne!(report.task.state, TaskState::Completed);
         if event == "quota" {
             assert!(
-                !stopped.running && stopped.waiting_until.is_none() && stopped.question.is_some()
+                !stopped.running
+                    && stopped.waiting_until.is_none()
+                    && stopped.limit_question.is_some()
             );
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
             assert_eq!(
@@ -1677,9 +1679,23 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
     assert_eq!(prompt.kind, "agent_cleanup");
     assert_eq!(prompt.detail["tool_count"], 17);
     assert_eq!(prompt.detail["executed_commands"], 17);
-    assert!(serde_json::to_vec(&prompt.detail)?.len() < 1024);
+    assert!(serde_json::to_vec(&prompt.detail)?.len() < 16 * 1024);
+    assert_eq!(prompt.detail["targets"].as_array().unwrap().len(), 8);
+    assert_eq!(prompt.detail["targets_omitted"], true);
+    assert!(prompt.detail["targets"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("print"));
+    assert_eq!(
+        prompt.detail["targets"][0]["working_directory"],
+        p.workspace.canonicalize()?.to_string_lossy().as_ref()
+    );
     let tools = p.store.agent_tools(p.task.id, 0, 100)?;
     assert_eq!(tools.len(), 17);
+    assert_eq!(
+        prompt.detail["targets"][0]["tool_id"],
+        tools.last().unwrap().id
+    );
     assert!(serde_json::to_vec(&tools)?.len() > 256 * 1024);
     assert_eq!(prompt.detail["first_tool_id"], tools.first().unwrap().id);
     assert_eq!(prompt.detail["last_tool_id"], tools.last().unwrap().id);
@@ -1757,11 +1773,11 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
         p.mode(Provider::Codex, "quota-high")?;
         let mut c = controller(&p, &models)?;
         run(&mut c, &mut p)?;
-        let question = wait(&c, &p, |s| !s.running && s.question.is_some())?;
+        let question = wait(&c, &p, |s| !s.running && s.limit_question.is_some())?;
         assert!(!question.can_run);
         assert!(question.can_cancel);
         assert!(question.waiting_until.is_none());
-        assert!(question.question.as_deref().unwrap().contains("멈추기"));
+        assert!(question.question.is_none());
         assert!(c
             .apply(Action::Message {
                 session: question.session.clone(),
@@ -1791,7 +1807,7 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
         assert!(restored.waiting_until.is_none());
         assert!(p.store.report(p.task.id)?.attempts.is_empty());
         if answer == "기다리기" {
-            assert!(restored.question.is_some());
+            assert!(restored.limit_question.is_some());
             assert!(!restored.can_run);
         }
         let receipts = p.store.user_messages(p.task.id, 0, 100)?;

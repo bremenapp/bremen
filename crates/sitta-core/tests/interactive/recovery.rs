@@ -55,7 +55,17 @@ fn recovery_keeps_input_queued_until_an_explicit_run_and_never_replays_commands(
     let (mut p, models, old) = blocked_native()?;
     drop(old);
     let mut c = controller(&p, &models)?;
-    let owner = c.snapshot()?.recovery;
+    let snapshot = c.snapshot()?;
+    let targets = &snapshot.recovery_detail.as_ref().unwrap()["targets"];
+    assert!(targets[0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("native-once"));
+    assert_eq!(
+        targets[0]["working_directory"],
+        p.workspace.canonicalize()?.to_string_lossy().as_ref()
+    );
+    let owner = snapshot.recovery;
     send_message(&mut c, "while-blocked", "Inspect the existing result")?;
     assert!(!c.snapshot()?.running);
     assert!(!c.snapshot()?.can_run);
@@ -63,6 +73,7 @@ fn recovery_keeps_input_queued_until_an_explicit_run_and_never_replays_commands(
     recover(&mut c)?;
     let first = recovery_prompt(&c, &p)?;
     assert!(first.recovering);
+    assert_eq!(&first.pending.as_ref().unwrap().detail["targets"], targets);
     assert_eq!(
         first.pending.as_ref().unwrap().detail["owner"],
         serde_json::to_value(owner)?

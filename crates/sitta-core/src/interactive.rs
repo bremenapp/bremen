@@ -1,5 +1,6 @@
 //! Application-owned execution with detachable task views. Only an explicit
 //! client action starts a worker; pending permissions are never replayed.
+mod cleanup;
 mod overview;
 mod recovery;
 mod runtime;
@@ -71,6 +72,7 @@ pub struct Snapshot {
     pub cancelling: bool,
     pub recovering: bool,
     pub recovery: Option<ProcessOwner>,
+    pub recovery_detail: Option<Value>,
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
@@ -239,18 +241,15 @@ impl TaskController {
             && !flow.decision_repair.as_ref().is_some_and(|r| r.repeated)
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let limit = store.limit_question(self.task_id)?;
-        let question = if idle {
-            limit
-                .as_ref()
-                .map(|q| q.text())
-                .or_else(|| match &flow.action {
-                    flow::Action::Ask { question } => Some(
-                        flow.conversation_question
-                            .clone()
-                            .unwrap_or_else(|| question.clone()),
-                    ),
-                    _ => None,
-                })
+        let question = if idle && limit.is_none() {
+            match &flow.action {
+                flow::Action::Ask { question } => Some(
+                    flow.conversation_question
+                        .clone()
+                        .unwrap_or_else(|| question.clone()),
+                ),
+                _ => None,
+            }
         } else {
             None
         };
@@ -263,6 +262,13 @@ impl TaskController {
             recovering: state.recovering,
             waiting_until: state.waiting_until,
             recovery: if state.running { None } else { owner },
+            recovery_detail: if state.running {
+                None
+            } else {
+                owner
+                    .map(|owner| cleanup::recovered(store, owner))
+                    .transpose()?
+            },
             pending: state.pending.clone(),
             status: if state.closed {
                 Some("앱 실행기를 종료했습니다".into())
@@ -978,7 +984,12 @@ impl flow::Host for InteractiveHost {
         self.native_approval_resolved(request.clone())
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        let confirmed = self.ask("command_cleanup", serde_json::to_value(command)?)?;
+        let mut detail = serde_json::to_value(command)?;
+        detail
+            .as_object_mut()
+            .unwrap()
+            .extend(cleanup::command(command).as_object().unwrap().clone());
+        let confirmed = self.ask("command_cleanup", detail)?;
         Ok(CommandStop {
             command_id: Some(command.id),
             external_writers_stopped: confirmed,
@@ -999,11 +1010,13 @@ impl flow::Host for InteractiveHost {
         let Some(confirmed) = self.poll_request("agent_cleanup", || {
             // Full command inputs and outputs remain in the tool history. A
             // long successful turn must not exceed the permission UI's limit.
-            Ok(json!({"attempt_id":attempt.id,"turn_id":turn,
+            let mut detail = cleanup::agent(tools);
+            detail.as_object_mut().unwrap().extend(json!({"attempt_id":attempt.id,"turn_id":turn,
                 "tool_count":tools.len(),
                 "executed_commands":tools.iter().filter(|r| r.status != AgentToolStatus::Declined && matches!(r.tool, AgentTool::Command { .. })).count(),
                 "first_tool_id":tools.first().map(|r| r.id),
-                "last_tool_id":tools.last().map(|r| r.id)}))
+                "last_tool_id":tools.last().map(|r| r.id)}).as_object().unwrap().clone());
+            Ok(detail)
         })?
         else {
             return Ok(None);

@@ -104,7 +104,7 @@ struct WorkspaceView: View {
           TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id)) {
             deleteTask = model.taskRows.first { $0.id == id }
           }
-          TrunkView(items: model.trunk, usage: model.report).id(id)
+          TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report).id(id)
           VStack(alignment: .leading, spacing: 10) {
             if let report = model.report, !report.tokens.isEmpty,
               !model.trunk.contains(where: \.isFinalLead)

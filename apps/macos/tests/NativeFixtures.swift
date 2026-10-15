@@ -18,7 +18,7 @@ func fixtureHome(tasks: [JSON] = []) -> JSON {
     "default_team": fixtureJSON(#"{"id":1,"revision":1}"#),
     "clients": .array([]), "catalog": .array([]), "projects": .array([]),
     "project_modes": .object([:]),
-    "policy": fixtureJSON(#"{"revision":"fixture","models":[]}"#),
+    "policy": fixtureJSON(#"{"revision":"fixture","models":[],"windows":[]}"#),
     "storage": fixtureStorage(),
   ])
 }
@@ -26,7 +26,7 @@ func fixtureControl(_ session: String) -> JSON {
   .object([
     "session": .string(session), "revision": .integer(7), "workflow_revision": .integer(3),
     "running": .bool(false), "cancelling": .bool(false), "recovering": .bool(false),
-    "recovery": .null, "pending": .null, "status": .null,
+    "recovery": .null, "recovery_detail": .null, "pending": .null, "status": .null,
     "can_run": .bool(true), "can_cancel": .bool(false), "question": .null,
     "task_plan": .null, "native_plan": .null, "limit_question": .null, "waiting_until": .null,
     "pending_messages": .integer(0), "publication": .null,

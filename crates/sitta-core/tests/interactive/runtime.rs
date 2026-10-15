@@ -209,7 +209,7 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
     }
     app.set_policy(lowered)?;
     fs::write(p.root.path().join("codex/turn-release"), "continue")?;
-    let limited = wait(&view, &p, |s| !s.running && s.question.is_some())?;
+    let limited = wait(&view, &p, |s| !s.running && s.limit_question.is_some())?;
     assert!(limited.waiting_until.is_none());
     let turns = p.root.path().join("codex/native-turns");
     assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
@@ -315,7 +315,7 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
         } else {
             assert!(
-                !stopped.running && stopped.question.is_some(),
+                !stopped.running && stopped.limit_question.is_some(),
                 "quota-only refusal should ask after safe cleanup: {provider:?}: {stopped:?}"
             );
         }
