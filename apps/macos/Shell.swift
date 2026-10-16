@@ -15,6 +15,8 @@ struct Sidebar: View {
   var opened: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
   @State private var usageOpen = false
+  @Namespace private var selection
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -33,7 +35,7 @@ struct Sidebar: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
       }
-      .buttonStyle(.plain).keyboardShortcut("n").disabled(!model.opened || model.closing)
+      .buttonStyle(.tactile).keyboardShortcut("n").disabled(!model.opened || model.closing)
       .padding(.horizontal, 10).padding(.bottom, 10)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
@@ -43,7 +45,8 @@ struct Sidebar: View {
               .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
             ForEach(model.taskRows.filter { $0.project == project }) { task in
               TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task)
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                selection: selection
               ) {
                 markSeen(task)
                 opened()
@@ -53,6 +56,8 @@ struct Sidebar: View {
             }
           }
         }
+        // The selection slides to the row the user picked.
+        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
       }
       Divider().overlay(Palette.rule)
       VStack(alignment: .leading, spacing: 2) {
@@ -62,7 +67,7 @@ struct Sidebar: View {
         } label: {
           UsageMeters(model: model).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
         .help("제공사마다 가장 많이 쓴 한도 구간. 누르면 모든 구간과 리셋 시각")
         .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
           UsagePopover(model: model) {
@@ -84,7 +89,7 @@ struct Sidebar: View {
           .background(trashOpen ? Palette.soft : Color.clear)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(model.storageHelp).accessibilityLabel("휴지통")
+        .buttonStyle(.tactile).help(model.storageHelp).accessibilityLabel("휴지통")
         .accessibilityAddTraits(trashOpen ? .isSelected : [])
       }
       .padding(.vertical, 6)
@@ -135,7 +140,7 @@ private struct FootRow: View {
       .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 14).frame(height: 28)
       .background(selected ? Palette.soft : Color.clear)
       .contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(.tactile)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -144,6 +149,7 @@ private struct TaskRowView: View {
   let task: TaskRow
   let selected: Bool
   let unread: Bool
+  let selection: Namespace.ID
   let open: () -> Void
   var body: some View {
     Button(action: open) {
@@ -156,10 +162,15 @@ private struct TaskRowView: View {
         if let meta { Text(meta).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog) }
       }
       .padding(.horizontal, 8).frame(height: 28)
-      .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Palette.soft : .clear))
+      .background {
+        if selected {
+          RoundedRectangle(cornerRadius: 5).fill(Palette.soft)
+            .matchedGeometryEffect(id: "selected-task", in: selection)
+        }
+      }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile(.row, radius: 5))
     .padding(.horizontal, 6)
     .help(StatusIcon.label(task.status))
     .accessibilityLabel("\(title), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
@@ -179,7 +190,17 @@ private struct TaskRowView: View {
 // One icon per task, grouped by what the user has to do.
 struct StatusIcon: View {
   let status: TaskStatus?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  // A state change swaps the glyph with a short spring; the first render and
+  // unchanged polls do not animate.
   var body: some View {
+    ZStack {
+      glyph.id(key).transition(.scale(scale: 0.4).combined(with: .opacity))
+    }
+    .animation(reduceMotion ? nil : Motion.spring, value: key)
+  }
+  private var key: String { "\(String(describing: status?.kind))|\(String(describing: status?.reason))" }
+  @ViewBuilder private var glyph: some View {
     switch status?.kind {
     case .running:
       Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
@@ -289,7 +310,7 @@ private struct UsageMeters: View {
             HStack(spacing: 3) {
               Text(UsageWindowLabel.text(top)).foregroundStyle(Palette.fog)
               Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .foregroundStyle(over ? Palette.red : Palette.fog)
+                .foregroundStyle(over ? Palette.red : Palette.fog).rolling(top.used_percent)
             }
             .font(Typeface.mono(10.5)).frame(width: 50, alignment: .trailing)
           }
@@ -309,6 +330,7 @@ private struct Meter: View {
   let value: Double?
   let cap: Double?
   let over: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .leading) {
@@ -316,6 +338,7 @@ private struct Meter: View {
         if let value {
           Capsule().fill(over ? Palette.red : Color(white: 0.36))
             .frame(width: geometry.size.width * min(1, max(0, value / 100)))
+            .animation(reduceMotion ? nil : Motion.ease, value: value)
         }
         if let cap {
           Rectangle().fill(Palette.ink.opacity(0.55)).frame(width: 1.5, height: geometry.size.height + 6)
@@ -357,7 +380,7 @@ private struct UsagePopover: View {
               Meter(value: window.used_percent, cap: cap, over: over).frame(height: 5)
               Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
                 .font(Typeface.mono(11.5)).foregroundStyle(over ? Palette.red : Palette.black)
-                .frame(width: 38, alignment: .trailing)
+                .rolling(window.used_percent).frame(width: 38, alignment: .trailing)
               Group {
                 if let reset = window.resets_ms {
                   (Text(Stamp.time(reset)).font(Typeface.mono(11)) + Text(" 리셋"))
@@ -376,7 +399,7 @@ private struct UsagePopover: View {
       HStack {
         Text("상한을 넘은 구간은 빨강").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
         Spacer()
-        Button("상한 바꾸기", action: openLimits).buttonStyle(.plain)
+        Button("상한 바꾸기", action: openLimits).buttonStyle(.tactile(.ghost))
           .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
       }
       .padding(.horizontal, 12).padding(.vertical, 8)
@@ -407,7 +430,7 @@ struct TaskHeader: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
         }
-        .buttonStyle(.plain).foregroundStyle(Palette.black)
+        .buttonStyle(.tactile).foregroundStyle(Palette.black)
         .disabled(!model.canAct).help("멈추기").accessibilityLabel("멈추기")
       }
       Button {
@@ -415,7 +438,7 @@ struct TaskHeader: View {
       } label: {
         Image(systemName: "sidebar.right").font(.system(size: 13)).frame(width: 28, height: 28)
       }
-      .buttonStyle(.plain).foregroundStyle(paneOpen ? Palette.black : Palette.fog)
+      .buttonStyle(.tactile).foregroundStyle(paneOpen ? Palette.black : Palette.fog)
       .keyboardShortcut("0", modifiers: [.command, .option])
       .help(paneOpen ? "변경 패널 접기, ⌥⌘0" : "변경 패널 열기, ⌥⌘0")
       Menu {
@@ -490,7 +513,7 @@ struct Composer: View {
         // A saved task that is not running starts again only on an explicit run.
         if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
           Button("실행") { model.action(.run) }
-            .buttonStyle(.plain).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             .padding(.horizontal, 12).frame(height: 32)
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
             .disabled(!model.canAct).help("저장된 작업을 지금 실행")
@@ -500,7 +523,7 @@ struct Composer: View {
             .foregroundStyle(.white).frame(width: 32, height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
         }
-        .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+        .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
         .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈")
       }
       .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
@@ -553,7 +576,27 @@ struct Composer: View {
 // confirmation the host could not verify, or a historical approval.
 struct ResponseCard: View {
   @ObservedObject var model: AppModel
+  // True once this task's first snapshot has been drawn; a card that is already
+  // there when a task opens appears without motion.
+  @State private var settled = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   var body: some View {
+    ZStack(alignment: .bottom) {
+      card.id(cardKey).transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+    .animation(settled && !reduceMotion ? Motion.spring : nil, value: cardKey)
+    .onChange(of: model.control?.session, initial: true) { _, session in settled = session != nil }
+  }
+
+  private var cardKey: String {
+    if let prompt = model.control?.pending { return "pending-\(prompt.id)" }
+    if model.control?.recovery != nil && model.control?.running != true { return "recovery" }
+    if let question = model.control?.limit_question { return "limit-\(question.role)-\(question.resets_ms)" }
+    return "none"
+  }
+
+  @ViewBuilder private var card: some View {
     if let prompt = model.control?.pending {
       if prompt.kind.contains("cleanup") {
         StopCard(
@@ -614,7 +657,7 @@ private struct StopCard: View {
         Spacer()
         if detail != nil {
           Button(showDetail ? "기록 접기" : "명령 기록 보기") { showDetail.toggle() }
-            .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Color(white: 0.64))
+            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Color(white: 0.64))
         }
       }
       .disabled(!enabled).padding(.leading, 34)
@@ -629,7 +672,7 @@ private struct StopCard: View {
         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
         Button("명령 \(index + 1) 원문 보기") { inspect(reference) }
-          .buttonStyle(.plain).font(Typeface.text(12)).disabled(!enabled)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).disabled(!enabled)
       }
     }
   }
@@ -695,7 +738,7 @@ struct ChangesPane: View {
               Text("변경").foregroundStyle(Palette.fog)
               Text("\(changes.files.count)").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
               Spacer()
-              Button("전체 diff", action: openAll).buttonStyle(.plain)
+              Button("전체 diff", action: openAll).buttonStyle(.tactile(.ghost))
                 .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
             }
             .font(Typeface.text(12, .semibold)).padding(.bottom, 4)
@@ -784,7 +827,7 @@ private struct FileRow: View {
         .background(RoundedRectangle(cornerRadius: 7).fill(open ? Palette.paper : .clear))
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).help(file.display_path)
+      .buttonStyle(.tactile).help(file.display_path)
       if open {
         Group {
           if let patch = file.patch, !file.patch_omitted {

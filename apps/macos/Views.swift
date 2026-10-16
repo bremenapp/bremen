@@ -179,7 +179,7 @@ private struct ErrorLine: View {
       Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-        .buttonStyle(.plain).help("닫기")
+        .buttonStyle(.tactile(.ghost)).help("닫기")
     }
     .foregroundStyle(tone)
   }
@@ -201,7 +201,7 @@ private struct TaskUsageView: View {
         }
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.tactile)
       if expanded {
         VStack(alignment: .leading, spacing: 12) {
           ForEach(report.rows) { row in UsageRow(row: row, roleName: roleName) }

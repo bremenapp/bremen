@@ -130,7 +130,7 @@ struct LimitCard: View {
       .background(on ? Palette.paper : Palette.sheet)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
     .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .accessibilityAddTraits(on ? .isSelected : [])
   }
@@ -162,7 +162,7 @@ struct LimitCard: View {
               pick == .other(capability.model) ? Palette.soft : Color.clear))
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
       }
       .padding(.leading, 30)
       if let chosen = chosenOther, case .levels(let values) = chosen.effort {
@@ -181,7 +181,7 @@ struct LimitCard: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
             .contentShape(Rectangle())
           }
-          .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+          .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).fixedSize()
           if effort == nil {
             Text("이 모델에 맞는 effort를 골라 주세요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
           }
@@ -204,7 +204,7 @@ struct LimitCard: View {
           .background(RoundedRectangle(cornerRadius: 6).fill(Palette.black))
           .opacity(ready ? 1 : 0.35)
       }
-      .buttonStyle(.plain).disabled(!ready || !model.canAct)
+      .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready || !model.canAct)
     }
     .padding(.horizontal, 14).padding(.vertical, 10)
     .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }

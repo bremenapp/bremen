@@ -1,0 +1,77 @@
+import SwiftUI
+
+// Every clickable thing answers the pointer: a quiet fill on hover, a deeper one
+// while pressed, and nothing when disabled. Small controls also give a short
+// press; Reduce Motion keeps the fills and drops the scale.
+struct Tactile: ButtonStyle {
+  enum Kind {
+    // Rows, cards and other large targets: fill only.
+    case row
+    // Text and icon buttons without their own box: the fill reaches a little
+    // past the label.
+    case ghost
+    // Filled black buttons: they lighten instead of taking a fill.
+    case solid
+  }
+  var kind: Kind = .row
+  var radius: CGFloat = 6
+
+  func makeBody(configuration: Configuration) -> some View {
+    TactileBody(configuration: configuration, kind: kind, radius: radius)
+  }
+}
+
+extension ButtonStyle where Self == Tactile {
+  static var tactile: Tactile { Tactile() }
+  static func tactile(_ kind: Tactile.Kind, radius: CGFloat = 6) -> Tactile {
+    Tactile(kind: kind, radius: radius)
+  }
+}
+
+private struct TactileBody: View {
+  let configuration: ButtonStyleConfiguration
+  let kind: Tactile.Kind
+  let radius: CGFloat
+  @State private var hovering = false
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    configuration.label
+      .background {
+        if kind == .ghost {
+          RoundedRectangle(cornerRadius: radius).fill(Palette.ink.opacity(fill))
+            .padding(.horizontal, -6).padding(.vertical, -3)
+        }
+      }
+      .overlay {
+        if kind == .row {
+          RoundedRectangle(cornerRadius: radius).fill(Palette.ink.opacity(fill)).allowsHitTesting(false)
+        }
+      }
+      .opacity(kind == .solid && active ? (pressed ? 0.78 : 0.88) : 1)
+      .scaleEffect(kind != .row && pressed && !reduceMotion ? 0.96 : 1)
+      .onHover { hovering = $0 }
+      .animation(.easeOut(duration: Motion.quick), value: hovering)
+      .animation(.easeOut(duration: Motion.quick), value: configuration.isPressed)
+  }
+
+  private var pressed: Bool { enabled && configuration.isPressed }
+  private var active: Bool { enabled && (hovering || configuration.isPressed) }
+  private var fill: Double { pressed ? 0.1 : (enabled && hovering ? 0.055 : 0) }
+}
+
+// Numbers that change while on screen roll to the new value; the first render
+// shows the value as is.
+extension View {
+  func rolling(_ value: Double?) -> some View { modifier(Rolling(value: value)) }
+}
+
+private struct Rolling: ViewModifier {
+  let value: Double?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  func body(content: Content) -> some View {
+    content.contentTransition(.numericText(value: value ?? 0))
+      .animation(reduceMotion ? nil : Motion.ease, value: value)
+  }
+}

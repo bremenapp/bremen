@@ -152,7 +152,7 @@ private struct SectionHead: View {
         Image(systemName: "plus").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.fog)
           .frame(width: 26, height: 26).contentShape(Rectangle())
       }
-      .buttonStyle(.plain).help(add).accessibilityLabel(add)
+      .buttonStyle(.tactile).help(add).accessibilityLabel(add)
     }
   }
 }
@@ -231,7 +231,7 @@ private struct CrewRow: View {
               Palette.faint, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
           .contentShape(Rectangle())
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.tactile(.ghost)).menuIndicator(.hidden).fixedSize()
         .disabled(model.busy).help("이 크루에 역할 넣기")
       }
       .padding(.leading, 16)
@@ -245,7 +245,7 @@ private struct CrewRow: View {
         Image(systemName: "ellipsis").font(.system(size: 12)).foregroundStyle(Palette.fog)
           .frame(width: 26, height: 30)
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+      .menuStyle(.button).buttonStyle(.tactile(.ghost)).menuIndicator(.hidden).fixedSize()
       .accessibilityLabel("\(team.config.name) 크루 메뉴")
     }
     .padding(.vertical, 10)
@@ -302,7 +302,7 @@ private struct DeleteCrewDialog: View {
               }
               .padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.tactile)
             .accessibilityAddTraits(replacement == other.reference.id ? .isSelected : [])
             if other.id != others.last?.id { Rectangle().fill(Palette.rule).frame(height: 1) }
           }
@@ -324,7 +324,7 @@ private struct DeleteCrewDialog: View {
             .background(RoundedRectangle(cornerRadius: 5).fill(Palette.red))
             .opacity(choosing && replacement == nil ? 0.4 : 1)
         }
-        .buttonStyle(.plain).disabled(model.busy || (choosing && replacement == nil))
+        .buttonStyle(.tactile).disabled(model.busy || (choosing && replacement == nil))
         .keyboardShortcut(.defaultAction)
       }
       .padding(.top, 6)
@@ -391,7 +391,7 @@ private struct Chip: View {
           Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.fog)
             .frame(width: 16, height: 16).background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
         }
-        .buttonStyle(.plain).help("이 크루에서 빼기").accessibilityLabel("\(member.name) 빼기")
+        .buttonStyle(.tactile).help("이 크루에서 빼기").accessibilityLabel("\(member.name) 빼기")
       }
     }
     .padding(.leading, lead ? 5 : 8).padding(.trailing, 10).frame(height: 30)
@@ -440,7 +440,7 @@ private struct RoleCard: View {
           selected ? Palette.black : Palette.rule, lineWidth: selected ? 2 : 1))
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
   }
 }
 
@@ -579,7 +579,7 @@ private struct RoleEditor: View {
           Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(Palette.fog)
             .frame(width: 26, height: 26)
         }
-        .buttonStyle(.plain).disabled(!usedBy.isEmpty || model.busy)
+        .buttonStyle(.tactile).disabled(!usedBy.isEmpty || model.busy)
         .help(usedBy.isEmpty ? "삭제" : "쓰는 크루에서 먼저 빼 주세요")
         .accessibilityLabel("삭제")
       }
@@ -607,7 +607,7 @@ private struct RoleEditor: View {
                 draft.symbol == symbol ? Palette.black : .clear))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
         .accessibilityLabel(symbol.rawValue)
         .accessibilityAddTraits(draft.symbol == symbol ? .isSelected : [])
       }
@@ -780,7 +780,7 @@ private struct ExecutionFields: View {
             }
             .padding(.horizontal, 10).frame(height: 32).boxed()
           }
-          .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+          .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
         }
         Field(label: "effort") {
           effortMenu.frame(width: 84)
@@ -799,7 +799,7 @@ private struct ExecutionFields: View {
                   .background(RoundedRectangle(cornerRadius: 5).fill(speed == value ? Palette.sheet : .clear))
                   .contentShape(Rectangle())
               }
-              .buttonStyle(.plain).disabled(!usable).opacity(usable ? 1 : 0.4)
+              .buttonStyle(.tactile).disabled(!usable).opacity(usable ? 1 : 0.4)
               .help(blocked?.message ?? "")
             }
           }
@@ -827,7 +827,7 @@ private struct ExecutionFields: View {
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+      .menuStyle(.button).buttonStyle(.tactile(.ghost)).menuIndicator(.hidden)
     case .modelDefined:
       Text("모델이 정함").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
@@ -877,7 +877,7 @@ private struct ConversationField: View {
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+      .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
     }
   }
 }
@@ -990,7 +990,7 @@ private struct CrewButton: View {
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primary ? Palette.black : Palette.rule))
         .opacity(enabled ? 1 : 0.4)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
   }
 }
 
@@ -1001,7 +1001,7 @@ private struct LinkLike: View {
     Button(action: action) {
       Text(title).font(Typeface.text(12, .medium)).underline().foregroundStyle(Palette.black)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
   }
 }
 

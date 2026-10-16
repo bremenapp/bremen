@@ -10,8 +10,10 @@ case "${1:-}" in
   *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug]' >&2; exit 1 ;;
 esac
 app="target/macos/$profile/Sitta.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/Info.plist"
+rm -rf "$app/Contents/Resources/Fonts"
+cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
 xcrun swiftc -swift-version 6 -O -target "$(uname -m)-apple-macosx14.0" \
   -import-objc-header apps/macos/Bridge.h apps/macos/*.swift \
   -L "target/$profile" -lsitta_desktop -liconv \

@@ -76,7 +76,7 @@ struct TrashScreen: View {
             Text("이전 작업 더 보기").font(Typeface.text(12, .medium)).foregroundStyle(Palette.black)
               .underline().padding(.vertical, 12)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.tactile)
         }
       }
     }
@@ -120,7 +120,7 @@ private struct TrashRow: View {
           .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
           .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).frame(width: 70, alignment: .trailing)
+      .buttonStyle(.tactile).frame(width: 70, alignment: .trailing)
       .disabled(model.busy || model.closing || row.purging || expired)
       .opacity(model.busy || row.purging || expired ? 0.4 : 1)
     }
