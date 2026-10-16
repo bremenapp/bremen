@@ -16,6 +16,7 @@ struct WorkspaceView: View {
   @AppStorage("onboarded") private var onboarded = false
   @AppStorage("sidebarHidden") private var sidebarHidden = false
   @State private var width: CGFloat = 1280
+  @State private var searchRequested = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
 
@@ -92,6 +93,7 @@ struct WorkspaceView: View {
 
   private var workspace: some View {
     HStack(spacing: 0) {
+      shortcuts.frame(width: 0)
       if sidebarShown { sidebar.transition(.move(edge: .leading)) }
       screen
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -112,6 +114,26 @@ struct WorkspaceView: View {
       }
     }
   }
+  // The button and ⌘N share this path: always a fresh draft.
+  private func startNewTask() {
+    model.startNewDraft()
+    newTask = true
+    crewOpen = false
+    showingTrash = false
+  }
+  // ⌘N and ⌘K work while the sidebar is hidden; ⌘K brings it back to search.
+  private var shortcuts: some View {
+    ZStack {
+      Button("새 작업", action: startNewTask).keyboardShortcut("n")
+        .disabled(!model.opened || model.closing)
+      Button("검색") {
+        if !sidebarShown { toggleSidebar() }
+        searchRequested = true
+      }
+      .keyboardShortcut("k")
+    }
+    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+  }
   private var taskScreenShown: Bool {
     !showingTrash && !crewOpen && !newTask && model.selected != nil
   }
@@ -119,13 +141,7 @@ struct WorkspaceView: View {
   private var sidebar: some View {
     Sidebar(
       model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
-      newTask: {
-        // The button and ⌘N share this path: always a fresh draft.
-        model.startNewDraft()
-        newTask = true
-        crewOpen = false
-        showingTrash = false
-      },
+      searchRequested: $searchRequested, newTask: startNewTask,
       openCrew: {
         crewOpen = true
         newTask = false
@@ -230,7 +246,9 @@ struct WorkspaceView: View {
   }
   private func paneBinding(_ id: Int64) -> Binding<Bool> {
     Binding(
-      get: { paneChoice[id] ?? !(model.changes?.files.isEmpty ?? true) },
+      // In a narrow window the pane waits for the user, so opening a task
+      // does not take the sidebar away.
+      get: { paneChoice[id] ?? (!(model.changes?.files.isEmpty ?? true) && width >= Self.roomy) },
       set: { paneChoice[id] = $0 })
   }
 }

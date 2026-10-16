@@ -9,6 +9,8 @@ struct Sidebar: View {
   @ObservedObject var model: AppModel
   var crewOpen = false
   var trashOpen = false
+  // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
+  @Binding var searchRequested: Bool
   let newTask: () -> Void
   let openCrew: () -> Void
   let openTrash: () -> Void
@@ -32,12 +34,11 @@ struct Sidebar: View {
       .padding(.trailing, 10).frame(height: Toolbar.height)
       VStack(alignment: .leading, spacing: 1) {
         NavRow(symbol: "plus", title: "새 작업", key: "⌘N", action: newTask)
-          .keyboardShortcut("n").disabled(!model.opened || model.closing)
+          .disabled(!model.opened || model.closing)
         if searching {
           searchField
         } else {
           NavRow(symbol: "magnifyingglass", title: "검색", key: "⌘K") { startSearch() }
-            .keyboardShortcut("k")
         }
         NavRow(symbol: "person.2", title: "크루", selected: crewOpen, action: openCrew)
       }
@@ -103,6 +104,11 @@ struct Sidebar: View {
     }
     .frame(width: 256)
     .background(Palette.side)
+    .onChange(of: searchRequested, initial: true) { _, requested in
+      guard requested else { return }
+      searchRequested = false
+      startSearch()
+    }
   }
 
   private var searchField: some View {
