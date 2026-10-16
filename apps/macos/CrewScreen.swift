@@ -37,18 +37,23 @@ struct CrewScreen: View {
   }
 
   var body: some View {
+    VStack(spacing: 0) {
+      ScreenBar {
+        Text("크루").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        CrewButton(title: "모델 추천") { recommending = true }
+          .popover(isPresented: $recommending, arrowEdge: .bottom) {
+            RecommendStart(model: model) { recommending = false }
+          }
+      }
+      columns
+    }
+  }
+
+  private var columns: some View {
     HStack(spacing: 0) {
       ScrollView {
         VStack(alignment: .leading, spacing: 22) {
-          HStack {
-            Text("크루").font(Typeface.text(17, .bold)).foregroundStyle(Palette.black)
-            Spacer()
-            CrewButton(title: "모델 추천") { recommending = true }
-              .popover(isPresented: $recommending, arrowEdge: .bottom) {
-                RecommendStart(model: model) { recommending = false }
-              }
-          }
-          .frame(height: 52)
           if model.roleRecommendation != nil { RecommendResults(model: model) }
           crewsSection
           rolesSection
@@ -56,7 +61,7 @@ struct CrewScreen: View {
             Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           }
         }
-        .padding(.horizontal, 24).padding(.bottom, 24)
+        .padding(.horizontal, 24).padding(.top, 6).padding(.bottom, 24)
       }
       .frame(minWidth: 420, maxWidth: .infinity)
       Rectangle().fill(Palette.rule).frame(width: 1)

@@ -95,17 +95,7 @@ struct WorkspaceView: View {
     HStack(spacing: 0) {
       shortcuts.frame(width: 0)
       if sidebarShown { sidebar.transition(.move(edge: .leading)) }
-      screen
-        .safeAreaInset(edge: .top, spacing: 0) {
-          // The task screen puts these in its own toolbar row.
-          if !sidebarShown && !taskScreenShown {
-            HStack {
-              leadingControls
-              Spacer()
-            }
-            .padding(.leading, Toolbar.lights).frame(height: Toolbar.height)
-          }
-        }
+      screen.environment(\.toolbarLeading, sidebarShown ? nil : AnyView(leadingControls))
     }
     .background {
       GeometryReader { proxy in
@@ -134,10 +124,6 @@ struct WorkspaceView: View {
     }
     .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
   }
-  private var taskScreenShown: Bool {
-    !showingTrash && !crewOpen && !newTask && model.selected != nil
-  }
-
   private var sidebar: some View {
     Sidebar(
       model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
@@ -169,10 +155,7 @@ struct WorkspaceView: View {
     } else if let id = model.selected {
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          TaskHeader(
-            model: model, paneOpen: paneBinding(id), title: title(id), project: project(id),
-            leading: sidebarShown ? nil : AnyView(leadingControls)
-          ) {
+          TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id), project: project(id)) {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
               title: "작업을 휴지통으로 이동할까요?",
