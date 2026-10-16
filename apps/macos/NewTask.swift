@@ -132,6 +132,7 @@ struct NewTaskScreen: View {
           .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
           .frame(minHeight: 44, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
           .focused($focused).accessibilityLabel("새 작업 요청")
+          .sendsOnReturn($model.newRequest) { if sendable { send() } }
       }
       HStack(spacing: 8) {
         if model.projectInfo?.git != nil { branchChip }
@@ -143,7 +144,7 @@ struct NewTaskScreen: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
         }
         .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("보내고 실행, ⌘↩")
+        .disabled(!sendable).help("↩ 보내고 실행, ⇧↩ 줄바꿈")
       }
     }
     .padding(14)

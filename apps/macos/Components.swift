@@ -9,9 +9,19 @@ import SwiftUI
 @MainActor
 final class ModalCenter: ObservableObject {
   @Published fileprivate var card: AnyView?
+  private var onDismiss: (() -> Void)?
 
-  func present<Card: View>(@ViewBuilder _ card: () -> Card) { self.card = AnyView(card()) }
-  func dismiss() { card = nil }
+  func present<Card: View>(onDismiss: (() -> Void)? = nil, @ViewBuilder _ card: () -> Card) {
+    self.onDismiss?()
+    self.onDismiss = onDismiss
+    self.card = AnyView(card())
+  }
+  func dismiss() {
+    card = nil
+    let done = onDismiss
+    onDismiss = nil
+    done?()
+  }
 
   // A yes/no question. A destructive action gets the red button.
   func confirm(
@@ -277,5 +287,67 @@ struct WorkingDot: View {
         withAnimation(.easeInOut(duration: 0.8).repeatForever()) { breathe = true }
       }
       .accessibilityLabel("진행 중")
+  }
+}
+
+// Saved evidence or the task's full diff, in a card over the window. Each
+// changed file shows its colored patch.
+struct DetailCard: View {
+  let title: String
+  let text: String
+  let changes: WorkspaceChanges?
+  let close: () -> Void
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text(title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+        if let changes {
+          Text("\(changes.files.count)개 파일").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+        }
+        Spacer()
+        Button(action: close) {
+          Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
+        }
+        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("닫기")
+      }
+      .padding(.horizontal, 18).frame(height: 48)
+      Rectangle().fill(Palette.rule).frame(height: 1)
+      ScrollView([.vertical, .horizontal]) {
+        VStack(alignment: .leading, spacing: 18) {
+          if let changes {
+            if changes.files.isEmpty {
+              Text("바뀐 파일이 없어요").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+            }
+            ForEach(changes.files, id: \.display_path) { file in
+              VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                  Text(file.display_path).font(Typeface.mono(12, .semibold)).foregroundStyle(Palette.black)
+                  if let add = file.additions, add > 0 {
+                    Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
+                  }
+                  if let del = file.deletions, del > 0 {
+                    Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
+                  }
+                }
+                if let patch = file.patch, !file.patch_omitted {
+                  PatchText(patch: patch)
+                } else {
+                  Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(12))
+                    .foregroundStyle(Palette.fog)
+                }
+              }
+            }
+          } else {
+            Text(text).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink).textSelection(.enabled)
+              .fixedSize()
+          }
+        }
+        .padding(18)
+        // A short diff starts at the top left instead of floating in the middle.
+        .frame(minWidth: 760, minHeight: 511, alignment: .topLeading)
+      }
+    }
+    .frame(width: 760, height: 560)
   }
 }

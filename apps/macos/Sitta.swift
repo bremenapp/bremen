@@ -1,16 +1,30 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let model = AppModel()
+  let modal = ModalCenter()
   private var window: NSWindow?
   private var terminating = false
+  // The user chose to stop running work in the quit dialog.
+  private var quitConfirmed = false
+  private var badge: AnyCancellable?
+  private var closeNoticeShown: Bool {
+    get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
+    set { UserDefaults.standard.set(newValue, forKey: "closeNoticeShown") }
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     installMenus()
     showWindow()
     model.open()
+    // The Dock badge counts tasks waiting for the user (canvas board 12).
+    badge = model.$home.sink { home in
+      let count = home?.response_needed ?? 0
+      NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+    }
   }
   func applicationDidBecomeActive(_ notification: Notification) {
     model.checkCLIUpdates(force: false)
@@ -33,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.minSize = NSSize(width: 820, height: 620)
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.contentView = NSHostingView(rootView: WorkspaceView(model: model))
+    window.contentView = NSHostingView(rootView: WorkspaceView(model: model, modal: modal))
     window.center()
     window.makeKeyAndOrderFront(nil)
     self.window = window
@@ -41,6 +55,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     NSApp.activate(ignoringOtherApps: true)
   }
   @objc func showSettings() { SettingsWindowController.shared.show(model) }
+  // The first close says once that work keeps going without the window.
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard !closeNoticeShown else { return true }
+    modal.present {
+      DialogCard(
+        title: "창을 닫아도 작업은 계속돼요",
+        message: "실행 중인 작업은 창 없이 이어 가요. Dock의 Sitta를 누르면 다시 열리고, 끝내려면 Sitta 종료(⌘Q)를 고르세요."
+      ) {
+        Button("창 닫기") {
+          self.closeNoticeShown = true
+          self.modal.dismiss()
+          sender.close()
+        }
+        .buttonStyle(DialogButton(kind: .primary)).keyboardShortcut(.defaultAction)
+      }
+    }
+    return false
+  }
   func windowWillClose(_ notification: Notification) {
     model.detached()
     window = nil
@@ -53,6 +85,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard !terminating else { return .terminateLater }
+    // Quitting stops running work, so ask first (canvas board 13). Closing the
+    // window does not stop anything.
+    let active = model.taskRows.filter { [.running, .stopping, .waiting].contains($0.status?.kind) }.count
+    if active > 0 && !quitConfirmed {
+      showWindow()
+      modal.present {
+        DialogCard(
+          title: "실행 중인 작업 \(active)개를 멈추고 종료할까요?",
+          message: "창만 닫으면 작업은 계속돼요. 종료하면 실행을 정리하고, 다음에 열 때 멈춘 지점부터 볼 수 있어요."
+        ) {
+          Button("취소") { self.modal.dismiss() }
+            .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
+          Button("창만 닫기") {
+            self.closeNoticeShown = true
+            self.modal.dismiss()
+            self.window?.close()
+          }
+          .buttonStyle(DialogButton(kind: .secondary))
+          Button("멈추고 종료") {
+            self.quitConfirmed = true
+            self.modal.dismiss()
+            NSApp.terminate(nil)
+          }
+          .buttonStyle(DialogButton(kind: .primary)).keyboardShortcut(.defaultAction)
+        }
+      }
+      return .terminateCancel
+    }
     terminating = true
     model.shutdown { [weak self] success in
       guard let self else { return }
@@ -60,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sender.reply(toApplicationShouldTerminate: true)
       } else {
         self.terminating = false
+        self.quitConfirmed = false
         sender.reply(toApplicationShouldTerminate: false)
         self.showWindow()
         let alert = NSAlert()
