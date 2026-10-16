@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Modal cards and segmented choices drawn in the canvas style (board 13)
@@ -195,6 +196,12 @@ struct CapSlider: View {
       ZStack(alignment: .leading) {
         Capsule().fill(Palette.branch).frame(height: 4)
         Capsule().fill(Palette.black).frame(width: max(0, x), height: 4)
+        // A tick every 10%; the value snaps to one when dragged close to it.
+        ForEach(ticks, id: \.self) { tick in
+          Capsule().fill(tick == value ? Palette.black : Palette.faint)
+            .frame(width: 1.5, height: tick == value ? 10 : 6)
+            .offset(x: width * fraction(of: tick) - 0.75, y: 9)
+        }
         Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.black, lineWidth: 2))
           .frame(width: 16, height: 16)
           .scaleEffect(dragging && !reduceMotion ? 1.15 : 1)
@@ -215,7 +222,7 @@ struct CapSlider: View {
           }
       )
     }
-    .frame(height: 18)
+    .frame(height: 30, alignment: .top)
     .opacity(enabled ? 1 : 0.4)
     .animation(.easeOut(duration: Motion.quick), value: dragging)
     .focusable().focused($focused)
@@ -229,12 +236,22 @@ struct CapSlider: View {
     }
   }
 
-  private var fraction: CGFloat {
+  private var fraction: CGFloat { fraction(of: value) }
+  private func fraction(of value: Double) -> CGFloat {
     CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
   }
+  private var ticks: [Double] {
+    stride(from: (range.lowerBound / 10).rounded(.up) * 10, through: range.upperBound, by: 10).map { $0 }
+  }
+  // Within 2 points of a tick the value lands on it, with a tap from the trackpad.
   private func set(_ fraction: CGFloat) {
     let raw = range.lowerBound + Double(min(max(fraction, 0), 1)) * (range.upperBound - range.lowerBound)
-    value = raw.rounded()
+    let near = ticks.min { abs($0 - raw) < abs($1 - raw) }
+    let next = near.map { abs($0 - raw) <= 2 ? $0 : raw.rounded() } ?? raw.rounded()
+    if next != value, ticks.contains(next) {
+      NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+    value = next
   }
   private func step(_ delta: Double) -> KeyPress.Result {
     guard enabled else { return .ignored }

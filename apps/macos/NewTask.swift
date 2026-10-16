@@ -87,7 +87,7 @@ struct NewTaskScreen: View {
           .padding(.horizontal, 8)
         }
       }
-      .frame(maxWidth: TrunkView.column)
+      .frame(maxWidth: 720)
       .padding(.horizontal, 24)
       Spacer(minLength: 24)
     }

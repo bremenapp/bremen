@@ -21,6 +21,7 @@ struct WorkspaceView: View {
   @AppStorage("sidebarHidden") private var sidebarHidden = false
   @State private var width: CGFloat = 1280
   @State private var searchRequested = false
+  @State private var fullScreen = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
 
@@ -59,6 +60,12 @@ struct WorkspaceView: View {
       if model.opened && !model.closing && !onboarding { startNewTask() }
     }
     .onReceive(commands.search) { if !onboarding { searchTasks() } }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+      fullScreen = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+      fullScreen = false
+    }
     .onReceive(commands.toggleSidebar) { if !onboarding { toggleSidebar() } }
   }
 
@@ -135,7 +142,7 @@ struct WorkspaceView: View {
         newTask = false
         crewOpen = false
         showingTrash = false
-      }, compact: !sidebarShown, toggle: toggleSidebar, search: searchTasks)
+      }, compact: !sidebarShown, toggle: toggleSidebar, fullScreen: fullScreen, search: searchTasks)
   }
 
   @ViewBuilder private var screen: some View {
@@ -156,7 +163,8 @@ struct WorkspaceView: View {
               action: "휴지통으로 이동"
             ) { model.trashTask(task.id) }
           }
-          TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report).id(id)
+          TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report, column: column(id))
+            .id(id)
           VStack(alignment: .leading, spacing: 10) {
             if let report = model.report, !report.tokens.isEmpty,
               !model.trunk.contains(where: \.isFinalLead)
@@ -174,20 +182,15 @@ struct WorkspaceView: View {
               }
             }
             ResponseCard(model: model)
-            // The open changes pane already shows where the work happens.
-            Composer(model: model, showsPlace: !paneBinding(id).wrappedValue)
+            Composer(model: model)
           }
-          .frame(maxWidth: TrunkView.column)
+          .frame(maxWidth: column(id))
           .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .background(Palette.sheet)
         if paneBinding(id).wrappedValue {
-          ChangesPane(
-            changes: model.changes, workspace: model.workspace,
-            pullRequest: model.taskRows.first { $0.id == id }?.status?.pull_request_url,
-            openAll: model.diff
-          )
+          ChangesPane(changes: model.changes, openAll: model.diff)
           .transition(.move(edge: .trailing))
         }
       }
@@ -212,6 +215,12 @@ struct WorkspaceView: View {
     }
   }
 
+  // The centre's width decides the column: the window less the sidebar and pane.
+  private func column(_ id: Int64) -> CGFloat {
+    let side = sidebarShown ? 256 : Sidebar.railWidth
+    let pane: CGFloat = paneBinding(id).wrappedValue ? 296 : 0
+    return TrunkView.column(for: width - side - pane - 48)
+  }
   private func project(_ id: Int64) -> String {
     let path = model.taskRows.first { $0.id == id }?.project ?? ""
     return (path as NSString).lastPathComponent
