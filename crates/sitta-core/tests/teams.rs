@@ -3413,6 +3413,18 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
         .find(|r| r.name == "Screen check")
         .unwrap();
     assert!(role.requires_computer_use);
+    let displayed = serde_json::to_value(&screen).unwrap();
+    assert_eq!(
+        displayed["tool_unavailability"].as_str(),
+        Some(
+            team.config
+                .configured_execution(&role.id, None)
+                .unwrap_err()
+                .to_string()
+                .as_str()
+        )
+    );
+    assert!(serde_json::to_value(&lead).unwrap()["tool_unavailability"].is_null());
     assert!(team
         .config
         .configured_execution(&role.id, None)

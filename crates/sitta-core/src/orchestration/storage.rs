@@ -165,6 +165,12 @@ fn previous_orchestration_request(
 }
 
 pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+    if flow.next_instruction.is_some()
+        && (!matches!(flow.action, Action::Complete { .. } | Action::Reply)
+            || crate::messages::pending(db, flow.task_id)? != 0)
+    {
+        flow.next_instruction = None;
+    }
     let next = flow
         .revision
         .checked_add(1)
@@ -369,6 +375,7 @@ impl Store {
             verification: None,
             user_message: None,
             last_response: None,
+            next_instruction: None,
             consumed_user_message: None,
             orchestration_request: Some(bootstrap),
             decision_repair: None,
@@ -673,6 +680,7 @@ impl Store {
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
+        next.next_instruction = super::conversation::suggestion(&team, &next, &decision);
         next.action = decision.action.clone();
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {

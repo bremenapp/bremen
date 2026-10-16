@@ -78,6 +78,7 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
+    pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
     pub task_plan: Option<crate::TaskPlanState>,
@@ -253,7 +254,30 @@ impl TaskController {
         } else {
             None
         };
+        let next_instruction = if task.state == TaskState::Completed
+            && matches!(
+                flow.action,
+                flow::Action::Complete { .. } | flow::Action::Reply
+            )
+            && !state.closed
+            && !state.running
+            && !state.cancelling
+            && !state.recovering
+            && state.pending.is_none()
+            && state.waiting_until.is_none()
+            && owner.is_none()
+            && flow.active.is_none()
+            && flow.pending_conversation.is_none()
+            && flow.decision_repair.is_none()
+            && limit.is_none()
+            && outstanding_messages == 0
+        {
+            flow::normalize_next_instruction(flow.next_instruction.as_deref())
+        } else {
+            None
+        };
         Ok(Snapshot {
+            next_instruction,
             session: self.session.clone(),
             revision: state.revision,
             workflow_revision: flow.revision,

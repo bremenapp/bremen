@@ -94,9 +94,22 @@ fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> R
     assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
     assert!(p.store.publications(p.task.id)?.is_empty());
-    let git_state = p.store.git_delivery_status(p.task.id)?;
-    assert!(git_state.changes.is_empty());
-    assert_ne!(git_state.head_commit, git_state.baseline_commit);
+    let status = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&p.workspace)
+        .args(["status", "--porcelain"])
+        .output()?;
+    assert!(status.status.success() && status.stdout.is_empty());
+    let head = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&p.workspace)
+        .args(["rev-parse", "HEAD"])
+        .output()?;
+    assert!(head.status.success());
+    assert_ne!(
+        String::from_utf8(head.stdout)?.trim(),
+        p.store.git_workspace(p.task.id)?.unwrap().source_head
+    );
     assert!(!p
         .store
         .git_workspace(p.task.id)?

@@ -322,6 +322,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     let mut proposal = serde_json::to_value(&flow::Decision {
+        next_instruction: None,
         notes: vec![],
         pull_request: None,
         response: Some("사용자에게 전달할 응답입니다.".into()),
@@ -2919,6 +2920,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                     &p,
                     provider,
                     &serde_json::to_string(&flow::Decision {
+                        next_instruction: None,
                         notes: vec![],
                         pull_request: None,
                         response: Some("Completed result explained".into()),
@@ -4141,6 +4143,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
                 &p,
                 Provider::Gemini,
                 &serde_json::to_string(&flow::Decision {
+                    next_instruction: None,
                     notes: vec![],
                     pull_request: None,
                     response: Some("Completed result explained".into()),

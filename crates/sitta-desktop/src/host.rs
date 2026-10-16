@@ -196,16 +196,6 @@ pub(super) enum Request {
     ContinueWithoutWorktree {
         operation_id: String,
     },
-    DeliveryStatus {
-        task_id: i64,
-        session: String,
-    },
-    DeliverTask {
-        task_id: i64,
-        session: String,
-        message_id: String,
-        intent: DeliveryIntent,
-    },
     PrepareTask {
         task_id: i64,
     },
@@ -246,14 +236,6 @@ pub(super) enum WorkspaceMode {
     Auto,
     Current,
     GitWorktree,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum DeliveryIntent {
-    PublishReview,
-    BringBack,
-    ResolveConflicts,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -930,75 +912,6 @@ impl AppHost {
         Ok(response)
     }
 
-    fn delivery_status(&mut self, task_id: i64, session: &str) -> Result<Value> {
-        self.check_view(task_id, session)?;
-        let location = self.store.workspace_location(task_id)?;
-        let control = self
-            .view
-            .as_ref()
-            .context("작업을 선택하세요")?
-            .1
-            .snapshot()?;
-        let blocked_reason = if control.recovering || control.recovery.is_some() {
-            Some("cleanup_required")
-        } else if control.pending.is_some()
-            || control.question.is_some()
-            || control.limit_question.is_some()
-        {
-            Some("question_pending")
-        } else if control.running || control.cancelling || control.pending_messages > 0 {
-            Some("working")
-        } else {
-            None
-        };
-        let git = if blocked_reason.is_none() && location.mode == WorkspaceKind::GitWorktree {
-            Some(self.store.git_delivery_status(task_id)?)
-        } else {
-            None
-        };
-        let conflict = git
-            .as_ref()
-            .is_some_and(|g| g.operation_in_progress || g.changes.iter().any(|f| f.conflicted));
-        Ok(json!({"workspace": location, "git": git,
-            "actions": {"publish_review": git.is_some() && !conflict, "bring_back": git.is_some() && !conflict && location.base_branch.is_some(), "resolve_conflicts": conflict},
-            "blocked_reason": blocked_reason, "remote_status": "unknown"}))
-    }
-
-    fn deliver_task(
-        &mut self,
-        task_id: i64,
-        session: String,
-        message_id: String,
-        intent: DeliveryIntent,
-    ) -> Result<Value> {
-        let status = self.delivery_status(task_id, &session)?;
-        let key = match intent {
-            DeliveryIntent::PublishReview => "publish_review",
-            DeliveryIntent::BringBack => "bring_back",
-            DeliveryIntent::ResolveConflicts => "resolve_conflicts",
-        };
-        ensure!(
-            status["actions"][key] == true,
-            "현재 작업에서는 이 결과 반영 요청을 사용할 수 없습니다"
-        );
-        let text = match intent {
-            DeliveryIntent::PublishReview => "이 작업의 결과를 검토받을 수 있도록 PR로 게시해 주세요. 실제 로컬·원격 상태와 검증 결과를 확인하고 필요한 커밋과 푸시를 진행해 주세요.".to_owned(),
-            DeliveryIntent::BringBack => format!("이 작업의 결과를 시작 브랜치({})에 반영해 주세요. 원본의 미커밋 변경과 다른 작업을 보존하고, 충돌이나 권한 제한이 있으면 확인해 주세요.", status["workspace"]["base_reference"].as_str().or_else(|| status["workspace"]["base_branch"].as_str()).unwrap()),
-            DeliveryIntent::ResolveConflicts => "이 작업의 결과 반영 중 생긴 충돌을 확인하고 해결해 주세요. 양쪽 변경의 의도를 보존하고 해결 후 검증해 주세요.".to_owned(),
-        };
-        self.view
-            .as_mut()
-            .context("작업을 선택하세요")?
-            .1
-            .apply(interactive::Action::Message {
-                session,
-                message_id,
-                text,
-                reply_to: None,
-            })?;
-        self.current(None)
-    }
-
     fn ensure_creation_released(&self, task_id: i64) -> Result<()> {
         // Read after commit before inspecting the reservation that the worker
         // records before commit; an unpublished task cannot pass this check.
@@ -1450,13 +1363,6 @@ impl AppHost {
             Request::ContinueWithoutWorktree { operation_id } => {
                 self.stop_creation(&operation_id, true)
             }
-            Request::DeliveryStatus { task_id, session } => self.delivery_status(task_id, &session),
-            Request::DeliverTask {
-                task_id,
-                session,
-                message_id,
-                intent,
-            } => self.deliver_task(task_id, session, message_id, intent),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
                 self.open_task(task_id)

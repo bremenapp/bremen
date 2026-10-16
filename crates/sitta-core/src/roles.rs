@@ -151,10 +151,29 @@ pub struct RoleFunction {
     pub calls_model: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleRevision {
     pub reference: RoleRef,
     pub definition: RoleDefinition,
+}
+
+/// Shared with execution admission; null only means no known tool blocker.
+pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'static str> {
+    requires_computer_use.then_some("Computer Use를 실행할 수 없습니다. 현재 Sitta의 Codex·Claude·Gemini 연결에는 호출별 승인과 종료 확인을 지원하는 화면 도구가 없습니다. 화면 작업은 직접 수행하고 결과를 알려 주세요")
+}
+
+impl Serialize for RoleRevision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut value = serializer.serialize_struct("RoleRevision", 3)?;
+        value.serialize_field("reference", &self.reference)?;
+        value.serialize_field("definition", &self.definition)?;
+        value.serialize_field(
+            "tool_unavailability",
+            &role_tool_unavailability(self.definition.requires_computer_use),
+        )?;
+        value.end()
+    }
 }
 
 impl RoleRevision {

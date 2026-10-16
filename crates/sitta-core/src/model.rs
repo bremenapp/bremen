@@ -179,8 +179,8 @@ pub struct GitDiff {
     pub truncated: bool,
 }
 
-/// Local Git state for reviewing a managed task before delivery. This is an
-/// observation, not permission to commit, push, or create a pull request.
+/// Historical fixed-publisher data, retained only to decode saved publications.
+/// No current status calculation or execution uses this record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitDeliveryStatus {
     pub task_id: i64,

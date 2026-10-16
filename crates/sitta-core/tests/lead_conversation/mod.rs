@@ -447,3 +447,185 @@ fn conversation_connection_quota_before_launch_preserves_the_accepted_decision()
     assert!(p.store.limit_question(p.task.id)?.is_some());
     Ok(())
 }
+
+fn suggestion_snapshot(p: &Project, models: &Models) -> Result<sitta_core::interactive::Snapshot> {
+    let controller = sitta_core::interactive::TaskController::new(
+        &p.db,
+        p.task.id,
+        sitta_core::interactive::RuntimeConfig {
+            clients: models.clients.clone(),
+            policy: models.policy.clone(),
+        },
+    )?;
+    controller.snapshot()
+}
+
+fn suggest(p: &Project, action: flow::Action, value: Option<&str>) -> Result<()> {
+    let mut proposal: serde_json::Value = serde_json::from_str(&decision(p, action))?;
+    if matches!(proposal["action"]["kind"].as_str(), Some("reply")) {
+        proposal["plan"] = serde_json::Value::Null;
+        proposal["contribution"] = serde_json::Value::Null;
+    }
+    proposal["next_instruction"] = json!(value);
+    response(p, Provider::Codex, &proposal.to_string(), None)
+}
+
+#[test]
+fn next_instruction_uses_existing_lead_and_conversation_turns_and_clears_on_message() -> Result<()>
+{
+    for enabled in [false, true] {
+        let (mut p, models) = configured(enabled)?;
+        suggest(
+            &p,
+            lead_supervision::complete(),
+            Some("  다음\n\t변경을 검토해 줘  "),
+        )?;
+        models.advance(&mut p, &mut Host::new())?;
+        assert!(suggestion_snapshot(&p, &models)?.next_instruction.is_none());
+        if enabled {
+            response(
+                &p,
+                Provider::Claude,
+                r#"{"response":"결과를 확인했습니다.","question":null,"next_instruction":"후속\r\n변경을 검토해 줘"}"#,
+                None,
+            )?;
+            models.advance(&mut p, &mut Host::new())?;
+            assert!(suggestion_snapshot(&p, &models)?.next_instruction.is_none());
+        }
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        p.reopen()?;
+        let expected = if enabled {
+            "후속 변경을 검토해 줘"
+        } else {
+            "다음 변경을 검토해 줘"
+        };
+        assert_eq!(
+            suggestion_snapshot(&p, &models)?
+                .next_instruction
+                .as_deref(),
+            Some(expected)
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), if enabled { 2 } else { 1 });
+        assert_eq!(
+            report
+                .attempts
+                .iter()
+                .map(|a| a.submitted_turns.unwrap())
+                .sum::<u64>(),
+            if enabled { 2 } else { 1 }
+        );
+        assert!(p.store.user_messages(p.task.id, 0, 100)?.is_empty());
+        let timeline = p.store.timeline(p.task.id, None, 200)?;
+        assert!(!timeline
+            .entries
+            .iter()
+            .any(|e| e.text.contains(expected) || e.detail.contains(expected)));
+        p.store
+            .send_message(p.task.id, "next", "결과를 설명해 줘")?;
+        assert!(p
+            .store
+            .workflow(p.task.id)?
+            .unwrap()
+            .next_instruction
+            .is_none());
+        assert!(suggestion_snapshot(&p, &models)?.next_instruction.is_none());
+        suggest(&p, flow::Action::Reply, Some("수정 내용을 요약해 줘"))?;
+        models.advance(&mut p, &mut Host::new())?;
+        if enabled {
+            assert!(suggestion_snapshot(&p, &models)?.next_instruction.is_none());
+            response(
+                &p,
+                Provider::Claude,
+                r#"{"response":"결과 설명입니다.","question":null,"next_instruction":"수정\n내용을 요약해 줘"}"#,
+                None,
+            )?;
+            models.advance(&mut p, &mut Host::new())?;
+        }
+        assert_eq!(
+            suggestion_snapshot(&p, &models)?
+                .next_instruction
+                .as_deref(),
+            Some("수정 내용을 요약해 줘")
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(
+            report
+                .attempts
+                .iter()
+                .map(|a| a.submitted_turns.unwrap())
+                .sum::<u64>(),
+            if enabled { 4 } else { 2 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn next_instruction_is_optional_bounded_and_absent_for_questions() -> Result<()> {
+    for (action, value, expected) in [
+        (lead_supervision::complete(), None, None),
+        (lead_supervision::complete(), Some(" \n\t".into()), None),
+        (
+            lead_supervision::complete(),
+            Some("가".repeat(200)),
+            Some("가".repeat(160)),
+        ),
+        (
+            flow::Action::Ask {
+                question: "어느 부분인가요?".into(),
+            },
+            Some("보이면 안 되는 제안".into()),
+            None,
+        ),
+    ] {
+        let (mut p, models) = configured(false)?;
+        suggest(&p, action, value.as_deref())?;
+        models.advance(&mut p, &mut Host::new())?;
+        models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(suggestion_snapshot(&p, &models)?.next_instruction, expected);
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn next_instruction_waits_for_conversation_quota_and_falls_back_without_extra_calls() -> Result<()>
+{
+    let (mut p, models) = configured(true)?;
+    suggest(
+        &p,
+        lead_supervision::complete(),
+        Some("다음 검사를 실행해 줘"),
+    )?;
+    models.advance(&mut p, &mut Host::new())?;
+    p.mode(Provider::Claude, "high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let snapshot = suggestion_snapshot(&p, &models)?;
+    assert!(snapshot.limit_question.is_some());
+    assert!(snapshot.next_instruction.is_none());
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+    // A failed writer keeps the Lead's existing suggestion and does not schedule a repair.
+    p.store.answer_limit(
+        p.task.id,
+        snapshot.workflow_revision,
+        LimitChoice::ContinueTo100,
+    )?;
+    response(&p, Provider::Claude, "invalid prose", None)?;
+    models.advance(&mut p, &mut Host::new())?;
+    models.advance(&mut p, &mut Host::new())?;
+    assert_eq!(
+        suggestion_snapshot(&p, &models)?
+            .next_instruction
+            .as_deref(),
+        Some("다음 검사를 실행해 줘")
+    );
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    Ok(())
+}
