@@ -38,7 +38,11 @@ struct LimitCard: View {
           }
         }
         option(.wait, question.waiting ? "리셋까지 기다리는 중" : "리셋까지 기다리기") {
-          Text(Stamp.time(question.resets_ms)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+          HStack(spacing: 6) {
+            // The nuthatch swings on its branch while Sitta waits for the reset.
+            if question.waiting { Mascot(size: 22, swinging: true).accessibilityHidden(true) }
+            Text(Stamp.time(question.resets_ms)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+          }
         }
         if !others.isEmpty { otherModels }
         option(.stop, "멈추기") { EmptyView() }

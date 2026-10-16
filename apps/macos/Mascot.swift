@@ -1,35 +1,100 @@
 import SwiftUI
 
-// The nuthatch from the canvas ("chick", 64×64). Clicking makes it hop and
-// blink; Reduce Motion keeps it still.
+// The nuthatch from the canvas ("chick", 64x64), with board 23's motion:
+// hovering tilts its head; clicking makes it hop, flap three times, wag its
+// tail, blink and drop lime seeds. While waiting for a usage reset it swings
+// gently; that and the trunk's "now" ring are the app's only loops. Reduce
+// Motion keeps it still.
 struct Mascot: View {
   var size: CGFloat = 96
+  var swinging = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var hop = false
-  @State private var blink = false
+  @State private var taps = 0
+  @State private var hovering = false
+  @State private var swing = false
+
+  struct Pose {
+    var hop: CGFloat = 0
+    var wing: Double = 0
+    var tail: Double = 0
+    var blink: Double = 0
+    var seeds: CGFloat = 0
+  }
 
   var body: some View {
-    Canvas { context, canvas in
-      let s = canvas.width / 64
-      context.scaleBy(x: s, y: s)
-      draw(&context)
-    }
-    .frame(width: size, height: size)
-    .offset(y: hop ? -size * 0.08 : 0)
-    .contentShape(Rectangle())
-    .onTapGesture {
-      guard !reduceMotion else { return }
-      withAnimation(.spring(response: 0.22, dampingFraction: 0.45)) { hop = true }
-      blink = true
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { hop = false }
+    KeyframeAnimator(initialValue: Pose(), trigger: taps) { pose in
+      Canvas { context, canvas in
+        let s = canvas.width / 64
+        context.scaleBy(x: s, y: s)
+        draw(&context, pose)
       }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { blink = false }
+      .frame(width: size, height: size)
+      .overlay { seeds(pose.seeds) }
+      .offset(y: -size * 0.1 * pose.hop)
+    } keyframes: { _ in
+      KeyframeTrack(\.hop) {
+        SpringKeyframe(1, duration: 0.2, spring: .init(response: 0.22, dampingRatio: 0.45))
+        SpringKeyframe(0, duration: 0.32, spring: .init(response: 0.3, dampingRatio: 0.6))
+      }
+      KeyframeTrack(\.wing) {
+        CubicKeyframe(-28, duration: 0.06)
+        CubicKeyframe(0, duration: 0.06)
+        CubicKeyframe(-28, duration: 0.06)
+        CubicKeyframe(0, duration: 0.06)
+        CubicKeyframe(-28, duration: 0.06)
+        CubicKeyframe(0, duration: 0.06)
+      }
+      KeyframeTrack(\.tail) {
+        CubicKeyframe(10, duration: 0.1)
+        CubicKeyframe(-8, duration: 0.12)
+        CubicKeyframe(0, duration: 0.12)
+      }
+      KeyframeTrack(\.blink) {
+        LinearKeyframe(1, duration: 0.02)
+        LinearKeyframe(1, duration: 0.12)
+        LinearKeyframe(0, duration: 0.02)
+      }
+      KeyframeTrack(\.seeds) {
+        LinearKeyframe(0, duration: 0.12)
+        CubicKeyframe(1, duration: 0.6)
+        LinearKeyframe(0, duration: 0.01)
+      }
     }
+    .rotationEffect(.degrees(hovering && !reduceMotion ? -6 : 0), anchor: .bottom)
+    .rotationEffect(.degrees(swing ? 5 : (swinging && !reduceMotion ? -5 : 0)), anchor: .top)
+    .animation(.easeOut(duration: Motion.standard), value: hovering)
+    .contentShape(Rectangle())
+    .onHover { hovering = $0 }
+    .onTapGesture { if !reduceMotion { taps += 1 } }
+    .onAppear { startSwing() }
+    .onChange(of: swinging) { _, _ in startSwing() }
     .accessibilityLabel("Sitta 동고비")
   }
 
-  private func draw(_ c: inout GraphicsContext) {
+  private func startSwing() {
+    guard swinging, !reduceMotion else {
+      swing = false
+      return
+    }
+    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { swing = true }
+  }
+
+  // Three lime seeds that fall from the beak and fade.
+  private func seeds(_ t: CGFloat) -> some View {
+    ZStack {
+      ForEach(0..<3, id: \.self) { i in
+        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 0.8))
+          .frame(width: size * 0.06, height: size * 0.06)
+          .offset(
+            x: -size * (0.42 + 0.08 * CGFloat(i)) * (0.6 + 0.4 * t),
+            y: size * (0.05 + 0.35 * t * t) + size * 0.04 * CGFloat(i - 1))
+          .opacity(t > 0 && t < 1 ? Double(1 - t) : 0)
+      }
+    }
+    .allowsHitTesting(false)
+  }
+
+  private func draw(_ c: inout GraphicsContext, _ pose: Pose) {
     let ink = Color(red: 0x1A / 255, green: 0x1C / 255, blue: 0x20 / 255)
     let slate = Color(red: 0x5C / 255, green: 0x66 / 255, blue: 0x76 / 255)
     let belly = Color(red: 0xE5 / 255, green: 0x9A / 255, blue: 0x63 / 255)
@@ -39,6 +104,9 @@ struct Mascot: View {
     var tail = Path()
     tail.addLines([p(50, 37), p(61, 42), p(50, 46)])
     tail.closeSubpath()
+    let wag = CGAffineTransform(translationX: 50, y: 41).rotated(by: pose.tail * .pi / 180)
+      .translatedBy(x: -50, y: -41)
+    tail = tail.applying(wag)
     c.fill(tail, with: .color(slate))
     c.stroke(tail, with: .color(ink), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
 
@@ -71,11 +139,15 @@ struct Mascot: View {
     wing.move(to: p(37, 38))
     wing.addCurve(to: p(49, 43), control1: p(42, 36.5), control2: p(47, 38.5))
     wing.addCurve(to: p(37, 38), control1: p(44.5, 45.5), control2: p(40, 44.5))
+    // The wing flaps from its shoulder at the front edge.
+    let flap = CGAffineTransform(translationX: 37, y: 38).rotated(by: pose.wing * .pi / 180)
+      .translatedBy(x: -37, y: -38)
+    wing = wing.applying(flap)
     c.fill(wing, with: .color(slate))
     c.stroke(wing, with: .color(ink), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
 
     c.fill(Path(ellipseIn: CGRect(x: 18.5, y: 38.6, width: 8, height: 4.8)), with: .color(cheek))
-    if blink {
+    if pose.blink > 0.5 {
       var lid = Path()
       lid.move(to: p(17.4, 32.4))
       lid.addLine(to: p(25.6, 32.4))
