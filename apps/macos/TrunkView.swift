@@ -13,6 +13,8 @@ struct TrunkView: View {
   let items: [TrunkItem]
   let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
+  // The trunk and the message box share one centred column.
+  static let column: CGFloat = 720
   @State private var toggled: Set<String> = []
   // Items already shown when the task opened, including history pages that
   // arrive just after it. Only items added later animate in.
@@ -26,12 +28,13 @@ struct TrunkView: View {
           row(item)
         }
       }
+      .frame(maxWidth: Self.column, alignment: .leading)
       .padding(EdgeInsets(top: 16, leading: 28, bottom: 16, trailing: 28))
       .background(alignment: .topLeading) {
-        Rectangle().fill(Palette.trunk).frame(width: 3)
-          .padding(.leading, 28 + Geometry.trunkX - 1.5)
+        Rectangle().fill(Palette.trunk).frame(width: 2)
+          .padding(.leading, 28 + Geometry.trunkX - 1)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(maxWidth: .infinity)
     }
     .defaultScrollAnchor(.bottom)
     .background(Palette.sheet)
@@ -605,13 +608,11 @@ private struct ToolChip: View {
   var body: some View {
     HStack(spacing: 5) {
       Image(systemName: symbol).font(.system(size: 10, weight: .medium))
-      Text("\(count)").font(Typeface.mono(12, .medium)).foregroundStyle(tone == Palette.ink ? Palette.black : tone)
+      Text("\(count)").font(Typeface.mono(12)).foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
       Text(label).font(Typeface.text(12))
     }
-    .foregroundStyle(tone)
-    .padding(.horizontal, 9).frame(height: 24)
-    .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+    .foregroundStyle(tone == Palette.ink ? Palette.fog : tone)
+    .frame(height: 22)
   }
 }
 
@@ -952,7 +953,7 @@ private struct CommandTools: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button { expanded.toggle() } label: {
-        HStack(spacing: 6) {
+        HStack(spacing: 12) {
           if !tally.records.isEmpty {
             Chevron(open: expanded)
             Text("명령 기록").font(Typeface.text(12))

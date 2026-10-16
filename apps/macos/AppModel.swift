@@ -35,6 +35,8 @@ final class AppModel: ObservableObject {
   // The Lead's member ID from the task's pinned execution; nil until loaded.
   private var leadRole: String?
   @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
+  // The open task's crew and Lead model, shown under the message box.
+  @Published private(set) var taskCrew: TaskCrew?
   private var executionLoaded: Int64?
   // The task whose execution snapshot has answered, either way. The trunk waits
   // for it: without the Lead's role, Lead chapters would draw as branches first
@@ -241,6 +243,7 @@ final class AppModel: ObservableObject {
     changesKey = nil
     leadRole = nil
     executionMembers = [:]
+    taskCrew = nil
     executionLoaded = nil
     executionKnown = nil
     historyNotice = ""
@@ -336,6 +339,10 @@ final class AppModel: ObservableObject {
         return
       }
       self.leadRole = snapshot.config.orchestrator
+      let lead = snapshot.config.roles.first { $0.id == snapshot.config.orchestrator }
+      self.taskCrew = TaskCrew(
+        name: snapshot.config.composition == .savedTeam ? snapshot.config.name : nil,
+        lead: lead.flatMap { snapshot.config.model(for: $0) })
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
         uniquingKeysWith: { first, _ in first })
@@ -823,6 +830,7 @@ final class AppModel: ObservableObject {
     changesKey = nil
     leadRole = nil
     executionMembers = [:]
+    taskCrew = nil
     executionLoaded = nil
     executionKnown = nil
     cursor = nil
@@ -1061,4 +1069,10 @@ struct NewTaskDraft: Equatable {
   var isEmpty: Bool {
     request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && choice == nil && base.isEmpty
   }
+}
+
+// A saved crew has a name; an ad hoc pick does not.
+struct TaskCrew: Equatable {
+  let name: String?
+  let lead: ModelIdentity?
 }

@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.contentView = NSHostingView(rootView: WorkspaceView(model: model, modal: modal))
     window.center()
     window.makeKeyAndOrderFront(nil)
+    Toolbar.placeLights(window)
     self.window = window
     model.shown()
     NSApp.activate(ignoringOtherApps: true)
@@ -72,6 +73,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       }
     }
     return false
+  }
+  // AppKit puts the traffic lights back after a resize or full screen.
+  func windowDidResize(_ notification: Notification) {
+    if let window = notification.object as? NSWindow { Toolbar.placeLights(window) }
+  }
+  func windowDidExitFullScreen(_ notification: Notification) {
+    if let window = notification.object as? NSWindow { Toolbar.placeLights(window) }
   }
   func windowWillClose(_ notification: Notification) {
     model.detached()
