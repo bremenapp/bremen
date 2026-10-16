@@ -54,6 +54,10 @@ final class AppModel: ObservableObject {
   @Published var detailChanges: WorkspaceChanges?
   @Published var project = ""
   @Published var newRequest = ""
+  // The new task's crew; nil means the user's default crew.
+  @Published var newChoice: CrewChoice?
+  // The draft that "새 작업" set aside, restorable once while the new one is empty.
+  @Published private(set) var previousDraft: NewTaskDraft?
   @Published var selectedTeam: Int64 = 0
   // Empty means the repository's default branch, resolved when the task is created.
   @Published var base = ""
@@ -731,6 +735,23 @@ final class AppModel: ObservableObject {
       self.applyCreation($0)
     }
   }
+  // "새 작업" from anywhere, by button or ⌘N, starts a fresh draft: no request,
+  // the default crew and the default branch. A draft with content is kept so one
+  // undo brings it back; roles, crews and existing tasks are untouched.
+  func startNewDraft() {
+    let current = NewTaskDraft(request: newRequest, choice: newChoice, base: base)
+    if !current.isEmpty { previousDraft = current }
+    newRequest = ""
+    newChoice = nil
+    base = ""
+  }
+  func restoreDraft() {
+    guard let draft = previousDraft else { return }
+    newRequest = draft.request
+    newChoice = draft.choice
+    base = draft.base
+    previousDraft = nil
+  }
   func cancelCreation() { stopCreation(fallback: false) }
   func continueWithoutWorktree() { stopCreation(fallback: true) }
   // A failed creation stays on screen until the user closes it.
@@ -813,6 +834,8 @@ final class AppModel: ObservableObject {
     }
     if newRequest == request {
       newRequest = ""
+      newChoice = nil
+      previousDraft = nil
       done()
     }
   }
@@ -1021,5 +1044,21 @@ final class AppModel: ObservableObject {
         completion(false)
       }
     }
+  }
+}
+
+// What the crew picker chose: a saved crew, or the Lead with any extra roles.
+enum CrewChoice: Equatable {
+  case team(ExecutionReference)
+  case roles(Set<Int64>)
+}
+
+// A new-task draft: the request, the crew choice and the starting branch.
+struct NewTaskDraft: Equatable {
+  let request: String
+  let choice: CrewChoice?
+  let base: String
+  var isEmpty: Bool {
+    request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && choice == nil && base.isEmpty
   }
 }

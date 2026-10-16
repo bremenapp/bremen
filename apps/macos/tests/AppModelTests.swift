@@ -88,6 +88,7 @@ final class FakeNative: NativeCalling {
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkSidebarRefresh()
+    checkNewDraft()
     checkTrunkWaitsForExecution()
     checkCrewDeletion()
     checkCreateTaskDrafts()
@@ -291,6 +292,24 @@ private func checkTrunkWaitsForExecution() {
   precondition(model.trunk.isEmpty)
   native.reply("task_execution", error: "snapshot unavailable")
   precondition(!model.trunk.isEmpty)
+}
+
+// "새 작업" starts a fresh draft from anywhere and keeps the previous one for a
+// single restore. An empty draft never replaces a kept one.
+@MainActor
+private func checkNewDraft() {
+  let model = AppModel(native: FakeNative())
+  model.newRequest = "결제 재시도 막기"
+  model.newChoice = .roles([5])
+  model.base = "refs/heads/dev"
+  model.startNewDraft()
+  precondition(model.newRequest.isEmpty && model.newChoice == nil && model.base.isEmpty)
+  precondition(model.previousDraft?.request == "결제 재시도 막기")
+  model.startNewDraft()
+  precondition(model.previousDraft?.choice == .roles([5]))
+  model.restoreDraft()
+  precondition(model.newRequest == "결제 재시도 막기" && model.newChoice == .roles([5]))
+  precondition(model.base == "refs/heads/dev" && model.previousDraft == nil)
 }
 
 // Deleting the default with several crews left sends the user's replacement;
