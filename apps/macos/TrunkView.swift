@@ -14,6 +14,10 @@ struct TrunkView: View {
   let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
   @State private var toggled: Set<String> = []
+  // Items already shown when the task opened, including history pages that
+  // arrive just after it. Only items added later animate in.
+  @State private var known: Set<String> = []
+  @State private var baselineUntil: Date?
 
   var body: some View {
     ScrollView {
@@ -31,6 +35,17 @@ struct TrunkView: View {
     }
     .defaultScrollAnchor(.bottom)
     .background(Palette.sheet)
+    .onChange(of: items.map(\.id), initial: true) { _, ids in
+      guard !ids.isEmpty else { return }
+      let now = Date()
+      if baselineUntil == nil { baselineUntil = now.addingTimeInterval(1) }
+      if let until = baselineUntil, now < until { known.formUnion(ids) }
+    }
+  }
+
+  private func arrived(_ id: String) -> Bool {
+    guard let until = baselineUntil else { return false }
+    return Date() >= until && !known.contains(id)
   }
 
   @ViewBuilder private func row(_ item: TrunkItem) -> some View {
@@ -71,7 +86,9 @@ struct TrunkView: View {
     case .lead(let lead):
       LeadView(lead: lead, inspect: inspect, usage: usage, expanded: binding(item.id, default: lead.kind != .check))
     case .branch(let branch):
-      BranchView(branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault))
+      BranchView(
+        branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault),
+        arrived: arrived(item.id))
     }
   }
 
@@ -105,12 +122,18 @@ private struct TrunkKnot<Content: View>: View {
 
 private struct LeadNode: View {
   var checked = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Circle().fill(Palette.sheet)
       .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 3))
       .overlay(RoleMark(symbol: .compass, size: 14, weight: 1.9, color: Palette.trunk))
-      .overlay(alignment: .bottomTrailing) { if checked { DoneBadge().offset(x: 6, y: 5) } }
+      .overlay(alignment: .bottomTrailing) {
+        if checked {
+          DoneBadge().offset(x: 6, y: 5).transition(.scale(scale: 0.2).combined(with: .opacity))
+        }
+      }
       .frame(width: 26, height: 26)
+      .animation(reduceMotion ? nil : Motion.spring, value: checked)
   }
 }
 
@@ -215,7 +238,11 @@ private struct BranchView: View {
   let branch: TrunkBranch
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
+  // Started while the user was watching: the branch grows out of the trunk.
+  var arrived = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var grown: CGFloat = 1
+  @State private var returned: CGFloat = 1
 
   private var now: Bool { branch.state == .now }
 
@@ -239,12 +266,34 @@ private struct BranchView: View {
     }
     .padding(.leading, Geometry.branchInset)
     .padding(.bottom, now ? 0 : 16)
+    .opacity(arrived && grown < 1 ? 0 : 1)
     .background(alignment: .topLeading) {
-      BranchLines(now: now, returned: !now).stroke(
-        now ? Palette.lime : Palette.branch,
-        style: StrokeStyle(lineWidth: now ? 3 : 2, lineCap: .round))
+      ZStack(alignment: .topLeading) {
+        BranchLines(part: .out, open: now).trim(from: 0, to: grown)
+          .stroke(style: StrokeStyle(lineWidth: now ? 3 : 2, lineCap: .round))
+        if !now {
+          BranchLines(part: .back, open: false).trim(from: 0, to: returned)
+            .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        }
+      }
+      .foregroundStyle(now ? Palette.lime : Palette.branch)
+      .animation(reduceMotion ? nil : Motion.ease, value: now)
     }
-    .overlay(alignment: .topLeading) { mark.offset(x: Geometry.branchX - 13, y: 0) }
+    .overlay(alignment: .topLeading) {
+      mark.offset(x: Geometry.branchX - 13, y: 0)
+        .scaleEffect(arrived && grown < 1 ? 0.3 : 1, anchor: .center)
+    }
+    .onAppear {
+      guard arrived, !reduceMotion else { return }
+      grown = 0
+      withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow)) { grown = 1 }
+    }
+    // Finishing while on screen draws the line back to the trunk.
+    .onChange(of: branch.state) { old, new in
+      guard old == .now, new != .now, !reduceMotion else { return }
+      returned = 0
+      withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow).delay(0.05)) { returned = 1 }
+    }
   }
 
   private var header: some View {
@@ -270,32 +319,37 @@ private struct BranchView: View {
       .overlay(RoleMark(symbol: branch.symbol, size: 13, color: now ? .black : Palette.ink))
       .overlay(alignment: .bottomTrailing) {
         if branch.state == .done && branch.endReason == .completed {
-          DoneBadge().offset(x: 5, y: 4)
+          DoneBadge().offset(x: 5, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
         }
       }
       .frame(width: 26, height: 26)
+      .animation(reduceMotion ? nil : Motion.spring, value: branch.state)
   }
 }
 
-// The elbow out of the trunk, the branch spine and the return elbow.
+// The branch drawn as two strokes so each can grow: out of the trunk and down
+// the spine, then the return elbow back into the trunk.
 private struct BranchLines: Shape {
-  let now: Bool
-  let returned: Bool
+  enum Part { case out, back }
+  let part: Part
+  // A working branch runs to the bottom; a finished one leaves room for the return.
+  let open: Bool
   func path(in rect: CGRect) -> Path {
     var p = Path()
     let trunk = Geometry.trunkX
     let x = Geometry.branchX
-    p.move(to: CGPoint(x: trunk, y: -12))
-    p.addQuadCurve(to: CGPoint(x: trunk + 14, y: 13), control: CGPoint(x: trunk, y: 13))
-    p.addLine(to: CGPoint(x: x - 13, y: 13))
     let bottom = rect.maxY
-    p.move(to: CGPoint(x: x, y: 27))
-    if returned {
-      p.addLine(to: CGPoint(x: x, y: bottom - 14))
+    switch part {
+    case .out:
+      p.move(to: CGPoint(x: trunk, y: -12))
+      p.addQuadCurve(to: CGPoint(x: trunk + 14, y: 13), control: CGPoint(x: trunk, y: 13))
+      p.addLine(to: CGPoint(x: x - 13, y: 13))
+      p.move(to: CGPoint(x: x, y: 27))
+      p.addLine(to: CGPoint(x: x, y: open ? bottom : bottom - 14))
+    case .back:
+      p.move(to: CGPoint(x: x, y: bottom - 14))
       p.addQuadCurve(to: CGPoint(x: x - 14, y: bottom), control: CGPoint(x: x, y: bottom))
       p.addLine(to: CGPoint(x: trunk, y: bottom))
-    } else {
-      p.addLine(to: CGPoint(x: x, y: bottom))
     }
     return p
   }
@@ -309,6 +363,7 @@ private struct BlockList: View {
   var spine: Spine = .none
   // Folded blocks the user opened: thinking and command output.
   @State private var opened: Set<String> = []
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -318,8 +373,11 @@ private struct BlockList: View {
             // Note rows put their own marks on the spine.
             if case .notes = block {} else { dot }
           }
+          .transition(.opacity.combined(with: .offset(y: 6)))
       }
     }
+    // Blocks that arrive while a role works ease in; history does not move.
+    .animation(live && !reduceMotion ? Motion.ease : nil, value: blocks.map(\.id))
   }
 
   // Each block sits on the branch spine as a small node.
