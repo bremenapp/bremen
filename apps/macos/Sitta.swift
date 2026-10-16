@@ -6,6 +6,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let model = AppModel()
   let modal = ModalCenter()
+  let commands = WorkspaceCommands()
   private var window: NSWindow?
   private var terminating = false
   // The user chose to stop running work in the quit dialog.
@@ -47,13 +48,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.minSize = NSSize(width: 820, height: 620)
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.contentView = NSHostingView(rootView: WorkspaceView(model: model, modal: modal))
+    window.contentView = NSHostingView(
+      rootView: WorkspaceView(model: model, modal: modal, commands: commands))
     window.center()
     window.makeKeyAndOrderFront(nil)
     Toolbar.placeLights(window)
     self.window = window
     model.shown()
     NSApp.activate(ignoringOtherApps: true)
+  }
+  @objc func newTask() {
+    showWindow()
+    commands.newTask.send()
+  }
+  @objc func searchTasks() {
+    showWindow()
+    commands.search.send()
   }
   @objc func showSettings() { SettingsWindowController.shared.show(model) }
   // The first close says once that work keeps going without the window.
@@ -154,6 +164,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     appItem.submenu = appMenu
     bar.addItem(appItem)
     let file = NSMenu(title: "파일")
+    for (title, action, key) in [
+      ("새 작업", #selector(newTask), "n"), ("작업 검색", #selector(searchTasks), "k"),
+    ] {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.target = self
+      file.addItem(item)
+    }
+    file.addItem(.separator())
     let reopen = NSMenuItem(title: "작업 창 열기", action: #selector(showWindow), keyEquivalent: "0")
     reopen.target = self
     file.addItem(reopen)
