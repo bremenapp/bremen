@@ -379,13 +379,18 @@ private struct CrewPicker: View {
       }
       .padding(.horizontal, 12).padding(.vertical, 10)
       Divider().overlay(Palette.rule)
-      if model.crews == nil {
-        WorkingDot().frame(maxWidth: .infinity).padding(20)
-      } else if tab == 0 {
-        teamList
-      } else {
-        roleList
+      // One fixed height for both tabs: the popover can open upward, so a
+      // height change would move the tabs under the pointer.
+      ScrollView {
+        if model.crews == nil {
+          WorkingDot().frame(maxWidth: .infinity).padding(20)
+        } else if tab == 0 {
+          teamList
+        } else {
+          roleList
+        }
       }
+      .frame(height: 380)
     }
     .frame(width: 520)
     .background(Palette.sheet)

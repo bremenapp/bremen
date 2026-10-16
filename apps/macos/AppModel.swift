@@ -36,6 +36,10 @@ final class AppModel: ObservableObject {
   private var leadRole: String?
   @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
   private var executionLoaded: Int64?
+  // The task whose execution snapshot has answered, either way. The trunk waits
+  // for it: without the Lead's role, Lead chapters would draw as branches first
+  // and jump into place when the snapshot arrives.
+  private var executionKnown: Int64?
   @Published var error: String?
   @Published var busy = false
   @Published var connected = false
@@ -232,6 +236,7 @@ final class AppModel: ObservableObject {
     leadRole = nil
     executionMembers = [:]
     executionLoaded = nil
+    executionKnown = nil
     historyNotice = ""
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
@@ -276,6 +281,10 @@ final class AppModel: ObservableObject {
       question: c.question, status: c.status, waitingUntil: c.waiting_until)
   }
   private func rebuildTrunk() {
+    guard executionKnown == selected else {
+      if !trunk.isEmpty { trunk = [] }
+      return
+    }
     var rows = timeline.rows
     if timeline.task?.request.hasPrefix("역할별 모델 추천\n") == true {
       struct Draft: Decodable { let roles: [RoleRecommendationPreview.Choice] }
@@ -314,7 +323,12 @@ final class AppModel: ObservableObject {
     executionLoaded = id
     let epoch = generation
     native.call(NativeRequests.TaskExecution(task_id: id, session: session)) { [weak self] result in
-      guard let self, self.generation == epoch, case .success(let snapshot) = result else { return }
+      guard let self, self.generation == epoch else { return }
+      self.executionKnown = id
+      guard case .success(let snapshot) = result else {
+        self.rebuildTrunk()
+        return
+      }
       self.leadRole = snapshot.config.orchestrator
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
@@ -787,6 +801,7 @@ final class AppModel: ObservableObject {
     leadRole = nil
     executionMembers = [:]
     executionLoaded = nil
+    executionKnown = nil
     cursor = nil
     historyNotice = ""
     applyView(value.view)

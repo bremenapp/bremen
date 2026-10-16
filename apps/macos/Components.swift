@@ -107,6 +107,7 @@ struct DialogButton: ButtonStyle {
   enum Kind { case primary, secondary, destructive }
   let kind: Kind
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(Typeface.text(12.5, .semibold))
@@ -115,7 +116,7 @@ struct DialogButton: ButtonStyle {
       .background(RoundedRectangle(cornerRadius: 7).fill(fill))
       .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(kind == .secondary ? Palette.rule : .clear))
       .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
-      .scaleEffect(configuration.isPressed ? 0.97 : 1)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
       .animation(.easeOut(duration: Motion.quick), value: configuration.isPressed)
   }
   private var fill: Color {
