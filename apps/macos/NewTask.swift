@@ -483,7 +483,7 @@ private struct CrewPicker: View {
               .frame(width: 196, alignment: .leading)
             Group {
               if let reason = role.tool_unavailability {
-                CutTag(text: "쓸 수 없음").help(reason)
+                CutTag(text: "쓸 수 없음").accessibilityHidden(true).help(reason)
               } else if let hot = self.model.hotWindow(role.definition.model) {
                 Label(hot, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
               } else {
@@ -495,8 +495,11 @@ private struct CrewPicker: View {
           .padding(.horizontal, 12).frame(height: 38).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // The row button flattens its label for accessibility, so the reason
+        // goes on the row itself, not only on the tag inside it.
+        .help(role.tool_unavailability ?? "")
         // The Lead row stays at full contrast; pressing it changes nothing.
-        .accessibilityHint(isLead ? "리드는 항상 포함돼요" : "")
+        .accessibilityHint(isLead ? "리드는 항상 포함돼요" : role.tool_unavailability.map { "쓸 수 없음. \($0)" } ?? "")
       }
       Text("역할을 만들거나 고치는 곳은 크루 화면이에요.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 12).padding(.vertical, 10)
