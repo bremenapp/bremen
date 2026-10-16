@@ -788,27 +788,26 @@ struct Composer: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
               Text(suggestion).lineLimit(1).truncationMode(.tail)
               Spacer(minLength: 4)
-              Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+              if acceptable {
+                Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
+                  .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+              }
             }
             .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
-            .padding(.top, 1).allowsHitTesting(false)
+            .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
           } else if model.draft.isEmpty {
             Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
-              .padding(.top, 1).allowsHitTesting(false)
+              .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
           }
           TextEditor(text: $model.draft)
             .font(Typeface.text(13.5)).scrollContentBackground(.hidden).scrollIndicators(.never)
             .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
             .focused($focused)
             .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
-            .onKeyPress(.tab, phases: .down) { _ in
-              guard let suggestion else { return .ignored }
-              model.draft = suggestion
-              return .handled
-            }
+            .acceptsSuggestion(acceptable ? suggestion : nil, into: $model.draft)
             .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
-            .accessibilityHint(suggestion.map { "제안: \($0). Tab을 누르면 입력창에 채워요" } ?? "")
+            .accessibilityHint(
+              suggestion.map { acceptable ? "제안: \($0). Tab을 누르면 입력창에 채워요" : "제안: \($0)" } ?? "")
         }
         .padding(.horizontal, 16).padding(.top, 12)
         HStack(spacing: 6) {
@@ -887,14 +886,17 @@ struct Composer: View {
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
-  // The Lead's suggested next instruction. Tab copies it into the draft; it is
-  // never sent on its own, so Return on an empty box still does nothing.
+  // The Lead's suggested next instruction, from the open task's latest control.
+  // The core decides when there is one and trims it; it is never sent on its
+  // own, so Return on an empty box still does nothing.
   private var suggestion: String? {
     guard model.draft.isEmpty, let text = model.control?.next_instruction, !text.isEmpty else {
       return nil
     }
     return text
   }
+  // Tab takes it only while the app can act on the task.
+  private var acceptable: Bool { suggestion != nil && model.canAct }
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty { return "답장" }
     switch model.control?.running {

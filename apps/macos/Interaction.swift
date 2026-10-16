@@ -92,3 +92,29 @@ extension View {
     }
   }
 }
+
+// The Lead's suggested next instruction: plain Tab copies it into an empty
+// draft and leaves the caret at the end. It never sends. Tab with a modifier,
+// during IME composition or without a suggestion keeps its usual meaning.
+extension View {
+  func acceptsSuggestion(_ suggestion: String?, into draft: Binding<String>) -> some View {
+    onKeyPress(.tab, phases: .down) { press in
+      guard let suggestion, draft.wrappedValue.isEmpty,
+        press.modifiers.subtracting(.capsLock).isEmpty,
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText()
+      else { return .ignored }
+      draft.wrappedValue = suggestion
+      // The text view takes the new string on the next update; move the caret after it.
+      DispatchQueue.main.async {
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+      }
+      return .handled
+    }
+  }
+}
+
+// TextEditor starts text after the text container's 5pt line padding; a
+// placeholder drawn at 0 sits under the caret.
+enum EditorInset {
+  static let leading: CGFloat = 5
+}
