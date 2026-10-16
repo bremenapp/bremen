@@ -18,13 +18,23 @@ private let pickerSymbols: [RoleSymbol] = [
 
 struct CrewScreen: View {
   @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
   @State private var editing: Editing?
-  @State private var naming: NamePrompt?
   @State private var recommending = false
-  @State private var deleting: ExecutionSnapshot?
 
   private var teams: [ExecutionSnapshot] { model.savedTeams }
   private var roles: [RoleRevision] { model.roleList }
+
+  private func ask(_ prompt: NamePrompt) {
+    modal.present { NameCard(prompt: prompt, close: modal.dismiss) }
+  }
+  private func confirmDelete(_ team: ExecutionSnapshot) {
+    modal.present {
+      DeleteCrewDialog(
+        model: model, team: team, others: teams.filter { $0.id != team.id },
+        isDefault: team.reference.id == model.home?.default_team.id, close: modal.dismiss)
+    }
+  }
 
   var body: some View {
     HStack(spacing: 0) {
@@ -72,38 +82,26 @@ struct CrewScreen: View {
     }
     .background(Palette.sheet)
     .onAppear { model.loadCrews() }
-    .sheet(item: $deleting) { team in
-      DeleteCrewDialog(
-        model: model, team: team, others: teams.filter { $0.id != team.id },
-        isDefault: team.reference.id == model.home?.default_team.id
-      ) { deleting = nil }
-    }
-    .alert(naming?.title ?? "", isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
-      TextField("이름", text: Binding(get: { naming?.text ?? "" }, set: { naming?.text = $0 }))
-      Button("취소", role: .cancel) { naming = nil }
-      Button(naming?.action ?? "") { naming?.done(naming?.text ?? "") }
-        .disabled((naming?.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-    }
   }
 
   private var crewsSection: some View {
     VStack(alignment: .leading, spacing: 8) {
       SectionHead(title: "저장한 크루", add: "새 크루") {
-        naming = NamePrompt(title: "새 크루", action: "만들기") { name in
+        ask(NamePrompt(title: "새 크루", action: "만들기") { name in
           guard let lead = model.leadRoleReference else { return }
           model.createCrew(name: name, bindings: [RoleBinding(role: lead, required: true)])
-        }
+        })
       }
       ForEach(teams) { team in
         CrewRow(
           model: model, team: team, isDefault: team.reference.id == model.home?.default_team.id,
           selected: editing, select: { editing = $0 },
           copy: {
-            naming = NamePrompt(title: "크루 복제", action: "복제", text: team.config.name + " 사본") {
+            ask(NamePrompt(title: "크루 복제", action: "복제", text: team.config.name + " 사본") {
               model.copyCrew(team, name: $0)
-            }
+            })
           },
-          delete: teams.count > 1 ? { deleting = team } : nil)
+          delete: teams.count > 1 ? { confirmDelete(team) } : nil)
         Rectangle().fill(Palette.rule).frame(height: 1)
       }
       Text("리드가 계획하고 다른 역할의 결과를 확인해요. 리드는 빠질 수 없고, 다른 역할은 넣거나 뺄 수 있어요. 모델이 함께 보이면 이 크루에서만 바꾼 값이에요.")
@@ -124,6 +122,43 @@ struct CrewScreen: View {
         }
       }
     }
+  }
+}
+
+// Names a new or copied crew.
+private struct NameCard: View {
+  let prompt: NamePrompt
+  let close: () -> Void
+  @State private var text = ""
+  @FocusState private var focused: Bool
+  private var valid: Bool { !text.trimmingCharacters(in: .whitespaces).isEmpty }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(prompt.title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+      TextField("이름", text: $text).textFieldStyle(.plain).font(Typeface.text(13))
+        .padding(.horizontal, 10).frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.black : Palette.rule))
+        .focused($focused).onSubmit(done)
+      HStack(spacing: 8) {
+        Spacer()
+        Button("취소", action: close).buttonStyle(DialogButton(kind: .secondary))
+          .keyboardShortcut(.cancelAction)
+        Button(prompt.action, action: done).buttonStyle(DialogButton(kind: .primary))
+          .keyboardShortcut(.defaultAction).disabled(!valid)
+      }
+    }
+    .padding(18).frame(width: 340)
+    .onAppear {
+      text = prompt.text
+      focused = true
+    }
+  }
+  private func done() {
+    guard valid else { return }
+    close()
+    prompt.done(text)
   }
 }
 
@@ -492,6 +527,7 @@ private struct Tag: View {
 
 private struct RoleEditor: View {
   @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
   let role: RoleRevision?
   // Editing from a crew chip can change that crew's own model, effort and speed.
   let crew: ExecutionSnapshot?
@@ -504,7 +540,6 @@ private struct RoleEditor: View {
   @State private var crewEffort: Effort?
   @State private var crewSpeed: Speed = .standard
   @State private var joinCrews: Set<Int64> = []
-  @State private var confirmDelete = false
 
   private var member: Member? {
     crew?.config.roles.first { $0.definition?.id == role?.id }
@@ -552,18 +587,6 @@ private struct RoleEditor: View {
     }
     .padding(EdgeInsets(top: 0, leading: 18, bottom: 18, trailing: 18))
     .onAppear(perform: load)
-    .confirmationDialog(
-      "\(role?.definition.name ?? "") 역할을 삭제할까요?", isPresented: $confirmDelete,
-      titleVisibility: .visible
-    ) {
-      Button("삭제", role: .destructive) {
-        if let role { model.deleteRole(role) }
-        close()
-      }
-      Button("취소", role: .cancel) {}
-    } message: {
-      Text("지난 작업 기록에는 그대로 남아요. 삭제한 역할은 되돌릴 수 없어요.")
-    }
   }
 
   private var header: some View {
@@ -575,7 +598,15 @@ private struct RoleEditor: View {
       if lead {
         Label("지울 수 없음", systemImage: "lock.fill").font(Typeface.text(11)).foregroundStyle(Palette.fog)
       } else if role != nil {
-        Button { confirmDelete = true } label: {
+        Button {
+          modal.confirm(
+            title: "\(role?.definition.name ?? "") 역할을 삭제할까요?",
+            message: "지난 작업 기록에는 그대로 남아요. 삭제한 역할은 되돌릴 수 없어요.", action: "삭제"
+          ) {
+            if let role { model.deleteRole(role) }
+            close()
+          }
+        } label: {
           Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(Palette.fog)
             .frame(width: 26, height: 26)
         }
@@ -589,11 +620,8 @@ private struct RoleEditor: View {
 
   private var scope: some View {
     Field(label: "바꿀 곳") {
-      Picker("", selection: $crewOnly) {
-        Text("역할 기본값").tag(false)
-        Text("\(crew?.config.name ?? "") 크루만").tag(true)
-      }
-      .pickerStyle(.segmented).labelsHidden()
+      SlidingSegments(
+        options: [(false, "역할 기본값"), (true, "\(crew?.config.name ?? "") 크루만")], selection: $crewOnly)
     }
   }
 

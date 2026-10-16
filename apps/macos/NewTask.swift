@@ -372,11 +372,7 @@ private struct CrewPicker: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Picker("", selection: $tab) {
-          Text("크루").tag(0)
-          Text("역할").tag(1)
-        }
-        .pickerStyle(.segmented).labelsHidden().frame(width: 120)
+        SlidingSegments(options: [(0, "크루"), (1, "역할")], selection: $tab).frame(width: 128)
         Spacer()
         Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
