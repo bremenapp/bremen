@@ -77,6 +77,18 @@ enum NativeRequests {
     typealias Reply = HomeReply
     var before: Int64? = nil
   }
+  struct RenameProject: NativeRequest {
+    static let operation = "rename_project"
+    typealias Reply = HomeReply
+    let project: String
+    let name: String?
+  }
+  struct SetProjectHidden: NativeRequest {
+    static let operation = "set_project_hidden"
+    typealias Reply = HomeReply
+    let project: String
+    let hidden: Bool
+  }
   struct Storage: NativeRequest {
     static let operation = "storage"
     typealias Reply = StorageStatus

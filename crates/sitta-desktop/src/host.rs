@@ -87,6 +87,14 @@ pub(super) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    RenameProject {
+        project: PathBuf,
+        name: Option<String>,
+    },
+    SetProjectHidden {
+        project: PathBuf,
+        hidden: bool,
+    },
     Crews {},
     Roles {},
     RecommendRoles {
@@ -245,6 +253,8 @@ struct Settings {
     runtime: RuntimeConfig,
     catalog: Vec<ModelCapabilities>,
     projects: Vec<PathBuf>,
+    #[serde(default)]
+    project_preferences: BTreeMap<PathBuf, ProjectPreferences>,
     /// Legacy settings remain readable; new task placement ignores them.
     #[serde(default)]
     project_modes: BTreeMap<PathBuf, WorkspaceMode>,
@@ -265,10 +275,18 @@ impl Default for Settings {
             },
             catalog: vec![],
             projects: vec![],
+            project_preferences: BTreeMap::new(),
             project_modes: BTreeMap::new(),
             previous_clients: vec![],
         }
     }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectPreferences {
+    display_name: Option<String>,
+    hidden: bool,
 }
 
 pub(super) struct AppHost {
@@ -400,10 +418,40 @@ impl AppHost {
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
             "projects": self.settings.projects, "project_modes": self.settings.project_modes,
+            "project_preferences": self.settings.project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
             "cli_updates": self.cli_updates.snapshot(&self.settings.runtime.clients, &self.settings.previous_clients, self.runtime.has_active_work()), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
         )
+    }
+
+    fn update_project_preferences(
+        &mut self,
+        project: &Path,
+        update: impl FnOnce(&mut ProjectPreferences),
+    ) -> Result<()> {
+        // Use the saved project identity, even when its folder is unavailable.
+        // Preferences outlive the bounded recent-project menu and task pages.
+        ensure!(
+            project.is_absolute(),
+            "프로젝트의 전체 폴더 경로를 지정하세요"
+        );
+        let current = self.settings.project_preferences.get(project);
+        let mut preferences = current.cloned().unwrap_or_default();
+        update(&mut preferences);
+        let preferences = (preferences != ProjectPreferences::default()).then_some(preferences);
+        if current == preferences.as_ref() {
+            return Ok(());
+        }
+        let mut next = self.settings.clone();
+        if let Some(preferences) = preferences {
+            next.project_preferences.insert(project.into(), preferences);
+        } else {
+            next.project_preferences.remove(project);
+        }
+        self.save_settings(&next)?;
+        self.settings = next;
+        Ok(())
     }
 
     fn crews(&self) -> Result<Value> {
@@ -809,7 +857,13 @@ impl AppHost {
         }
     }
 
-    fn activate_created(&mut self, task: Task, start: Option<GitStart>) -> Result<Value> {
+    fn activate_created(
+        &mut self,
+        task: Task,
+        start: Option<GitStart>,
+        project: &Path,
+    ) -> Result<Value> {
+        self.update_project_preferences(project, |preferences| preferences.hidden = false)?;
         self.prepare(task.id)
             .with_context(|| format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id))?;
         self.open_task(task.id)?;
@@ -885,7 +939,7 @@ impl AppHost {
                         &creation.crew,
                     )?;
                     retained_task_id = Some(task.id);
-                    let mut response = self.activate_created(task, None)?;
+                    let mut response = self.activate_created(task, None, &creation.project)?;
                     response["source_uncommitted"] = json!(summary.map(|s| s.uncommitted));
                     response["without_worktree"] = json!(true);
                     Ok(json!({"operation_id": id, "state": "ready", "result": response}))
@@ -897,7 +951,7 @@ impl AppHost {
             } else {
                 let (task, start) = outcome?;
                 Ok(
-                    json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start)?}),
+                    json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, &creation.project)?}),
                 )
             }
         })();
@@ -1147,6 +1201,21 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
+            Request::RenameProject { project, name } => {
+                let name = name
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty());
+                self.update_project_preferences(&project, |preferences| {
+                    preferences.display_name = name
+                })?;
+                self.home(None)
+            }
+            Request::SetProjectHidden { project, hidden } => {
+                self.update_project_preferences(&project, |preferences| {
+                    preferences.hidden = hidden
+                })?;
+                self.home(None)
+            }
             Request::Crews {} => self.crews(),
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))

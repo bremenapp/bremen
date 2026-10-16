@@ -229,6 +229,118 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
 }
 
 #[test]
+fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let project = p.workspace.canonicalize()?;
+    let key = project.to_str().unwrap();
+    host.settings.projects = vec![project.clone()];
+    let before = host.home(None)?;
+    let timeline = host.current(None)?["timeline"].clone();
+    let renamed = host.dispatch(serde_json::from_value(json!({
+        "op": "rename_project", "project": project, "name": "  내 프로젝트  "
+    }))?)?;
+    assert_eq!(
+        renamed["project_preferences"][key]["display_name"],
+        "내 프로젝트"
+    );
+    assert_eq!(renamed["project_preferences"][key]["hidden"], false);
+    let hidden = host.dispatch(Request::SetProjectHidden {
+        project: project.clone(),
+        hidden: true,
+    })?;
+    for field in ["tasks", "projects", "response_needed"] {
+        assert_eq!(hidden[field], before[field]);
+    }
+    assert_eq!(host.current(None)?["timeline"], timeline);
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    let reopened = host.home(None)?;
+    assert_eq!(
+        reopened["project_preferences"],
+        hidden["project_preferences"]
+    );
+    // An older task page still receives the full project preferences.
+    assert_eq!(
+        host.home(Some(1))?["project_preferences"],
+        hidden["project_preferences"]
+    );
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(host.current(None)?["timeline"], timeline);
+    assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    for name in [Some(" \n\t".into()), None] {
+        host.dispatch(Request::RenameProject {
+            project: project.clone(),
+            name: Some("Name".into()),
+        })?;
+        let cleared = host.dispatch(Request::RenameProject {
+            project: project.clone(),
+            name,
+        })?;
+        assert!(cleared["project_preferences"][key]["display_name"].is_null());
+        assert_eq!(cleared["project_preferences"][key]["hidden"], true);
+    }
+    let revealed = host.dispatch(Request::SetProjectHidden {
+        project,
+        hidden: false,
+    })?;
+    assert_eq!(revealed["project_preferences"], json!({}));
+    assert_eq!(revealed["projects"], before["projects"]);
+    Ok(())
+}
+
+#[test]
+fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomically() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let mut legacy = serde_json::to_value(Settings::default())?;
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("project_preferences");
+    fs::write(
+        root.path().join("settings.json"),
+        serde_json::to_vec(&legacy)?,
+    )?;
+    let mut host = AppHost::open(root.path())?;
+    assert_eq!(host.home(None)?["project_preferences"], json!({}));
+    let project = root.path().join("unavailable");
+    let key = project.to_str().unwrap();
+    let home = host.dispatch(Request::RenameProject {
+        project: project.clone(),
+        name: Some("Saved name".into()),
+    })?;
+    assert_eq!(
+        home["project_preferences"][key]["display_name"],
+        "Saved name"
+    );
+    assert_eq!(home["projects"], json!([]));
+    assert!(!project.exists());
+    assert!(host
+        .dispatch(Request::SetProjectHidden {
+            project: "relative".into(),
+            hidden: true
+        })
+        .is_err());
+    // A failed settings replacement must not change the in-memory preferences.
+    fs::remove_file(root.path().join("settings.json"))?;
+    fs::create_dir(root.path().join("settings.json"))?;
+    assert!(host
+        .dispatch(Request::SetProjectHidden {
+            project,
+            hidden: true
+        })
+        .is_err());
+    assert_eq!(
+        host.home(None)?["project_preferences"],
+        home["project_preferences"]
+    );
+    Ok(())
+}
+
+#[test]
 fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> Result<()> {
     let (p, mut host) = fixture()?;
     command(&p, &host, "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)")?;
@@ -729,6 +841,27 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("inherited_role_team".into(), inherited_value);
     replies.insert("changes".into(), changes);
     replies.insert("diff".into(), diff);
+    replies.insert(
+        "project_renamed".into(),
+        host.dispatch(Request::RenameProject {
+            project: p.workspace.clone(),
+            name: Some("계약 프로젝트".into()),
+        })?,
+    );
+    replies.insert(
+        "project_hidden".into(),
+        host.dispatch(Request::SetProjectHidden {
+            project: p.workspace.clone(),
+            hidden: true,
+        })?,
+    );
+    replies.insert(
+        "project_name_cleared".into(),
+        host.dispatch(Request::RenameProject {
+            project: p.workspace.clone(),
+            name: None,
+        })?,
+    );
     replies.insert("home".into(), host.home(None)?);
     replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
@@ -840,7 +973,17 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 66);
+    assert_eq!(requests.len(), 71);
+    for name in [Some("계약 프로젝트"), Some(""), None] {
+        assert!(requests.iter().any(|r| matches!(r,
+            Request::RenameProject { project, name: value }
+            if project == &p.workspace && value.as_deref() == name)));
+    }
+    for hidden in [true, false] {
+        assert!(requests.iter().any(|r| matches!(r,
+            Request::SetProjectHidden { project, hidden: value }
+            if project == &p.workspace && *value == hidden)));
+    }
     for replacement in [None, Some(original_default.id)] {
         assert!(requests.iter().any(|request| matches!(request,
             Request::DeleteTeam { expected, replacement_default }
@@ -3171,13 +3314,42 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     init_creation_project(&p)?;
+    let project = p.workspace.canonicalize()?;
+    let key = project.to_str().unwrap();
+    host.dispatch(Request::RenameProject {
+        project: project.clone(),
+        name: Some("Git project".into()),
+    })?;
+    // Filling the existing recent menu must not evict another project's preferences.
+    host.settings.projects = (0..20)
+        .map(|n| p.root.path().join(format!("old-{n}")))
+        .collect();
+    let oldest = host.settings.projects[19].clone();
+    host.dispatch(Request::RenameProject {
+        project: oldest.clone(),
+        name: Some("Old project".into()),
+    })?;
     host.settings
         .project_modes
         .insert(p.workspace.clone(), WorkspaceMode::Current);
     for (base, expected) in [(None, "main"), (Some("feature"), "feature")] {
+        host.dispatch(Request::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        })?;
         let id = begin_creation(&mut host, &p.workspace, base)?;
+        assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
         let done = finish_creation(&mut host, &id)?;
         assert_eq!(done["state"], "ready", "{done}");
+        assert_eq!(
+            done["result"]["home"]["project_preferences"][key],
+            json!({"display_name": "Git project", "hidden": false})
+        );
+        assert!(!host.settings.projects.contains(&oldest));
+        assert_eq!(
+            host.home(None)?["project_preferences"][oldest.to_str().unwrap()]["display_name"],
+            "Old project"
+        );
         assert_eq!(done["result"]["git_start"]["base_branch"], expected);
         assert_eq!(done["result"]["git_start"]["uncommitted"], 1);
         let task_id = done["result"]["task_id"].as_i64().unwrap();
@@ -3215,6 +3387,15 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     init_creation_project(&p)?;
+    let project = p.workspace.canonicalize()?;
+    let key = project.to_str().unwrap();
+    host.dispatch(Request::SetProjectHidden {
+        project: project.clone(),
+        hidden: true,
+    })?;
+    let invalid = begin_creation(&mut host, &project, Some("refs/heads/missing"))?;
+    assert_eq!(finish_creation(&mut host, &invalid)?["state"], "failed");
+    assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     let original_view = host.view.as_ref().map(|v| v.0);
     let id = begin_creation(&mut host, &p.workspace, None)?;
     host.dispatch(Request::CancelTaskCreation {
@@ -3222,6 +3403,7 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
     })?;
     let cancelled = finish_creation(&mut host, &id)?;
     assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert_eq!(host.view.as_ref().map(|v| v.0), original_view);
     assert!(!host.runtime.has_active_work());
     assert!(host
@@ -3241,6 +3423,7 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
     })?;
     let fallback = finish_creation(&mut host, &id)?;
     assert_eq!(fallback["state"], "ready", "{fallback}");
+    assert!(fallback["result"]["home"]["project_preferences"][key].is_null());
     assert_eq!(fallback["result"]["without_worktree"], true);
     assert_eq!(fallback["result"]["source_uncommitted"], 1);
     let fallback_id = fallback["result"]["task_id"].as_i64().unwrap();
@@ -3278,9 +3461,15 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
 ) -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
+    let project = p.workspace.canonicalize()?;
+    host.dispatch(Request::SetProjectHidden {
+        project: project.clone(),
+        hidden: true,
+    })?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
     let done = finish_creation(&mut host, &id)?;
     assert_eq!(done["state"], "ready", "{done}");
+    assert!(done["result"]["home"]["project_preferences"][project.to_str().unwrap()].is_null());
     assert!(done["result"]["git_start"].is_null());
     assert_eq!(
         host.store

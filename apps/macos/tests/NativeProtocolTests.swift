@@ -233,6 +233,22 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(diff.location.mode == .current && diff.files[0].additions == 1)
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     let home = try decode(HomeReply.self, "home")
+    let renamedProject = try decode(HomeReply.self, "project_renamed")
+    let hiddenProject = try decode(HomeReply.self, "project_hidden")
+    let clearedProject = try decode(HomeReply.self, "project_name_cleared")
+    let project = renamedProject.project_preferences.keys.first!
+    precondition(renamedProject.project_preferences[project]?.display_name == "계약 프로젝트")
+    precondition(renamedProject.project_preferences[project]?.hidden == false)
+    precondition(hiddenProject.project_preferences[project]?.display_name == "계약 프로젝트")
+    precondition(hiddenProject.project_preferences[project]?.hidden == true)
+    precondition(clearedProject.project_preferences[project]?.display_name == nil)
+    precondition(clearedProject.project_preferences[project]?.hidden == true)
+    precondition(renamedProject.projects == hiddenProject.projects)
+    precondition(renamedProject.tasks.map(\.id) == hiddenProject.tasks.map(\.id))
+    precondition(renamedProject.response_needed == hiddenProject.response_needed)
+    try rejects(HomeReply.self, changing(fixtures["home"]!, "project_preferences", to: nil))
+    try rejects(HomeReply.self, changing(fixtures["home"]!, "project_preferences",
+      to: .object([project: fixtureJSON(#"{"display_name":null,"hidden":"false"}"#)])))
     precondition(home.cli_updates?.rows.count == 3)
     precondition(home.cli_updates!.rows.allSatisfy { $0.supported.contains($0.recommended) })
     precondition(home.cli_updates?.rows.first?.latest == nil)
@@ -380,6 +396,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let requests: [JSON] = try [
       requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
       requestJSON(NativeRequests.Home()), requestJSON(NativeRequests.Storage()),
+      requestJSON(NativeRequests.RenameProject(project: project, name: "계약 프로젝트")),
+      requestJSON(NativeRequests.RenameProject(project: project, name: "")),
+      requestJSON(NativeRequests.RenameProject(project: project, name: nil)),
+      requestJSON(NativeRequests.SetProjectHidden(project: project, hidden: true)),
+      requestJSON(NativeRequests.SetProjectHidden(project: project, hidden: false)),
       requestJSON(NativeRequests.OpenTask(task_id: id)),
       requestJSON(NativeRequests.PrepareTask(task_id: id)),
       requestJSON(
