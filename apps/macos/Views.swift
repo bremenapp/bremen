@@ -6,7 +6,7 @@ struct WorkspaceView: View {
   @State private var newTask = false
   @State private var crewOpen = false
   @State private var showingTrash = false
-  @State private var deleteTask: TaskRow?
+  @StateObject private var modal = ModalCenter()
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
@@ -38,19 +38,6 @@ struct WorkspaceView: View {
         showingTrash = false
       }
     }
-    .confirmationDialog(
-      "작업을 휴지통으로 이동할까요?",
-      isPresented: Binding(get: { deleteTask != nil }, set: { if !$0 { deleteTask = nil } }),
-      titleVisibility: .visible
-    ) {
-      Button("휴지통으로 이동", role: .destructive) {
-        if let deleteTask { model.trashTask(deleteTask.id) }
-        deleteTask = nil
-      }
-      Button("취소", role: .cancel) { deleteTask = nil }
-    } message: {
-      Text("실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.")
-    }
     .sheet(isPresented: $model.showDetail) {
       VStack(alignment: .leading) {
         Text(model.detailTitle).font(.headline)
@@ -58,6 +45,7 @@ struct WorkspaceView: View {
         Button("닫기") { model.showDetail = false }.keyboardShortcut(.cancelAction)
       }.padding().frame(width: 760, height: 550)
     }
+    .modalHost(modal)
   }
 
   private func decideOnboarding() {
@@ -102,7 +90,12 @@ struct WorkspaceView: View {
       } else if let id = model.selected {
         VStack(spacing: 0) {
           TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id)) {
-            deleteTask = model.taskRows.first { $0.id == id }
+            guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
+            modal.confirm(
+              title: "작업을 휴지통으로 이동할까요?",
+              message: "실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.",
+              action: "휴지통으로 이동"
+            ) { model.trashTask(task.id) }
           }
           TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report).id(id)
           VStack(alignment: .leading, spacing: 10) {
