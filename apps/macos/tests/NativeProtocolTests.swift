@@ -270,7 +270,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(crews.crews.allSatisfy { !$0.name.isEmpty })
     try rejects(Crew.self, fixtureJSON(#"{"kind":"unknown","value":{}}"#))
     for crew in crews.crews {
-      let request = try requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: crew.selection, request: "Inspect"))
+      let request = try requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", base: "", crew: crew.selection, request: "Inspect"))
       switch crew {
       case .role(let role):
         precondition(request["crew"]["kind"].text == "role" && request["crew"]["role"]["id"].int == role.id)
@@ -406,10 +406,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
           task_id: id,
           action: .message(
             session: snapshot.session, id: "message", text: "한국어 message", reply: nil))),
+      requestJSON(NativeRequests.PollTaskCreation(operation_id: "creation-1")),
+      requestJSON(NativeRequests.CancelTaskCreation(operation_id: "creation-1")),
+      requestJSON(NativeRequests.ContinueWithoutWorktree(operation_id: "creation-1")),
+      requestJSON(NativeRequests.DeliveryStatus(task_id: id, session: snapshot.session)),
       requestJSON(
-        NativeRequests.CreateTask(
-          project: "/tmp", mode: "current", base: "HEAD", team: home.default_team,
-          request: "request")),
+        NativeRequests.DeliverTask(
+          task_id: id, session: snapshot.session, message_id: "delivery", intent: .bringBack)),
       requestJSON(
         NativeRequests.Connect(
           client: .init(provider: "codex", executable: "/tmp/peer"), workspace: "/tmp",
@@ -434,9 +437,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
           task_id: id, session: snapshot.session, reference: .init(kind: .message, id: 1))),
       requestJSON(NativeRequests.Diff(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.Crews()),
-      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: .role(updatedRole.reference), request: "Inspect")),
-      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "git_worktree", base: "HEAD", crew: .team(inheritedTeam.reference), request: "Inspect")),
-      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", mode: "current", base: "HEAD", crew: .adHoc(roles: [updatedRole.reference]), request: "Inspect")),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", base: "", crew: .role(updatedRole.reference), request: "Inspect")),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", base: "refs/heads/main", crew: .team(inheritedTeam.reference), request: "Inspect")),
+      requestJSON(NativeRequests.CreateCrewTask(project: "/tmp", base: "", crew: .adHoc(roles: [updatedRole.reference]), request: "Inspect")),
       requestJSON(NativeRequests.Roles()), requestJSON(NativeRequests.Teams()),
       requestJSON(NativeRequests.CreateRole(definition: updatedRole.definition)),
       requestJSON(NativeRequests.UpdateRole(expected: updatedRole.reference, definition: updatedRole.definition)),
@@ -453,8 +456,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: .fast)),
       requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: nil)),
       requestJSON(NativeRequests.TaskExecution(task_id: id, session: snapshot.session)),
-      requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "current", base: "HEAD", roles: [updatedRole.reference], request: "Inspect")),
-      requestJSON(NativeRequests.CreateTaskWithRoles(project: "/tmp", mode: "git_worktree", base: "HEAD", roles: [updatedRole.reference], request: "Inspect")),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .continueTo100))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),

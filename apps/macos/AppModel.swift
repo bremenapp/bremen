@@ -49,8 +49,14 @@ final class AppModel: ObservableObject {
   @Published var project = ""
   @Published var newRequest = ""
   @Published var selectedTeam: Int64 = 0
-  @Published var workspaceMode = ""
-  @Published var base = "HEAD"
+  // Empty means the repository's default branch, resolved when the task is created.
+  @Published var base = ""
+  // The one background creation the host allows; kept across navigation.
+  @Published private(set) var creation: TaskCreation?
+  // One-line notes about how a task started, such as a failed fetch.
+  @Published var startNotices: [Int64: String] = [:]
+  // Result delivery for the open worktree task once it is idle; nil hides it.
+  @Published private(set) var delivery: DeliveryStatusReply?
   @Published var projectInfo: ProjectInfoReply?
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
@@ -61,9 +67,18 @@ final class AppModel: ObservableObject {
   private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
+  private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
+  private var creationPolling = false
+  private var deliveryLoaded: Int64?
+  private var deliveryDirty = false
+  private var deliveryReceipt: (task: Int64, intent: DeliveryIntent, id: String)?
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
-  var taskRows: [TaskRow] { home?.tasks ?? [] }
+  // A task still being created cannot be opened or trashed yet.
+  var taskRows: [TaskRow] {
+    let reserved = creation?.active == true ? creation?.progress?.task_id : nil
+    return (home?.tasks ?? []).filter { $0.id != reserved }
+  }
   var teams: [TeamRow] { home?.teams ?? [] }
   var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
@@ -144,6 +159,7 @@ final class AppModel: ObservableObject {
   }
   private func requestRefresh() {
     guard visible && opened && !closing else { return }
+    pollCreation()
     refreshNeeded = true
     if cliUpdates?.busy != nil || cliUpdates?.rows.contains(where: { $0.prepared?.auto_apply == true }) == true {
       scheduleCLIRefresh()
@@ -168,10 +184,10 @@ final class AppModel: ObservableObject {
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
     if project.isEmpty, let first = value.projects.first { selectProject(first) }
   }
-  /// Preselect the location last used for this project and read its branches.
+  /// Read the project's branches; a new project starts from its default branch.
   func selectProject(_ path: String) {
+    if project != path { base = "" }
     project = path
-    workspaceMode = home?.project_modes[path] ?? ""
     projectInfo = nil
     guard opened && !closing && !path.isEmpty else { return }
     native.call(NativeRequests.ProjectInfo(project: path)) { [weak self] result in
@@ -179,13 +195,7 @@ final class AppModel: ObservableObject {
       switch result {
       case .success(let info):
         self.projectInfo = info
-        if let git = info.git {
-          if !git.branches.contains(where: { $0.name == self.base }) {
-            self.base = git.branches.first?.name ?? "HEAD"
-          }
-        } else {
-          self.workspaceMode = "current"
-        }
+        if !(info.git?.branches.contains { $0.reference == self.base } ?? false) { self.base = "" }
       case .failure(let failure): self.failed(failure)
       }
     }
@@ -228,6 +238,8 @@ final class AppModel: ObservableObject {
     executionMembers = [:]
     executionLoaded = nil
     historyNotice = ""
+    delivery = nil
+    deliveryLoaded = nil
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
       guard let self else { return }
@@ -250,7 +262,10 @@ final class AppModel: ObservableObject {
     // the open task changes state, such as finishing.
     let stateChanged = control.map { Self.sidebarState($0) != Self.sidebarState(value) } ?? false
     if control != value { control = value }
-    if stateChanged { refreshHome() }
+    if stateChanged {
+      refreshHome()
+      deliveryDirty = true
+    }
     connected = true
     rebuildTrunk()
   }
@@ -340,12 +355,47 @@ final class AppModel: ObservableObject {
       historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
     }
     if page.has_more { requestRefresh() }
+    if deliveryDirty || deliveryLoaded != selected { loadDelivery() }
+  }
+  // Reads Git status only when the open task first shows or changes state.
+  private func loadDelivery() {
+    deliveryDirty = false
+    deliveryLoaded = selected
+    guard let selected, let control, workspace?.mode == .gitWorktree, !control.running else {
+      delivery = nil
+      return
+    }
+    let epoch = generation
+    native.call(NativeRequests.DeliveryStatus(task_id: selected, session: control.session)) {
+      [weak self] result in
+      guard let self, self.generation == epoch, case .success(let value) = result else { return }
+      self.delivery = value.blocked_reason == nil && value.git != nil ? value : nil
+    }
+  }
+  // A delivery choice is a request to the Lead; a retry after a failure reuses
+  // its message ID so the host does not take it twice.
+  func deliver(_ intent: DeliveryIntent) {
+    guard let selected, let control else { return }
+    if deliveryReceipt?.task != selected || deliveryReceipt?.intent != intent {
+      deliveryReceipt = (selected, intent, UUID().uuidString)
+    }
+    let id = deliveryReceipt!.id
+    submit(
+      NativeRequests.DeliverTask(
+        task_id: selected, session: control.session, message_id: id, intent: intent)
+    ) { value in
+      self.deliveryReceipt = nil
+      self.delivery = nil
+      self.applyState(value.control, storage: value.storage)
+      self.requestRefresh()
+    }
   }
   private func failed(_ failure: NativeFailure) {
     if failure.invalidResponse { connected = false }
     error = failure.message
   }
   func poll() {
+    pollCreation()
     guard visible && opened && !closing && !busy && !polling else { return }
     if let selected, let control {
       if browsingHistory {
@@ -690,27 +740,75 @@ final class AppModel: ObservableObject {
   func setClaudeCredits(_ allowed: Bool) {
     submit(NativeRequests.SetClaudeCredits(allowed: allowed)) { self.updateHome($0) }
   }
-  // A saved crew, the Lead alone, or the Lead with chosen roles. Nil uses the
-  // selected saved team through the original request.
+  // A saved crew, the Lead alone, or the Lead with chosen roles; nil uses the
+  // selected saved team. The host prepares the workspace in the background.
   func createTask(
     crew: CrewSelection? = nil, done: @escaping @MainActor @Sendable () -> Void
   ) {
+    guard creation?.active != true else { return }
     let request = newRequest
-    let adopt: @MainActor @Sendable (CreatedTaskReply) -> Void = { value in
-      self.adoptCreated(value, request: request, done: done)
+    guard
+      let crew = crew
+        ?? teams.first(where: { $0.reference.id == selectedTeam }).map({ .team($0.reference) })
+    else { return }
+    submit(NativeRequests.CreateCrewTask(project: project, base: base, crew: crew, request: request)) {
+      self.creation = nil
+      self.creationDone = (request, done)
+      self.applyCreation($0)
     }
-    if let crew {
-      submit(
-        NativeRequests.CreateCrewTask(
-          project: project, mode: workspaceMode, base: base, crew: crew, request: request),
-        success: adopt)
-      return
+  }
+  func cancelCreation() { stopCreation(fallback: false) }
+  func continueWithoutWorktree() { stopCreation(fallback: true) }
+  // A failed creation stays on screen until the user closes it.
+  func dismissCreation() {
+    if creation?.active == false { creation = nil }
+  }
+  private func stopCreation(fallback: Bool) {
+    guard let creation, creation.active, creation.state != "stopping" else { return }
+    let id = creation.operation_id
+    if fallback {
+      submit(NativeRequests.ContinueWithoutWorktree(operation_id: id)) { self.applyCreation($0) }
+    } else {
+      submit(NativeRequests.CancelTaskCreation(operation_id: id)) { self.applyCreation($0) }
     }
-    guard let team = teams.first(where: { $0.reference.id == selectedTeam }) else { return }
-    submit(
-      NativeRequests.CreateTask(
-        project: project, mode: workspaceMode, base: base, team: team.reference, request: request),
-      success: adopt)
+  }
+  private func pollCreation() {
+    guard let creation, creation.active, !creationPolling, opened, !closing else { return }
+    creationPolling = true
+    native.call(NativeRequests.PollTaskCreation(operation_id: creation.operation_id)) {
+      [weak self] result in
+      guard let self else { return }
+      self.creationPolling = false
+      switch result {
+      case .success(let value): self.applyCreation(value)
+      case .failure(let failure): self.failed(failure)
+      }
+    }
+  }
+  private func applyCreation(_ value: TaskCreation) {
+    guard creation == nil || creation?.operation_id == value.operation_id else { return }
+    switch value.state {
+    case "ready":
+      creation = nil
+      guard let result = value.result, let pending = creationDone else { return }
+      creationDone = nil
+      if let start = result.git_start, start.source == "local_fallback" {
+        startNotices[result.task_id] =
+          "원격의 \(start.base_branch)를 받지 못해 이 컴퓨터에 있는 \(start.base_branch)에서 시작했어요."
+      }
+      adoptCreated(result, request: pending.request, done: pending.done)
+    case "cancelled":
+      creation = nil
+      creationDone = nil
+    default:
+      creation = value
+      // Change notifications drive polling; this only covers a missed one.
+      if value.active {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
+          self?.pollCreation()
+        }
+      }
+    }
   }
   private func adoptCreated(
     _ value: CreatedTaskReply, request: String, done: @escaping @MainActor @Sendable () -> Void
@@ -731,6 +829,8 @@ final class AppModel: ObservableObject {
     leadRole = nil
     executionMembers = [:]
     executionLoaded = nil
+    delivery = nil
+    deliveryLoaded = nil
     cursor = nil
     historyNotice = ""
     applyView(value.view)

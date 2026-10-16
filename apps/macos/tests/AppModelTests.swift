@@ -88,6 +88,7 @@ final class FakeNative: NativeCalling {
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkSidebarRefresh()
+    checkDelivery()
     checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
@@ -259,6 +260,37 @@ private func checkSidebarRefresh() {
   model.poll()
   native.reply("poll", state(running: false, status: "작업을 완료했습니다"))
   precondition(homeRequests() == 1)
+}
+
+// An idle worktree task offers result delivery once; a choice is sent as a
+// request with a message ID and clears the bar. A plain folder offers none.
+@MainActor
+private func checkDelivery() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var fields) = view("d") else { preconditionFailure() }
+  fields["workspace"] = fixtureJSON(#"{"mode":"git_worktree","project":"/p","path":"/w","branch":"sitta/task-1","base_branch":"main","baseline_commit":"abc"}"#)
+  native.reply("open_task", .object(fields))
+  let status = native.request("delivery_status")
+  precondition(status["task_id"].int == 1 && status["session"].text == "d")
+  native.reply("delivery_status", fixtureJSON(#"{"workspace":{},"git":{"changes":[]},"actions":{"publish_review":true,"bring_back":true,"resolve_conflicts":false},"blocked_reason":null,"remote_status":"unknown"}"#))
+  precondition(model.delivery?.actions.bring_back == true)
+  model.deliver(.bringBack)
+  let sent = native.request("deliver_task")
+  precondition(sent["intent"].text == "bring_back" && !sent["message_id"].text.isEmpty)
+  native.reply("deliver_task", error: "temporary")
+  model.deliver(.bringBack)
+  precondition(native.request("deliver_task")["message_id"] == sent["message_id"])
+  native.reply("deliver_task", view("d"))
+  precondition(model.delivery == nil)
+
+  model.openTask(2)
+  native.reply("open_task", view("plain"))
+  precondition(!native.pending.contains { $0.request["op"].text == "delivery_status" })
 }
 
 // Deleting the default with several crews left sends the user's replacement;
@@ -508,6 +540,9 @@ private func checkHistoryBoundary() {
   native.reply("detach", .object(["detached": .bool(true)]))
 }
 
+// Creation runs in the background: the request omits the workspace mode and
+// sends an empty base for the default branch; polling adopts the task only when
+// it is ready. Cancel, the current-folder fallback and failure end it as well.
 @MainActor
 private func checkCreateTaskDrafts() {
   let native = FakeNative()
@@ -516,20 +551,70 @@ private func checkCreateTaskDrafts() {
   model.shown()
   model.open()
   native.reply("open", home)
+  func creation(_ id: String, _ state: String, phase: String = "preparing", extra: [String: JSON] = [:]) -> JSON {
+    var fields: [String: JSON] = [
+      "operation_id": .string(id), "state": .string(state),
+      "progress": fixtureJSON(#"{"phase":"\#(phase)","task_id":9,"stop_requested":false,"termination_uncertain":false}"#),
+    ]
+    for (key, value) in extra { fields[key] = value }
+    return .object(fields)
+  }
+  let created: JSON = .object([
+    "task_id": .integer(1), "view": view("created"), "home": home, "run_error": .null,
+    "git_start": fixtureJSON(#"{"base_branch":"main","base_reference":"refs/heads/main","commit":"abc","source":"local_fallback","fetch_error":"offline","uncommitted":2}"#),
+  ])
+
   model.newRequest = "submitted request"
   var dismissed = false
   model.createTask { dismissed = true }
-  precondition(native.request("create_task")["request"].text == "submitted request")
+  let request = native.request("create_crew_task")
+  precondition(request["request"].text == "submitted request" && request["base"].text.isEmpty)
+  guard case .object(let fields) = request, fields["mode"] == nil else { preconditionFailure("mode sent") }
+  native.reply("create_crew_task", creation("c1", "preparing"))
+  precondition(model.creation?.active == true && model.selected == nil)
+  // The reserved task is hidden from the sidebar until it can be opened.
+  precondition(!model.taskRows.contains { $0.id == 9 })
   model.newRequest = "edited while creation was pending"
-  let created: JSON = .object([
-    "task_id": .integer(1), "view": view("created"), "home": home, "run_error": .null,
-  ])
-  native.reply("create_task", created)
-  precondition(model.selected == 1 && model.connected)
+  model.poll()
+  native.reply("poll_task_creation", creation("c1", "creating", phase: "checking_out"))
+  precondition(model.creation?.progress?.phase == .checking_out)
+  model.poll()
+  native.reply("poll_task_creation", creation("c1", "ready", extra: ["result": created]))
+  precondition(model.selected == 1 && model.connected && model.creation == nil)
+  precondition(model.startNotices[1]?.contains("main") == true)
   precondition(model.newRequest == "edited while creation was pending" && !dismissed)
+
+  // Cancel keeps the draft for another try.
   model.createTask { dismissed = true }
-  native.reply("create_task", created)
-  precondition(model.newRequest.isEmpty && dismissed)
+  native.reply("create_crew_task", creation("c2", "creating"))
+  model.cancelCreation()
+  native.reply("cancel_task_creation", creation("c2", "stopping"))
+  precondition(model.creation?.state == "stopping")
+  model.poll()
+  native.reply("poll_task_creation", creation("c2", "cancelled", extra: ["retained_task_id": .integer(9)]))
+  precondition(model.creation == nil && model.newRequest == "edited while creation was pending" && !dismissed)
+
+  // The current-folder fallback ends ready like a normal creation.
+  model.createTask { dismissed = true }
+  native.reply("create_crew_task", creation("c3", "creating"))
+  model.continueWithoutWorktree()
+  guard case .object(var fallback) = created else { preconditionFailure() }
+  fallback["git_start"] = .null
+  fallback["without_worktree"] = .bool(true)
+  native.reply("continue_without_worktree", creation("c3", "ready", extra: ["result": .object(fallback)]))
+  precondition(model.creation == nil && model.newRequest.isEmpty && dismissed)
+
+  // A failure stays on screen with the saved task until closed.
+  model.newRequest = "again"
+  model.createTask {}
+  native.reply("create_crew_task", creation("c4", "creating"))
+  model.poll()
+  native.reply("poll_task_creation", creation("c4", "failed", extra: [
+    "error": .string("git failed"), "retained_task_id": .integer(9), "stop_confirmed": .bool(true),
+  ]))
+  precondition(model.creation?.state == "failed" && model.creation?.retained_task_id == 9)
+  model.dismissCreation()
+  precondition(model.creation == nil && model.newRequest == "again")
   model.detached()
   native.reply("detach", .object(["detached": .bool(true)]))
 }

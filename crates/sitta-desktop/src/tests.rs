@@ -839,7 +839,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 66);
+    assert_eq!(requests.len(), 68);
     for replacement in [None, Some(original_default.id)] {
         assert!(requests.iter().any(|request| matches!(request,
             Request::DeleteTeam { expected, replacement_default }
@@ -867,6 +867,30 @@ fn native_contract_matches_swift() -> Result<()> {
             _ => false,
         }));
     }
+    // The app omits the workspace mode, so every new task is created in the background.
+    assert!(requests.iter().all(|r| match r {
+        Request::CreateCrewTask { mode, .. } => *mode == WorkspaceMode::Auto,
+        _ => true,
+    }));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::PollTaskCreation { .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::CancelTaskCreation { .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::DeliveryStatus { .. })));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::DeliverTask {
+            intent: DeliveryIntent::BringBack,
+            ..
+        }
+    )));
     assert!(requests.iter().any(|r| matches!(r, Request::SetRoleExecution { effort: Some(Effort::Level(value)), .. } if value == "high")));
     assert!(requests.iter().any(|r| matches!(
         r,

@@ -112,6 +112,14 @@ struct WorkspaceView: View {
               TaskUsageView(report: report) { model.roleLabel($0).name }.id(id)
             }
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
+            if let notice = model.startNotices[id] {
+              ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
+            }
+            if let delivery = model.delivery {
+              DeliveryBar(
+                actions: delivery.actions, base: model.workspace?.base_branch, enabled: model.canAct,
+                deliver: model.deliver)
+            }
             if model.recommendationReadyTask == id {
               Button("역할 추천 확인") {
                 model.previewRoleRecommendations(id)
@@ -168,6 +176,7 @@ struct WorkspaceView: View {
 
 private struct ErrorLine: View {
   let text: String
+  var tone = Palette.red
   let close: () -> Void
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
@@ -177,7 +186,40 @@ private struct ErrorLine: View {
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
         .buttonStyle(.plain).help("닫기")
     }
-    .foregroundStyle(Palette.red)
+    .foregroundStyle(tone)
+  }
+}
+
+// Ways to bring a finished task's result back from its own workspace. Each is a
+// request the Lead carries out; the timeline shows what actually happened.
+private struct DeliveryBar: View {
+  let actions: DeliveryStatusReply.Actions
+  let base: String?
+  let enabled: Bool
+  let deliver: (DeliveryIntent) -> Void
+  var body: some View {
+    HStack(spacing: 8) {
+      Text("결과").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
+      if actions.resolve_conflicts {
+        button("반영 문제 해결하기", .resolveConflicts, primary: true)
+      }
+      if actions.bring_back, let base {
+        button("\(base)에 반영하기", .bringBack, primary: true)
+      }
+      if actions.publish_review {
+        button("검토 요청 보내기", .publishReview, primary: !actions.bring_back)
+      }
+      Spacer(minLength: 0)
+    }
+    .disabled(!enabled)
+  }
+  private func button(_ title: String, _ intent: DeliveryIntent, primary: Bool) -> some View {
+    Button(title) { deliver(intent) }
+      .buttonStyle(.plain).font(Typeface.text(12, .semibold))
+      .foregroundStyle(primary ? Palette.sheet : Palette.black)
+      .padding(.horizontal, 10).frame(height: 28)
+      .background(RoundedRectangle(cornerRadius: 7).fill(primary ? Palette.black : Palette.sheet))
+      .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(primary ? Palette.black : Palette.rule))
   }
 }
 

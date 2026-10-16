@@ -763,7 +763,6 @@ struct HomeReply: Decodable, Sendable {
   let clients: [ClientConfiguration]
   let catalog: [JSON]
   let projects: [String]
-  let project_modes: [String: String]
   let policy: PolicyReply
   let storage: StorageStatus
 }
@@ -793,10 +792,12 @@ struct PolicyReply: Decodable, Sendable {
 // default. current describes the source checkout, not the new task location.
 struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
   let name: String
+  // Unique even when a local and a remote branch share a name; the value sent as base.
+  let reference: String
   let commit: String
   let current: Bool
   let `default`: Bool
-  var id: String { name }
+  var id: String { reference }
 }
 struct GitSourceSummary: Codable, Equatable, Sendable {
   let branches: [GitBranchRow]
@@ -839,6 +840,60 @@ struct CreatedTaskReply: Decodable, Sendable {
   let view: TaskViewReply
   let home: HomeReply
   @RequiredNullable var run_error: String?
+  // Set for a new worktree; nil for a plain folder or a current-folder fallback.
+  var git_start: GitStart? = nil
+  // The user chose to run this one task in the source folder instead.
+  var without_worktree: Bool? = nil
+}
+// Where a new worktree started. source: refreshed (latest remote), local_only
+// (no remote), or local_fallback (the fetch failed; fetch_error says why).
+// uncommitted counts source changes the new worktree does not include.
+struct GitStart: Decodable, Sendable, Equatable {
+  let base_branch: String
+  let base_reference: String
+  let commit: String
+  let source: String
+  @RequiredNullable var fetch_error: String?
+  let uncommitted: Int
+}
+// One background task creation. state: preparing or creating while files are
+// prepared, stopping after cancel or a current-folder request, then ready,
+// cancelled or failed. A change notification is a reason to poll, not a result.
+// progress.task_id may name a saved task that cannot be opened until ready.
+// termination_uncertain means the stop was not observed, never that it finished.
+struct TaskCreation: Decodable, Sendable {
+  struct Progress: Decodable, Sendable, Equatable {
+    enum Phase: String, Decodable, Sendable { case preparing, checking_out, ready }
+    let phase: Phase
+    let task_id: Int64?
+    let termination_uncertain: Bool
+  }
+  let operation_id: String
+  let state: String
+  var progress: Progress? = nil
+  var result: CreatedTaskReply? = nil
+  var error: String? = nil
+  var retained_task_id: Int64? = nil
+  // False means the creator's stop was not confirmed; no current-folder fallback.
+  var stop_confirmed: Bool? = nil
+  var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
+}
+enum DeliveryIntent: String, Encodable, Sendable {
+  case publishReview = "publish_review", bringBack = "bring_back", resolveConflicts = "resolve_conflicts"
+}
+// Ways to bring a finished worktree task's result back. The host does not scan
+// Git while blocked_reason is set (working, question_pending, cleanup_required),
+// and git is nil then or outside a managed worktree. An action is a request to
+// the Lead, not proof that a PR or merge happened.
+struct DeliveryStatusReply: Decodable, Sendable {
+  struct Actions: Decodable, Sendable, Equatable {
+    let publish_review: Bool
+    let bring_back: Bool
+    let resolve_conflicts: Bool
+  }
+  let actions: Actions
+  @RequiredNullable var blocked_reason: String?
+  @RequiredNullable var git: JSON?
 }
 struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
 struct ShutdownReply: Decodable, Sendable {
