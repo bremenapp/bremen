@@ -794,8 +794,8 @@ struct Composer: View {
           }
           Button(action: model.sendMessage) {
             Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-              .foregroundStyle(.white).frame(width: 30, height: 30)
-              .background(Circle().fill(sendable ? Color.black : Palette.faint))
+              .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
+              .background(Circle().fill(sendable ? Palette.black : Palette.soft))
           }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
           .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
