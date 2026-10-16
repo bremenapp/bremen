@@ -59,6 +59,7 @@ struct WorkspaceView: View {
       if model.opened && !model.closing && !onboarding { startNewTask() }
     }
     .onReceive(commands.search) { if !onboarding { searchTasks() } }
+    .onReceive(commands.toggleSidebar) { if !onboarding { toggleSidebar() } }
   }
 
   private func decideOnboarding() {
@@ -328,4 +329,5 @@ private struct UsageRow: View {
 @MainActor final class WorkspaceCommands {
   let newTask = PassthroughSubject<Void, Never>()
   let search = PassthroughSubject<Void, Never>()
+  let toggleSidebar = PassthroughSubject<Void, Never>()
 }
