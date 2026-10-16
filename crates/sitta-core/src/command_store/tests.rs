@@ -287,6 +287,7 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
     let _hook = ScanHook::after(move |_| {
         let metadata = GitWorkspace {
             base_branch: None,
+            base_reference: None,
             task_id: task.id,
             source: PathBuf::from("/fixture"),
             directory: task.workspace,

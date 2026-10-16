@@ -36,6 +36,8 @@ pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]
+pub use git_workspace::{GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart};
+#[cfg(target_os = "macos")]
 mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;

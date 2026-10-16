@@ -15,3 +15,6 @@ mod storage;
 
 #[cfg(target_os = "macos")]
 mod cli_updates;
+
+#[cfg(target_os = "macos")]
+mod task_creation;

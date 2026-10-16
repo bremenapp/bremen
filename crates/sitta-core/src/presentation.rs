@@ -129,6 +129,9 @@ pub struct WorkspaceLocation {
     pub branch: Option<String>,
     /// Absent for historical records and a base specified only as a commit.
     pub base_branch: Option<String>,
+    /// Exact starting ref for delivery; old records retain their name-only base.
+    #[serde(default)]
+    pub base_reference: Option<String>,
     pub baseline_commit: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +196,7 @@ impl Store {
                 path: git.directory,
                 branch: git.worktree.map(|w| w.branch).filter(|b| !b.is_empty()),
                 base_branch: git.base_branch,
+                base_reference: git.base_reference,
                 baseline_commit: Some(git.source_head),
             },
             None => WorkspaceLocation {
@@ -201,6 +205,7 @@ impl Store {
                 path: task.workspace,
                 branch: None,
                 base_branch: None,
+                base_reference: None,
                 baseline_commit: None,
             },
         })

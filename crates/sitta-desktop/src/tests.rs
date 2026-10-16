@@ -3003,3 +3003,446 @@ fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_c
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
+
+fn init_creation_project(p: &Project) -> Result<()> {
+    fs::write(p.workspace.join("tracked.txt"), "base\n")?;
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "tracked.txt"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "base",
+        ],
+        vec!["checkout", "-qb", "feature"],
+    ] {
+        let out = std::process::Command::new("/usr/bin/git")
+            .current_dir(&p.workspace)
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    fs::write(p.workspace.join("tracked.txt"), "dirty\n")?;
+    Ok(())
+}
+fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Result<String> {
+    let mut request = json!({"op": "create_task", "project": project, "team": host.store.default_team()?.reference, "request": "Inspect independently"});
+    if let Some(base) = base {
+        request["base"] = json!(base);
+    }
+    let response = host.dispatch(serde_json::from_value(request)?)?;
+    assert_eq!(response["state"], "preparing");
+    assert_eq!(response["progress"]["phase"], "preparing");
+    Ok(response["operation_id"].as_str().unwrap().to_owned())
+}
+fn finish_creation(host: &mut AppHost, id: &str) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let value = host.dispatch(Request::PollTaskCreation {
+            operation_id: id.into(),
+        })?;
+        if ["ready", "cancelled", "failed"].contains(&value["state"].as_str().unwrap_or("")) {
+            return Ok(value);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "creation did not finish: {value}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspace() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    init_creation_project(&p)?;
+    host.settings
+        .project_modes
+        .insert(p.workspace.clone(), WorkspaceMode::Current);
+    for (base, expected) in [(None, "main"), (Some("feature"), "feature")] {
+        let id = begin_creation(&mut host, &p.workspace, base)?;
+        let done = finish_creation(&mut host, &id)?;
+        assert_eq!(done["state"], "ready", "{done}");
+        assert_eq!(done["result"]["git_start"]["base_branch"], expected);
+        assert_eq!(done["result"]["git_start"]["uncommitted"], 1);
+        let task_id = done["result"]["task_id"].as_i64().unwrap();
+        let task = host.store.task(task_id)?;
+        assert_ne!(task.workspace, p.workspace);
+        assert_eq!(
+            fs::read_to_string(task.workspace.join("tracked.txt"))?,
+            "base\n"
+        );
+        let stopped = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+        apply(
+            &mut host,
+            Action::AnswerLimit {
+                session: stopped.session,
+                revision: stopped.revision,
+                workflow_revision: stopped.workflow_revision,
+                choice: LimitChoice::Stop,
+            },
+        )?;
+        assert_eq!(finish_creation(&mut host, &id)?, done);
+        host.dispatch(Request::Detach {})?;
+        host.dispatch(Request::OpenTask { task_id })?;
+        assert_eq!(host.store.task(task_id)?.workspace, task.workspace);
+        assert!(!snapshot(&host)?.running);
+        let session = snapshot(&host)?.session;
+        let delivery = host.dispatch(Request::DeliveryStatus { task_id, session })?;
+        assert_eq!(delivery["actions"]["publish_review"], true);
+        assert_eq!(delivery["actions"]["bring_back"], true);
+        assert_eq!(delivery["actions"]["resolve_conflicts"], false);
+        assert_eq!(delivery["remote_status"], "unknown");
+    }
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("tracked.txt"))?,
+        "dirty\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_request() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    init_creation_project(&p)?;
+    let original_view = host.view.as_ref().map(|v| v.0);
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    host.dispatch(Request::CancelTaskCreation {
+        operation_id: id.clone(),
+    })?;
+    let cancelled = finish_creation(&mut host, &id)?;
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(host.view.as_ref().map(|v| v.0), original_view);
+    assert!(!host.runtime.has_active_work());
+    assert!(host
+        .dispatch(Request::ContinueWithoutWorktree { operation_id: id })
+        .is_err());
+
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    // Also cover a stop arriving after preparation finished but before the host
+    // accepts it: it must never run that prepared worktree.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !host.creation.as_ref().unwrap().finished() {
+        ensure!(Instant::now() < deadline, "worker did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    host.dispatch(Request::ContinueWithoutWorktree {
+        operation_id: id.clone(),
+    })?;
+    let fallback = finish_creation(&mut host, &id)?;
+    assert_eq!(fallback["state"], "ready", "{fallback}");
+    assert_eq!(fallback["result"]["without_worktree"], true);
+    assert_eq!(fallback["result"]["source_uncommitted"], 1);
+    let fallback_id = fallback["result"]["task_id"].as_i64().unwrap();
+    assert_eq!(
+        host.store.task(fallback_id)?.workspace,
+        p.workspace.canonicalize()?
+    );
+    assert!(host.store.git_workspace(fallback_id)?.is_none());
+    wait(&host, |s| !s.running)?;
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    let next = finish_creation(&mut host, &id)?;
+    assert_eq!(next["state"], "ready", "{next}");
+    assert!(host
+        .store
+        .git_workspace(next["result"]["task_id"].as_i64().unwrap())?
+        .is_some());
+    wait(&host, |s| !s.running)?;
+    host.dispatch(Request::OpenTask {
+        task_id: fallback_id,
+    })?;
+    assert_eq!(
+        host.store.task(fallback_id)?.workspace,
+        p.workspace.canonicalize()?
+    );
+    assert!(!snapshot(&host)?.running);
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("tracked.txt"))?,
+        "dirty\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_project_kind(
+) -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    let done = finish_creation(&mut host, &id)?;
+    assert_eq!(done["state"], "ready", "{done}");
+    assert!(done["result"]["git_start"].is_null());
+    assert_eq!(
+        host.store
+            .task(done["result"]["task_id"].as_i64().unwrap())?
+            .workspace,
+        p.workspace.canonicalize()?
+    );
+    wait(&host, |s| !s.running)?;
+    init_creation_project(&p)?;
+    let response = host.dispatch(Request::CreateTask {
+        project: p.workspace.clone(),
+        mode: WorkspaceMode::Current,
+        base: "".into(),
+        team: host.store.default_team()?.reference,
+        request: "legacy new request".into(),
+    })?;
+    assert!(host
+        .store
+        .git_workspace(response["task_id"].as_i64().unwrap())?
+        .is_some());
+    wait(&host, |s| !s.running)?;
+    Ok(())
+}
+
+#[test]
+fn delivery_actions_use_existing_message_authority_and_reject_unavailable_or_stale_actions(
+) -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    init_creation_project(&p)?;
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    let result = finish_creation(&mut host, &id)?;
+    let task_id = result["result"]["task_id"]
+        .as_i64()
+        .context("creation failed")?;
+    let snapshot = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    assert!(host
+        .dispatch(Request::DeliverTask {
+            task_id,
+            session: snapshot.session.clone(),
+            message_id: "conflict".into(),
+            intent: DeliveryIntent::ResolveConflicts,
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::DeliverTask {
+            task_id,
+            session: "stale".into(),
+            message_id: "stale".into(),
+            intent: DeliveryIntent::PublishReview,
+        })
+        .is_err());
+    assert!(host.store.user_messages(task_id, 0, 100)?.is_empty());
+    let blocked = host.dispatch(Request::DeliveryStatus {
+        task_id,
+        session: snapshot.session.clone(),
+    })?;
+    assert_eq!(blocked["blocked_reason"], "question_pending");
+    assert_eq!(blocked["actions"]["publish_review"], false);
+    apply(
+        &mut host,
+        Action::AnswerLimit {
+            session: snapshot.session.clone(),
+            revision: snapshot.revision,
+            workflow_revision: snapshot.workflow_revision,
+            choice: LimitChoice::Stop,
+        },
+    )?;
+    host.dispatch(Request::DeliverTask {
+        task_id,
+        session: snapshot.session.clone(),
+        message_id: "publish".into(),
+        intent: DeliveryIntent::PublishReview,
+    })?;
+    wait(&host, |s| !s.running)?;
+    let messages = host.store.user_messages(task_id, 0, 100)?;
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].text.contains("PR로 게시"));
+    assert!(host.store.commands(task_id)?.is_empty());
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("tracked.txt"))?,
+        "dirty\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn shutdown_joins_pending_creation_and_keeps_it_out_of_execution() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !host.creation.as_ref().unwrap().finished() {
+        ensure!(Instant::now() < deadline, "worker did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let task_id = host
+        .creation
+        .as_ref()
+        .unwrap()
+        .control
+        .snapshot()
+        .task_id
+        .unwrap();
+    host.dispatch(Request::Shutdown {})?;
+    assert!(host.store.task(task_id).is_err());
+    assert!(host
+        .store
+        .trashed_tasks(None, 100)?
+        .iter()
+        .any(|row| row.task.id == task_id));
+    assert!(!host.runtime.has_active_work());
+    assert!(host
+        .dispatch(Request::PollTaskCreation { operation_id: id })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn unconfirmed_creation_termination_blocks_fallback_new_creation_and_shutdown_confirmation(
+) -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let id = begin_creation(&mut host, &p.workspace, None)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !host.creation.as_ref().unwrap().finished() {
+        ensure!(Instant::now() < deadline, "worker did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Inject a failed termination observation at the trusted worker boundary.
+    host.creation
+        .as_ref()
+        .unwrap()
+        .control
+        .mark_termination_uncertain();
+    let response = host.dispatch(Request::ContinueWithoutWorktree {
+        operation_id: id.clone(),
+    })?;
+    assert_eq!(response["state"], "failed");
+    assert_eq!(response["stop_confirmed"], false);
+    assert!(!host.runtime.has_active_work());
+    assert!(begin_creation(&mut host, &p.workspace, None).is_err());
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("tracked.txt"))?,
+        "dirty\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    for git in [false, true] {
+        if git {
+            init_creation_project(&p)?;
+        }
+        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host.creation.as_ref().unwrap().finished() {
+            ensure!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let task_id = host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .unwrap();
+        // The home list can see this saved task before the creation result is accepted.
+        assert!(host.store.task(task_id).is_ok());
+        assert!(
+            host.dispatch(Request::PrepareTask { task_id }).is_err(),
+            "pending creation was prepared through the saved-task route"
+        );
+        assert!(host.dispatch(Request::OpenTask { task_id }).is_err());
+        assert!(host.dispatch(Request::TrashTask { task_id }).is_err());
+        assert!(host.store.workflow(task_id)?.is_none());
+        // Existing tasks remain available while a different task is being created.
+        host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+        host.dispatch(Request::CancelTaskCreation {
+            operation_id: id.clone(),
+        })?;
+        assert_eq!(finish_creation(&mut host, &id)?["state"], "cancelled");
+        assert!(!host.runtime.has_active_work());
+    }
+    Ok(())
+}
+
+#[test]
+fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -> Result<()> {
+    for shared_folder in [false, true] {
+        let (p, mut host) = fixture()?;
+        command(&p, &host, "print('check')")?;
+        run(&mut host)?;
+        wait(&host, |s| s.pending.is_some())?;
+        let project = if shared_folder {
+            p.workspace.clone()
+        } else {
+            let path = p.root.path().join("other-project");
+            fs::create_dir(&path)?;
+            path
+        };
+        let _id = begin_creation(&mut host, &project, None)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host.creation.as_ref().unwrap().finished() {
+            ensure!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let task_id = host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .unwrap();
+        let db = rusqlite::Connection::open(&p.db)?;
+        db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+        assert!(host.dispatch(Request::Shutdown {}).is_err());
+        assert!(AppHost::open(p.root.path()).is_err());
+        assert!(!snapshot(&host)?.running);
+        assert!(host.runtime.has_active_work());
+        // Cleanup waits for runtime cancellation to be durably confirmed.
+        assert!(host.store.task(task_id).is_ok());
+        db.execute_batch("DROP TRIGGER reject_cancel;")?;
+        host.dispatch(Request::Shutdown {})?;
+        assert!(!host.runtime.has_active_work());
+        assert!(host
+            .store
+            .trashed_tasks(None, 100)?
+            .iter()
+            .any(|row| row.task.id == task_id));
+        host.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}
+
+#[test]
+fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result<()> {
+    for git in [false, true] {
+        let (p, mut host) = fixture()?;
+        if git {
+            init_creation_project(&p)?;
+        }
+        let db = rusqlite::Connection::open(&p.db)?;
+        db.execute_batch("CREATE TABLE rejected_creation(task_id INTEGER REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER reject_creation_commit AFTER INSERT ON tasks BEGIN INSERT INTO rejected_creation VALUES(-1); END;")?;
+        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let result = finish_creation(&mut host, &id)?;
+        assert_eq!(result["state"], "failed");
+        assert!(result["retained_task_id"].is_null(), "{result}");
+        assert!(host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .is_none());
+        host.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}

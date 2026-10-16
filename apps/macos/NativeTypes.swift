@@ -789,6 +789,8 @@ struct PolicyReply: Decodable, Sendable {
   }
   let windows: [Window]
 }
+// Local and cached remote branches; default prefers origin/HEAD, then the local
+// default. current describes the source checkout, not the new task location.
 struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
   let name: String
   let commit: String
@@ -799,6 +801,7 @@ struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
 struct GitSourceSummary: Codable, Equatable, Sendable {
   let branches: [GitBranchRow]
   let truncated: Bool
+  // Source paths with uncommitted changes. New worktrees do not copy them.
   let uncommitted: Int
 }
 struct ProjectInfoReply: Decodable, Sendable {

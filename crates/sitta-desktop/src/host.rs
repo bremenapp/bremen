@@ -161,25 +161,50 @@ pub(super) enum Request {
     },
     CreateTask {
         project: PathBuf,
+        #[serde(default)]
         mode: WorkspaceMode,
+        #[serde(default)]
         base: String,
         team: ExecutionRef,
         request: String,
     },
     CreateCrewTask {
         project: PathBuf,
+        #[serde(default)]
         mode: WorkspaceMode,
+        #[serde(default)]
         base: String,
         crew: CrewSelection,
         request: String,
     },
     CreateTaskWithRoles {
         project: PathBuf,
+        #[serde(default)]
         mode: WorkspaceMode,
+        #[serde(default)]
         base: String,
         roles: Vec<RoleRef>,
         planner: Option<i64>,
         request: String,
+    },
+    PollTaskCreation {
+        operation_id: String,
+    },
+    CancelTaskCreation {
+        operation_id: String,
+    },
+    ContinueWithoutWorktree {
+        operation_id: String,
+    },
+    DeliveryStatus {
+        task_id: i64,
+        session: String,
+    },
+    DeliverTask {
+        task_id: i64,
+        session: String,
+        message_id: String,
+        intent: DeliveryIntent,
     },
     PrepareTask {
         task_id: i64,
@@ -214,11 +239,21 @@ pub(super) enum Request {
     Shutdown {},
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WorkspaceMode {
+    #[default]
+    Auto,
     Current,
     GitWorktree,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeliveryIntent {
+    PublishReview,
+    BringBack,
+    ResolveConflicts,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -228,7 +263,7 @@ struct Settings {
     runtime: RuntimeConfig,
     catalog: Vec<ModelCapabilities>,
     projects: Vec<PathBuf>,
-    /// The workspace mode last chosen for each project, preselected next time.
+    /// Legacy settings remain readable; new task placement ignores them.
     #[serde(default)]
     project_modes: BTreeMap<PathBuf, WorkspaceMode>,
     #[serde(default)]
@@ -264,6 +299,7 @@ pub(super) struct AppHost {
     runtime: TaskRuntime,
     view: Option<(i64, TaskController)>,
     closing: bool,
+    creation: Option<crate::task_creation::Creation>,
     cli_updates: crate::cli_updates::Manager,
     maintenance: Option<crate::storage::Maintenance>,
     _changes: sitta_core::changes::ChangeSubscription,
@@ -275,6 +311,9 @@ impl Drop for AppHost {
         // Explicit Shutdown reports failures; this is only the unwind fallback.
         if let Some(maintenance) = &self.maintenance {
             maintenance.request_stop();
+        }
+        if let Some(creation) = &mut self.creation {
+            let _ = creation.stop();
         }
         self.cli_updates.stop();
         let _ = self.runtime.shutdown();
@@ -354,6 +393,7 @@ impl AppHost {
             runtime,
             view: None,
             closing: false,
+            creation: None,
         })
     }
 
@@ -721,12 +761,13 @@ impl AppHost {
             !request.trim().is_empty() && request.len() <= 16 * 1024,
             "작업 요청은 1–16,384바이트로 입력하세요"
         );
-        if mode == WorkspaceMode::GitWorktree {
-            ensure!(
-                !base.trim().is_empty() && base.len() <= 1024,
-                "작업을 시작할 Git 기준을 입력하세요"
-            );
-        }
+        ensure!(base.len() <= 1024, "시작 브랜치 이름이 너무 깁니다");
+        ensure!(
+            self.creation
+                .as_ref()
+                .is_none_or(|c| c.response.is_some() && !c.control.snapshot().termination_uncertain),
+            "작업 공간 생성이 진행 중입니다"
+        );
         if let CrewSelection::Team { team } = &selection {
             let selected = self
                 .store
@@ -747,19 +788,46 @@ impl AppHost {
         next.projects.retain(|p| p != &project);
         next.projects.insert(0, project.clone());
         next.projects.truncate(20);
-        next.project_modes.insert(project.clone(), mode);
+        let placement = if project.join(".git").exists() {
+            WorkspaceMode::GitWorktree
+        } else {
+            WorkspaceMode::Current
+        };
+        next.project_modes.insert(project.clone(), placement);
         next.project_modes
             .retain(|path, _| next.projects.contains(path));
         self.save_settings(&next)?;
         self.settings = next;
-        let task = match mode {
-            WorkspaceMode::Current => self
-                .store
-                .create_task_with_crew(&request, &project, &selection)?,
-            WorkspaceMode::GitWorktree => self
-                .store
-                .create_git_task_with_crew(&request, &project, &base, &selection)?,
-        };
+        self.creation = Some(crate::task_creation::Creation::start(
+            self.directory.join("tasks.sqlite"),
+            project,
+            base,
+            request,
+            selection,
+        )?);
+        let creation = self.creation.as_ref().unwrap();
+        if mode == WorkspaceMode::Auto {
+            return Ok(
+                json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
+            );
+        }
+        // Legacy callers wait for the same worker and keep their response shape.
+        // Their saved Current choice never bypasses Git isolation.
+        let id = creation.id.clone();
+        let response = self.finish_creation(&id, true)?;
+        if response["state"] == "ready" {
+            Ok(response["result"].clone())
+        } else {
+            bail!(
+                "{}",
+                response["error"]
+                    .as_str()
+                    .unwrap_or("작업 공간을 만들지 못했습니다")
+            )
+        }
+    }
+
+    fn activate_created(&mut self, task: Task, start: Option<GitStart>) -> Result<Value> {
         self.prepare(task.id)
             .with_context(|| format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id))?;
         self.open_task(task.id)?;
@@ -767,10 +835,187 @@ impl AppHost {
         // reopening a task never runs it.
         let run_error = self.run_current().err().map(|e| format!("{e:#}"));
         Ok(json!({ "task_id": task.id, "view": self.current(None)?,
-            "home": self.home(None)?, "run_error": run_error }))
+            "home": self.home(None)?, "run_error": run_error, "git_start": start }))
+    }
+
+    fn stop_creation(&mut self, id: &str, fallback: bool) -> Result<Value> {
+        let creation = self
+            .creation
+            .as_mut()
+            .filter(|c| c.id == id)
+            .context("작업 공간 생성 요청을 다시 확인하세요")?;
+        ensure!(creation.response.is_none(), "이미 끝난 생성 요청입니다");
+        ensure!(
+            !creation.cancelled && !creation.fallback,
+            "이미 중단을 요청했습니다"
+        );
+        creation.cancelled = !fallback;
+        creation.fallback = fallback;
+        creation.control.cancel();
+        self.poll_creation(id)
+    }
+
+    fn poll_creation(&mut self, id: &str) -> Result<Value> {
+        self.finish_creation(id, false)
+    }
+
+    fn finish_creation(&mut self, id: &str, wait: bool) -> Result<Value> {
+        let creation = self
+            .creation
+            .as_ref()
+            .filter(|c| c.id == id)
+            .context("작업 공간 생성 요청을 다시 확인하세요")?;
+        if let Some(response) = &creation.response {
+            return Ok(response.clone());
+        }
+        if !wait && !creation.finished() {
+            return Ok(
+                json!({"operation_id": id, "state": if creation.cancelled || creation.fallback { "stopping" } else { "creating" }, "progress": creation.control.snapshot()}),
+            );
+        }
+        let mut creation = self.creation.take().unwrap();
+        let outcome = creation.join();
+        let snapshot = creation.control.snapshot();
+        let mut retained_task_id = outcome
+            .as_ref()
+            .ok()
+            .map(|(t, _)| t.id)
+            .or(snapshot.task_id);
+        let result = (|| -> Result<Value> {
+            ensure!(
+                !snapshot.termination_uncertain,
+                "생성 프로세스의 종료를 확인하지 못했습니다. 현재 폴더에서 시작할 수 없습니다"
+            );
+            if creation.cancelled || creation.fallback {
+                let task_id = outcome
+                    .as_ref()
+                    .ok()
+                    .map(|(t, _)| t.id)
+                    .or(snapshot.task_id);
+                if let Some(task_id) = task_id {
+                    self.store.trash_task(task_id)?;
+                }
+                if creation.fallback {
+                    let summary = self.store.git_source_summary(&creation.project)?;
+                    let task = self.store.create_task_with_crew(
+                        &creation.request,
+                        &creation.project,
+                        &creation.crew,
+                    )?;
+                    retained_task_id = Some(task.id);
+                    let mut response = self.activate_created(task, None)?;
+                    response["source_uncommitted"] = json!(summary.map(|s| s.uncommitted));
+                    response["without_worktree"] = json!(true);
+                    Ok(json!({"operation_id": id, "state": "ready", "result": response}))
+                } else {
+                    Ok(
+                        json!({"operation_id": id, "state": "cancelled", "retained_task_id": task_id}),
+                    )
+                }
+            } else {
+                let (task, start) = outcome?;
+                Ok(
+                    json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start)?}),
+                )
+            }
+        })();
+        let response = match result {
+            Ok(value) => value,
+            Err(error) => {
+                json!({"operation_id": id, "state": "failed", "error": format!("{error:#}"), "retained_task_id": retained_task_id, "stop_confirmed": !snapshot.termination_uncertain})
+            }
+        };
+        creation.response = Some(response.clone());
+        self.creation = Some(creation);
+        Ok(response)
+    }
+
+    fn delivery_status(&mut self, task_id: i64, session: &str) -> Result<Value> {
+        self.check_view(task_id, session)?;
+        let location = self.store.workspace_location(task_id)?;
+        let control = self
+            .view
+            .as_ref()
+            .context("작업을 선택하세요")?
+            .1
+            .snapshot()?;
+        let blocked_reason = if control.recovering || control.recovery.is_some() {
+            Some("cleanup_required")
+        } else if control.pending.is_some()
+            || control.question.is_some()
+            || control.limit_question.is_some()
+        {
+            Some("question_pending")
+        } else if control.running || control.cancelling || control.pending_messages > 0 {
+            Some("working")
+        } else {
+            None
+        };
+        let git = if blocked_reason.is_none() && location.mode == WorkspaceKind::GitWorktree {
+            Some(self.store.git_delivery_status(task_id)?)
+        } else {
+            None
+        };
+        let conflict = git
+            .as_ref()
+            .is_some_and(|g| g.operation_in_progress || g.changes.iter().any(|f| f.conflicted));
+        Ok(json!({"workspace": location, "git": git,
+            "actions": {"publish_review": git.is_some() && !conflict, "bring_back": git.is_some() && !conflict && location.base_branch.is_some(), "resolve_conflicts": conflict},
+            "blocked_reason": blocked_reason, "remote_status": "unknown"}))
+    }
+
+    fn deliver_task(
+        &mut self,
+        task_id: i64,
+        session: String,
+        message_id: String,
+        intent: DeliveryIntent,
+    ) -> Result<Value> {
+        let status = self.delivery_status(task_id, &session)?;
+        let key = match intent {
+            DeliveryIntent::PublishReview => "publish_review",
+            DeliveryIntent::BringBack => "bring_back",
+            DeliveryIntent::ResolveConflicts => "resolve_conflicts",
+        };
+        ensure!(
+            status["actions"][key] == true,
+            "현재 작업에서는 이 결과 반영 요청을 사용할 수 없습니다"
+        );
+        let text = match intent {
+            DeliveryIntent::PublishReview => "이 작업의 결과를 검토받을 수 있도록 PR로 게시해 주세요. 실제 로컬·원격 상태와 검증 결과를 확인하고 필요한 커밋과 푸시를 진행해 주세요.".to_owned(),
+            DeliveryIntent::BringBack => format!("이 작업의 결과를 시작 브랜치({})에 반영해 주세요. 원본의 미커밋 변경과 다른 작업을 보존하고, 충돌이나 권한 제한이 있으면 확인해 주세요.", status["workspace"]["base_reference"].as_str().or_else(|| status["workspace"]["base_branch"].as_str()).unwrap()),
+            DeliveryIntent::ResolveConflicts => "이 작업의 결과 반영 중 생긴 충돌을 확인하고 해결해 주세요. 양쪽 변경의 의도를 보존하고 해결 후 검증해 주세요.".to_owned(),
+        };
+        self.view
+            .as_mut()
+            .context("작업을 선택하세요")?
+            .1
+            .apply(interactive::Action::Message {
+                session,
+                message_id,
+                text,
+                reply_to: None,
+            })?;
+        self.current(None)
+    }
+
+    fn ensure_creation_released(&self, task_id: i64) -> Result<()> {
+        // Read after commit before inspecting the reservation that the worker
+        // records before commit; an unpublished task cannot pass this check.
+        self.store.task(task_id)?;
+        ensure!(
+            self.creation.as_ref().is_none_or(|creation| {
+                let progress = creation.control.snapshot();
+                progress.task_id != Some(task_id)
+                    || (creation.response.is_some() && !progress.termination_uncertain)
+            }),
+            "작업 공간 생성 결과를 먼저 확인하세요"
+        );
+        Ok(())
     }
 
     fn prepare(&mut self, task_id: i64) -> Result<()> {
+        self.ensure_creation_released(task_id)?;
         let task = self.store.task(task_id)?;
         ensure!(
             self.store.workflow(task_id)?.is_none(),
@@ -796,6 +1041,7 @@ impl AppHost {
     }
 
     fn open_task(&mut self, task_id: i64) -> Result<Value> {
+        self.ensure_creation_released(task_id)?;
         if let Some(question) = self.store.limit_question(task_id)? {
             let models = self
                 .settings
@@ -849,8 +1095,21 @@ impl AppHost {
             if let Some(maintenance) = &self.maintenance {
                 maintenance.request_stop();
             }
+            let creation_task = match &mut self.creation {
+                Some(creation) => creation.stop(),
+                None => Ok(None),
+            };
             self.cli_updates.stop();
-            self.runtime.shutdown()?;
+            // Stop existing executions even if creation termination is uncertain.
+            // A current-folder creation may share their workspace, so defer its
+            // trash transition until cancellation has been durably saved.
+            let runtime_stopped = self.runtime.shutdown();
+            let task_id = creation_task?;
+            runtime_stopped?;
+            if let Some(task_id) = task_id {
+                self.store.trash_task(task_id)?;
+            }
+            self.creation = None;
             self.view = None;
             self.maintenance.take();
             return Ok(json!({ "stopped": true }));
@@ -869,6 +1128,7 @@ impl AppHost {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
             Request::TrashTask { task_id } => {
+                self.ensure_creation_released(task_id)?;
                 self.runtime.close_task(task_id)?;
                 if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
                     self.view = None;
@@ -1183,6 +1443,20 @@ impl AppHost {
                 request,
                 CrewSelection::AdHoc { roles, planner },
             ),
+            Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
+            Request::CancelTaskCreation { operation_id } => {
+                self.stop_creation(&operation_id, false)
+            }
+            Request::ContinueWithoutWorktree { operation_id } => {
+                self.stop_creation(&operation_id, true)
+            }
+            Request::DeliveryStatus { task_id, session } => self.delivery_status(task_id, &session),
+            Request::DeliverTask {
+                task_id,
+                session,
+                message_id,
+                intent,
+            } => self.deliver_task(task_id, session, message_id, intent),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
                 self.open_task(task_id)
