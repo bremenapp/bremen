@@ -55,25 +55,15 @@ struct NewTaskScreen: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      header
-      ZStack {
-        Mascot(size: 96)
+      Spacer(minLength: 24)
+      VStack(spacing: 14) {
+        Mascot(size: 64)
+        Text("무엇을 맡길까요?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
+          .kerning(-0.5)
+        projectChip
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(.bottom, 22)
       VStack(alignment: .leading, spacing: 8) {
-        if let warning = uncommittedWarning {
-          Label(warning, systemImage: "exclamationmark.triangle")
-            .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        if model.previousDraft != nil && model.newRequest.isEmpty && model.creation == nil {
-          HStack(spacing: 10) {
-            Text("작성하던 초안을 비웠어요").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            Button("되돌리기", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
-              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-          }
-          .frame(maxWidth: .infinity, alignment: .center)
-        }
         if let error = model.error {
           Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
             .foregroundStyle(Palette.red).textSelection(.enabled)
@@ -83,10 +73,24 @@ struct NewTaskScreen: View {
         } else {
           composer
         }
+        if let warning = uncommittedWarning {
+          Label(warning, systemImage: "exclamationmark.triangle")
+            .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.horizontal, 8)
+        }
+        if model.previousDraft != nil && model.newRequest.isEmpty && model.creation == nil {
+          HStack(spacing: 10) {
+            Text("작성하던 초안을 비웠어요").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Button("되돌리기", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
+              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          }
+          .padding(.horizontal, 8)
+        }
       }
-      .frame(maxWidth: 760)
-      .padding(.horizontal, 24).padding(.bottom, 20)
+      .frame(maxWidth: TrunkView.column)
+      .padding(.horizontal, 24)
+      Spacer(minLength: 24)
     }
+    .padding(.bottom, 56)  // a little above the middle
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.sheet)
     .onAppear {
@@ -97,36 +101,33 @@ struct NewTaskScreen: View {
     .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
   }
 
-  private var header: some View {
-    HStack(spacing: 10) {
-      Menu {
-        ForEach(model.home?.projects ?? [], id: \.self) { path in
-          Button((path as NSString).lastPathComponent) { model.selectProject(path) }
-        }
-        Divider()
-        Button("폴더 열기…") { model.pickFolder() }.keyboardShortcut("o")
-      } label: {
-        Text(model.project.isEmpty ? "프로젝트 고르기" : (model.project as NSString).lastPathComponent)
-          .font(Typeface.text(13, .semibold))
+  private var projectChip: some View {
+    Menu {
+      ForEach(model.home?.projects ?? [], id: \.self) { path in
+        Button((path as NSString).lastPathComponent) { model.selectProject(path) }
       }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .foregroundStyle(Palette.black)
-      Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(Palette.ink).padding(.leading, -6).allowsHitTesting(false)
-      if !model.project.isEmpty {
-        Text(abbreviated(model.project)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
-          .lineLimit(1).truncationMode(.head)
-      }
-      Spacer()
+      Divider()
+      Button("폴더 열기…") { model.pickFolder() }.keyboardShortcut("o")
+    } label: {
+      Label(
+        model.project.isEmpty ? "프로젝트 고르기" : (model.project as NSString).lastPathComponent,
+        systemImage: "folder")
     }
-    .padding(.leading, 24).padding(.trailing, 14).frame(height: 52)
+    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
+    .overlay(alignment: .trailing) {
+      Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
+    }
+    .help(model.project.isEmpty ? "작업할 프로젝트 폴더" : abbreviated(model.project))
   }
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: 10) {
       ZStack(alignment: .topLeading) {
         if model.newRequest.isEmpty {
-          Text("무엇을 맡길까요?").font(Typeface.text(14)).foregroundStyle(Palette.fog)
+          Text("할 일을 적어 주세요").font(Typeface.text(14)).foregroundStyle(Palette.faint)
             .allowsHitTesting(false)
         }
         TextEditor(text: $model.newRequest)
@@ -135,22 +136,24 @@ struct NewTaskScreen: View {
           .focused($focused).accessibilityLabel("새 작업 요청")
           .sendsOnReturn($model.newRequest) { if sendable { send() } }
       }
-      HStack(spacing: 8) {
+      .padding(.leading, 6)
+      HStack(spacing: 6) {
         if model.projectInfo?.git != nil { branchChip }
         crewChip
         Spacer()
         Button(action: send) {
           Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-            .foregroundStyle(.white).frame(width: 34, height: 34)
-            .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
+            .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 32, height: 32)
+            .background(Circle().fill(sendable ? Palette.black : Palette.soft))
         }
-        .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("↩ 보내고 실행, ⇧↩ 줄바꿈")
+        .buttonStyle(.tactile(.solid, radius: 16)).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!sendable).help("↩ 보내고 실행, ⇧↩ 줄바꿈").accessibilityLabel("보내고 실행")
       }
     }
-    .padding(14)
-    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.black, lineWidth: 1))
+    .padding(.top, 14).padding(.leading, 12).padding(.trailing, 10).padding(.bottom, 10)
+    .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.rule))
+    .shadow(color: .black.opacity(0.12), radius: 14, y: 8)
   }
 
   // New Git tasks always get their own workspace; only the starting branch is a
@@ -171,12 +174,12 @@ struct NewTaskScreen: View {
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
-    .padding(.leading, 10).padding(.trailing, 24).frame(height: 30)
+    .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
     .overlay(alignment: .trailing) {
       Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(Palette.ink).padding(.trailing, 10).allowsHitTesting(false)
+        .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
-    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
     .help("시작할 브랜치. 작업은 따로 만든 공간에서 해서 이 폴더의 파일은 바뀌지 않아요")
   }
 
@@ -200,9 +203,9 @@ struct NewTaskScreen: View {
         Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
           .foregroundStyle(Palette.ink)
       }
-      .padding(.horizontal, 10).frame(height: 30)
+      .padding(.horizontal, 10).frame(height: 28)
       .overlay(
-        RoundedRectangle(cornerRadius: 7).strokeBorder(picking ? Palette.black : Palette.rule))
+        RoundedRectangle(cornerRadius: 8).strokeBorder(picking ? Palette.black : Palette.rule))
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile)
