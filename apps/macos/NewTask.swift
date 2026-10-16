@@ -117,13 +117,13 @@ struct NewTaskScreen: View {
   private var projectChip: some View {
     Menu {
       ForEach(model.home?.projects ?? [], id: \.self) { path in
-        Button((path as NSString).lastPathComponent) { model.selectProject(path) }
+        Button(model.projectName(path)) { model.selectProject(path) }
       }
       Divider()
       Button("폴더 열기…") { model.pickFolder() }.keyboardShortcut("o")
     } label: {
       Label(
-        model.project.isEmpty ? "프로젝트 고르기" : (model.project as NSString).lastPathComponent,
+        model.project.isEmpty ? "프로젝트 고르기" : model.projectName(model.project),
         systemImage: "folder")
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -300,7 +300,7 @@ private struct CreationThread: View {
       VStack(spacing: 0) {
         ScreenBar {
           Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
-          Text((model.project as NSString).lastPathComponent).font(Typeface.text(12.5))
+          Text(model.projectName(model.project)).font(Typeface.text(12.5))
             .foregroundStyle(Palette.fog).lineLimit(1)
         }
         VStack(alignment: .leading, spacing: 16) {
