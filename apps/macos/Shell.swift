@@ -32,6 +32,7 @@ struct Sidebar: View {
         SidebarToggle(hidden: false, toggle: hide)
       }
       .padding(.trailing, 10).frame(height: Toolbar.height)
+      .background(TitlebarBackground())
       VStack(alignment: .leading, spacing: 1) {
         NavRow(symbol: "plus", title: "새 작업", key: "⌘N", action: newTask)
           .disabled(!model.opened || model.closing)
@@ -583,6 +584,32 @@ enum Toolbar {
   }
 }
 
+// Only the empty background receives these events; SwiftUI controls stay above it.
+private struct TitlebarBackground: NSViewRepresentable {
+  func makeNSView(context: Context) -> DragView { DragView() }
+  func updateNSView(_ view: DragView, context: Context) {}
+
+  final class DragView: NSView {
+    private var firstClick: TimeInterval?
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func mouseDown(with event: NSEvent) {
+      guard let window else { return }
+      let doubleClick = event.clickCount == 2
+        && firstClick.map { event.timestamp - $0 <= NSEvent.doubleClickInterval } == true
+      firstClick = event.clickCount == 1 ? event.timestamp : nil
+      if doubleClick {
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": window.miniaturize(nil)
+        case "None": break
+        default: window.performZoom(nil)
+        }
+      } else {
+        window.performDrag(with: event)
+      }
+    }
+  }
+}
+
 // While the sidebar is hidden, every screen's top row starts with its toggle
 // and the usage summary; the workspace hands them down.
 private struct ToolbarLeadingKey: EnvironmentKey {
@@ -610,6 +637,7 @@ struct ScreenBar<Content: View>: View {
     }
     .padding(.leading, leading == nil ? 20 : 12).padding(.trailing, 12)
     .frame(maxWidth: .infinity, alignment: .leading).frame(height: Toolbar.height)
+    .background(TitlebarBackground())
   }
 }
 extension ScreenBar where Content == EmptyView {

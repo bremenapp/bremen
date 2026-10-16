@@ -104,15 +104,14 @@ struct WorkspaceView: View {
   }
 
   private var workspace: some View {
-    HStack(spacing: 0) {
-      if sidebarShown { sidebar.transition(.move(edge: .leading)) }
-      screen.environment(\.toolbarLeading, sidebarShown ? nil : AnyView(leadingControls))
-    }
-    .background {
-      GeometryReader { proxy in
-        Color.clear.onAppear { width = proxy.size.width }
-          .onChange(of: proxy.size.width) { _, value in width = value }
+    GeometryReader { proxy in
+      HStack(spacing: 0) {
+        if sidebarShown { sidebar.transition(.move(edge: .leading)) }
+        screen.environment(\.toolbarLeading, sidebarShown ? nil : AnyView(leadingControls))
       }
+      // Measure the window's offered width, before pane minimums affect layout.
+      .onAppear { width = proxy.size.width }
+      .onChange(of: proxy.size.width) { _, value in width = value }
     }
   }
   // The button and ⌘N share this path: always a fresh draft.

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   // The user chose to stop running work in the quit dialog.
   private var quitConfirmed = false
   private var badge: AnyCancellable?
+  private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
     get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
     set { UserDefaults.standard.set(newValue, forKey: "closeNoticeShown") }
@@ -48,8 +49,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.minSize = NSSize(width: 820, height: 620)
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.contentView = NSHostingView(
+    let content = NSHostingView(
       rootView: WorkspaceView(model: model, modal: modal, commands: commands))
+    // The window owns its bounds; the workspace adapts its panes to that width.
+    content.sizingOptions = []
+    window.contentView = content
+    appearance = window.observe(\.effectiveAppearance) { window, _ in
+      // AppKit lays out the title bar again when its appearance changes.
+      DispatchQueue.main.async { Toolbar.placeLights(window) }
+    }
     window.center()
     window.makeKeyAndOrderFront(nil)
     Toolbar.placeLights(window)
@@ -91,8 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func windowDidExitFullScreen(_ notification: Notification) {
     if let window = notification.object as? NSWindow { Toolbar.placeLights(window) }
   }
+  func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+    window.screen?.visibleFrame ?? newFrame
+  }
   func windowWillClose(_ notification: Notification) {
     model.detached()
+    appearance = nil
     window = nil
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

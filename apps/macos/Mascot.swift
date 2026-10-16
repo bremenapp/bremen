@@ -68,12 +68,14 @@ struct Mascot: View {
     .onTapGesture { if !reduceMotion { taps += 1 } }
     .onAppear { startSwing() }
     .onChange(of: swinging) { _, _ in startSwing() }
+    .onChange(of: reduceMotion) { _, _ in startSwing() }
     .accessibilityLabel("Sitta 동고비")
   }
 
   private func startSwing() {
     guard swinging, !reduceMotion else {
-      swing = false
+      // Replace the active repeating animation, not just its target value.
+      withAnimation(.linear(duration: 0)) { swing = false }
       return
     }
     withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { swing = true }
