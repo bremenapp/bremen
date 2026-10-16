@@ -745,7 +745,7 @@ private struct CheckBlock: View {
   }
 }
 
-private struct UserBubble: View {
+struct UserBubble: View {
   let text: String
   let delivery: String?
   var body: some View {

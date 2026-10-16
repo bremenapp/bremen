@@ -53,7 +53,31 @@ struct NewTaskScreen: View {
   @State private var picking = false
   @FocusState private var focused: Bool
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  // Sending turns the screen into the task's conversation at once: the request
+  // moves up as the first message and the workspace is made beneath it.
   var body: some View {
+    Group {
+      if let creation = model.creation {
+        CreationThread(model: model, creation: creation, branch: branchName)
+          .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 16)), removal: .opacity))
+      } else {
+        start.transition(.opacity)
+      }
+    }
+    .animation(reduceMotion ? nil : Motion.ease, value: model.creation == nil)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.sheet)
+    .onAppear {
+      model.loadCrews()
+      focused = true
+    }
+    // The screen can appear before the host connection opens.
+    .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
+  }
+
+  private var start: some View {
     VStack(spacing: 0) {
       ScreenBar()
       Spacer(minLength: 24)
@@ -69,11 +93,7 @@ struct NewTaskScreen: View {
           Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
             .foregroundStyle(Palette.red).textSelection(.enabled)
         }
-        if let creation = model.creation {
-          CreationCard(model: model, creation: creation, branch: branchName)
-        } else {
-          composer
-        }
+        composer
         if let warning = uncommittedWarning {
           Label(warning, systemImage: "exclamationmark.triangle")
             .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.horizontal, 8)
@@ -92,14 +112,6 @@ struct NewTaskScreen: View {
       Spacer(minLength: 24)
     }
     .padding(.bottom, 56)  // a little above the middle
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Palette.sheet)
-    .onAppear {
-      model.loadCrews()
-      focused = true
-    }
-    // The screen can appear before the host connection opens.
-    .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
   }
 
   private var projectChip: some View {
@@ -274,48 +286,91 @@ struct NewTaskScreen: View {
 // While the host prepares the task's own workspace (canvas board 1b): the
 // request, the two steps, and a way out. Running in the project folder is a
 // per-task exception, offered only while creation can still stop.
-private struct CreationCard: View {
+// The task's conversation while its workspace is made: the request as the
+// first message, then the steps as quiet activity lines, as the task screen
+// will show it once the workspace is ready.
+private struct CreationThread: View {
   @ObservedObject var model: AppModel
   let creation: TaskCreation
   let branch: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(model.newRequest).font(Typeface.text(14)).foregroundStyle(Palette.ink)
-        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-      if creation.state == "failed" {
-        failure
-      } else {
-        HStack(spacing: 14) {
-          if let branch {
-            Label(branch, systemImage: "arrow.triangle.branch").font(Typeface.mono(11.5))
-              .foregroundStyle(Palette.fog)
-          }
-          step("작업 공간 준비", done: phase != .preparing, now: phase == .preparing)
-          step("파일 가져오기", done: phase == .ready, now: phase == .checking_out)
-          Spacer(minLength: 8)
-          if stopping {
-            HStack(spacing: 6) {
-              Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
-                .frame(width: 8, height: 8)
-              Text("멈추는 중").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            }
-          } else {
-            Button("현재 폴더에서 바로 하기", action: model.continueWithoutWorktree)
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-              .help("이번 작업만 프로젝트 폴더에서 직접 해요. 다른 작업과 같은 파일을 고치면 섞일 수 있어요")
-            Button("취소", action: model.cancelCreation)
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-          }
+    GeometryReader { geometry in
+      let column = TrunkView.column(for: geometry.size.width - 48)
+      VStack(spacing: 0) {
+        ScreenBar {
+          Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
+          Text((model.project as NSString).lastPathComponent).font(Typeface.text(12.5))
+            .foregroundStyle(Palette.fog).lineLimit(1)
         }
-        .disabled(model.busy)
+        VStack(alignment: .leading, spacing: 16) {
+          Spacer(minLength: 0)
+          UserBubble(text: model.newRequest, delivery: nil)
+          if creation.state == "failed" { failure } else { progress }
+        }
+        .frame(maxWidth: column, alignment: .leading)
+        .padding(EdgeInsets(top: 16, leading: 28, bottom: 16, trailing: 28))
+        .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 8) {
+          if let error = model.error {
+            Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
+              .foregroundStyle(Palette.red).textSelection(.enabled)
+          }
+          waitingBox
+        }
+        .frame(maxWidth: column)
+        .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
       }
     }
-    .padding(14)
-    // Takes the request card's place, in the same shape.
-    .inputCard()
     .accessibilityElement(children: .contain)
     .accessibilityLabel(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
+  }
+
+  private var title: String {
+    model.newRequest.split(separator: "\n").first.map(String.init) ?? model.newRequest
+  }
+
+  private var progress: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Palette.fog)
+        Text(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
+          .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        Spacer(minLength: 8)
+        if stopping {
+          HStack(spacing: 6) {
+            Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
+              .frame(width: 8, height: 8)
+            Text("멈추는 중").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          }
+        } else {
+          Button("현재 폴더에서 바로 하기", action: model.continueWithoutWorktree)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+            .help("이번 작업만 프로젝트 폴더에서 직접 해요. 다른 작업과 같은 파일을 고치면 섞일 수 있어요")
+          Button("취소", action: model.cancelCreation)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+        }
+      }
+      .disabled(model.busy)
+      VStack(alignment: .leading, spacing: 6) {
+        step("작업 공간 준비", done: phase != .preparing, now: phase == .preparing)
+        step("파일 가져오기", done: phase == .ready, now: phase == .checking_out)
+      }
+      .padding(.leading, 20)
+    }
+  }
+
+  // The message box stays where the task will use it; it opens once the task does.
+  private var waitingBox: some View {
+    HStack(spacing: 6) {
+      Text("작업 공간이 준비되면 이어서 말할 수 있어요").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
+      Spacer()
+      Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.faint)
+        .frame(width: 30, height: 30).background(Circle().fill(Palette.soft))
+    }
+    .padding(.leading, 16).padding(.trailing, 9).padding(.vertical, 12)
+    .inputCard()
+    .accessibilityHidden(true)
   }
 
   private var phase: TaskCreation.Progress.Phase { creation.progress?.phase ?? .preparing }
@@ -325,7 +380,7 @@ private struct CreationCard: View {
     HStack(spacing: 6) {
       ZStack {
         if done {
-          Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink)
+          Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.fog)
         } else if now && !stopping {
           // Lime marks what is happening now, as on the sidebar and trunk.
           Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
@@ -335,8 +390,9 @@ private struct CreationCard: View {
         }
       }
       .frame(width: 14, height: 14)
-      Text(title).font(Typeface.text(12.5, now ? .semibold : .regular))
-        .foregroundStyle(now || done ? Palette.black : Palette.fog)
+      // Quiet activity: only the step under way reads dark.
+      Text(title).font(Typeface.text(12.5, now ? .medium : .regular))
+        .foregroundStyle(now ? Palette.black : Palette.fog)
     }
   }
 
