@@ -320,10 +320,7 @@ private struct TaskRowView: View {
     {
       return "어제"
     }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "ko_KR")
-    formatter.dateFormat = "M월 d일"
-    return formatter.string(from: date)
+    return Stamp.day.string(from: date)
   }
 }
 
@@ -417,13 +414,21 @@ enum ProviderName {
   }
 }
 
-enum Stamp {
+// Formatters are built once; rows and cards call these on every redraw.
+@MainActor enum Stamp {
+  private static let today = formatter("HH:mm")
+  private static let week = formatter("E HH:mm")
+  static let day = formatter("M월 d일")
+
   static func time(_ ms: Int64) -> String {
     let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    return (Calendar.current.isDateInToday(date) ? today : week).string(from: date)
+  }
+  private static func formatter(_ format: String) -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "ko_KR")
-    formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "E HH:mm"
-    return formatter.string(from: date)
+    formatter.dateFormat = format
+    return formatter
   }
 }
 
@@ -578,6 +583,39 @@ enum Toolbar {
   }
 }
 
+// While the sidebar is hidden, every screen's top row starts with its toggle
+// and the usage summary; the workspace hands them down.
+private struct ToolbarLeadingKey: EnvironmentKey {
+  static var defaultValue: AnyView? { nil }
+}
+extension EnvironmentValues {
+  var toolbarLeading: AnyView? {
+    get { self[ToolbarLeadingKey.self] }
+    set { self[ToolbarLeadingKey.self] = newValue }
+  }
+}
+
+// The top row of a screen: what the sidebar would show when hidden, then the
+// screen's own title and actions.
+struct ScreenBar<Content: View>: View {
+  @Environment(\.toolbarLeading) private var leading
+  @ViewBuilder let content: Content
+  var body: some View {
+    HStack(spacing: 8) {
+      if let leading {
+        Color.clear.frame(width: Toolbar.lights - 12)
+        leading.padding(.trailing, 6)
+      }
+      content
+    }
+    .padding(.leading, leading == nil ? 20 : 12).padding(.trailing, 12)
+    .frame(maxWidth: .infinity, alignment: .leading).frame(height: Toolbar.height)
+  }
+}
+extension ScreenBar where Content == EmptyView {
+  init() { content = EmptyView() }
+}
+
 struct SidebarToggle: View {
   let hidden: Bool
   let toggle: () -> Void
@@ -640,15 +678,9 @@ struct TaskHeader: View {
   @Binding var paneOpen: Bool
   let title: String
   let project: String
-  // Set while the sidebar is hidden: the toggle and usage move into this row.
-  var leading: AnyView? = nil
   let moveToTrash: () -> Void
   var body: some View {
-    HStack(spacing: 8) {
-      if let leading {
-        Color.clear.frame(width: Toolbar.lights - 12)
-        leading.padding(.trailing, 6)
-      }
+    ScreenBar {
       // The project name gives way first when the row is short.
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
@@ -688,7 +720,6 @@ struct TaskHeader: View {
         .disabled(!model.canAct).help("멈추기")
       }
     }
-    .padding(.leading, leading == nil ? 20 : 12).padding(.trailing, 12).frame(height: Toolbar.height)
   }
 
   private var titleText: some View {

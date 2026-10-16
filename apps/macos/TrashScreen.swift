@@ -11,15 +11,25 @@ struct TrashScreen: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Text("휴지통").font(Typeface.text(17, .bold)).foregroundStyle(Palette.black)
+      ScreenBar {
+        Text("휴지통").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
         if !rows.isEmpty {
           Text("\(rows.count)\(model.trash?.tasks.count == 50 ? "+" : "")").font(Typeface.mono(12))
             .foregroundStyle(Palette.fog)
         }
-        Spacer()
       }
-      .frame(height: 52)
+      content
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Palette.sheet)
+    .onAppear {
+      now = Date()
+      model.refreshTrash()
+    }
+  }
+
+  private var content: some View {
+    VStack(alignment: .leading, spacing: 0) {
       if model.trash == nil {
         WorkingDot().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if rows.isEmpty {
@@ -36,13 +46,8 @@ struct TrashScreen: View {
           .padding(.top, 8)
       }
     }
-    .padding(.horizontal, 28).padding(.bottom, 20)
+    .padding(.horizontal, 28).padding(.top, 6).padding(.bottom, 20)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(Palette.sheet)
-    .onAppear {
-      now = Date()
-      model.refreshTrash()
-    }
   }
 
   private var empty: some View {

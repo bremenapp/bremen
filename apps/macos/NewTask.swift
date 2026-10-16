@@ -55,6 +55,7 @@ struct NewTaskScreen: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      ScreenBar()
       Spacer(minLength: 24)
       VStack(spacing: 14) {
         Mascot(size: 64)
