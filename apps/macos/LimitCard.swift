@@ -49,9 +49,9 @@ struct LimitCard: View {
       }
       footer
     }
-    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.black, lineWidth: 1.5))
-    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.black, lineWidth: 1.5))
+    .clipShape(RoundedRectangle(cornerRadius: 16))
     .onChange(of: question) { _, _ in
       pick = nil
       effort = nil

@@ -1,28 +1,27 @@
 import AppKit
 import SwiftUI
 
-// Design tokens from the canvas (direction A, "signal"). Colors resolve per
+// Design tokens from the canvas (C+ frame on direction A, "signal"). Colors resolve per
 // appearance; semantic meaning stays fixed: lime = working now, filled black =
 // the user's turn, red = a problem. Provider colors appear only beside model names
 // and usage meters.
 enum Palette {
-  static let paper = dynamic(light: 0xF3F4F6, dark: 0x101113)
-  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x17181B)
-  static let black = dynamic(light: 0x000000, dark: 0xF2F3F5)
-  static let ink = dynamic(light: 0x2A2D33, dark: 0xC8CCD2)
-  static let fog = dynamic(light: 0x646A74, dark: 0x8C929C)
-  static let rule = dynamic(light: 0xE3E5E9, dark: 0x2A2D33)
-  static let soft = dynamic(light: 0xECEEF1, dark: 0x25282D)
-  static let faint = dynamic(light: 0xA3A8B0, dark: 0x5C626C)
-  // The sidebar is a tone, not a panel: no divider against the sheet.
-  static let side = dynamic(light: 0xF6F6F7, dark: 0x0F1012)
+  // The sidebar and quiet fills: a tone, not a panel, with no divider against the sheet.
+  static let paper = dynamic(light: 0xF6F6F7, dark: 0x0F1012)
+  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x151618)
+  static let black = dynamic(light: 0x000000, dark: 0xF3F4F6)
+  static let ink = dynamic(light: 0x22252A, dark: 0xC9CDD3)
+  static let fog = dynamic(light: 0x6B7079, dark: 0x8D939C)
+  static let rule = dynamic(light: 0xECEDEF, dark: 0x26282C)
+  static let soft = dynamic(light: 0xF1F2F4, dark: 0x1D1F22)
+  static let faint = dynamic(light: 0xA2A7AF, dark: 0x5E646D)
   static let selection = dynamic(light: 0xE7E8EB, dark: 0x24262A)
   static let lime = rgb(0xC4F042)
-  static let red = dynamic(light: 0xD63A2A, dark: 0xFF6B5B)
+  static let red = dynamic(light: 0xE0442F, dark: 0xFF6B5B)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x4CC27A)
 
   // The lead trunk and role branches.
-  static let trunk = dynamic(light: 0x2A2D33, dark: 0xC8CCD2)
+  static let trunk = dynamic(light: 0x22252A, dark: 0xC9CDD3)
   static let branch = dynamic(light: 0xC9CDD3, dark: 0x3A3D44)
 
   // Sitta checks are terminal blocks in both appearances.
