@@ -14,6 +14,9 @@ enum Palette {
   static let rule = dynamic(light: 0xE3E5E9, dark: 0x2A2D33)
   static let soft = dynamic(light: 0xECEEF1, dark: 0x25282D)
   static let faint = dynamic(light: 0xA3A8B0, dark: 0x5C626C)
+  // The sidebar is a tone, not a panel: no divider against the sheet.
+  static let side = dynamic(light: 0xF6F6F7, dark: 0x0F1012)
+  static let selection = dynamic(light: 0xE7E8EB, dark: 0x24262A)
   static let lime = rgb(0xC4F042)
   static let red = dynamic(light: 0xD63A2A, dark: 0xFF6B5B)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x4CC27A)

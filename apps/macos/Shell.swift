@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Task window frame from the canvas: sidebar (228), center, changes pane (296).
+// Task window frame from the canvas: sidebar (256), center, changes pane (296).
 
 // MARK: Sidebar
 
@@ -15,59 +15,34 @@ struct Sidebar: View {
   var opened: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
   @State private var usageOpen = false
+  @State private var searching = false
+  @State private var query = ""
+  @FocusState private var searchFocused: Bool
   @Namespace private var selection
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Color.clear.frame(height: 40)  // traffic lights
-      Button(action: newTask) {
-        HStack(spacing: 8) {
-          Image(systemName: "plus").font(.system(size: 12, weight: .medium))
-          Text("새 작업").font(Typeface.text(12.5, .medium))
-          Spacer()
-          Text("⌘N").font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
-            .padding(.horizontal, 4)
-            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+      Color.clear.frame(height: 46)  // traffic lights
+      VStack(alignment: .leading, spacing: 1) {
+        NavRow(symbol: "plus", title: "새 작업", key: "⌘N", action: newTask)
+          .keyboardShortcut("n").disabled(!model.opened || model.closing)
+        if searching {
+          searchField
+        } else {
+          NavRow(symbol: "magnifyingglass", title: "검색", key: "⌘K") { startSearch() }
+            .keyboardShortcut("k")
         }
-        .foregroundStyle(Palette.black)
-        .padding(.horizontal, 10).frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+        NavRow(symbol: "person.2", title: "크루", selected: crewOpen, action: openCrew)
       }
-      .buttonStyle(.tactile).keyboardShortcut("n").disabled(!model.opened || model.closing)
-      .padding(.horizontal, 10).padding(.bottom, 10)
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
-          ForEach(projects, id: \.self) { project in
-            Text((project as NSString).lastPathComponent)
-              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
-              .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 4)
-            ForEach(model.taskRows.filter { $0.project == project }) { task in
-              TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
-              }
-              .disabled(model.busy || model.closing)
-            }
-          }
-        }
-        // The selection slides to the row the user picked.
-        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
-      }
-      Divider().overlay(Palette.rule)
-      VStack(alignment: .leading, spacing: 2) {
-        FootRow(symbol: "person.2", title: "크루", selected: crewOpen, action: openCrew)
+      .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
+      if !model.activeUsage.isEmpty {
         Button {
           usageOpen.toggle()
         } label: {
           UsageMeters(model: model).contentShape(Rectangle())
         }
-        .buttonStyle(.tactile)
+        .buttonStyle(.tactile(.row, radius: 10))
         .help("제공사마다 가장 많이 쓴 한도 구간. 누르면 모든 구간과 리셋 시각")
         .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
           UsagePopover(model: model) {
@@ -75,38 +50,108 @@ struct Sidebar: View {
             openLimits()
           }
         }
-        Button(action: openTrash) {
-          HStack(spacing: 8) {
-            Image(systemName: "trash").font(.system(size: 12))
-            Spacer()
-            Text(storageLabel).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog)
-            if model.storage?.error != nil {
-              Image(systemName: "exclamationmark.triangle").font(.system(size: 11))
-                .foregroundStyle(Palette.red)
+        .padding(.horizontal, 8).padding(.top, 4)
+      }
+      ScrollView {
+        // One clock for every row's relative time.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+          LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(projects, id: \.self) { project in
+              Text((project as NSString).lastPathComponent)
+                .font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
+                .padding(.horizontal, 18).padding(.top, 12).frame(height: 38, alignment: .bottom)
+              ForEach(rows.filter { $0.project == project }) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil,
+                  now: context.date, selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
+              }
+            }
+            if searching && !query.isEmpty && rows.isEmpty {
+              Text("제목에 ‘\(query)’가 들어간 작업이 없어요")
+                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+                .padding(.horizontal, 18).padding(.top, 12)
             }
           }
-          .foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 28)
-          .background(trashOpen ? Palette.soft : Color.clear)
-          .contentShape(Rectangle())
+          // The selection slides to the row the user picked.
+          .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
         }
-        .buttonStyle(.tactile).help(model.storageHelp).accessibilityLabel("휴지통")
-        .accessibilityAddTraits(trashOpen ? .isSelected : [])
+        .padding(.bottom, 8)
       }
-      .padding(.vertical, 6)
+      HStack(spacing: 2) {
+        FootButton(symbol: "gearshape", label: "설정", help: "설정") {
+          SettingsWindowController.shared.show(model)
+        }
+        FootButton(
+          symbol: "trash", label: "휴지통", help: trashHelp, selected: trashOpen,
+          alert: model.storage?.error != nil, action: openTrash)
+        Spacer()
+      }
+      .padding(8)
     }
-    .frame(width: 228)
-    .background(Palette.paper)
-    .overlay(alignment: .trailing) { Rectangle().fill(Palette.rule).frame(width: 1) }
+    .frame(width: 256)
+    .background(Palette.side)
   }
 
+  private var searchField: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 15)
+        .foregroundStyle(Palette.ink)
+      TextField("작업 제목", text: $query)
+        .textFieldStyle(.plain).font(Typeface.text(13)).foregroundStyle(Palette.black)
+        .focused($searchFocused)
+        .onExitCommand(perform: endSearch)
+        .onChange(of: searchFocused) { _, focused in if !focused && query.isEmpty { endSearch() } }
+      Button(action: endSearch) {
+        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18)
+      }
+      .buttonStyle(.tactile(.ghost)).foregroundStyle(Palette.fog)
+      .help("검색 닫기").accessibilityLabel("검색 닫기")
+    }
+    .padding(.horizontal, 10).frame(height: 30)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+  }
+  private func startSearch() {
+    searching = true
+    searchFocused = true
+  }
+  private func endSearch() {
+    query = ""
+    searching = false
+    searchFocused = false
+  }
+
+  private var rows: [TaskRow] {
+    let needle = query.trimmingCharacters(in: .whitespaces)
+    guard searching, !needle.isEmpty else { return model.taskRows }
+    return model.taskRows.filter { TaskRowView.title($0).localizedCaseInsensitiveContains(needle) }
+  }
   private var projects: [String] {
     var seen: [String] = []
-    for task in model.taskRows where !seen.contains(task.project) { seen.append(task.project) }
+    for task in rows where !seen.contains(task.project) { seen.append(task.project) }
     return seen
   }
-  private var storageLabel: String {
-    guard let bytes = model.storage?.bytes else { return "" }
-    return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+  // The open task's running role and what it is doing, from its trunk.
+  private var running: (symbol: RoleSymbol, text: String)? {
+    for item in model.trunk.reversed() {
+      if case .branch(let branch) = item, branch.state == .now, let label = branch.liveLabel {
+        return (branch.symbol, label)
+      }
+    }
+    return nil
+  }
+  private var trashHelp: String {
+    guard let bytes = model.storage?.bytes else { return "휴지통\n" + model.storageHelp }
+    return "휴지통, "
+      + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+      + "\n" + model.storageHelp
   }
   // Unread: a finished task or one waiting for the user, with activity after the last visit.
   private var seen: [String: Int64] {
@@ -125,65 +170,148 @@ struct Sidebar: View {
   }
 }
 
-private struct FootRow: View {
+private struct NavRow: View {
   let symbol: String
   let title: String
+  var key: String? = nil
   var selected = false
   let action: () -> Void
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 8) {
-        Image(systemName: symbol).font(.system(size: 12))
-        Text(title).font(Typeface.text(12, selected ? .semibold : .regular))
+      HStack(spacing: 10) {
+        Image(systemName: symbol).font(.system(size: 13)).frame(width: 15)
+        Text(title).font(Typeface.text(13, selected ? .semibold : .regular))
         Spacer()
+        if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
       }
-      .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 14).frame(height: 28)
-      .background(selected ? Palette.soft : Color.clear)
+      .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 10).frame(height: 30)
+      .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Palette.selection : Color.clear))
       .contentShape(Rectangle())
-    }.buttonStyle(.tactile)
+    }
+    .buttonStyle(.tactile(.row, radius: 7))
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 
+private struct FootButton: View {
+  let symbol: String
+  let label: String
+  let help: String
+  var selected = false
+  var alert = false
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 13))
+        .foregroundStyle(selected ? Palette.black : Palette.fog)
+        .frame(width: 28, height: 28)
+        .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Palette.selection : Color.clear))
+        .overlay(alignment: .topTrailing) {
+          if alert { Circle().fill(Palette.red).frame(width: 6, height: 6).offset(x: -5, y: 5) }
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 7))
+    .help(help)
+    .accessibilityLabel(alert ? "\(label), 저장 공간 확인 실패" : label)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+// Two lines: the request, then what the task is doing or waiting for.
 private struct TaskRowView: View {
   let task: TaskRow
   let selected: Bool
   let unread: Bool
+  let live: (symbol: RoleSymbol, text: String)?
+  let now: Date
   let selection: Namespace.ID
   let open: () -> Void
   var body: some View {
     Button(action: open) {
-      HStack(spacing: 8) {
-        StatusIcon(status: task.status).frame(width: 16)
-        Text(title).font(Typeface.text(12.5, selected || unread ? .semibold : .regular))
-          .foregroundStyle(muted ? Palette.fog : (selected || unread ? Palette.black : Palette.ink))
-          .lineLimit(1).truncationMode(.tail)
-        Spacer(minLength: 4)
-        if let meta { Text(meta).font(Typeface.mono(10.5)).foregroundStyle(Palette.fog) }
+      HStack(alignment: .top, spacing: 10) {
+        StatusIcon(status: task.status).frame(width: 16, height: 19)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 6) {
+            Text(Self.title(task)).font(Typeface.text(13, unread ? .semibold : .regular))
+              .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
+              .lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            if let ago { Text(ago).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
+          }
+          subline.font(Typeface.text(12)).lineLimit(1).truncationMode(.tail)
+        }
       }
-      .padding(.horizontal, 8).frame(height: 28)
+      .padding(.horizontal, 10).padding(.vertical, 7)
       .background {
         if selected {
-          RoundedRectangle(cornerRadius: 5).fill(Palette.soft)
+          RoundedRectangle(cornerRadius: 9).fill(Palette.selection)
             .matchedGeometryEffect(id: "selected-task", in: selection)
         }
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.tactile(.row, radius: 5))
-    .padding(.horizontal, 6)
+    .buttonStyle(.tactile(.row, radius: 9))
+    .padding(.horizontal, 8)
     .help(StatusIcon.label(task.status))
-    .accessibilityLabel("\(title), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
+    .accessibilityLabel(
+      "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", 안 읽음" : "")")
   }
-  private var title: String {
+
+  static func title(_ task: TaskRow) -> String {
     task.request.split(separator: "\n").first.map(String.init) ?? task.request
   }
   private var muted: Bool { task.status?.reason == .interrupted }
-  private var meta: String? {
-    guard let status = task.status else { return nil }
-    if status.reason == .pullRequestOpen { return "PR" }
-    if status.kind == .waiting, let reset = status.resets_ms { return Stamp.time(reset) }
-    return nil
+
+  @ViewBuilder private var subline: some View {
+    if let live, task.status?.kind == .running {
+      HStack(spacing: 5) {
+        RoleMark(symbol: live.symbol, size: 12, color: Palette.ink)
+        Text(live.text).foregroundStyle(Palette.ink)
+      }
+    } else {
+      Text(liveText).foregroundStyle(Palette.fog)
+    }
+  }
+  // Only facts the status carries; a question shows its own text.
+  private var liveText: String {
+    guard let status = task.status else { return "시작 전" }
+    if status.kind == .running, let live { return live.text }
+    switch (status.kind, status.reason) {
+    case (.responseNeeded, .question):
+      return status.detail.map { "질문: " + $0.replacingOccurrences(of: "\n", with: " ") } ?? "질문에 답해 주세요"
+    case (.responseNeeded, .limit): return "한도에서 이어갈 방법을 골라 주세요"
+    case (.responseNeeded, .approval): return "승인을 기다려요"
+    case (.responseNeeded, _): return "종료 확인이 필요해요"
+    case (.waiting, _):
+      return status.resets_ms.map { "\(Stamp.time($0)) 리셋 뒤 이어서 해요" } ?? "리셋을 기다려요"
+    case (.done, .pullRequestOpen): return pullRequest.map { "PR #\($0) 열림" } ?? "PR 열림"
+    case (.stopped, .error): return "오류로 멈췄어요"
+    default: return StatusIcon.label(status)
+    }
+  }
+  private var pullRequest: String? {
+    guard let url = task.status?.pull_request_url, let last = url.split(separator: "/").last,
+      Int(last) != nil
+    else { return nil }
+    return String(last)
+  }
+  private var ago: String? {
+    guard let ms = task.last_activity_ms else { return nil }
+    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    let minutes = Int(now.timeIntervalSince(date) / 60)
+    if minutes < 1 { return "방금" }
+    if minutes < 60 { return "\(minutes)분" }
+    if Calendar.current.isDate(date, inSameDayAs: now) { return "\(minutes / 60)시간" }
+    if let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now),
+      Calendar.current.isDate(date, inSameDayAs: yesterday)
+    {
+      return "어제"
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ko_KR")
+    formatter.dateFormat = "M월 d일"
+    return formatter.string(from: date)
   }
 }
 
@@ -297,27 +425,28 @@ extension AppModel {
 private struct UsageMeters: View {
   @ObservedObject var model: AppModel
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("사용률").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    VStack(alignment: .leading, spacing: 6) {
+      Text("사용률").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
       ForEach(model.activeUsage, id: \.provider) { usage in
         if let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }) {
           let over = isOver(usage.provider, top)
-          HStack(spacing: 6) {
-            Circle().fill(Palette.provider(usage.provider)).frame(width: 6, height: 6)
-            Text(ProviderName.text(usage.provider)).font(Typeface.text(11)).foregroundStyle(Palette.ink)
-              .frame(width: 62, alignment: .leading).lineLimit(1)
-            Meter(value: top.used_percent, cap: nil, over: over).frame(height: 3)
+          HStack(spacing: 8) {
+            Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
+            Text(ProviderName.text(usage.provider)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+              .frame(width: 70, alignment: .leading).lineLimit(1)
+            Meter(value: top.used_percent, cap: model.cap(provider: usage.provider, window: top.window), over: over)
+              .frame(height: 4)
             HStack(spacing: 3) {
-              Text(UsageWindowLabel.text(top)).foregroundStyle(Palette.fog)
-              Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .foregroundStyle(over ? Palette.red : Palette.fog).rolling(top.used_percent)
+              Text(UsageWindowLabel.text(top))
+              Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(top.used_percent)
             }
-            .font(Typeface.mono(10.5)).frame(width: 50, alignment: .trailing)
+            .font(Typeface.mono(11)).foregroundStyle(over ? Palette.red : Palette.fog)
+            .frame(width: 54, alignment: .trailing)
           }
         }
       }
     }
-    .padding(.horizontal, 14).padding(.vertical, 6)
+    .padding(.horizontal, 10).padding(.vertical, 8)
   }
   private func isOver(_ provider: String, _ window: ProviderUsage.Window) -> Bool {
     guard let used = window.used_percent, let cap = model.cap(provider: provider, window: window.window)
