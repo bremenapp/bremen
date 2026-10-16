@@ -81,6 +81,10 @@ struct RoleDefinition: Codable, Equatable, Sendable {
 }
 
 struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
+  // Core's tool blocker, shared with execution admission (currently Computer Use).
+  // Nil means no known tool blocker, not that model/account/effort/limits are ready.
+  // Read-only display data; never a setting or permission. Historical replies may omit it.
+  var tool_unavailability: String? = nil
   let reference: RoleReference
   let definition: RoleDefinition
   var id: Int64 { reference.id }
@@ -573,6 +577,14 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var status: String?
   let can_run: Bool
   let can_cancel: Bool
+  // Optional instruction the user could send next, written by Lead or its configured
+  // conversation model in the existing response. Null except after completion or
+  // a completed follow-up reply, while no execution, question, limit or cleanup is
+  // pending. Sending a message or starting another execution clears it. It is not
+  // a user message, timeline entry or authorization; accepting/sending belongs to UI.
+  // Core collapses whitespace/newlines, strips controls and caps at 160 Unicode
+  // scalar values (not Swift grapheme clusters). No suggestion is JSON null.
+  @RequiredNullable var next_instruction: String? = nil
   // A structured limit_question takes precedence and leaves question nil.
   @RequiredNullable var question: String?
   @RequiredNullable var limit_question: LimitQuestion?
@@ -877,23 +889,6 @@ struct TaskCreation: Decodable, Sendable {
   // False means the creator's stop was not confirmed; no current-folder fallback.
   var stop_confirmed: Bool? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
-}
-enum DeliveryIntent: String, Encodable, Sendable {
-  case publishReview = "publish_review", bringBack = "bring_back", resolveConflicts = "resolve_conflicts"
-}
-// Ways to bring a finished worktree task's result back. The host does not scan
-// Git while blocked_reason is set (working, question_pending, cleanup_required),
-// and git is nil then or outside a managed worktree. An action is a request to
-// the Lead, not proof that a PR or merge happened.
-struct DeliveryStatusReply: Decodable, Sendable {
-  struct Actions: Decodable, Sendable, Equatable {
-    let publish_review: Bool
-    let bring_back: Bool
-    let resolve_conflicts: Bool
-  }
-  let actions: Actions
-  @RequiredNullable var blocked_reason: String?
-  @RequiredNullable var git: JSON?
 }
 struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
 struct ShutdownReply: Decodable, Sendable {

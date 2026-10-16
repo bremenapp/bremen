@@ -214,20 +214,6 @@ enum NativeRequests {
     typealias Reply = TaskCreation
     let operation_id: String
   }
-  struct DeliveryStatus: NativeRequest {
-    static let operation = "delivery_status"
-    typealias Reply = DeliveryStatusReply
-    let task_id: Int64
-    let session: String
-  }
-  struct DeliverTask: NativeRequest {
-    static let operation = "deliver_task"
-    typealias Reply = TaskViewReply
-    let task_id: Int64
-    let session: String
-    let message_id: String
-    let intent: DeliveryIntent
-  }
   struct Roles: NativeRequest {
     static let operation = "roles"
     typealias Reply = RolesReply

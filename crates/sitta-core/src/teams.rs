@@ -735,10 +735,11 @@ impl ExecutionConfig {
     // headless, per-call approval and confirmed-stop contract. Keep this check
     // shared by Lead availability, handoffs, resumes and direct admission.
     fn ensure_role_tools(&self, role: &str) -> Result<()> {
-        ensure!(
-            !self.role(role)?.requires_computer_use,
-            "Computer Use를 실행할 수 없습니다. 현재 Sitta의 Codex·Claude·Gemini 연결에는 호출별 승인과 종료 확인을 지원하는 화면 도구가 없습니다. 화면 작업은 직접 수행하고 결과를 알려 주세요"
-        );
+        if let Some(reason) =
+            crate::roles::role_tool_unavailability(self.role(role)?.requires_computer_use)
+        {
+            bail!(reason);
+        }
         Ok(())
     }
 

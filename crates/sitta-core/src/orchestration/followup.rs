@@ -108,6 +108,7 @@ pub(super) fn accept(
     next.decision_repair = None;
     next.checkpoint = Some(saved.id);
     let team = crate::limits::effective_execution(&tx, task.id)?;
+    next.next_instruction = super::conversation::suggestion(&team, &next, &decision);
     let response_pending = super::conversation::queue(
         &team,
         &mut next,

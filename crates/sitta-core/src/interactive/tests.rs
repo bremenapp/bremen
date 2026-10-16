@@ -310,3 +310,56 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
     app.shutdown()?;
     Ok(())
 }
+
+#[test]
+fn next_instruction_is_hidden_during_execution_questions_and_cleanup() -> Result<()> {
+    let (_root, mut c, mut flow) = fixture()?;
+    flow["action"] = json!({"kind":"reply"});
+    flow["next_instruction"] = json!("다음 지시");
+    c.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        params![c.task_id, flow.to_string()],
+    )?;
+    crate::store::state(&c.store.db, c.task_id, TaskState::Completed)?;
+    assert_eq!(c.snapshot()?.next_instruction.as_deref(), Some("다음 지시"));
+    for mode in 0..6 {
+        {
+            let mut state = c.execution.shared.state.lock().unwrap();
+            match mode {
+                0 => state.running = true,
+                1 => state.cancelling = true,
+                2 => state.recovering = true,
+                3 => {
+                    state.pending = Some(Prompt {
+                        id: 1,
+                        kind: "agent_stop",
+                        detail: json!({}),
+                    })
+                }
+                4 => state.waiting_until = Some(i64::MAX),
+                _ => state.closed = true,
+            }
+        }
+        assert!(c.snapshot()?.next_instruction.is_none(), "mode {mode}");
+        *c.execution.shared.state.lock().unwrap() = State::default();
+    }
+    for state in [
+        TaskState::Ready,
+        TaskState::Waiting,
+        TaskState::Running,
+        TaskState::Blocked,
+        TaskState::Interrupted,
+    ] {
+        crate::store::state(&c.store.db, c.task_id, state)?;
+        assert!(c.snapshot()?.next_instruction.is_none());
+    }
+    crate::store::state(&c.store.db, c.task_id, TaskState::Completed)?;
+    c.store.send_message(c.task_id, "new", "계속해 줘")?;
+    assert!(c.snapshot()?.next_instruction.is_none());
+    crate::messages::cancel_outstanding(&c.store.db, c.task_id)?;
+    assert!(
+        c.snapshot()?.next_instruction.is_none(),
+        "cancelling a pending message cannot restore an old suggestion"
+    );
+    Ok(())
+}

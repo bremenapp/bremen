@@ -320,6 +320,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let screenRole = try decode(RoleRevision.self, "computer_use_role")
     precondition(screenRole.definition.symbol == .cursor)
     precondition(screenRole.definition.requires_computer_use == true)
+    precondition(screenRole.tool_unavailability?.contains("Computer Use") == true)
     let marker = try decode(TimelinePayload.self, "model_change_payload")
     precondition(marker == .taskModelChanged)
     let roundTrip = try JSONDecoder().decode(TimelinePayload.self, from: JSONEncoder().encode(marker))
@@ -370,6 +371,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "limit_question", to: .object([:])))
     let id = view.timeline.task.id
     let snapshot = state.control
+    precondition(snapshot.next_instruction == nil)
+    let suggested = try JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(
+      changing(fixtures["limit_control"]!, "next_instruction", to: .string("다음 변경을 검토해 줘"))))
+    precondition(suggested.next_instruction == "다음 변경을 검토해 줘")
+    try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "next_instruction", to: nil))
     let prompt = snapshot.pending!
     let requests: [JSON] = try [
       requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
@@ -409,10 +415,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.PollTaskCreation(operation_id: "creation-1")),
       requestJSON(NativeRequests.CancelTaskCreation(operation_id: "creation-1")),
       requestJSON(NativeRequests.ContinueWithoutWorktree(operation_id: "creation-1")),
-      requestJSON(NativeRequests.DeliveryStatus(task_id: id, session: snapshot.session)),
-      requestJSON(
-        NativeRequests.DeliverTask(
-          task_id: id, session: snapshot.session, message_id: "delivery", intent: .bringBack)),
       requestJSON(
         NativeRequests.Connect(
           client: .init(provider: "codex", executable: "/tmp/peer"), workspace: "/tmp",

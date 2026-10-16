@@ -25,7 +25,6 @@ use std::{
 use tempfile::NamedTempFile;
 
 mod creation;
-pub(crate) mod delivery;
 pub use creation::*;
 
 const METADATA_LIMIT: usize = 16 * 1024 * 1024;

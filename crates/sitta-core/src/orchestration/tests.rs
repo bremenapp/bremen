@@ -414,6 +414,7 @@ impl CompletedCheck {
             attempt_id,
             None,
             Decision {
+                next_instruction: None,
                 notes: vec![],
                 pull_request: None,
                 response: None,
@@ -661,6 +662,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     proposal.reason = "Updated scope requires a fresh decision".into();
     proposal.responsibilities[0].scope = "New fixture scope".into();
     let decision = Decision {
+        next_instruction: None,
         notes: vec![WorkNote::Concern {
             text: "Public concern for the new scope".into(),
         }],
@@ -770,6 +772,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             failed_check(&mut f.store, task_id)?;
         }
         let decision = Decision {
+            next_instruction: None,
             notes: vec![],
             pull_request: None,
             response: None,
@@ -971,6 +974,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
     let request = f.flow.source.clone();
     let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
     let decision = Decision {
+        next_instruction: None,
         notes: vec![],
         pull_request: None,
         response: None,
@@ -1119,6 +1123,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
             attempt,
             input_command,
             Decision {
+                next_instruction: None,
                 notes: vec![],
                 pull_request: None,
                 response: Some("Prepared the requested response".into()),
@@ -1165,6 +1170,7 @@ fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
         attempt,
         input,
         Decision {
+            next_instruction: None,
             notes: vec![],
             pull_request: None,
             response: None,
@@ -1209,6 +1215,7 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
                 attempt,
                 input,
                 Decision {
+                    next_instruction: None,
                     notes: vec![],
                     pull_request: None,
                     response: None,
@@ -1429,6 +1436,7 @@ fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Resul
         attempt,
         input_command,
         Decision {
+            next_instruction: None,
             notes: vec![],
             pull_request: None,
             response: None,
@@ -1455,6 +1463,7 @@ fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Resul
         attempt,
         input_command,
         Decision {
+            next_instruction: None,
             notes: vec![],
             pull_request: None,
             response: Some("The result remains verified".into()),
@@ -1646,6 +1655,7 @@ fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Resul
             attempt,
             Some(f.command),
             Decision {
+                next_instruction: None,
                 notes: vec![],
                 pull_request: None,
                 response: Some("Done".into()),
@@ -1885,6 +1895,7 @@ fn legacy_review_lead_stays_read_only_for_completed_followup() -> Result<()> {
         attempt,
         Some(f.command),
         Decision {
+            next_instruction: None,
             notes: vec![],
             pull_request: None,
             response: Some("The saved result remains unchanged".into()),
@@ -1937,5 +1948,51 @@ fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
                 .contains("Computer Use"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn next_instruction_does_not_repair_malformed_metadata_or_accept_worker_suggestions() -> Result<()>
+{
+    let f = CompletedCheck::new()?;
+    let team = f.store.task_execution_snapshot(f.flow.task_id)?;
+    for value in [
+        json!(false),
+        json!({"execute":"anything"}),
+        json!(["suggestion"]),
+        json!(" \n\t"),
+    ] {
+        let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":value}).to_string(), &team)?;
+        assert!(decision.next_instruction.is_none());
+    }
+    let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":"  제안\u{2028}한 줄\u{0000}  "}).to_string(), &team)?;
+    assert_eq!(decision.next_instruction.as_deref(), Some("제안 한 줄"));
+    let mut flow = f.flow.clone();
+    flow.source.role = team.config.orchestrator.clone().unwrap();
+    assert_eq!(
+        conversation::suggestion(&team, &flow, &decision).as_deref(),
+        Some("제안 한 줄")
+    );
+    flow.source.role = "worker".into();
+    assert!(conversation::suggestion(&team, &flow, &decision).is_none());
+    Ok(())
+}
+
+#[test]
+fn next_instruction_is_cleared_when_a_new_execution_is_claimed() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    f.flow.action = Action::Model {
+        request: f.flow.source.clone(),
+    };
+    // An older display value must not survive a new execution, even without a message.
+    f.flow.next_instruction = Some("old suggestion".into());
+    f.store.claim_workflow(&mut f.flow)?;
+    assert!(f.flow.next_instruction.is_none());
+    assert!(f
+        .store
+        .workflow(f.flow.task_id)?
+        .unwrap()
+        .next_instruction
+        .is_none());
     Ok(())
 }

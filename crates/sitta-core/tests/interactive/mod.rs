@@ -1002,6 +1002,7 @@ fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result
             let next: serde_json::Value =
                 serde_json::from_slice(&fs::read(p.root.path().join("codex/workflow.json"))?)?;
             let handoff = serde_json::to_string(&flow::Decision {
+                next_instruction: None,
                 notes: vec![],
                 pull_request: None,
                 response: None,
