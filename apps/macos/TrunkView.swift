@@ -245,6 +245,16 @@ private struct BranchView: View {
   @State private var returned: CGFloat = 1
 
   private var now: Bool { branch.state == .now }
+  // Output is arriving right now: the only time the "now" ring loops.
+  private var streaming: Bool {
+    now && branch.blocks.contains { block in
+      switch block {
+      case .prose(_, _, let streaming, _, _), .thinking(_, _, _, let streaming), .output(_, _, let streaming):
+        streaming
+      default: false
+      }
+    }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -323,6 +333,7 @@ private struct BranchView: View {
         }
       }
       .frame(width: 26, height: 26)
+      .background { if streaming && !reduceMotion { NowRing() } }
       .animation(reduceMotion ? nil : Motion.spring, value: branch.state)
   }
 }
@@ -877,6 +888,21 @@ private struct Elapsed: View {
     Text(Clock.format(ms)).font(Typeface.mono(11, live ? .medium : .regular))
       .foregroundStyle(live ? Palette.black : Palette.fog)
       .frame(minWidth: 32, alignment: .trailing)
+  }
+}
+
+// A lime ring that widens and fades from a role mark while output streams.
+private struct NowRing: View {
+  @State private var spread = false
+  var body: some View {
+    Circle().strokeBorder(Palette.lime, lineWidth: 2)
+      .frame(width: 26, height: 26)
+      .scaleEffect(spread ? 1.6 : 1)
+      .opacity(spread ? 0 : 0.9)
+      .onAppear {
+        withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { spread = true }
+      }
+      .allowsHitTesting(false)
   }
 }
 
