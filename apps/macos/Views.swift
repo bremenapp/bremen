@@ -14,6 +14,9 @@ struct WorkspaceView: View {
   // First run is shown while no provider was connected and the user has not
   // started yet; existing setups skip it.
   @AppStorage("onboarded") private var onboarded = false
+  @AppStorage("sidebarHidden") private var sidebarHidden = false
+  @State private var width: CGFloat = 1280
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
 
   var body: some View {
@@ -58,41 +61,102 @@ struct WorkspaceView: View {
     }
   }
 
+  // Below this width the sidebar, a 480pt column and the changes pane no longer
+  // fit together; an open pane hides the sidebar until the user asks for it.
+  private static let roomy: CGFloat = 256 + 480 + 296
+  private var sidebarShown: Bool {
+    guard !sidebarHidden else { return false }
+    guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash else {
+      return true
+    }
+    return !paneBinding(id).wrappedValue
+  }
+  private func toggleSidebar() {
+    withAnimation(reduceMotion ? nil : Motion.ease) {
+      if sidebarShown {
+        sidebarHidden = true
+      } else {
+        sidebarHidden = false
+        // Showing it in a narrow window makes room by closing the pane.
+        if width < Self.roomy, let id = model.selected { paneChoice[id] = false }
+      }
+    }
+  }
+  // While the sidebar is hidden, its toggle and the usage summary sit by the traffic lights.
+  private var leadingControls: some View {
+    HStack(spacing: 4) {
+      SidebarToggle(hidden: true, toggle: toggleSidebar)
+      MiniUsage(model: model) { SettingsWindowController.shared.show(model, tab: .limits) }
+    }
+  }
+
   private var workspace: some View {
     HStack(spacing: 0) {
-      Sidebar(
-        model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
-        newTask: {
-          // The button and ⌘N share this path: always a fresh draft.
-          model.startNewDraft()
-          newTask = true
-          crewOpen = false
-          showingTrash = false
-        },
-        openCrew: {
-          crewOpen = true
-          newTask = false
-          showingTrash = false
-        },
-        openTrash: {
-          showingTrash = true
-          newTask = false
-          crewOpen = false
-        }, openLimits: { SettingsWindowController.shared.show(model, tab: .limits) },
-        opened: {
-          newTask = false
-          crewOpen = false
-          showingTrash = false
-        })
-      if showingTrash && !newTask {
-        TrashScreen(model: model)
-      } else if crewOpen && !newTask {
-        CrewScreen(model: model)
-      } else if newTask || model.selected == nil {
-        NewTaskScreen(model: model) { newTask = false }
-      } else if let id = model.selected {
+      if sidebarShown { sidebar.transition(.move(edge: .leading)) }
+      screen
+        .safeAreaInset(edge: .top, spacing: 0) {
+          // The task screen puts these in its own toolbar row.
+          if !sidebarShown && !taskScreenShown {
+            HStack {
+              leadingControls
+              Spacer()
+            }
+            .padding(.leading, Toolbar.lights).frame(height: Toolbar.height)
+          }
+        }
+    }
+    .background {
+      GeometryReader { proxy in
+        Color.clear.onAppear { width = proxy.size.width }
+          .onChange(of: proxy.size.width) { _, value in width = value }
+      }
+    }
+  }
+  private var taskScreenShown: Bool {
+    !showingTrash && !crewOpen && !newTask && model.selected != nil
+  }
+
+  private var sidebar: some View {
+    Sidebar(
+      model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
+      newTask: {
+        // The button and ⌘N share this path: always a fresh draft.
+        model.startNewDraft()
+        newTask = true
+        crewOpen = false
+        showingTrash = false
+      },
+      openCrew: {
+        crewOpen = true
+        newTask = false
+        showingTrash = false
+      },
+      openTrash: {
+        showingTrash = true
+        newTask = false
+        crewOpen = false
+      }, openLimits: { SettingsWindowController.shared.show(model, tab: .limits) },
+      opened: {
+        newTask = false
+        crewOpen = false
+        showingTrash = false
+      }, hide: toggleSidebar)
+  }
+
+  @ViewBuilder private var screen: some View {
+    if showingTrash && !newTask {
+      TrashScreen(model: model)
+    } else if crewOpen && !newTask {
+      CrewScreen(model: model)
+    } else if newTask || model.selected == nil {
+      NewTaskScreen(model: model) { newTask = false }
+    } else if let id = model.selected {
+      HStack(spacing: 0) {
         VStack(spacing: 0) {
-          TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id)) {
+          TaskHeader(
+            model: model, paneOpen: paneBinding(id), title: title(id), project: project(id),
+            leading: sidebarShown ? nil : AnyView(leadingControls)
+          ) {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
               title: "작업을 휴지통으로 이동할까요?",
@@ -118,9 +182,11 @@ struct WorkspaceView: View {
               }
             }
             ResponseCard(model: model)
-            Composer(model: model)
+            // The open changes pane already shows where the work happens.
+            Composer(model: model, showsPlace: !paneBinding(id).wrappedValue)
           }
-          .padding(EdgeInsets(top: 8, leading: 24, bottom: 16, trailing: 24))
+          .frame(maxWidth: TrunkView.column)
+          .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
         }
         .frame(minWidth: 480, maxWidth: .infinity)
         .background(Palette.sheet)
@@ -154,6 +220,10 @@ struct WorkspaceView: View {
     }
   }
 
+  private func project(_ id: Int64) -> String {
+    let path = model.taskRows.first { $0.id == id }?.project ?? ""
+    return (path as NSString).lastPathComponent
+  }
   private func title(_ id: Int64) -> String {
     let request = model.taskRows.first { $0.id == id }?.request ?? ""
     return request.split(separator: "\n").first.map(String.init) ?? request
