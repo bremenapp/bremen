@@ -379,7 +379,7 @@ private struct CrewPicker: View {
       .padding(.horizontal, 12).padding(.vertical, 10)
       Divider().overlay(Palette.rule)
       if model.crews == nil {
-        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
+        WorkingDot().frame(maxWidth: .infinity).padding(20)
       } else if tab == 0 {
         teamList
       } else {

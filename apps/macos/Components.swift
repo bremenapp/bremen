@@ -162,3 +162,119 @@ struct SlidingSegments<Value: Hashable>: View {
     .animation(reduceMotion ? nil : Motion.spring, value: selection)
   }
 }
+
+// The usage-cap slider (canvas board 16): a thin track filled to the value and
+// a ringed knob. Dragging or arrow keys change it; the change is saved when
+// the drag ends, or once after arrow keys stop.
+struct CapSlider: View {
+  @Binding var value: Double
+  var range: ClosedRange<Double> = 1...100
+  let label: String
+  let commit: () -> Void
+  @State private var dragging = false
+  @State private var pendingCommit: Task<Void, Never>?
+  @FocusState private var focused: Bool
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    GeometryReader { geometry in
+      let width = geometry.size.width
+      let x = width * fraction
+      ZStack(alignment: .leading) {
+        Capsule().fill(Palette.branch).frame(height: 4)
+        Capsule().fill(Palette.black).frame(width: max(0, x), height: 4)
+        Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.black, lineWidth: 2))
+          .frame(width: 16, height: 16)
+          .scaleEffect(dragging && !reduceMotion ? 1.15 : 1)
+          .shadow(color: .black.opacity(focused ? 0.25 : 0), radius: 3)
+          .offset(x: x - 8)
+      }
+      .frame(maxHeight: .infinity)
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { drag in
+            dragging = true
+            set(drag.location.x / max(width, 1))
+          }
+          .onEnded { _ in
+            dragging = false
+            commit()
+          }
+      )
+    }
+    .frame(height: 18)
+    .opacity(enabled ? 1 : 0.4)
+    .animation(.easeOut(duration: Motion.quick), value: dragging)
+    .focusable().focused($focused)
+    .onKeyPress(.leftArrow) { step(-1) }
+    .onKeyPress(.rightArrow) { step(1) }
+    .accessibilityElement()
+    .accessibilityLabel(label)
+    .accessibilityValue("\(Int(value))%")
+    .accessibilityAdjustableAction { direction in
+      _ = step(direction == .increment ? 1 : -1)
+    }
+  }
+
+  private var fraction: CGFloat {
+    CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
+  }
+  private func set(_ fraction: CGFloat) {
+    let raw = range.lowerBound + Double(min(max(fraction, 0), 1)) * (range.upperBound - range.lowerBound)
+    value = raw.rounded()
+  }
+  private func step(_ delta: Double) -> KeyPress.Result {
+    guard enabled else { return .ignored }
+    value = min(max(value + delta, range.lowerBound), range.upperBound)
+    // Held arrow keys save once, shortly after the last step.
+    pendingCommit?.cancel()
+    pendingCommit = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(400))
+      guard !Task.isCancelled else { return }
+      commit()
+    }
+    return .handled
+  }
+}
+
+// An on/off switch in the canvas style: gray when off, black when on.
+struct SwitchStyle: ToggleStyle {
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  func makeBody(configuration: Configuration) -> some View {
+    Button {
+      configuration.isOn.toggle()
+    } label: {
+      Capsule().fill(configuration.isOn ? Palette.black : Palette.branch)
+        .frame(width: 28, height: 16)
+        .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+          Circle().fill(Color.white).shadow(color: .black.opacity(0.2), radius: 1, y: 1)
+            .frame(width: 12, height: 12).padding(2)
+        }
+        .animation(reduceMotion ? nil : Motion.spring, value: configuration.isOn)
+        .opacity(enabled ? 1 : 0.4)
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(.isToggle)
+    .accessibilityValue(configuration.isOn ? "켜짐" : "꺼짐")
+  }
+}
+
+// Work in progress: the lime "now" dot, breathing only while it is shown.
+struct WorkingDot: View {
+  @State private var breathe = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+      .frame(width: 8, height: 8)
+      .scaleEffect(breathe ? 1.3 : 1)
+      .frame(width: 14, height: 14)
+      .onAppear {
+        guard !reduceMotion else { return }
+        withAnimation(.easeInOut(duration: 0.8).repeatForever()) { breathe = true }
+      }
+      .accessibilityLabel("진행 중")
+  }
+}

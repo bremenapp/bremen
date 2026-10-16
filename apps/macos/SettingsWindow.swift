@@ -113,7 +113,7 @@ private struct ConnectionsTab: View {
         footer(state)
       } else {
         HStack(spacing: 8) {
-          ProgressView().controlSize(.small)
+          WorkingDot()
           Text("연결 정보를 불러오는 중").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
         }.padding(.vertical, 20)
       }
@@ -131,7 +131,7 @@ private struct ConnectionsTab: View {
         Spacer(minLength: 8)
         if let status = state.busy {
           HStack(spacing: 6) {
-            ProgressView().controlSize(.small)
+            WorkingDot()
             Text(status).font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
             if state.downloading {
               SmallButton(title: "취소") { model.cancelCLIUpdate() }.disabled(model.busy)
@@ -467,12 +467,10 @@ private struct LimitSlider: View {
       Text(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)).font(Typeface.text(11.5))
         .foregroundStyle(Palette.fog).lineLimit(1).fixedSize().frame(minWidth: 26, alignment: .leading)
       VStack(spacing: 2) {
-        Slider(
-          value: Binding(get: { shown }, set: { value = $0.rounded() }), in: 1...100,
-          onEditingChanged: { editing in if !editing { save() } }
-        )
-        .tint(Palette.black)
-        .accessibilityLabel("\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) 사용률 상한")
+        CapSlider(
+          value: Binding(get: { shown }, set: { value = $0 }),
+          label: "\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) 사용률 상한",
+          commit: save)
         GeometryReader { geo in
           if let used = usage?.used_percent {
             Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
@@ -510,7 +508,7 @@ private struct CreditsRow: View {
           get: { model.home?.policy.allow_claude_credits == true },
           set: { model.setClaudeCredits($0) })
       )
-      .toggleStyle(.switch).controlSize(.mini).labelsHidden().disabled(model.busy)
+      .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
       .accessibilityLabel("Claude 추가 크레딧 사용 허용")
       VStack(alignment: .leading, spacing: 2) {
         Text("Claude 추가 크레딧 사용 허용").font(Typeface.text(12, .semibold))
