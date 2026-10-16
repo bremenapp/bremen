@@ -207,6 +207,12 @@ final class AppModel: ObservableObject {
       }
     }
   }
+  func renameProject(_ path: String, to name: String?) {
+    submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
+  }
+  func setProjectHidden(_ path: String, _ hidden: Bool) {
+    submit(NativeRequests.SetProjectHidden(project: path, hidden: hidden)) { self.updateHome($0) }
+  }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
     native.call(NativeRequests.Home(before: before)) {

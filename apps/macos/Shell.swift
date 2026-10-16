@@ -95,10 +95,12 @@ struct Sidebar: View {
             ForEach(projects, id: \.self) { project in
               let tasks = rows.filter { $0.project == project }
               ProjectHeader(
-                path: project, count: tasks.count, folded: folded(project),
-                fold: { toggleFold(project) }, newTask: { newTaskIn(project) }
+                path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
+                fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
+                rename: { model.renameProject(project, to: $0) },
+                hide: { model.setProjectHidden(project, true) }
               )
-              .disabled(model.closing)
+              .disabled(model.closing || model.busy)
               ForEach(folded(project) ? [] : tasks) { task in
                 TaskRowView(
                   task: task, selected: model.selected == task.id, unread: unread(task),
@@ -112,6 +114,7 @@ struct Sidebar: View {
                 .disabled(model.busy || model.closing)
               }
             }
+            hiddenRow
             if searching && !query.isEmpty && rows.isEmpty {
               Text("제목에 ‘\(query)’가 들어간 작업이 없어요")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -153,8 +156,8 @@ struct Sidebar: View {
             Color.clear.frame(height: 10)
             ForEach(rows.filter { $0.project == project }) { task in
               RailTask(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                selection: selection
+                task: task, project: model.projectName(project), selected: model.selected == task.id,
+                unread: unread(task), selection: selection
               ) {
                 markSeen(task)
                 opened()
@@ -254,10 +257,35 @@ struct Sidebar: View {
     guard searching, !needle.isEmpty else { return model.taskRows }
     return model.taskRows.filter { TaskRowView.title($0).localizedCaseInsensitiveContains(needle) }
   }
+  // Hidden projects leave the sidebar; their tasks and history stay.
   private var projects: [String] {
     var seen: [String] = []
-    for task in rows where !seen.contains(task.project) { seen.append(task.project) }
+    for task in rows where !seen.contains(task.project) && !model.projectHidden(task.project) {
+      seen.append(task.project)
+    }
     return seen
+  }
+  private var hiddenProjects: [String] {
+    var seen: [String] = []
+    for task in model.taskRows where !seen.contains(task.project) && model.projectHidden(task.project) {
+      seen.append(task.project)
+    }
+    return seen
+  }
+  // One quiet row brings a hidden project back.
+  @ViewBuilder private var hiddenRow: some View {
+    if !hiddenProjects.isEmpty && !searching {
+      Menu {
+        ForEach(hiddenProjects, id: \.self) { project in
+          Button("\(model.projectName(project)) 다시 보기") { model.setProjectHidden(project, false) }
+        }
+      } label: {
+        Text("숨긴 프로젝트 \(hiddenProjects.count)개").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
+      }
+      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      .padding(.horizontal, 18).padding(.top, 14)
+      .disabled(model.busy || model.closing)
+    }
   }
   // The open task's running role and what it is doing, from its trunk.
   private var running: (symbol: RoleSymbol, text: String)? {
@@ -374,6 +402,7 @@ private struct RailButton: View {
 // A task in the rail: its status mark, with the request as the tooltip.
 private struct RailTask: View {
   let task: TaskRow
+  var project = ""
   let selected: Bool
   let unread: Bool
   let selection: Namespace.ID
@@ -394,59 +423,92 @@ private struct RailTask: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .tip("\(TaskRowView.title(task))\n\((task.project as NSString).lastPathComponent), \(StatusIcon.label(task.status))")
+    .tip("\(TaskRowView.title(task))\n\(project), \(StatusIcon.label(task.status))")
     .accessibilityLabel(
       "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
 
-// A project in the sidebar: fold its tasks, start another task in it, or
-// reveal its folder. The full path is the tooltip.
+// A project in the sidebar: fold its tasks, start another task in it, rename
+// it in place, hide it or reveal its folder. The full path is the tooltip.
 private struct ProjectHeader: View {
   let path: String
+  let name: String
   let count: Int
   let folded: Bool
   let fold: () -> Void
   let newTask: () -> Void
+  // nil clears the name back to the folder's.
+  let rename: (String?) -> Void
+  let hide: () -> Void
   @State private var hovering = false
+  @State private var editing = false
+  @State private var draft = ""
+  @FocusState private var focused: Bool
   var body: some View {
     HStack(spacing: 4) {
-      Button(action: fold) {
-        HStack(spacing: 6) {
-          Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
-            .foregroundStyle(Palette.faint).rotationEffect(.degrees(folded ? 0 : 90))
-          Text(name).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog).lineLimit(1)
-          Text("\(count)").font(Typeface.mono(10.5)).foregroundStyle(Palette.faint)
-          Spacer(minLength: 0)
-        }
-        .frame(height: 26).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .tip(path)
-      .accessibilityLabel("\(name), 작업 \(count)개, " + (folded ? "접힘" : "펼침"))
-      Group {
-        Button(action: newTask) {
-          Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
-        }
-        .buttonStyle(.tactile(.ghost, radius: 6)).tip("\(name)에서 새 작업").accessibilityLabel("\(name)에서 새 작업")
-        Menu {
-          Button("Finder에서 보기") {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+      if editing {
+        TextField((path as NSString).lastPathComponent, text: $draft)
+          .textFieldStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          .focused($focused)
+          .onSubmit(save)
+          .onExitCommand { editing = false }
+          .onChange(of: focused) { _, now in if !now && editing { save() } }
+          .padding(.horizontal, 8).frame(height: 26)
+          .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
+          .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+          .accessibilityLabel("프로젝트 이름")
+      } else {
+        Button(action: fold) {
+          HStack(spacing: 6) {
+            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+              .foregroundStyle(Palette.faint).rotationEffect(.degrees(folded ? 0 : 90))
+            Text(name).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog).lineLimit(1)
+            Text("\(count)").font(Typeface.mono(10.5)).foregroundStyle(Palette.faint)
+            Spacer(minLength: 0)
           }
-        } label: {
-          Image(systemName: "ellipsis").font(.system(size: 11)).frame(width: 22, height: 22)
+          .frame(height: 26).contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("\(name) 메뉴")
+        .buttonStyle(.plain)
+        .tip(path)
+        .accessibilityLabel("\(name), 작업 \(count)개, " + (folded ? "접힘" : "펼침"))
+        Group {
+          Button(action: newTask) {
+            Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
+          }
+          .buttonStyle(.tactile(.ghost, radius: 6)).tip("\(name)에서 새 작업").accessibilityLabel("\(name)에서 새 작업")
+          Menu {
+            Button("이름 바꾸기…") {
+              draft = name
+              editing = true
+              focused = true
+            }
+            Button("Finder에서 보기") {
+              NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            }
+            Divider()
+            Button("목록에서 숨기기", action: hide)
+          } label: {
+            Image(systemName: "ellipsis").font(.system(size: 11)).frame(width: 22, height: 22)
+          }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .accessibilityLabel("\(name) 메뉴")
+        }
+        .foregroundStyle(Palette.fog)
+        .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
       }
-      .foregroundStyle(Palette.fog)
-      .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
     }
     .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10)
     .onHover { hovering = $0 }
   }
-  private var name: String { (path as NSString).lastPathComponent }
+  private func save() {
+    editing = false
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let folder = (path as NSString).lastPathComponent
+    guard trimmed != name else { return }
+    rename(trimmed.isEmpty || trimmed == folder ? nil : trimmed)
+  }
 }
 
 // Two lines: the request, then what the task is doing or waiting for.
@@ -652,6 +714,11 @@ enum ProviderName {
 }
 
 extension AppModel {
+  // The name a project goes by: the user's, else its folder's.
+  func projectName(_ path: String) -> String {
+    home?.project_preferences[path]?.display_name ?? (path as NSString).lastPathComponent
+  }
+  func projectHidden(_ path: String) -> Bool { home?.project_preferences[path]?.hidden ?? false }
   // The saved ceiling for a provider window, from the policy snapshot.
   func cap(provider: String, window: String) -> Double? {
     home?.policy.windows.first { $0.provider == provider && $0.window == window }?.percent

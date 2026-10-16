@@ -227,7 +227,7 @@ struct WorkspaceView: View {
   }
   private func project(_ id: Int64) -> String {
     let path = model.taskRows.first { $0.id == id }?.project ?? ""
-    return (path as NSString).lastPathComponent
+    return model.projectName(path)
   }
   private func title(_ id: Int64) -> String {
     let request = model.taskRows.first { $0.id == id }?.request ?? ""
