@@ -368,6 +368,7 @@ private struct CrewPicker: View {
   let choice: CrewChoice?
   let choose: (CrewChoice) -> Void
   @State private var tab = 0
+  @State private var adding = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -498,8 +499,28 @@ private struct CrewPicker: View {
         // The Lead row stays at full contrast; pressing it changes nothing.
         .modifier(LeadHint(lead: isLead))
       }
-      Text("역할을 만들거나 고치는 곳은 크루 화면이에요.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        .padding(.horizontal, 12).padding(.vertical, 10)
+      Divider().overlay(Palette.rule)
+      if adding {
+        NewRoleForm(model: model) { role in
+          adding = false
+          choose(.roles(ids.union([role.id])))
+        } cancel: {
+          adding = false
+        }
+      } else {
+        HStack(spacing: 8) {
+          Button {
+            adding = true
+          } label: {
+            Label("새 역할", systemImage: "plus").font(Typeface.text(12.5, .semibold))
+              .foregroundStyle(Palette.black)
+          }
+          .buttonStyle(.tactile(.ghost))
+          Spacer()
+          Text("고치거나 지우는 곳은 크루 화면이에요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+      }
     }
   }
 }
@@ -508,6 +529,67 @@ private struct LeadHint: ViewModifier {
   let lead: Bool
   func body(content: Content) -> some View {
     if lead { content.accessibilityHint("리드는 항상 포함돼요") } else { content }
+  }
+}
+
+// A role made from the picker (canvas board 2): a mark, a name, its model and
+// effort, and instructions. It joins this task's choice; crews stay as they are.
+private struct NewRoleForm: View {
+  @ObservedObject var model: AppModel
+  let created: (RoleRevision) -> Void
+  let cancel: () -> Void
+  @State private var draft = RoleDefinition(name: "", instructions: "")
+  @FocusState private var naming: Bool
+
+  private var capabilities: [ModelCapability] { model.crews?.models ?? [] }
+  private var ready: Bool {
+    guard !draft.name.trimmingCharacters(in: .whitespaces).isEmpty, let chosen = draft.model else { return false }
+    return ExecutionFields.supports(capabilities, chosen, draft.effort)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 4) {
+        ForEach(pickerSymbols, id: \.self) { symbol in
+          Button { draft.symbol = symbol } label: {
+            RoleMark(symbol: symbol, size: 14).frame(width: 26, height: 26)
+              .overlay(
+                RoundedRectangle(cornerRadius: 6).strokeBorder(draft.symbol == symbol ? Palette.black : .clear))
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile)
+          .accessibilityLabel(symbol.rawValue)
+          .accessibilityAddTraits(draft.symbol == symbol ? .isSelected : [])
+        }
+      }
+      TextField("역할 이름", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
+        .padding(.horizontal, 10).frame(height: 32)
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.black : Palette.rule))
+        .focused($naming)
+      ExecutionFields(capabilities: capabilities, model: $draft.model, effort: $draft.effort, speed: $draft.speed)
+      ZStack(alignment: .topLeading) {
+        if draft.instructions.isEmpty {
+          Text("이 역할이 할 일. 예: 키보드 이동과 색 대비를 점검하고, 고칠 곳을 파일과 줄로 남겨 주세요.")
+            .font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.horizontal, 11).padding(.vertical, 8)
+            .allowsHitTesting(false)
+        }
+        TextEditor(text: $draft.instructions).font(Typeface.text(12.5)).scrollContentBackground(.hidden)
+          .padding(6)
+      }
+      .frame(height: 64)
+      .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+      HStack(spacing: 8) {
+        Text("지침은 이 역할의 모델에게 그대로 전달돼요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Spacer()
+        Button("취소", action: cancel).buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
+        Button("만들기") {
+          model.createRole(draft, into: []) { created($0) }
+        }
+        .buttonStyle(DialogButton(kind: .primary)).disabled(!ready || model.busy)
+      }
+    }
+    .padding(14)
+    .onAppear { naming = true }
   }
 }
 

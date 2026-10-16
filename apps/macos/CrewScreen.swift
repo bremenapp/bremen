@@ -11,7 +11,7 @@ private enum Editing: Equatable {
 }
 
 // Glyph order in the symbol picker: the default roles first, then the rest.
-private let pickerSymbols: [RoleSymbol] = [
+let pickerSymbols: [RoleSymbol] = [
   .compass, .layers, .code, .shieldCheck, .cursor, .eye, .pen,
   .nodes, .magnifyingGlass, .sparkles, .flask, .book, .bug,
 ]
@@ -756,7 +756,7 @@ private struct RoleEditor: View {
   }
 }
 
-private struct ExecutionFields: View {
+struct ExecutionFields: View {
   let capabilities: [ModelCapability]
   @Binding var model: ModelIdentity?
   @Binding var effort: Effort?
