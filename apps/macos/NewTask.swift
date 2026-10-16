@@ -152,9 +152,7 @@ struct NewTaskScreen: View {
       }
     }
     .padding(.top, 14).padding(.leading, 12).padding(.trailing, 10).padding(.bottom, 10)
-    .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.rule))
-    .shadow(color: .black.opacity(0.12), radius: 14, y: 8)
+    .inputCard()
   }
 
   // New Git tasks always get their own workspace; only the starting branch is a
@@ -314,8 +312,8 @@ private struct CreationCard: View {
       }
     }
     .padding(14)
-    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.black, lineWidth: 1))
+    // Takes the request card's place, in the same shape.
+    .inputCard()
     .accessibilityElement(children: .contain)
     .accessibilityLabel(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
   }

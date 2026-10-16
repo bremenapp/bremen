@@ -351,3 +351,17 @@ struct DetailCard: View {
     .frame(width: 760, height: 560)
   }
 }
+
+// The rounded card that holds a message: the task's message box, the new-task
+// request and the card that replaces it while the workspace is made. Emphasis
+// marks a reply the Lead is waiting for.
+extension View {
+  func inputCard(emphasis: Bool = false) -> some View {
+    background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet))
+      .clipShape(RoundedRectangle(cornerRadius: 20))
+      .overlay(
+        RoundedRectangle(cornerRadius: 20).strokeBorder(
+          emphasis ? Palette.black : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
+      .shadow(color: .black.opacity(0.1), radius: 14, y: 8)
+  }
+}

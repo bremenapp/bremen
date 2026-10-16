@@ -34,7 +34,7 @@ struct Sidebar: View {
       if compact { rail } else { full }
     }
     .frame(width: compact ? Self.railWidth : 256)
-    .background(Palette.side)
+    .background(Palette.paper)
     .onChange(of: searchRequested, initial: true) { _, requested in
       guard requested, !compact else { return }
       searchRequested = false
@@ -943,12 +943,7 @@ struct Composer: View {
         }
         .padding(.leading, 12).padding(.trailing, 9).padding(.top, 6).padding(.bottom, 9)
       }
-      .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet))
-      .clipShape(RoundedRectangle(cornerRadius: 20))
-      .overlay(
-        RoundedRectangle(cornerRadius: 20).strokeBorder(
-          replying ? Palette.black : Palette.rule, lineWidth: replying ? 1.5 : 1))
-      .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+      .inputCard(emphasis: replying)
       if showsPlace { place }
     }
     // Opening a task puts the cursor in the message box, not on a sidebar button.
@@ -1109,7 +1104,7 @@ private struct StopCard: View {
     }
     .foregroundStyle(.white)
     .padding(14)
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Color.black))
   }
   private func commands(_ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -1146,7 +1141,7 @@ private struct ApprovalCard: View {
     }
     .foregroundStyle(.white)
     .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Color.black))
   }
 }
 
@@ -1203,7 +1198,6 @@ struct ChangesPane: View {
           }
         }
         if let workspace {
-          Divider().overlay(Palette.rule)
           VStack(alignment: .leading, spacing: 6) {
             Text(pullRequest == nil ? "작업 위치" : "전달").font(Typeface.text(12, .semibold))
               .foregroundStyle(Palette.fog)

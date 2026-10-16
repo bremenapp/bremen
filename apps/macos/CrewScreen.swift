@@ -620,7 +620,7 @@ private struct RoleEditor: View {
         .accessibilityLabel("삭제")
       }
     }
-    .frame(height: 52)
+    .frame(height: Toolbar.height)
   }
 
   private var scope: some View {
