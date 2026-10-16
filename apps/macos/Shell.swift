@@ -188,7 +188,7 @@ struct Sidebar: View {
       .padding(.vertical, 6).frame(width: 60).contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .help(usageSummary + "\n누르면 모든 구간과 리셋 시각")
+    .tip(usageSummary + "\n누르면 모든 구간과 리셋 시각")
     .accessibilityLabel("사용률, " + usageSummary)
     .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
       UsagePopover(model: model) {
@@ -341,7 +341,7 @@ private struct RailButton: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .help(key.map { "\(label), \($0)" } ?? label)
+    .tip(key.map { "\(label), \($0)" } ?? label)
     .accessibilityLabel(label)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
@@ -370,7 +370,7 @@ private struct RailTask: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .help("\(TaskRowView.title(task))\n\(StatusIcon.label(task.status))")
+    .tip("\(TaskRowView.title(task))\n\(StatusIcon.label(task.status))")
     .accessibilityLabel(
       "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -412,7 +412,7 @@ struct TaskRowView: View {
     }
     .buttonStyle(.tactile(.row, radius: 9))
     .padding(.horizontal, 8)
-    .help(StatusIcon.label(task.status))
+    .tip(StatusIcon.label(task.status))
     .accessibilityLabel(
       "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", 안 읽음" : "")")
   }
@@ -779,9 +779,8 @@ struct SidebarToggle: View {
       Image(systemName: "sidebar.left").font(.system(size: 13)).frame(width: 28, height: 28)
     }
     .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-    .keyboardShortcut("\\", modifiers: .command)
-    .help(hidden ? "사이드바 보기, ⌘\\" : "사이드바 숨기기, ⌘\\")
-    .accessibilityLabel(hidden ? "사이드바 보기" : "사이드바 숨기기")
+    .tip(hidden ? "사이드바 펼치기, ⌘\\" : "사이드바 접기, ⌘\\")
+    .accessibilityLabel(hidden ? "사이드바 펼치기" : "사이드바 접기")
   }
 }
 

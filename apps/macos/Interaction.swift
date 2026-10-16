@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // Every clickable thing answers the pointer: a quiet fill on hover, a deeper one
@@ -117,4 +118,21 @@ extension View {
 // placeholder drawn at 0 sits under the caret.
 enum EditorInset {
   static let leading: CGFloat = 5
+}
+
+// SwiftUI's .help did not show for buttons in the sidebar's lazy lists; an
+// AppKit view behind the control carries the tooltip instead.
+extension View {
+  func tip(_ text: String) -> some View { background(ToolTipView(text: text)) }
+}
+private struct ToolTipView: NSViewRepresentable {
+  let text: String
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView()
+    view.toolTip = text
+    return view
+  }
+  func updateNSView(_ view: NSView, context: Context) {
+    if view.toolTip != text { view.toolTip = text }
+  }
 }

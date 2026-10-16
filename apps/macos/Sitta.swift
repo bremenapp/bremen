@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model = AppModel()
   let modal = ModalCenter()
   let commands = WorkspaceCommands()
@@ -72,6 +72,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   @objc func searchTasks() {
     showWindow()
     commands.search.send()
+  }
+  // The sidebar item names what it will do; the workspace saves the choice.
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(toggleSidebar) {
+      item.title = UserDefaults.standard.bool(forKey: "sidebarHidden") ? "사이드바 펼치기" : "사이드바 접기"
+    }
+    return true
+  }
+  @objc func toggleSidebar() {
+    showWindow()
+    commands.toggleSidebar.send()
   }
   @objc func showSettings() { SettingsWindowController.shared.show(model) }
   // The first close says once that work keeps going without the window.
@@ -192,6 +203,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let fileItem = NSMenuItem(title: "파일", action: nil, keyEquivalent: "")
     fileItem.submenu = file
     bar.addItem(fileItem)
+    let view = NSMenu(title: "보기")
+    let sidebar = NSMenuItem(title: "사이드바 접기", action: #selector(toggleSidebar), keyEquivalent: "\\")
+    sidebar.target = self
+    view.addItem(sidebar)
+    let viewItem = NSMenuItem(title: "보기", action: nil, keyEquivalent: "")
+    viewItem.submenu = view
     let edit = NSMenu(title: "편집")
     for (title, selector, key) in [
       ("실행 취소", "undo:", "z"), ("잘라내기", "cut:", "x"), ("복사", "copy:", "c"), ("붙여넣기", "paste:", "v"),
@@ -202,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let editItem = NSMenuItem(title: "편집", action: nil, keyEquivalent: "")
     editItem.submenu = edit
     bar.addItem(editItem)
+    bar.addItem(viewItem)
     NSApp.mainMenu = bar
   }
 }
