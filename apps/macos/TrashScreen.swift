@@ -21,7 +21,7 @@ struct TrashScreen: View {
       }
       .frame(height: 52)
       if model.trash == nil {
-        ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        WorkingDot().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if rows.isEmpty {
         empty
       } else {

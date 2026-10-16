@@ -51,7 +51,7 @@ struct OnboardingScreen: View {
               // Installing a CLI takes a while; show what is running and let it stop.
               if let status = state.busy {
                 HStack(spacing: 6) {
-                  ProgressView().controlSize(.small)
+                  WorkingDot()
                   Text(status).font(Typeface.text(12)).foregroundStyle(Palette.ink)
                   if state.downloading {
                     Button("취소") { model.cancelCLIUpdate() }.buttonStyle(.tactile(.ghost))
@@ -62,7 +62,7 @@ struct OnboardingScreen: View {
                 .padding(.top, 4)
               }
             } else {
-              ProgressView().controlSize(.small)
+              WorkingDot()
             }
           }
           section("사용 한도") {
