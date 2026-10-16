@@ -129,7 +129,7 @@ struct NewTaskScreen: View {
       ZStack(alignment: .topLeading) {
         if model.newRequest.isEmpty {
           Text("할 일을 적어 주세요").font(Typeface.text(14)).foregroundStyle(Palette.faint)
-            .allowsHitTesting(false)
+            .padding(.leading, EditorInset.leading).allowsHitTesting(false)
         }
         TextEditor(text: $model.newRequest)
           .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
