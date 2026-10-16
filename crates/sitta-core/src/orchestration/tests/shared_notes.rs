@@ -377,7 +377,7 @@ fn older_task_records_have_no_notes_without_backfill() -> Result<()> {
     assert!(entries.iter().all(|e| e.notes.is_empty()));
     f.store
         .db
-        .execute_batch("DROP TABLE shared_notes; PRAGMA user_version=29;")?;
+        .execute_batch("DROP TABLE shared_notes; ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=29;")?;
     drop(f.store);
     let store = Store::open(&path)?;
     assert_eq!(

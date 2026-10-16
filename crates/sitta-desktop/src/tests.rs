@@ -606,13 +606,12 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     replies.insert(
         "computer_use_role".into(),
-        serde_json::to_value(
-            host.store
-                .roles()?
-                .into_iter()
-                .find(|r| r.definition.name == "Computer Use")
-                .unwrap(),
-        )?,
+        host.store
+            .roles()?
+            .into_iter()
+            .find(|r| r.definition.name == "Computer Use")
+            .unwrap()
+            .display_value()?,
     );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
@@ -729,7 +728,24 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("changes".into(), changes);
     replies.insert("diff".into(), diff);
     replies.insert("home".into(), host.home(None)?);
-    replies.insert("view".into(), host.current(None)?);
+    let mut view = host.current(None)?;
+    // Exercise the new payload decoder without changing the Swift UI/test files.
+    let mut delivery_row = view["timeline"]["entries"].as_array().unwrap()[0].clone();
+    let seq = view["timeline"]["cursor"]["seq"].as_i64().unwrap() + 1;
+    delivery_row["seq"] = json!(seq);
+    delivery_row["source"] = Value::Null;
+    delivery_row["reference"] = json!({"kind":"message", "id":7});
+    delivery_row["payload"] = serde_json::to_value(TimelinePayload::DeliveryRequest {
+        intent: DeliveryIntent::PublishReview,
+    })?;
+    delivery_row["text"] = json!("결과 반영 요청");
+    delivery_row["detail"] = json!("검토 요청 보내기");
+    view["timeline"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(delivery_row);
+    view["timeline"]["cursor"]["seq"] = json!(seq);
+    replies.insert("view".into(), view);
     replies.insert("action".into(), action);
     replies.insert(
         "state".into(),
@@ -2214,6 +2230,80 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn crew_and_task_replies_expose_core_availability_for_each_role() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let lead = configured_host_lead(&mut host)?;
+    let screen = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Computer Use")
+        .unwrap();
+    let mut definition = screen.definition.clone();
+    definition.name = "Screen inspection".into();
+    definition.symbol = RoleSymbol::Eye;
+    let edited = host.dispatch(Request::UpdateRole {
+        expected: screen.reference,
+        definition,
+    })?;
+    let reason = screen
+        .definition
+        .configured_execution()
+        .unwrap_err()
+        .to_string();
+    assert_eq!(edited["definition"]["unavailable"], reason);
+    let screen: RoleRevision = serde_json::from_value(edited)?;
+    let team: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
+            name: "Display availability".into(),
+            bindings: vec![
+                host_lead_binding(lead.reference),
+                RoleBinding {
+                    role: screen.reference,
+                    required: false,
+                    ..host_lead_binding(lead.reference)
+                },
+            ],
+            planner: None,
+        })?)?;
+    let crews = host.dispatch(Request::Crews {})?;
+    let rows = crews["crews"].as_array().unwrap();
+    let role = rows
+        .iter()
+        .find(|r| r["kind"] == "role" && r["value"]["reference"]["id"] == screen.reference.id)
+        .unwrap();
+    assert_eq!(role["value"]["definition"]["unavailable"], reason);
+    let crew = rows
+        .iter()
+        .find(|r| r["kind"] == "team" && r["value"]["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert!(crew["value"]["config"]["roles"][0]
+        .get("unavailable")
+        .unwrap()
+        .is_null());
+    assert_eq!(crew["value"]["config"]["roles"][1]["unavailable"], reason);
+    let workspace = p.root.path().join("availability");
+    fs::create_dir(&workspace)?;
+    let task = host.store.create_task_with_team(
+        "Inspect availability",
+        &workspace,
+        Some(team.reference.id),
+    )?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    let session = snapshot(&host)?.session;
+    let task_reply = host.dispatch(Request::TaskExecution {
+        task_id: task.id,
+        session,
+    })?;
+    assert_eq!(
+        task_reply["config"]["roles"],
+        crew["value"]["config"]["roles"]
+    );
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    Ok(())
+}
+
 // Read seeded historical attempts through the real host/store contract. This
 // deliberately includes billing/models that current admission may not allow.
 fn usage_contract_replies() -> Result<Vec<Value>> {
@@ -3282,7 +3372,46 @@ fn delivery_actions_use_existing_message_authority_and_reject_unavailable_or_sta
     wait(&host, |s| !s.running)?;
     let messages = host.store.user_messages(task_id, 0, 100)?;
     assert_eq!(messages.len(), 1);
-    assert!(messages[0].text.contains("PR로 게시"));
+    assert_eq!(messages[0].text, "검토 요청 보내기");
+    assert!(messages[0]
+        .delivery_request
+        .as_ref()
+        .unwrap()
+        .instructions
+        .contains("PR로 게시"));
+    // A lost acknowledgement is recoverable even while the new limit question
+    // blocks further actions. Reusing its ID for another action is rejected.
+    let attempts = host.store.report(task_id)?.attempts.len();
+    host.dispatch(Request::DeliverTask {
+        task_id,
+        session: snapshot.session.clone(),
+        message_id: "publish".into(),
+        intent: DeliveryIntent::PublishReview,
+    })?;
+    assert!(host
+        .dispatch(Request::DeliverTask {
+            task_id,
+            session: snapshot.session.clone(),
+            message_id: "publish".into(),
+            intent: DeliveryIntent::BringBack,
+        })
+        .is_err());
+    assert_eq!(host.store.user_messages(task_id, 0, 100)?.len(), 1);
+    assert_eq!(host.store.report(task_id)?.attempts.len(), attempts);
+    let page = host.reader.page(task_id, None, 100)?;
+    let row = page
+        .entries
+        .iter()
+        .find(|e| {
+            matches!(
+                e.payload,
+                Some(sitta_core::timeline::TimelinePayload::DeliveryRequest { .. })
+            )
+        })
+        .unwrap();
+    assert_eq!(row.text, "결과 반영 요청");
+    assert_eq!(row.detail, "검토 요청 보내기");
+    assert!(!serde_json::to_string(&page)?.contains("PR로 게시"));
     assert!(host.store.commands(task_id)?.is_empty());
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,

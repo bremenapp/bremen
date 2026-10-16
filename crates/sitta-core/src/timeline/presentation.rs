@@ -30,6 +30,9 @@ pub struct RoleHandoff {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimelinePayload {
     TaskModelChanged,
+    DeliveryRequest {
+        intent: crate::DeliveryIntent,
+    },
     Assignment {
         planned_work: Option<AssignedWork>,
     },

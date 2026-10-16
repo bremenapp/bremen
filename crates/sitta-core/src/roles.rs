@@ -94,6 +94,25 @@ pub struct RoleDefinition {
 }
 
 impl RoleDefinition {
+    fn execution(&self) -> ExecutionPreferences {
+        ExecutionPreferences {
+            model: self
+                .model
+                .clone()
+                .map_or(Preference::Sitta, Preference::Fixed),
+            effort: self
+                .effort
+                .clone()
+                .map_or(Preference::Sitta, Preference::Fixed),
+            speed: self.speed,
+        }
+    }
+
+    /// The same configuration/tool gate used for a crew member's primary call.
+    pub fn configured_execution(&self) -> Result<(ModelId, Effort)> {
+        crate::teams::configured_role_execution(self.requires_computer_use, false, self.execution())
+    }
+
     /// First-run recommendations include the four roles outside the saved crew.
     /// Only discovered, supported choices are accepted; this performs no calls.
     pub fn recommended(
@@ -159,19 +178,7 @@ pub struct RoleRevision {
 
 impl RoleRevision {
     fn execution(&self) -> ExecutionPreferences {
-        ExecutionPreferences {
-            speed: self.definition.speed,
-            model: self
-                .definition
-                .model
-                .clone()
-                .map_or(Preference::Sitta, Preference::Fixed),
-            effort: self
-                .definition
-                .effort
-                .clone()
-                .map_or(Preference::Sitta, Preference::Fixed),
-        }
+        self.definition.execution()
     }
 }
 

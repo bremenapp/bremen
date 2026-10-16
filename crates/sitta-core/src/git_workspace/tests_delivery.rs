@@ -1,5 +1,234 @@
 use super::*;
 
+fn delivery_workflow(p: &mut Project) -> (Task, crate::orchestration::Workflow) {
+    let team = p.store.default_team().unwrap();
+    let model = ModelId {
+        provider: "openai".into(),
+        product: "codex".into(),
+        account: "fixture".into(),
+        model: "fixture".into(),
+    };
+    let mut config = team.config;
+    config.preferences = ExecutionPreferences {
+        model: Preference::Fixed(model.clone()),
+        effort: Preference::Fixed("high".into()),
+        speed: Speed::Standard,
+    };
+    for role in &mut config.roles {
+        role.definition = None;
+        role.inherits_role_model = false;
+        role.inherits_role_effort = false;
+        role.execution = ExecutionOverrides::default();
+    }
+    p.store.update_team(team.reference, config).unwrap();
+    let task = p.create();
+    let flow = p
+        .store
+        .start_workflow(
+            task.id,
+            crate::orchestration::ModelRequest {
+                role: "orchestrator".into(),
+                function: None,
+                model,
+                effort: "high".into(),
+                speed: Speed::Standard,
+                purpose: Purpose::Work,
+                note_refs: vec![],
+                instructions: "Handle the user's delivery request".into(),
+                reason: "Fixture".into(),
+            },
+        )
+        .unwrap();
+    (task, flow)
+}
+
+#[test]
+fn delivery_request_keeps_display_identity_and_model_instructions_separate() {
+    let mut p = Project::new();
+    let (task, mut flow) = delivery_workflow(&mut p);
+    let before = p.store.git_delivery_status(task.id).unwrap();
+    for (client, intent, label, instruction) in [
+        (
+            "review",
+            DeliveryIntent::PublishReview,
+            "검토 요청 보내기",
+            "PR로 게시",
+        ),
+        (
+            "back",
+            DeliveryIntent::BringBack,
+            "시작 브랜치에 반영 요청",
+            "시작 브랜치(",
+        ),
+        (
+            "conflicts",
+            DeliveryIntent::ResolveConflicts,
+            "충돌 해결 요청",
+            "양쪽 변경의 의도를 보존",
+        ),
+    ] {
+        assert!(p
+            .store
+            .send_delivery_request(task.id, client, intent)
+            .unwrap());
+        assert!(!p
+            .store
+            .send_delivery_request(task.id, client, intent)
+            .unwrap());
+        let message = p
+            .store
+            .user_messages(task.id, 0, 100)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(message.text, label);
+        let request = message.delivery_request.as_ref().unwrap();
+        assert_eq!(request.intent, intent);
+        assert!(request.instructions.contains(instruction));
+        if intent == DeliveryIntent::BringBack {
+            let location = p.store.workspace_location(task.id).unwrap();
+            assert!(request.instructions.contains(
+                location
+                    .base_reference
+                    .as_deref()
+                    .or(location.base_branch.as_deref())
+                    .unwrap()
+            ));
+        }
+        let page = p.store.timeline(task.id, None, 100).unwrap();
+        let entry = page.entries.last().unwrap();
+        assert_eq!(entry.text, "결과 반영 요청");
+        assert_eq!(entry.detail, label);
+        assert!(
+            matches!(entry.reference, Some(crate::timeline::TimelineReference::Message(id)) if id == message.id)
+        );
+        assert_eq!(
+            serde_json::to_value(&entry.payload).unwrap(),
+            serde_json::json!({"kind":"delivery_request", "intent":intent})
+        );
+        assert!(!serde_json::to_string(&page)
+            .unwrap()
+            .contains(&request.instructions));
+        let receipt = page
+            .messages
+            .iter()
+            .find(|r| r.message_id == message.id)
+            .unwrap();
+        assert_eq!(
+            receipt.state,
+            Some(crate::timeline::MessageDeliveryState::Pending)
+        );
+        assert!(p.store.send_message(task.id, client, label).is_err());
+    }
+    p.store
+        .send_message(task.id, "typed", "검토 요청 보내기")
+        .unwrap();
+    assert!(p
+        .store
+        .delivery_request_received(task.id, "typed", DeliveryIntent::PublishReview)
+        .is_err());
+    assert!(p
+        .store
+        .send_delivery_request(task.id, "review", DeliveryIntent::BringBack)
+        .is_err());
+    let typed = p
+        .store
+        .timeline(task.id, None, 100)
+        .unwrap()
+        .entries
+        .pop()
+        .unwrap();
+    assert_eq!(typed.text, "사용자 메시지");
+    assert_eq!(typed.detail, "검토 요청 보내기");
+    assert!(typed.payload.is_none());
+
+    p.reopen();
+    assert!(p.store.apply_pending_messages(&mut flow).unwrap());
+    let messages = p.store.user_messages(task.id, 0, 100).unwrap();
+    let context = p.store.message_context(task.id, flow.user_message).unwrap();
+    assert_eq!(
+        context["messages"],
+        serde_json::to_value(&messages).unwrap()
+    );
+    assert!(messages.iter().all(|m| m.status == "applied"));
+    assert!(messages[0]
+        .delivery_request
+        .as_ref()
+        .unwrap()
+        .instructions
+        .contains("PR로 게시"));
+    assert!(messages[3].delivery_request.is_none());
+    assert!(!p
+        .store
+        .send_delivery_request(task.id, "review", DeliveryIntent::PublishReview)
+        .unwrap());
+    assert_eq!(p.store.user_messages(task.id, 0, 100).unwrap().len(), 4);
+    // Receipt and workflow changes alone must never publish or alter Git state.
+    p.store.check_git_delivery_status(&before).unwrap();
+    assert!(p.store.report(task.id).unwrap().attempts.is_empty());
+    assert!(p.store.commands(task.id).unwrap().is_empty());
+    p.store.cancel_task(task.id).unwrap();
+    let cancelled = p.store.timeline(task.id, None, 100).unwrap();
+    assert!(cancelled
+        .messages
+        .iter()
+        .all(|m| m.state == Some(crate::timeline::MessageDeliveryState::Cancelled)));
+    assert!(!p
+        .store
+        .send_delivery_request(task.id, "review", DeliveryIntent::PublishReview)
+        .unwrap());
+    assert_eq!(p.store.task(task.id).unwrap().state, TaskState::Interrupted);
+}
+
+#[test]
+fn delivery_instructions_count_toward_the_existing_unconsumed_context_limit() {
+    let mut p = Project::new();
+    let (task, _flow) = delivery_workflow(&mut p);
+    let mut accepted = 0;
+    loop {
+        let before = p.store.user_messages(task.id, 0, 256).unwrap().len();
+        match p.store.send_delivery_request(
+            task.id,
+            &format!("review-{accepted}"),
+            DeliveryIntent::PublishReview,
+        ) {
+            Ok(true) => accepted += 1,
+            Ok(false) => panic!("fixture IDs must be unique"),
+            Err(error) => {
+                assert!(error.to_string().contains("64 KiB"));
+                assert_eq!(
+                    p.store.user_messages(task.id, 0, 256).unwrap().len(),
+                    before
+                );
+                break;
+            }
+        }
+        assert!(
+            accepted < 256,
+            "short labels alone must not define the context cost"
+        );
+    }
+    assert!(accepted > 1);
+    let queued: i64 = p
+        .store
+        .db
+        .query_row(
+            "SELECT sum(context_bytes) FROM user_messages WHERE task_id=?1",
+            [task.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(queued <= 64 * 1024);
+    let instructions: usize = p
+        .store
+        .user_messages(task.id, 0, 256)
+        .unwrap()
+        .iter()
+        .map(|m| m.delivery_request.as_ref().unwrap().instructions.len())
+        .sum();
+    assert!(queued as usize > instructions);
+}
+
 #[test]
 fn status_preserves_storage_and_reports_native_file_states() {
     let mut p = Project::new();

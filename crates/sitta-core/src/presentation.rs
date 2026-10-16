@@ -3,6 +3,46 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+impl RoleRevision {
+    /// Availability is a current projection, never part of a saved revision.
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        value["definition"]["unavailable"] = serde_json::to_value(
+            self.definition
+                .configured_execution()
+                .err()
+                .map(|e| e.to_string()),
+        )?;
+        Ok(value)
+    }
+}
+
+impl ExecutionSnapshot {
+    /// Resolves each member's effective model/effort, including task overrides.
+    /// This reports configuration/tool availability, not quota or runtime approval.
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        for (index, role) in self.config.roles.iter().enumerate() {
+            value["config"]["roles"][index]["unavailable"] = serde_json::to_value(
+                self.config
+                    .configured_execution(&role.id, None)
+                    .err()
+                    .map(|e| e.to_string()),
+            )?;
+        }
+        Ok(value)
+    }
+}
+
+impl Crew {
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        Ok(match self {
+            Self::Role(role) => serde_json::json!({"kind":"role", "value": role.display_value()?}),
+            Self::Team(team) => serde_json::json!({"kind":"team", "value": team.display_value()?}),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
     pub product: String,

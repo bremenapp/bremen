@@ -964,7 +964,7 @@ fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_
         .unwrap();
     store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; PRAGMA user_version=24;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=24;")
         .unwrap();
     let reader = TimelineReader::open(&path).unwrap();
     assert!(reader
@@ -1074,7 +1074,12 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
     marked.payload = Some(TimelinePayload::Assignment { planned_work: None });
     append(&store.db, task.id, marked).unwrap();
     let before = store.timeline(task.id, None, 100).unwrap();
-    store.db.pragma_update(None, "user_version", 31).unwrap();
+    store
+        .db
+        .execute_batch(
+            "ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=31;",
+        )
+        .unwrap();
     drop(store);
 
     let path = root.path().join("tasks.sqlite");
@@ -1084,7 +1089,7 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        32
+        33
     );
     let reader = TimelineReader::open(&path).unwrap();
     let after = reader.page(task.id, None, 100).unwrap();
@@ -1098,4 +1103,41 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
         serde_json::to_value(reopened.timeline(task.id, None, 100).unwrap()).unwrap(),
         expected
     );
+}
+
+#[test]
+fn v32_messages_keep_their_identity_and_text_without_inventing_delivery_actions() {
+    let (root, store, task) = project();
+    store.db.execute(
+        "INSERT INTO user_messages(task_id,client_id,at_ms,text,context_bytes,status,delivery) VALUES(?1,'old-message',1,'검토 요청 보내기',100,'applied','delivered')",
+        [task.id],
+    ).unwrap();
+    let id = store.db.last_insert_rowid();
+    projection::audit(
+        &store.db,
+        task.id,
+        None,
+        "user_message",
+        &serde_json::json!({"id":id}),
+    )
+    .unwrap();
+    let before = serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap();
+    store
+        .db
+        .execute_batch(
+            "ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=32;",
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    assert_eq!(
+        serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap(),
+        before
+    );
+    let messages = store.user_messages(task.id, 0, 100).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, id);
+    assert_eq!(messages[0].client_id, "old-message");
+    assert_eq!(messages[0].text, "검토 요청 보내기");
+    assert!(messages[0].delivery_request.is_none());
 }

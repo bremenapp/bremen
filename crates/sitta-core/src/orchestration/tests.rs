@@ -1685,7 +1685,7 @@ fn legacy_completed_publish_is_readable_but_resumes_through_the_lead() -> Result
     )?;
     f.store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup;")?;
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE user_messages DROP COLUMN delivery_request;")?;
     f.store.db.pragma_update(None, "user_version", 26)?;
     let path = f.store.path.clone();
     f.store = Store::open(&path)?;
@@ -1825,7 +1825,7 @@ fn historical_publication_cancel_preserves_unknown_writer_lease_until_fresh_clea
     )?;
     f.store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup;")?;
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE user_messages DROP COLUMN delivery_request;")?;
     f.store.db.pragma_update(None, "user_version", 26)?;
     let path = f.store.path.clone();
     f.store = Store::open(&path)?;

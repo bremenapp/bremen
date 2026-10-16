@@ -100,6 +100,11 @@ pub enum Action {
         #[serde(default)]
         reply_to: Option<i64>,
     },
+    DeliveryRequest {
+        session: String,
+        message_id: String,
+        intent: crate::DeliveryIntent,
+    },
     Run {
         session: String,
         revision: u64,
@@ -138,6 +143,7 @@ impl Action {
     fn session(&self) -> &str {
         match self {
             Self::Message { session, .. }
+            | Self::DeliveryRequest { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
@@ -148,7 +154,7 @@ impl Action {
     }
     fn revision(&self) -> Option<u64> {
         match self {
-            Self::Message { .. } => None,
+            Self::Message { .. } | Self::DeliveryRequest { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
@@ -353,21 +359,30 @@ impl TaskController {
         let store = &mut self.store;
         let mut state = self.execution.shared.state.lock().unwrap();
         ensure!(!state.closed, "앱 실행기를 종료했습니다");
-        let is_message = matches!(&action, Action::Message { .. });
+        let is_message = matches!(
+            &action,
+            Action::Message { .. } | Action::DeliveryRequest { .. }
+        );
         ensure!(
             action
                 .revision()
                 .is_none_or(|revision| state.revision == revision),
             "작업 상태가 바뀌었습니다. 갱신된 화면에서 다시 선택하세요"
         );
-        if let Action::Message {
-            message_id,
-            text,
-            reply_to,
-            ..
-        } = &action
-        {
-            if !store.send_message_at(self.task_id, message_id, text, *reply_to)? {
+        let received = match &action {
+            Action::Message {
+                message_id,
+                text,
+                reply_to,
+                ..
+            } => Some(store.send_message_at(self.task_id, message_id, text, *reply_to)?),
+            Action::DeliveryRequest {
+                message_id, intent, ..
+            } => Some(store.send_delivery_request(self.task_id, message_id, *intent)?),
+            _ => None,
+        };
+        if let Some(received) = received {
+            if !received {
                 return Ok(());
             }
             state.changed();
@@ -451,7 +466,7 @@ impl TaskController {
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
         match action {
-            Action::Message { .. } => {}
+            Action::Message { .. } | Action::DeliveryRequest { .. } => {}
             Action::Run {
                 workflow_revision, ..
             } => ensure!(

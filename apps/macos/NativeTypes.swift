@@ -67,6 +67,11 @@ struct ConversationModel: Codable, Equatable, Sendable {
 }
 
 struct RoleDefinition: Codable, Equatable, Sendable {
+  // Current core reason blocking this role's primary call, or nil when the
+  // configuration/tool gate accepts it. Display this verbatim;
+  // do not infer availability from requires_computer_use. Recomputed on read,
+  // ignored on edits; nil is not CLI health, quota, authorization or runtime approval.
+  var unavailable: String? = nil
   // Internal tool requirement, preserved through edits, not a user permission.
   // Missing on historical roles means false.
   var requires_computer_use: Bool? = nil
@@ -380,6 +385,10 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let conversation: ConversationModel?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
+      // Same meaning as RoleDefinition.unavailable, resolved using this crew or
+      // task's effective model/effort (including task overrides), not role defaults.
+      // Current core support is projected even for a historical pinned snapshot.
+      let unavailable: String?
       let requires_computer_use: Bool?
       let symbol: RoleSymbol
       let required: Bool
@@ -878,7 +887,7 @@ struct TaskCreation: Decodable, Sendable {
   var stop_confirmed: Bool? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
 }
-enum DeliveryIntent: String, Encodable, Sendable {
+enum DeliveryIntent: String, Codable, Sendable {
   case publishReview = "publish_review", bringBack = "bring_back", resolveConflicts = "resolve_conflicts"
 }
 // Ways to bring a finished worktree task's result back. The host does not scan
@@ -1004,15 +1013,22 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   case tool(ToolActivity)
   // Stable event identity; display text may change independently.
   case taskModelChanged
+  // A user-clicked delivery action, not authored chat text or delivery success.
+  // The row detail is the short action label; text is the event caption.
+  // reference.message retains the usual message ID and receipts. Lead
+  // instructions are not in this row or its message reference.
+  case deliveryRequest(DeliveryIntent)
   private enum Key: String, CodingKey {
-    case kind, planned_work, end_reason, assessment, handoff, ids, activity
+    case kind, planned_work, end_reason, assessment, handoff, ids, activity, intent
   }
-  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed }
+  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed, delivery_request }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(Kind.self, forKey: .kind) {
     case .task_model_changed:
       self = .taskModelChanged
+    case .delivery_request:
+      self = .deliveryRequest(try fields.decode(DeliveryIntent.self, forKey: .intent))
     case .assignment:
       self = .assignment(try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
     case .transition:
@@ -1032,6 +1048,9 @@ enum TimelinePayload: Codable, Equatable, Sendable {
     switch self {
     case .taskModelChanged:
       try fields.encode(Kind.task_model_changed, forKey: .kind)
+    case .deliveryRequest(let intent):
+      try fields.encode(Kind.delivery_request, forKey: .kind)
+      try fields.encode(intent, forKey: .intent)
     case .assignment(let work):
       try fields.encode(Kind.assignment, forKey: .kind)
       try fields.encode(work, forKey: .planned_work)

@@ -818,7 +818,7 @@ mod tests {
     fn legacy_tasks_have_no_invented_baseline_and_unconfirmed_writers_block_reads() -> Result<()> {
         let (_root, mut store, root) = fixture()?;
         let task = store.create_task("legacy", &root)?;
-        store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines; PRAGMA user_version=20;")?;
+        store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery_request; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines; PRAGMA user_version=20;")?;
         let db = store.path.clone();
         drop(store);
         let mut store = Store::open(&db)?;
