@@ -384,6 +384,11 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let conversation: ConversationModel?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
+      // Same core tool blocker as RoleRevision.tool_unavailability. Display the
+      // reason verbatim; do not infer it from requires_computer_use. Recomputed
+      // on read even for pinned historical tasks; nil only means no tool blocker,
+      // not that model/account/effort/limits or runtime approval are ready.
+      let tool_unavailability: String?
       let requires_computer_use: Bool?
       let symbol: RoleSymbol
       let required: Bool

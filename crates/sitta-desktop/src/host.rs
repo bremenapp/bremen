@@ -396,7 +396,7 @@ impl AppHost {
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
-            json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?,
+            json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
             "projects": self.settings.projects, "project_modes": self.settings.project_modes,
@@ -408,7 +408,7 @@ impl AppHost {
 
     fn crews(&self) -> Result<Value> {
         Ok(json!({
-            "crews": self.store.crews()?,
+            "crews": self.store.crews()?.iter().map(Crew::display_value).collect::<Result<Vec<_>>>()?,
             "models": self.settings.catalog,
             "default_team": self.store.default_team()?.reference,
         }))
@@ -1183,7 +1183,13 @@ impl AppHost {
                     &self.settings.catalog,
                 )?,
             )?),
-            Request::Teams {} => Ok(serde_json::to_value(self.store.teams()?)?),
+            Request::Teams {} => Ok(serde_json::to_value(
+                self.store
+                    .teams()?
+                    .iter()
+                    .map(ExecutionSnapshot::display_value)
+                    .collect::<Result<Vec<_>>>()?,
+            )?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
                 self.store.create_role(definition, &self.settings.catalog)?,
             )?),
@@ -1210,66 +1216,56 @@ impl AppHost {
                 expected,
                 bindings,
                 planner,
-            } => Ok(serde_json::to_value(self.store.update_role_team(
-                expected,
-                &bindings,
-                planner,
-                &self.settings.catalog,
-            )?)?),
+            } => self
+                .store
+                .update_role_team(expected, &bindings, planner, &self.settings.catalog)?
+                .display_value(),
             Request::CreateRoleTeam {
                 name,
                 bindings,
                 planner,
             } => {
                 ensure!(name.len() <= 256, "팀 이름은 256바이트 이내로 입력하세요");
-                Ok(serde_json::to_value(self.store.create_role_team(
-                    name,
-                    &bindings,
-                    planner,
-                    &self.settings.catalog,
-                )?)?)
+                self.store
+                    .create_role_team(name, &bindings, planner, &self.settings.catalog)?
+                    .display_value()
             }
             Request::SetRoleModel {
                 expected,
                 role,
                 model,
-            } => Ok(serde_json::to_value(self.store.set_role_model(
-                expected,
-                role,
-                model,
-                &self.settings.catalog,
-            )?)?),
+            } => self
+                .store
+                .set_role_model(expected, role, model, &self.settings.catalog)?
+                .display_value(),
             Request::SetRoleSpeed {
                 expected,
                 role,
                 speed,
-            } => Ok(serde_json::to_value(self.store.set_role_speed(
-                expected,
-                role,
-                speed,
-                &self.settings.catalog,
-            )?)?),
+            } => self
+                .store
+                .set_role_speed(expected, role, speed, &self.settings.catalog)?
+                .display_value(),
             Request::SetRoleExecution {
                 expected,
                 role,
                 model,
                 effort,
                 speed,
-            } => Ok(serde_json::to_value(
-                self.store.set_role_execution_with_speed(
+            } => self
+                .store
+                .set_role_execution_with_speed(
                     expected,
                     role,
                     model,
                     effort,
                     speed,
                     &self.settings.catalog,
-                )?,
-            )?),
+                )?
+                .display_value(),
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(
-                    self.store.task_execution_snapshot(task_id)?,
-                )?)
+                self.store.task_execution_snapshot(task_id)?.display_value()
             }
             Request::ConfigureTeam {
                 expected,

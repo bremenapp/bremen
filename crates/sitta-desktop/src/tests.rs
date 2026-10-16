@@ -2205,6 +2205,96 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let lead = configured_host_lead(&mut host)?;
+    let screen = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Computer Use")
+        .unwrap();
+    let mut definition = screen.definition.clone();
+    definition.name = "Screen inspection".into();
+    definition.symbol = RoleSymbol::Eye;
+    let edited = host.dispatch(Request::UpdateRole {
+        expected: screen.reference,
+        definition,
+    })?;
+    let reason = serde_json::to_value(&screen)?["tool_unavailability"].clone();
+    assert!(reason.as_str().unwrap().contains("Computer Use"));
+    assert_eq!(edited["tool_unavailability"], reason);
+    let screen: RoleRevision = serde_json::from_value(edited)?;
+    let team: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
+            name: "Display availability".into(),
+            bindings: vec![
+                host_lead_binding(lead.reference),
+                RoleBinding {
+                    role: screen.reference,
+                    required: false,
+                    ..host_lead_binding(lead.reference)
+                },
+            ],
+            planner: None,
+        })?)?;
+    let crews = host.dispatch(Request::Crews {})?;
+    let rows = crews["crews"].as_array().unwrap();
+    let role = rows
+        .iter()
+        .find(|r| r["kind"] == "role" && r["value"]["reference"]["id"] == screen.reference.id)
+        .unwrap();
+    assert_eq!(role["value"]["tool_unavailability"], reason);
+    let crew = rows
+        .iter()
+        .find(|r| r["kind"] == "team" && r["value"]["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert!(crew["value"]["config"]["roles"][0]
+        .get("tool_unavailability")
+        .unwrap()
+        .is_null());
+    assert_eq!(
+        crew["value"]["config"]["roles"][1]["tool_unavailability"],
+        reason
+    );
+    let teams = host.dispatch(Request::Teams {})?;
+    let listed = teams
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert_eq!(listed["config"]["roles"], crew["value"]["config"]["roles"]);
+    let home = host.home(None)?;
+    let listed = home["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert_eq!(listed["config"]["roles"], crew["value"]["config"]["roles"]);
+    let workspace = p.root.path().join("availability");
+    fs::create_dir(&workspace)?;
+    let task = host.store.create_task_with_team(
+        "Inspect availability",
+        &workspace,
+        Some(team.reference.id),
+    )?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    let session = snapshot(&host)?.session;
+    let task_reply = host.dispatch(Request::TaskExecution {
+        task_id: task.id,
+        session,
+    })?;
+    assert_eq!(
+        task_reply["config"]["roles"],
+        crew["value"]["config"]["roles"]
+    );
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    Ok(())
+}
+
 // Read seeded historical attempts through the real host/store contract. This
 // deliberately includes billing/models that current admission may not allow.
 fn usage_contract_replies() -> Result<Vec<Value>> {

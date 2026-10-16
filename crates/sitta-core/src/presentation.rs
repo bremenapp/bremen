@@ -3,6 +3,28 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+impl ExecutionSnapshot {
+    /// Current tool support is display data, not part of a saved configuration.
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        for (index, role) in self.config.roles.iter().enumerate() {
+            value["config"]["roles"][index]["tool_unavailability"] = serde_json::to_value(
+                crate::roles::role_tool_unavailability(role.requires_computer_use),
+            )?;
+        }
+        Ok(value)
+    }
+}
+
+impl Crew {
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        Ok(match self {
+            Self::Role(role) => serde_json::json!({"kind":"role", "value": role}),
+            Self::Team(team) => serde_json::json!({"kind":"team", "value": team.display_value()?}),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
     pub product: String,

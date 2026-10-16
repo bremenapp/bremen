@@ -3441,3 +3441,114 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
     p.reopen();
     assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
 }
+
+#[test]
+fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
+    let mut p = Project::new();
+    let lead = configured_lead(&mut p.store, "a");
+    let screen = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.definition.requires_computer_use)
+        .unwrap();
+    let team = p
+        .store
+        .create_role_team(
+            "Tool availability",
+            &[
+                lead_binding(lead.reference),
+                RoleBinding {
+                    role: screen.reference,
+                    required: false,
+                    ..lead_binding(lead.reference)
+                },
+            ],
+            None,
+            &catalog(),
+        )
+        .unwrap();
+    let task = p.task("tool-availability", Some(team.reference.id));
+    let before = p.store.task_execution_snapshot(task.id).unwrap();
+    let saved = serde_json::to_value(&before).unwrap();
+    let reason = before
+        .config
+        .configured_execution(&before.config.roles[1].id, None)
+        .unwrap_err()
+        .to_string();
+    let display = before.display_value().unwrap();
+    assert_eq!(display["config"]["roles"][1]["tool_unavailability"], reason);
+    assert_eq!(
+        serde_json::to_value(&screen).unwrap()["tool_unavailability"],
+        reason
+    );
+    assert!(display["config"]["roles"][0]
+        .get("tool_unavailability")
+        .unwrap()
+        .is_null());
+    assert!(saved["config"]["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r.get("tool_unavailability").is_none()));
+
+    // Display metadata cannot grant support, and names/symbols are not capability IDs.
+    let mut spoof = display;
+    spoof["config"]["roles"][1]["tool_unavailability"] = serde_json::Value::Null;
+    spoof["config"]["roles"][1]["name"] = serde_json::json!("Renamed screen role");
+    spoof["config"]["roles"][1]["symbol"] = serde_json::json!("eye");
+    let decoded: ExecutionSnapshot = serde_json::from_value(spoof).unwrap();
+    assert_eq!(
+        decoded.display_value().unwrap()["config"]["roles"][1]["tool_unavailability"],
+        reason
+    );
+    assert!(decoded
+        .config
+        .configured_execution(&decoded.config.roles[1].id, None)
+        .is_err());
+
+    // Historical snapshots lacking the requirement remain readable. A null tool
+    // blocker does not claim that unconfigured model/effort values are executable.
+    let mut historical = saved.clone();
+    historical["config"]["roles"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("requires_computer_use");
+    let historical: ExecutionSnapshot = serde_json::from_value(historical).unwrap();
+    assert!(historical.display_value().unwrap()["config"]["roles"][1]
+        .get("tool_unavailability")
+        .unwrap()
+        .is_null());
+    assert!(historical
+        .config
+        .configured_execution(&historical.config.roles[1].id, None)
+        .is_err());
+
+    for crew in p.store.crews().unwrap() {
+        let value = crew.display_value().unwrap();
+        match crew {
+            Crew::Role(_) => assert!(value["value"].get("tool_unavailability").is_some()),
+            Crew::Team(_) => assert!(value["value"]["config"]["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("tool_unavailability").is_some())),
+        }
+    }
+    p.reopen();
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), before);
+    assert_eq!(
+        serde_json::to_value(p.store.task_execution_snapshot(task.id).unwrap()).unwrap(),
+        saved
+    );
+    assert_eq!(
+        p.store
+            .task_execution_snapshot(task.id)
+            .unwrap()
+            .display_value()
+            .unwrap()["config"]["roles"][1]["tool_unavailability"],
+        reason
+    );
+    assert!(p.store.report(task.id).unwrap().attempts.is_empty());
+}
