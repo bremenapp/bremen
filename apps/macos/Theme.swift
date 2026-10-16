@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Design tokens from the canvas (C+ frame on direction A, "signal"). Colors resolve per
+// Design tokens from the canvas (direction A, "signal"). Colors resolve per
 // appearance; semantic meaning stays fixed: lime = working now, filled black =
 // the user's turn, red = a problem. Provider colors appear only beside model names
 // and usage meters.
