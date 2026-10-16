@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct WorkspaceView: View {
@@ -8,6 +9,9 @@ struct WorkspaceView: View {
   @State private var showingTrash = false
   // Owned by the app so quitting can ask over this window too.
   @ObservedObject var modal: ModalCenter
+  // ⌘N and ⌘K come from the menu bar, so they work on every screen and with
+  // the sidebar hidden.
+  var commands = WorkspaceCommands()
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
@@ -51,6 +55,14 @@ struct WorkspaceView: View {
       }
     }
     .modalHost(modal)
+    .onReceive(commands.newTask) {
+      if model.opened && !model.closing && !onboarding { startNewTask() }
+    }
+    .onReceive(commands.search) {
+      guard !onboarding else { return }
+      if !sidebarShown { toggleSidebar() }
+      searchRequested = true
+    }
   }
 
   private func decideOnboarding() {
@@ -94,7 +106,6 @@ struct WorkspaceView: View {
   private var workspace: some View {
     GeometryReader { proxy in
       HStack(spacing: 0) {
-        shortcuts.frame(width: 0)
         if sidebarShown { sidebar.transition(.move(edge: .leading)) }
         screen.environment(\.toolbarLeading, sidebarShown ? nil : AnyView(leadingControls))
       }
@@ -109,19 +120,6 @@ struct WorkspaceView: View {
     newTask = true
     crewOpen = false
     showingTrash = false
-  }
-  // ⌘N and ⌘K work while the sidebar is hidden; ⌘K brings it back to search.
-  private var shortcuts: some View {
-    ZStack {
-      Button("새 작업", action: startNewTask).keyboardShortcut("n")
-        .disabled(!model.opened || model.closing)
-      Button("검색") {
-        if !sidebarShown { toggleSidebar() }
-        searchRequested = true
-      }
-      .keyboardShortcut("k")
-    }
-    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
   }
   private var sidebar: some View {
     Sidebar(
@@ -331,4 +329,8 @@ private struct UsageRow: View {
   }
 }
 
-
+// Menu bar commands for the workspace window.
+@MainActor final class WorkspaceCommands {
+  let newTask = PassthroughSubject<Void, Never>()
+  let search = PassthroughSubject<Void, Never>()
+}
