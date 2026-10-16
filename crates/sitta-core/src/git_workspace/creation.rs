@@ -69,8 +69,9 @@ impl GitCreationControl {
         );
         Ok(())
     }
-    pub(super) fn task(&self, task_id: i64) {
-        self.state.lock().unwrap().task_id = Some(task_id);
+    /// Reserve the saved task before commit; clear the reservation on rollback.
+    pub fn record_task(&self, task_id: Option<i64>) {
+        self.state.lock().unwrap().task_id = task_id;
         (self.notify)();
     }
     pub(super) fn phase(&self, phase: GitCreationPhase) -> Result<()> {

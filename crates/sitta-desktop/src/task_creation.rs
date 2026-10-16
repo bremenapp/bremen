@@ -60,10 +60,11 @@ impl Creation {
                             &worker_crew,
                             &copy,
                         )?,
-                        None => store.create_task_with_crew(
+                        None => store.create_task_with_crew_notified(
                             &worker_request,
                             &worker_project,
                             &worker_crew,
+                            |id| copy.record_task(id),
                         )?,
                     };
                     Ok((task, start))

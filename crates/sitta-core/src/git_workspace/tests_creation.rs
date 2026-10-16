@@ -77,6 +77,71 @@ fn default_and_chosen_branches_ignore_current_checkout_and_keep_dirty_files() {
 }
 
 #[test]
+fn source_notice_counts_changes_hidden_by_index_flags_without_changing_index() {
+    let mut p = Project::new();
+    fs::write(p.source.join("skipped.txt"), "original\n").unwrap();
+    fs::write(p.source.join("rename.txt"), "rename\n").unwrap();
+    fs::write(p.source.join(".gitignore"), "ignored\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "additional source files"]);
+    p.git(&["update-index", "--assume-unchanged", "tracked.txt"]);
+    p.git(&["update-index", "--skip-worktree", "skipped.txt"]);
+    fs::write(p.source.join("tracked.txt"), "hidden edit\n").unwrap();
+    fs::write(p.source.join("skipped.txt"), "skipped edit\n").unwrap();
+    p.git(&["mv", "rename.txt", "renamed.txt"]);
+    fs::write(p.source.join("untracked"), "new\n").unwrap();
+    fs::write(p.source.join("ignored"), "ignored\n").unwrap();
+    let index_before = fs::read(p.source.join(".git/index")).unwrap();
+    let summary = p.store.git_source_summary(&p.source).unwrap().unwrap();
+    assert_eq!(summary.uncommitted, 4);
+    let start = start(&p, "");
+    assert_eq!(start.uncommitted, 4);
+    let task = create(&mut p, &start, &control()).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("skipped.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(task.workspace.join("rename.txt").exists());
+    assert!(!task.workspace.join("untracked").exists());
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), index_before);
+}
+
+#[test]
+fn source_notice_preserves_sparse_omissions_and_counts_empty_intent_to_add() {
+    let p = Project::new();
+    fs::create_dir(p.source.join("visible")).unwrap();
+    fs::create_dir(p.source.join("hidden")).unwrap();
+    fs::write(p.source.join("visible/file"), "visible\n").unwrap();
+    fs::write(p.source.join("hidden/file"), "hidden\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "sparse source files"]);
+    p.git(&["sparse-checkout", "init", "--cone"]);
+    p.git(&["sparse-checkout", "set", "visible"]);
+    assert!(!p.source.join("hidden/file").exists());
+    let index = p.source.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    assert_eq!(start(&p, "").uncommitted, 0);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    fs::write(p.source.join("hidden"), "untracked replacement\n").unwrap();
+    assert_eq!(start(&p, "").uncommitted, 1);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    fs::remove_file(p.source.join("hidden")).unwrap();
+    fs::write(p.source.join("empty"), "").unwrap();
+    p.git(&["add", "-N", "empty"]);
+    let before = fs::read(&index).unwrap();
+    assert_eq!(start(&p, "").uncommitted, 1);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    fs::create_dir_all(p.source.join("hidden")).unwrap();
+    fs::write(p.source.join("hidden/file"), "real edit\n").unwrap();
+    assert_eq!(start(&p, "").uncommitted, 2);
+    assert_eq!(fs::read(&index).unwrap(), before);
+}
+
+#[test]
 fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_same_base() {
     let mut p = Project::new();
     let remote = p.root.path().join("remote.git");

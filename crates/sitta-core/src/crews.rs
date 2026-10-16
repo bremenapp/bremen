@@ -62,12 +62,29 @@ impl Store {
         workspace: &Path,
         crew: &CrewSelection,
     ) -> Result<Task> {
+        self.create_task_with_crew_notified(request, workspace, crew, |_| {})
+    }
+
+    /// Notify the creation owner before the saved task becomes visible to other
+    /// connections, or clear its reservation if commit fails. The callback must
+    /// not read the still-uncommitted task.
+    pub fn create_task_with_crew_notified(
+        &mut self,
+        request: &str,
+        workspace: &Path,
+        crew: &CrewSelection,
+        mut created: impl FnMut(Option<i64>),
+    ) -> Result<Task> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let reference = select(&tx, crew)?;
         let task = crate::store::create_task_in(&tx, &self.path, request, workspace, reference)?;
-        tx.commit()?;
+        created(Some(task.id));
+        if let Err(error) = tx.commit() {
+            created(None);
+            return Err(error.into());
+        }
         Ok(task)
     }
 }

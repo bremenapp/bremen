@@ -3313,3 +3313,119 @@ fn unconfirmed_creation_termination_blocks_fallback_new_creation_and_shutdown_co
     );
     Ok(())
 }
+
+#[test]
+fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    for git in [false, true] {
+        if git {
+            init_creation_project(&p)?;
+        }
+        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host.creation.as_ref().unwrap().finished() {
+            ensure!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let task_id = host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .unwrap();
+        // The home list can see this saved task before the creation result is accepted.
+        assert!(host.store.task(task_id).is_ok());
+        assert!(
+            host.dispatch(Request::PrepareTask { task_id }).is_err(),
+            "pending creation was prepared through the saved-task route"
+        );
+        assert!(host.dispatch(Request::OpenTask { task_id }).is_err());
+        assert!(host.dispatch(Request::TrashTask { task_id }).is_err());
+        assert!(host.store.workflow(task_id)?.is_none());
+        // Existing tasks remain available while a different task is being created.
+        host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+        host.dispatch(Request::CancelTaskCreation {
+            operation_id: id.clone(),
+        })?;
+        assert_eq!(finish_creation(&mut host, &id)?["state"], "cancelled");
+        assert!(!host.runtime.has_active_work());
+    }
+    Ok(())
+}
+
+#[test]
+fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -> Result<()> {
+    for shared_folder in [false, true] {
+        let (p, mut host) = fixture()?;
+        command(&p, &host, "print('check')")?;
+        run(&mut host)?;
+        wait(&host, |s| s.pending.is_some())?;
+        let project = if shared_folder {
+            p.workspace.clone()
+        } else {
+            let path = p.root.path().join("other-project");
+            fs::create_dir(&path)?;
+            path
+        };
+        let _id = begin_creation(&mut host, &project, None)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host.creation.as_ref().unwrap().finished() {
+            ensure!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let task_id = host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .unwrap();
+        let db = rusqlite::Connection::open(&p.db)?;
+        db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+        assert!(host.dispatch(Request::Shutdown {}).is_err());
+        assert!(AppHost::open(p.root.path()).is_err());
+        assert!(!snapshot(&host)?.running);
+        assert!(host.runtime.has_active_work());
+        // Cleanup waits for runtime cancellation to be durably confirmed.
+        assert!(host.store.task(task_id).is_ok());
+        db.execute_batch("DROP TRIGGER reject_cancel;")?;
+        host.dispatch(Request::Shutdown {})?;
+        assert!(!host.runtime.has_active_work());
+        assert!(host
+            .store
+            .trashed_tasks(None, 100)?
+            .iter()
+            .any(|row| row.task.id == task_id));
+        host.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}
+
+#[test]
+fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result<()> {
+    for git in [false, true] {
+        let (p, mut host) = fixture()?;
+        if git {
+            init_creation_project(&p)?;
+        }
+        let db = rusqlite::Connection::open(&p.db)?;
+        db.execute_batch("CREATE TABLE rejected_creation(task_id INTEGER REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER reject_creation_commit AFTER INSERT ON tasks BEGIN INSERT INTO rejected_creation VALUES(-1); END;")?;
+        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let result = finish_creation(&mut host, &id)?;
+        assert_eq!(result["state"], "failed");
+        assert!(result["retained_task_id"].is_null(), "{result}");
+        assert!(host
+            .creation
+            .as_ref()
+            .unwrap()
+            .control
+            .snapshot()
+            .task_id
+            .is_none());
+        host.dispatch(Request::Shutdown {})?;
+    }
+    Ok(())
+}

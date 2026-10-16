@@ -999,7 +999,23 @@ impl AppHost {
         self.current(None)
     }
 
+    fn ensure_creation_released(&self, task_id: i64) -> Result<()> {
+        // Read after commit before inspecting the reservation that the worker
+        // records before commit; an unpublished task cannot pass this check.
+        self.store.task(task_id)?;
+        ensure!(
+            self.creation.as_ref().is_none_or(|creation| {
+                let progress = creation.control.snapshot();
+                progress.task_id != Some(task_id)
+                    || (creation.response.is_some() && !progress.termination_uncertain)
+            }),
+            "작업 공간 생성 결과를 먼저 확인하세요"
+        );
+        Ok(())
+    }
+
     fn prepare(&mut self, task_id: i64) -> Result<()> {
+        self.ensure_creation_released(task_id)?;
         let task = self.store.task(task_id)?;
         ensure!(
             self.store.workflow(task_id)?.is_none(),
@@ -1025,6 +1041,7 @@ impl AppHost {
     }
 
     fn open_task(&mut self, task_id: i64) -> Result<Value> {
+        self.ensure_creation_released(task_id)?;
         if let Some(question) = self.store.limit_question(task_id)? {
             let models = self
                 .settings
@@ -1078,13 +1095,21 @@ impl AppHost {
             if let Some(maintenance) = &self.maintenance {
                 maintenance.request_stop();
             }
-            if let Some(creation) = &mut self.creation {
-                if let Some(task_id) = creation.stop()? {
-                    self.store.trash_task(task_id)?;
-                }
-            }
+            let creation_task = match &mut self.creation {
+                Some(creation) => creation.stop(),
+                None => Ok(None),
+            };
             self.cli_updates.stop();
-            self.runtime.shutdown()?;
+            // Stop existing executions even if creation termination is uncertain.
+            // A current-folder creation may share their workspace, so defer its
+            // trash transition until cancellation has been durably saved.
+            let runtime_stopped = self.runtime.shutdown();
+            let task_id = creation_task?;
+            runtime_stopped?;
+            if let Some(task_id) = task_id {
+                self.store.trash_task(task_id)?;
+            }
+            self.creation = None;
             self.view = None;
             self.maintenance.take();
             return Ok(json!({ "stopped": true }));
@@ -1103,6 +1128,7 @@ impl AppHost {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
             Request::TrashTask { task_id } => {
+                self.ensure_creation_released(task_id)?;
                 self.runtime.close_task(task_id)?;
                 if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
                     self.view = None;

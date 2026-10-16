@@ -1030,21 +1030,9 @@ impl Store {
             "--untracked-files=all",
             "--ignore-submodules=dirty",
         ]));
-        let status = git_in(
-            &lock,
-            &source,
-            GitContext::CurrentFolder,
-            &status_args,
-            None,
-            None,
-            METADATA_LIMIT,
-        )?;
-        ensure!(
-            status.total <= METADATA_LIMIT as u64,
-            "Git status exceeds the supported size"
-        );
+        let status = refreshed_status(&lock, &self.path, &source, &status_args)?;
         let mut uncommitted = 0;
-        let mut records = status.bytes.split(|b| *b == 0).filter(|r| !r.is_empty());
+        let mut records = status.split(|b| *b == 0).filter(|r| !r.is_empty());
         while let Some(record) = records.next() {
             uncommitted += 1;
             // Renames and copies carry their original path as a second record.
@@ -1251,12 +1239,17 @@ impl Store {
             params![id, encode(&value)?],
         )?;
         audit(&tx, id, None, "git_workspace_preparing", &value)?;
-        tx.commit()?;
+        if let Some(control) = control {
+            control.record_task(Some(id));
+        }
+        if let Err(error) = tx.commit() {
+            if let Some(control) = control {
+                control.record_task(None);
+            }
+            return Err(error.into());
+        }
         // Failed configuration validation must not leave an untracked workspace.
         let _ = pending_directory.keep();
-        if let Some(control) = control {
-            control.task(id);
-        }
         self.prepare_git(&lock, &mut value, &selected)
             .with_context(|| {
                 format!("Git task {id} remains recorded; inspect its workspace before recovery")
@@ -1704,10 +1697,46 @@ pub(crate) fn current_paths(database: &Path, root: &Path) -> Result<BTreeSet<Pat
 
 // Rebuild a disposable index from object entries so assume-unchanged and stale
 // stat caches cannot hide pre-task edits. Keep conflict stages and never stage
-// source content or run its filters.
-pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
-    let lock = Lock::at(&database.with_extension("git-lock"))?;
-    let entries = metadata(&lock, root, true, &["ls-files", "--stage", "-z"])?;
+// source content or run its filters. Callers retain their own status options.
+fn refreshed_status(
+    lock: &Lock,
+    database: &Path,
+    root: &Path,
+    values: &[OsString],
+) -> Result<Vec<u8>> {
+    let listed = metadata(lock, root, true, &["ls-files", "--stage", "-v", "-z"])?;
+    let mut entries = Vec::with_capacity(listed.len());
+    let mut omitted = Vec::new();
+    for record in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        ensure!(
+            record.len() > 2 && record[1] == b' ',
+            "invalid Git index entry"
+        );
+        let entry = &record[2..];
+        if matches!(record[0], b'S' | b's') {
+            let tab = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("missing Git index path")?;
+            let path = &entry[tab + 1..];
+            match fs::symlink_metadata(root.join(relative(path)?)) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    omitted.extend_from_slice(path);
+                    omitted.push(0);
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => {}
+            }
+        }
+        entries.extend_from_slice(entry);
+        entries.push(0);
+    }
+    drop(listed);
     let temporary = NamedTempFile::new_in(database.parent().context("missing store directory")?)?;
     fs::remove_file(temporary.path())?;
     let files = Some(GitFiles {
@@ -1715,7 +1744,7 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         objects: None,
     });
     git(
-        &lock,
+        lock,
         root,
         true,
         &args(&["read-tree", "--empty"]),
@@ -1724,7 +1753,7 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         METADATA_LIMIT,
     )?;
     git(
-        &lock,
+        lock,
         root,
         true,
         &args(&["update-index", "-z", "--index-info"]),
@@ -1732,6 +1761,37 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         files,
         METADATA_LIMIT,
     )?;
+    // Sparse checkouts intentionally omit these paths. Preserve only absent
+    // skip-worktree entries; files present on disk still need a fresh comparison.
+    if !omitted.is_empty() {
+        git(
+            lock,
+            root,
+            true,
+            &args(&["update-index", "--skip-worktree", "-z", "--stdin"]),
+            Some(&omitted),
+            files,
+            METADATA_LIMIT,
+        )?;
+    }
+    let out = git_in(
+        lock,
+        root,
+        GitContext::CurrentFolder,
+        values,
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    ensure!(
+        out.total <= METADATA_LIMIT as u64,
+        "Git status exceeds the supported size"
+    );
+    Ok(out.bytes)
+}
+
+pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
     let mut values = without_filters(&lock, root, false)?;
     values.extend(args(&[
         "status",
@@ -1750,19 +1810,11 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         None,
         METADATA_LIMIT,
     )?;
-    let mut out = git_in(
-        &lock,
-        root,
-        GitContext::CurrentFolder,
-        &values,
-        None,
-        files,
-        METADATA_LIMIT,
-    )?;
     ensure!(
-        out.total <= METADATA_LIMIT as u64 && original.total <= METADATA_LIMIT as u64,
+        original.total <= METADATA_LIMIT as u64,
         "Git status exceeds the supported size"
     );
+    let mut out = refreshed_status(&lock, database, root, &values)?;
     // Object entries do not carry intent-to-add. Keep the real index column;
     // the fresh index still supplies worktree changes hidden by stat/skip flags.
     let original: std::collections::BTreeMap<_, _> = original
@@ -1771,11 +1823,7 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
         .filter(|row| row.len() >= 4)
         .map(|row| (&row[3..], [row[0], row[1]]))
         .collect();
-    for row in out
-        .bytes
-        .split_mut(|b| *b == 0)
-        .filter(|row| row.len() >= 4)
-    {
+    for row in out.split_mut(|b| *b == 0).filter(|row| row.len() >= 4) {
         if let Some(status) = original.get(&row[3..]) {
             row[0] = status[0];
             if status[1] == b'A' {
@@ -1783,5 +1831,5 @@ pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(out.bytes)
+    Ok(out)
 }
