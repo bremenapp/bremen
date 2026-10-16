@@ -6,7 +6,8 @@ struct WorkspaceView: View {
   @State private var newTask = false
   @State private var crewOpen = false
   @State private var showingTrash = false
-  @StateObject private var modal = ModalCenter()
+  // Owned by the app so quitting can ask over this window too.
+  @ObservedObject var modal: ModalCenter
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
@@ -38,12 +39,12 @@ struct WorkspaceView: View {
         showingTrash = false
       }
     }
-    .sheet(isPresented: $model.showDetail) {
-      VStack(alignment: .leading) {
-        Text(model.detailTitle).font(.headline)
-        TextEditor(text: .constant(model.detail)).font(.system(.body, design: .monospaced))
-        Button("닫기") { model.showDetail = false }.keyboardShortcut(.cancelAction)
-      }.padding().frame(width: 760, height: 550)
+    .onChange(of: model.showDetail) { _, shown in
+      guard shown else { return }
+      modal.present(onDismiss: { model.showDetail = false }) {
+        DetailCard(
+          title: model.detailTitle, text: model.detail, changes: model.detailChanges, close: modal.dismiss)
+      }
     }
     .modalHost(modal)
   }

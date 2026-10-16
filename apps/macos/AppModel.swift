@@ -50,6 +50,8 @@ final class AppModel: ObservableObject {
   @Published var detail = ""
   @Published var detailTitle = ""
   @Published var showDetail = false
+  // Set for the full diff, shown as colored patches instead of raw text.
+  @Published var detailChanges: WorkspaceChanges?
   @Published var project = ""
   @Published var newRequest = ""
   @Published var selectedTeam: Int64 = 0
@@ -903,6 +905,7 @@ final class AppModel: ObservableObject {
     ) {
       self.detailTitle = "저장된 실행 근거"
       self.detail = $0
+      self.detailChanges = nil
       self.showDetail = true
     }
   }
@@ -910,7 +913,8 @@ final class AppModel: ObservableObject {
     guard canAct, let selected, let control else { return }
     submit(NativeRequests.Diff(task_id: selected, session: control.session)) {
       self.detailTitle = "작업 변경"
-      self.detail = $0.pretty
+      self.detail = ""
+      self.detailChanges = $0
       self.showDetail = true
     }
   }

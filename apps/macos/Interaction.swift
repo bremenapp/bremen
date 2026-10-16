@@ -75,3 +75,20 @@ private struct Rolling: ViewModifier {
       .animation(reduceMotion ? nil : Motion.ease, value: value)
   }
 }
+
+// Message boxes: Return sends, Shift- or Option-Return adds a line. A Hangul
+// syllable still being composed is committed into the draft first so it is
+// not lost. `send` decides whether anything goes out.
+extension View {
+  func sendsOnReturn(_ draft: Binding<String>, send: @escaping () -> Void) -> some View {
+    onKeyPress(.return, phases: .down) { press in
+      if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+      if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
+        editor.unmarkText()
+        draft.wrappedValue = editor.string
+      }
+      send()
+      return .handled
+    }
+  }
+}

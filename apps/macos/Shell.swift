@@ -500,7 +500,7 @@ struct Composer: View {
             .font(Typeface.text(13)).scrollContentBackground(.hidden).scrollIndicators(.never)
             .frame(minHeight: 20, maxHeight: 120).fixedSize(horizontal: false, vertical: true)
             .focused($focused)
-            .onKeyPress(.return, phases: .down, action: returnPressed)
+            .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
             .onKeyPress(.tab, phases: .down) { _ in
               guard let suggestion else { return .ignored }
               model.draft = suggestion
@@ -551,17 +551,6 @@ struct Composer: View {
       return nil
     }
     return text
-  }
-  // Return sends; Shift- or Option-Return adds a line. A Hangul syllable still
-  // being composed is committed into the draft first so it is not lost.
-  private func returnPressed(_ press: KeyPress) -> KeyPress.Result {
-    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
-      editor.unmarkText()
-      model.draft = editor.string
-    }
-    if sendable { model.sendMessage() }
-    return .handled
   }
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty { return "답장" }
@@ -871,7 +860,7 @@ private struct FileRow: View {
 
 // A unified diff with added and removed lines in their colors. One Text keeps
 // selection across lines.
-private struct PatchText: View {
+struct PatchText: View {
   let patch: String
   var body: some View {
     patch.split(separator: "\n", omittingEmptySubsequences: false).enumerated()
