@@ -142,7 +142,11 @@ struct WorkspaceView: View {
         newTask = false
         crewOpen = false
         showingTrash = false
-      }, compact: !sidebarShown, toggle: toggleSidebar, fullScreen: fullScreen, search: searchTasks)
+      }, compact: !sidebarShown, toggle: toggleSidebar,
+      newTaskIn: { project in
+        startNewTask()
+        model.selectProject(project)
+      }, fullScreen: fullScreen, search: searchTasks)
   }
 
   @ViewBuilder private var screen: some View {

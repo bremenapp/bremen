@@ -19,11 +19,14 @@ struct Sidebar: View {
   // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
   var compact = false
   var toggle: () -> Void = {}
+  // A new task that starts in the given project.
+  var newTaskIn: (String) -> Void = { _ in }
   // In full screen the traffic lights are gone; the toggle takes their place.
   var fullScreen = false
   // Search from the rail opens the full sidebar first.
   var search: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
+  @AppStorage("foldedProjects") private var foldedData = Data()
   @State private var usageOpen = false
   @State private var searching = false
   @State private var query = ""
@@ -90,10 +93,13 @@ struct Sidebar: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
           LazyVStack(alignment: .leading, spacing: 1) {
             ForEach(projects, id: \.self) { project in
-              Text((project as NSString).lastPathComponent)
-                .font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-                .padding(.horizontal, 18).padding(.top, 12).frame(height: 38, alignment: .bottom)
-              ForEach(rows.filter { $0.project == project }) { task in
+              let tasks = rows.filter { $0.project == project }
+              ProjectHeader(
+                path: project, count: tasks.count, folded: folded(project),
+                fold: { toggleFold(project) }, newTask: { newTaskIn(project) }
+              )
+              .disabled(model.closing)
+              ForEach(folded(project) ? [] : tasks) { task in
                 TaskRowView(
                   task: task, selected: model.selected == task.id, unread: unread(task),
                   live: model.selected == task.id ? running : nil,
@@ -268,6 +274,17 @@ struct Sidebar: View {
       + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
       + "\n" + model.storageHelp
   }
+  // Folded projects show only their header; a search shows every match.
+  private func folded(_ project: String) -> Bool {
+    !searching && ((try? JSONDecoder().decode(Set<String>.self, from: foldedData)) ?? []).contains(project)
+  }
+  private func toggleFold(_ project: String) {
+    var set = (try? JSONDecoder().decode(Set<String>.self, from: foldedData)) ?? []
+    if set.contains(project) { set.remove(project) } else { set.insert(project) }
+    withAnimation(reduceMotion ? nil : Motion.ease) {
+      if let data = try? JSONEncoder().encode(set) { foldedData = data }
+    }
+  }
   // Unread: a finished task or one waiting for the user, with activity after the last visit.
   private var seen: [String: Int64] {
     (try? JSONDecoder().decode([String: Int64].self, from: seenData)) ?? [:]
@@ -377,11 +394,59 @@ private struct RailTask: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .tip("\(TaskRowView.title(task))\n\(StatusIcon.label(task.status))")
+    .tip("\(TaskRowView.title(task))\n\((task.project as NSString).lastPathComponent), \(StatusIcon.label(task.status))")
     .accessibilityLabel(
       "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
+}
+
+// A project in the sidebar: fold its tasks, start another task in it, or
+// reveal its folder. The full path is the tooltip.
+private struct ProjectHeader: View {
+  let path: String
+  let count: Int
+  let folded: Bool
+  let fold: () -> Void
+  let newTask: () -> Void
+  @State private var hovering = false
+  var body: some View {
+    HStack(spacing: 4) {
+      Button(action: fold) {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Palette.faint).rotationEffect(.degrees(folded ? 0 : 90))
+          Text(name).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog).lineLimit(1)
+          Text("\(count)").font(Typeface.mono(10.5)).foregroundStyle(Palette.faint)
+          Spacer(minLength: 0)
+        }
+        .frame(height: 26).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .tip(path)
+      .accessibilityLabel("\(name), 작업 \(count)개, " + (folded ? "접힘" : "펼침"))
+      Group {
+        Button(action: newTask) {
+          Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
+        }
+        .buttonStyle(.tactile(.ghost, radius: 6)).tip("\(name)에서 새 작업").accessibilityLabel("\(name)에서 새 작업")
+        Menu {
+          Button("Finder에서 보기") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+          }
+        } label: {
+          Image(systemName: "ellipsis").font(.system(size: 11)).frame(width: 22, height: 22)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("\(name) 메뉴")
+      }
+      .foregroundStyle(Palette.fog)
+      .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
+    }
+    .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10)
+    .onHover { hovering = $0 }
+  }
+  private var name: String { (path as NSString).lastPathComponent }
 }
 
 // Two lines: the request, then what the task is doing or waiting for.
