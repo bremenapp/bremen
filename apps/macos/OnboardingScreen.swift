@@ -54,7 +54,7 @@ struct OnboardingScreen: View {
                   ProgressView().controlSize(.small)
                   Text(status).font(Typeface.text(12)).foregroundStyle(Palette.ink)
                   if state.downloading {
-                    Button("취소") { model.cancelCLIUpdate() }.buttonStyle(.plain)
+                    Button("취소") { model.cancelCLIUpdate() }.buttonStyle(.tactile(.ghost))
                       .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
                       .disabled(model.busy)
                   }
@@ -100,7 +100,7 @@ struct OnboardingScreen: View {
                 }
                 .font(Typeface.text(12.5)).frame(height: 30).contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(.tactile)
               if moreRoles {
                 ForEach(otherRoles) { role in
                   RoleModelRow(model: model, role: role, lead: false, last: true, branch: false)
@@ -124,7 +124,7 @@ struct OnboardingScreen: View {
                 .background(RoundedRectangle(cornerRadius: 7).fill(Palette.black))
                 .opacity(ready ? 1 : 0.35)
             }
-            .buttonStyle(.plain).disabled(!ready)
+            .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready)
             .help(ready ? "" : "제공사를 연결하고 Lead의 모델을 고르면 시작할 수 있어요")
           }
         }
@@ -146,7 +146,7 @@ struct OnboardingScreen: View {
       Color.clear.frame(height: 40)
       HStack(spacing: 8) {
         Mascot(size: 40)
-        Text("sitta").font(.system(size: 26, weight: .heavy)).tracking(-1.2)
+        Text("sitta").font(Typeface.text(26, .heavy)).tracking(-1.2)
           .foregroundStyle(Palette.black)
       }
       .padding(.top, 20)
@@ -178,7 +178,7 @@ struct OnboardingScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
     .disabled(model.crews?.models.isEmpty ?? true)
     .popover(isPresented: $recommending, arrowEdge: .bottom) {
       RecommendStart(model: model) { recommending = false }
@@ -255,7 +255,7 @@ private struct RoleModelRow: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
         .contentShape(Rectangle())
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+      .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
       .disabled(capabilities.isEmpty || model.busy)
       effortMenu.frame(width: 100)
     }
@@ -294,7 +294,7 @@ private struct RoleModelRow: View {
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
         .contentShape(Rectangle())
       }
-      .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).disabled(model.busy)
+      .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).disabled(model.busy)
     case .modelDefined:
       Text("모델이 정함").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
     case nil:

@@ -56,16 +56,71 @@ enum Palette {
   }
 }
 
-// Every font goes through these tokens. System faces stand in for the canvas
-// faces (Geist, IBM Plex Sans KR, Geist Mono) so the app ships no font files;
-// swapping a family here changes the whole app.
+// Every font goes through these tokens. The app bundles Geist and Geist Mono for
+// Latin text and Pretendard for Hangul (apps/macos/Fonts, OFL; registered by
+// ATSApplicationFontsPath). Hangul cascades to Pretendard inside either face.
+// Numbers are tabular, as on the canvas. Without the bundled fonts (tests,
+// harnesses) the system faces stand in.
 enum Typeface {
   static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-    .system(size: size, weight: weight)
+    font("Geist", size, weight) ?? .system(size: size, weight: weight).monospacedDigit()
   }
   // Paths, commands and numbers only, never Korean prose.
   static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-    .system(size: size, weight: weight, design: .monospaced)
+    font("Geist Mono", size, weight) ?? .system(size: size, weight: weight, design: .monospaced)
+  }
+
+  // Views ask for fonts on every render; resolving a descriptor each time is wasted work.
+  private final class Cache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fonts: [String: Font?] = [:]
+    func font(_ key: String, _ make: () -> Font?) -> Font? {
+      lock.lock()
+      defer { lock.unlock() }
+      if let hit = fonts[key] { return hit }
+      let made = make()
+      fonts[key] = made
+      return made
+    }
+  }
+  private static let cache = Cache()
+
+  private static func font(_ family: String, _ size: CGFloat, _ weight: Font.Weight) -> Font? {
+    cache.font("\(family)|\(size)|\(weight.nsWeight.rawValue)") { resolve(family, size, weight) }
+  }
+  private static func resolve(_ family: String, _ size: CGFloat, _ weight: Font.Weight) -> Font? {
+    let traits = [NSFontDescriptor.TraitKey.weight: weight.nsWeight.rawValue]
+    // The cascade needs the same weight, or Hangul stays regular in bold text.
+    let hangul = NSFontDescriptor(fontAttributes: [.family: "Pretendard Variable", .traits: traits])
+    let descriptor = NSFontDescriptor(fontAttributes: [
+      .family: family,
+      .traits: traits,
+      .cascadeList: [hangul],
+      .featureSettings: [[
+        NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+        NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector,
+      ]],
+    ])
+    guard let font = NSFont(descriptor: descriptor, size: size), font.familyName == family else {
+      return nil
+    }
+    return Font(font)
+  }
+}
+
+extension Font.Weight {
+  fileprivate var nsWeight: NSFont.Weight {
+    switch self {
+    case .ultraLight: .ultraLight
+    case .thin: .thin
+    case .light: .light
+    case .medium: .medium
+    case .semibold: .semibold
+    case .bold: .bold
+    case .heavy: .heavy
+    case .black: .black
+    default: .regular
+    }
   }
 }
 

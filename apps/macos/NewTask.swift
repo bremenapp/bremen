@@ -142,7 +142,7 @@ struct NewTaskScreen: View {
             .foregroundStyle(.white).frame(width: 34, height: 34)
             .background(RoundedRectangle(cornerRadius: 8).fill(sendable ? Color.black : Palette.faint))
         }
-        .buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+        .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
         .disabled(!sendable).help("보내고 실행, ⌘↩")
       }
     }
@@ -203,7 +203,7 @@ struct NewTaskScreen: View {
         RoundedRectangle(cornerRadius: 7).strokeBorder(picking ? Palette.black : Palette.rule))
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
     .help("담당 고르기")
     .accessibilityLabel("담당 고르기")
     .popover(isPresented: $picking, arrowEdge: .top) {
@@ -298,10 +298,10 @@ private struct CreationCard: View {
             }
           } else {
             Button("현재 폴더에서 바로 하기", action: model.continueWithoutWorktree)
-              .buttonStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
               .help("이번 작업만 프로젝트 폴더에서 직접 해요. 다른 작업과 같은 파일을 고치면 섞일 수 있어요")
             Button("취소", action: model.cancelCreation)
-              .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         }
         .disabled(model.busy)
@@ -352,10 +352,10 @@ private struct CreationCard: View {
             model.dismissCreation()
             model.openTask(id)
           }
-          .buttonStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
         }
         Button("닫기", action: model.dismissCreation)
-          .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
     }
   }
@@ -435,7 +435,7 @@ private struct CrewPicker: View {
           }
           .padding(.horizontal, 12).frame(height: 40).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
         Divider().overlay(Palette.rule).padding(.leading, 12)
       }
     }
@@ -494,7 +494,7 @@ private struct CrewPicker: View {
           }
           .padding(.horizontal, 12).frame(height: 38).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile)
         // The row button flattens its label for accessibility, so the reason
         // goes on the row itself. On macOS a hint also becomes AXHelp, even an
         // empty one, so only the Lead row sets a hint.

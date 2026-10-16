@@ -45,7 +45,7 @@ cargo test -p sitta-desktop official_supported_packages_install_without_changing
 
 - [`crates/sitta-core/src`](crates/sitta-core/src): task storage, roles and crews, orchestration, verification, process ownership, and provider adapters.
 - [`crates/sitta-desktop/src`](crates/sitta-desktop/src): app host, settings, and Swift bridge.
-- [`apps/macos`](apps/macos): native screens and app lifecycle. `NativeRequests.swift` defines requests; `NativeTypes.swift` documents response-field semantics.
+- [`apps/macos`](apps/macos): native screens and app lifecycle. `NativeRequests.swift` defines requests; `NativeTypes.swift` documents response-field semantics. `Fonts/` bundles Geist, Geist Mono and Pretendard under the SIL Open Font License; the build copies them into the app.
 - [`crates/sitta-core/tests`](crates/sitta-core/tests): local protocol peers and opt-in subscription tests of maintained product contracts.
 - [`scripts`](scripts): build and check entry points.
 - [Product decisions](docs/product-contract.md), [known limits and validation scope](docs/limitations.md), [working instructions](AGENTS.md), and [contributing](CONTRIBUTING.md).

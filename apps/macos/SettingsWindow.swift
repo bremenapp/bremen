@@ -89,7 +89,7 @@ private struct SettingsView: View {
       .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.soft : .clear))
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 }
@@ -542,7 +542,7 @@ private struct SmallButton: View {
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primary ? Palette.black : Palette.rule))
         .opacity(enabled ? 1 : 0.4)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
   }
 }
 
@@ -556,7 +556,7 @@ private struct LinkButton: View {
       Text(title).font(Typeface.text(11.5)).underline(!muted)
         .foregroundStyle(muted ? Palette.fog : Palette.black).opacity(enabled ? 1 : 0.4)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.tactile)
   }
 }
 

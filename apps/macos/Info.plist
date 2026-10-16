@@ -11,4 +11,5 @@
   <key>LSMultipleInstancesProhibited</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>ATSApplicationFontsPath</key><string>Fonts</string>
 </dict></plist>

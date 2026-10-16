@@ -152,7 +152,7 @@ private struct LeadView: View {
                 HandoffTarget(name: name, symbol: lead.handoffSymbol, live: lead.handoffLive)
               }
             }
-          }.buttonStyle(.plain)
+          }.buttonStyle(.tactile)
         }
         if expanded && !lead.blocks.isEmpty {
           BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
@@ -170,7 +170,7 @@ private struct LeadView: View {
             Spacer(minLength: 8)
             Elapsed(start: lead.startedMs, end: lead.endedMs, live: lead.live)
           }.frame(minHeight: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.tactile)
         if lead.kind == .final, let assessment = lead.assessment {
           ResultCard(assessment: assessment, usage: usage)
         } else if !expanded {
@@ -225,7 +225,7 @@ private struct BranchView: View {
         withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
       } label: {
         header.contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      }.buttonStyle(.tactile)
         .accessibilityLabel("\(branch.role), \(branch.title)")
         .accessibilityHint(expanded ? "접기" : "펼치기")
       if expanded {
@@ -361,7 +361,7 @@ private struct BlockList: View {
             Text("생각")
             if let seconds { Text("\(seconds)s").font(Typeface.mono(11.5)) }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
-        }.buttonStyle(.plain)
+        }.buttonStyle(.tactile)
         if opened.contains(id) || (streaming && live) {
           Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
             .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
@@ -392,7 +392,7 @@ private struct BlockList: View {
             Text(lineCount(text)).font(Typeface.mono(11.5))
             if streaming && live { Text("받는 중") }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
-        }.buttonStyle(.plain)
+        }.buttonStyle(.tactile)
         if opened.contains(id) {
           ScrollView(.horizontal) {
             Text(text.trimmingCharacters(in: .newlines)).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
@@ -724,8 +724,10 @@ struct UsageTotals: View {
           Circle().fill(Palette.provider(entry.provider)).frame(width: 6, height: 6)
           Text("입력").foregroundStyle(Palette.fog)
           Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.mono(11.5))
+            .rolling(entry.tokens.input_tokens.map(Double.init))
           Text("출력").foregroundStyle(Palette.fog)
           Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.mono(11.5))
+            .rolling(entry.tokens.output_tokens.map(Double.init))
           if entry.tokens.incomplete { CutTag(text: "일부 미보고") }
         }
       }
@@ -881,7 +883,7 @@ private struct CommandTools: View {
             ToolChip(symbol: "nosign", count: tally.declined, label: "거절", tone: Palette.fog)
           }
         }
-      }.buttonStyle(.plain).disabled(tally.records.isEmpty)
+      }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
         .accessibilityLabel("명령 기록 보기")
       if expanded {
         ForEach(tally.records) { record in
@@ -889,7 +891,7 @@ private struct CommandTools: View {
             Text(record.command ?? "명령: 알 수 없음").lineLimit(3)
             Text("실행 위치: \(record.directory ?? "알 수 없음")").lineLimit(2)
             if let reference = record.reference {
-              Button("원문 보기") { inspect(reference) }.buttonStyle(.plain)
+              Button("원문 보기") { inspect(reference) }.buttonStyle(.tactile(.ghost))
             }
           }.font(Typeface.mono(11)).foregroundStyle(Palette.fog).textSelection(.enabled)
         }
