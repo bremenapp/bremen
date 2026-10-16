@@ -88,6 +88,7 @@ final class FakeNative: NativeCalling {
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkSidebarRefresh()
+    checkTrunkWaitsForExecution()
     checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
@@ -259,6 +260,37 @@ private func checkSidebarRefresh() {
   model.poll()
   native.reply("poll", state(running: false, status: "작업을 완료했습니다"))
   precondition(homeRequests() == 1)
+}
+
+// The trunk waits for the task's execution snapshot, which names the Lead, so
+// Lead chapters never draw as branches first. A failed snapshot read still
+// shows the trunk.
+@MainActor
+private func checkTrunkWaitsForExecution() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  func opened(_ session: String) -> JSON {
+    guard case .object(var fields) = view(session) else { preconditionFailure() }
+    fields["timeline"] = fixturePage([fixtureEntry(1, text: "작업 요청")], seq: 1)
+    return .object(fields)
+  }
+  model.openTask(1)
+  native.reply("open_task", opened("t"))
+  precondition(model.trunk.isEmpty)
+  native.reply("task_execution", fixtureJSON(#"""
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
+     "composition":"saved_team","runtime_models":null}}
+    """#))
+  precondition(!model.trunk.isEmpty)
+  model.openTask(2)
+  native.reply("open_task", opened("u"))
+  precondition(model.trunk.isEmpty)
+  native.reply("task_execution", error: "snapshot unavailable")
+  precondition(!model.trunk.isEmpty)
 }
 
 // Deleting the default with several crews left sends the user's replacement;
