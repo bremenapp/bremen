@@ -77,7 +77,11 @@ struct NewTaskScreen: View {
           Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
             .foregroundStyle(Palette.red).textSelection(.enabled)
         }
-        composer
+        if let creation = model.creation {
+          CreationCard(model: model, creation: creation, branch: branchName)
+        } else {
+          composer
+        }
       }
       .frame(maxWidth: 760)
       .padding(.horizontal, 24).padding(.bottom, 20)
@@ -130,7 +134,7 @@ struct NewTaskScreen: View {
           .focused($focused).accessibilityLabel("새 작업 요청")
       }
       HStack(spacing: 8) {
-        locationChip
+        if model.projectInfo?.git != nil { branchChip }
         crewChip
         Spacer()
         Button(action: send) {
@@ -147,52 +151,41 @@ struct NewTaskScreen: View {
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.black, lineWidth: 1))
   }
 
-  private var locationChip: some View {
+  // New Git tasks always get their own workspace; only the starting branch is a
+  // choice, and it starts on the repository's default branch.
+  private var branchChip: some View {
     let git = model.projectInfo?.git
     return Menu {
-      if let git {
-        Button(mark("새 worktree", model.workspaceMode == "git_worktree")) {
-          model.workspaceMode = "git_worktree"
-        }
-        Menu("시작 지점") {
-          ForEach(git.branches) { branch in
-            Button(mark(branch.name + (branch.default ? " (기본)" : branch.current ? " (현재)" : ""),
-              model.workspaceMode == "git_worktree" && model.base == branch.name)) {
-              model.workspaceMode = "git_worktree"
-              model.base = branch.name
-            }
-          }
+      ForEach(git?.branches ?? []) { branch in
+        Button(mark(branch.name + (branch.default ? " (기본)" : ""), branch.reference == selectedBranch?.reference)) {
+          model.base = branch.default ? "" : branch.reference
         }
       }
-      Button(mark("현재 폴더", model.workspaceMode == "current")) {
-        model.workspaceMode = "current"
+      if git?.truncated == true {
+        Text("브랜치가 많아 일부만 보여요")
       }
     } label: {
-      Label(
-        locationLabel,
-        systemImage: model.workspaceMode == "current" ? "folder" : "arrow.triangle.branch")
+      Label(branchName ?? "기본 브랜치", systemImage: "arrow.triangle.branch")
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-    .font(model.workspaceMode == "git_worktree" ? Typeface.mono(12) : Typeface.text(12))
-    .foregroundStyle(model.workspaceMode.isEmpty ? Palette.red : Palette.ink)
+    .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
     .padding(.leading, 10).padding(.trailing, 24).frame(height: 30)
     .overlay(alignment: .trailing) {
       Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
         .foregroundStyle(Palette.ink).padding(.trailing, 10).allowsHitTesting(false)
     }
     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
-    .help(model.projectInfo?.git == nil ? "Git 저장소가 아니어서 현재 폴더에서만 작업해요" : "작업 위치")
+    .help("시작할 브랜치. 작업은 따로 만든 공간에서 해서 이 폴더의 파일은 바뀌지 않아요")
   }
 
   private func mark(_ title: String, _ on: Bool) -> String { (on ? "✓ " : "   ") + title }
 
-  private var locationLabel: String {
-    switch model.workspaceMode {
-    case "git_worktree": model.base
-    case "current": "현재 폴더"
-    default: "작업 위치 고르기"
-    }
+  private var selectedBranch: GitBranchRow? {
+    let branches = model.projectInfo?.git?.branches ?? []
+    return model.base.isEmpty
+      ? branches.first { $0.default } : branches.first { $0.reference == model.base }
   }
+  private var branchName: String? { selectedBranch?.name }
 
   private var crewChip: some View {
     Button {
@@ -250,16 +243,15 @@ struct NewTaskScreen: View {
   }
 
   private var sendable: Bool {
-    model.opened && !model.busy && !model.project.isEmpty && !model.workspaceMode.isEmpty
+    model.opened && !model.busy && !model.project.isEmpty && model.creation == nil
       && selection != nil
       && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   private var uncommittedWarning: String? {
-    guard model.workspaceMode == "git_worktree", let count = model.projectInfo?.git?.uncommitted,
-      count > 0
+    guard model.creation == nil, let count = model.projectInfo?.git?.uncommitted, count > 0
     else { return nil }
-    return "커밋 안 한 변경 \(count)개는 작업에 넣지 않음"
+    return "커밋하지 않은 변경 \(count)개는 새 작업에 들어가지 않아요"
   }
 
   private func send() {
@@ -270,6 +262,95 @@ struct NewTaskScreen: View {
   private func abbreviated(_ path: String) -> String {
     let home = NSHomeDirectory()
     return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+  }
+}
+
+// MARK: Creation
+
+// While the host prepares the task's own workspace (canvas board 1b): the
+// request, the two steps, and a way out. Running in the project folder is a
+// per-task exception, offered only while creation can still stop.
+private struct CreationCard: View {
+  @ObservedObject var model: AppModel
+  let creation: TaskCreation
+  let branch: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(model.newRequest).font(Typeface.text(14)).foregroundStyle(Palette.ink)
+        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+      if creation.state == "failed" {
+        failure
+      } else {
+        HStack(spacing: 14) {
+          step("작업 공간 준비", done: phase != .preparing, now: phase == .preparing)
+          step("파일 가져오기", done: phase == .ready, now: phase == .checking_out)
+          Spacer(minLength: 8)
+          if stopping {
+            HStack(spacing: 6) {
+              ProgressView().controlSize(.small)
+              Text("멈추는 중").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            }
+          } else {
+            Button("현재 폴더에서 바로 하기", action: model.continueWithoutWorktree)
+              .buttonStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+              .help("이번 작업만 프로젝트 폴더에서 직접 해요. 다른 작업과 같은 파일을 고치면 섞일 수 있어요")
+            Button("취소", action: model.cancelCreation)
+              .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          }
+        }
+        .disabled(model.busy)
+      }
+    }
+    .padding(14)
+    .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.black, lineWidth: 1))
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
+  }
+
+  private var phase: TaskCreation.Progress.Phase { creation.progress?.phase ?? .preparing }
+  private var stopping: Bool { creation.state == "stopping" }
+
+  private func step(_ title: String, done: Bool, now: Bool) -> some View {
+    HStack(spacing: 6) {
+      ZStack {
+        if done {
+          Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink)
+        } else if now && !stopping {
+          ProgressView().controlSize(.mini)
+        } else {
+          Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
+        }
+      }
+      .frame(width: 14, height: 14)
+      Text(title).font(Typeface.text(12.5, now ? .semibold : .regular))
+        .foregroundStyle(now || done ? Palette.black : Palette.fog)
+    }
+  }
+
+  private var failure: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("작업 공간을 만들지 못했어요", systemImage: "exclamationmark.triangle")
+        .font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.red)
+      if let error = creation.error {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.fog).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 14) {
+        Spacer()
+        // An unconfirmed stop keeps the saved task locked; it cannot be opened yet.
+        if let id = creation.retained_task_id, creation.stop_confirmed != false {
+          Button("저장된 작업 열기") {
+            model.dismissCreation()
+            model.openTask(id)
+          }
+          .buttonStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+        }
+        Button("닫기", action: model.dismissCreation)
+          .buttonStyle(.plain).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      }
+    }
   }
 }
 

@@ -118,15 +118,6 @@ enum NativeRequests {
     let task_id: Int64
     let action: TaskAction
   }
-  struct CreateTask: NativeRequest {
-    static let operation = "create_task"
-    typealias Reply = CreatedTaskReply
-    let project: String
-    let mode: String
-    let base: String
-    let team: ExecutionReference
-    let request: String
-  }
   struct Connect: NativeRequest {
     static let operation = "connect"
     typealias Reply = ConnectionReply
@@ -198,14 +189,44 @@ enum NativeRequests {
     static let operation = "crews"
     typealias Reply = CrewsReply
   }
+  // No mode: Git projects always get a new worktree, prepared in the background.
+  // An empty base means the repository's default branch at creation time.
   struct CreateCrewTask: NativeRequest {
     static let operation = "create_crew_task"
-    typealias Reply = CreatedTaskReply
+    typealias Reply = TaskCreation
     let project: String
-    let mode: String
     let base: String
     let crew: CrewSelection
     let request: String
+  }
+  struct PollTaskCreation: NativeRequest {
+    static let operation = "poll_task_creation"
+    typealias Reply = TaskCreation
+    let operation_id: String
+  }
+  struct CancelTaskCreation: NativeRequest {
+    static let operation = "cancel_task_creation"
+    typealias Reply = TaskCreation
+    let operation_id: String
+  }
+  struct ContinueWithoutWorktree: NativeRequest {
+    static let operation = "continue_without_worktree"
+    typealias Reply = TaskCreation
+    let operation_id: String
+  }
+  struct DeliveryStatus: NativeRequest {
+    static let operation = "delivery_status"
+    typealias Reply = DeliveryStatusReply
+    let task_id: Int64
+    let session: String
+  }
+  struct DeliverTask: NativeRequest {
+    static let operation = "deliver_task"
+    typealias Reply = TaskViewReply
+    let task_id: Int64
+    let session: String
+    let message_id: String
+    let intent: DeliveryIntent
   }
   struct Roles: NativeRequest {
     static let operation = "roles"
@@ -279,15 +300,6 @@ enum NativeRequests {
     typealias Reply = ExecutionSnapshot
     let task_id: Int64
     let session: String
-  }
-  struct CreateTaskWithRoles: NativeRequest {
-    static let operation = "create_task_with_roles"
-    typealias Reply = CreatedTaskReply
-    let project: String
-    let mode: String
-    let base: String
-    let roles: [RoleReference]
-    let request: String
   }
   struct ConfigureTeam: NativeRequest {
     static let operation = "configure_team"
