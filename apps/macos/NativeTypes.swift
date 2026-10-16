@@ -769,6 +769,15 @@ struct PreparedCLI: Decodable, Sendable {
   let source: String?
   let auto_apply: Bool
 }
+// Keyed by the exact saved project folder path, never a task's worktree path.
+// A missing entry means display_name = nil and hidden = false. Use the folder
+// name when display_name is nil; renaming trims whitespace and clears empty names.
+// hidden omits only the sidebar group. Tasks, history and response_needed remain
+// intact. Successfully creating a task reveals its project and keeps its name.
+struct ProjectPreferences: Decodable, Sendable {
+  let display_name: String?
+  let hidden: Bool
+}
 struct HomeReply: Decodable, Sendable {
   let cli_updates: CLIUpdateSnapshot?
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
@@ -780,6 +789,9 @@ struct HomeReply: Decodable, Sendable {
   let clients: [ClientConfiguration]
   let catalog: [JSON]
   let projects: [String]
+  // Separate from the unchanged recent-path menu above; includes overrides for
+  // projects outside that menu and every task page. Requests return a fresh Home.
+  let project_preferences: [String: ProjectPreferences]
   let policy: PolicyReply
   let storage: StorageStatus
 }
