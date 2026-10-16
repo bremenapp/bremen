@@ -427,7 +427,10 @@ private struct RoleCard: View {
         }
         Text(role.definition.instructions).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           .lineLimit(2, reservesSpace: true).frame(maxWidth: .infinity, alignment: .leading)
-        ModelSummary(model: role.definition.model, effort: role.definition.effort, speed: role.definition.speed)
+        HStack(spacing: 6) {
+          ModelSummary(model: role.definition.model, effort: role.definition.effort, speed: role.definition.speed)
+          if let reason = role.tool_unavailability { CutTag(text: "쓸 수 없음").help(reason) }
+        }
       }
       .padding(14)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -517,6 +520,11 @@ private struct RoleEditor: View {
       header
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
+          // The core's reason, shown as given; the role stays editable.
+          if let reason = role?.tool_unavailability {
+            Label(reason, systemImage: "nosign").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true)
+          }
           if crew != nil, member != nil { scope }
           if !crewOnly {
             Field(label: "기호") { symbols }

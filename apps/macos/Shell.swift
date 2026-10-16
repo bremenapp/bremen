@@ -460,7 +460,16 @@ struct Composer: View {
       }
       HStack(alignment: .bottom, spacing: 6) {
         ZStack(alignment: .topLeading) {
-          if model.draft.isEmpty {
+          if let suggestion {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              Text(suggestion).lineLimit(1).truncationMode(.tail)
+              Spacer(minLength: 4)
+              Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+            }
+            .font(Typeface.text(13)).foregroundStyle(Palette.fog)
+            .padding(.top, 1).allowsHitTesting(false)
+          } else if model.draft.isEmpty {
             Text(placeholder).font(Typeface.text(13)).foregroundStyle(Palette.fog)
               .padding(.top, 1).allowsHitTesting(false)
           }
@@ -469,7 +478,13 @@ struct Composer: View {
             .frame(minHeight: 20, maxHeight: 120).fixedSize(horizontal: false, vertical: true)
             .focused($focused)
             .onKeyPress(.return, phases: .down, action: returnPressed)
+            .onKeyPress(.tab, phases: .down) { _ in
+              guard let suggestion else { return .ignored }
+              model.draft = suggestion
+              return .handled
+            }
             .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
+            .accessibilityHint(suggestion.map { "제안: \($0). Tab을 누르면 입력창에 채워요" } ?? "")
         }
         .padding(.vertical, 6)
         // A saved task that is not running starts again only on an explicit run.
@@ -505,6 +520,14 @@ struct Composer: View {
   }
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  // The Lead's suggested next instruction. Tab copies it into the draft; it is
+  // never sent on its own, so Return on an empty box still does nothing.
+  private var suggestion: String? {
+    guard model.draft.isEmpty, let text = model.control?.next_instruction, !text.isEmpty else {
+      return nil
+    }
+    return text
   }
   // Return sends; Shift- or Option-Return adds a line. A Hangul syllable still
   // being composed is committed into the draft first so it is not lost.

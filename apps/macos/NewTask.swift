@@ -283,12 +283,17 @@ private struct CreationCard: View {
         failure
       } else {
         HStack(spacing: 14) {
+          if let branch {
+            Label(branch, systemImage: "arrow.triangle.branch").font(Typeface.mono(11.5))
+              .foregroundStyle(Palette.fog)
+          }
           step("작업 공간 준비", done: phase != .preparing, now: phase == .preparing)
           step("파일 가져오기", done: phase == .ready, now: phase == .checking_out)
           Spacer(minLength: 8)
           if stopping {
             HStack(spacing: 6) {
-              ProgressView().controlSize(.small)
+              Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
+                .frame(width: 8, height: 8)
               Text("멈추는 중").font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
           } else {
@@ -318,7 +323,9 @@ private struct CreationCard: View {
         if done {
           Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink)
         } else if now && !stopping {
-          ProgressView().controlSize(.mini)
+          // Lime marks what is happening now, as on the sidebar and trunk.
+          Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+            .frame(width: 9, height: 9)
         } else {
           Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
         }
@@ -475,7 +482,9 @@ private struct CrewPicker: View {
             ModelLine(model: role.definition.model, effort: role.definition.effort)
               .frame(width: 196, alignment: .leading)
             Group {
-              if let hot = self.model.hotWindow(role.definition.model) {
+              if let reason = role.tool_unavailability {
+                CutTag(text: "쓸 수 없음").help(reason)
+              } else if let hot = self.model.hotWindow(role.definition.model) {
                 Label(hot, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
               } else {
                 Text("")
