@@ -13,8 +13,10 @@ struct TrunkView: View {
   let items: [TrunkItem]
   let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
-  // The trunk and the message box share one centred column.
-  static let column: CGFloat = 720
+  // The trunk and the message box share one centred column that widens with
+  // the window: about 72% of the centre, between 720 and 1040pt.
+  var column: CGFloat = 720
+  static func column(for width: CGFloat) -> CGFloat { min(1040, max(720, width * 0.72)) }
   @State private var toggled: Set<String> = []
   // Items already shown when the task opened, including history pages that
   // arrive just after it. Only items added later animate in.
@@ -22,18 +24,30 @@ struct TrunkView: View {
   @State private var baselineUntil: Date?
 
   var body: some View {
+    // The trunk starts at the Lead's first node: the request that opens a task
+    // sits above it, and a task with only that request draws no line yet.
+    let opening = items.prefix { item in
+      switch item {
+      case .user, .gap: true
+      default: false
+      }
+    }
+    let rest = items.dropFirst(opening.count)
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        ForEach(items) { item in
-          row(item)
+        ForEach(Array(opening)) { item in row(item) }
+        if !rest.isEmpty {
+          VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(rest)) { item in row(item) }
+          }
+          .background(alignment: .topLeading) {
+            Rectangle().fill(Palette.trunk).frame(width: 2)
+              .padding(.leading, Geometry.trunkX - 1)
+          }
         }
       }
-      .frame(maxWidth: Self.column, alignment: .leading)
+      .frame(maxWidth: column, alignment: .leading)
       .padding(EdgeInsets(top: 16, leading: 28, bottom: 16, trailing: 28))
-      .background(alignment: .topLeading) {
-        Rectangle().fill(Palette.trunk).frame(width: 2)
-          .padding(.leading, 28 + Geometry.trunkX - 1)
-      }
       .frame(maxWidth: .infinity)
     }
     .defaultScrollAnchor(.bottom)

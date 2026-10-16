@@ -19,6 +19,8 @@ struct Sidebar: View {
   // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
   var compact = false
   var toggle: () -> Void = {}
+  // In full screen the traffic lights are gone; the toggle takes their place.
+  var fullScreen = false
   // Search from the rail opens the full sidebar first.
   var search: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
@@ -45,11 +47,16 @@ struct Sidebar: View {
 
   private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack {  // traffic lights on the left
-        Spacer()
-        SidebarToggle(hidden: false, toggle: toggle)
+      HStack {
+        if fullScreen {
+          SidebarToggle(hidden: false, toggle: toggle)
+          Spacer()
+        } else {
+          Spacer()  // traffic lights on the left
+          SidebarToggle(hidden: false, toggle: toggle)
+        }
       }
-      .padding(.trailing, 10).frame(height: Toolbar.height)
+      .padding(.horizontal, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
       VStack(alignment: .leading, spacing: 1) {
         NavRow(symbol: "plus", title: "새 작업", key: "⌘N", action: newTask)
@@ -126,7 +133,7 @@ struct Sidebar: View {
   // The collapsed sidebar: navigation, usage and one status mark per task.
   private var rail: some View {
     VStack(spacing: 2) {
-      Color.clear.frame(height: Toolbar.height)  // traffic lights
+      Color.clear.frame(height: fullScreen ? 8 : Toolbar.height)  // traffic lights
         .background(TitlebarBackground())
       SidebarToggle(hidden: true, toggle: toggle).padding(.bottom, 4)
       RailButton(symbol: "plus", label: "새 작업", key: "⌘N", action: newTask)
@@ -877,7 +884,6 @@ struct TaskHeader: View {
 
 struct Composer: View {
   @ObservedObject var model: AppModel
-  var showsPlace = true
   @FocusState private var focused: Bool
   var body: some View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -944,7 +950,7 @@ struct Composer: View {
         .padding(.leading, 12).padding(.trailing, 9).padding(.top, 6).padding(.bottom, 9)
       }
       .inputCard(emphasis: replying)
-      if showsPlace { place }
+      place
     }
     // Opening a task puts the cursor in the message box, not on a sidebar button.
     .defaultFocus($focused, true)
@@ -984,10 +990,24 @@ struct Composer: View {
         } else {
           Text("프로젝트 폴더에서 바로 작업").font(Typeface.text(11.5))
         }
+        if let pullRequest {
+          Link(destination: pullRequest) {
+            HStack(spacing: 4) {
+              Image(systemName: "arrow.triangle.pull").font(.system(size: 10.5))
+              Text(pullRequest.lastPathComponent.isEmpty ? "PR" : "PR #\(pullRequest.lastPathComponent)")
+                .font(Typeface.text(11.5, .semibold))
+            }
+            .foregroundStyle(Palette.black)
+          }
+          .padding(.leading, 8).help("GitHub에서 PR 열기")
+        }
       }
       .foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
       .padding(.horizontal, 14).help(workspace.path)
     }
+  }
+  private var pullRequest: URL? {
+    model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
   }
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1162,10 +1182,9 @@ private struct CardButton: ButtonStyle {
 
 // MARK: Changes pane
 
+// Only what changed: where the work happens sits under the message box.
 struct ChangesPane: View {
   let changes: WorkspaceChanges?
-  let workspace: WorkspaceLocation?
-  let pullRequest: String?
   let openAll: () -> Void
   @State private var open: Set<String> = []
 
@@ -1197,50 +1216,12 @@ struct ChangesPane: View {
             }
           }
         }
-        if let workspace {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(pullRequest == nil ? "작업 위치" : "전달").font(Typeface.text(12, .semibold))
-              .foregroundStyle(Palette.fog)
-            HStack(spacing: 8) {
-              Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
-                .font(.system(size: 12))
-              Text(workspace.branch ?? workspace.path).font(Typeface.mono(11.5))
-                .foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
-              Spacer(minLength: 6)
-              Text(locationNote(workspace)).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-                .lineLimit(1)
-            }
-            .foregroundStyle(Palette.ink).padding(.horizontal, 4)
-            if let pullRequest, let url = URL(string: pullRequest) {
-              Link(destination: url) {
-                HStack(spacing: 8) {
-                  Image(systemName: "arrow.triangle.pull").font(.system(size: 12))
-                  Text(url.lastPathComponent.isEmpty ? "PR" : "PR #\(url.lastPathComponent)")
-                    .font(Typeface.text(12.5, .semibold))
-                  Spacer()
-                  Text("열림").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-                }
-                .foregroundStyle(Palette.black).padding(.horizontal, 4)
-              }
-            }
-          }
-        }
       }
       .padding(16)
     }
     .frame(width: 296)
     .background(Palette.sheet)
     .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
-  }
-
-  private func locationNote(_ location: WorkspaceLocation) -> String {
-    switch location.mode {
-    case .current: return "현재 폴더"
-    case .gitWorktree:
-      if let base = location.base_branch { return "\(base)에서 만든 worktree" }
-      if let commit = location.baseline_commit { return "\(commit.prefix(7)) 커밋에서 시작" }
-      return "worktree"
-    }
   }
 }
 
