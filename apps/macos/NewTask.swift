@@ -2,12 +2,6 @@ import SwiftUI
 
 // New task (canvas board 1) and the crew picker (board 2).
 
-// What the picker chose. A saved crew, or the Lead with any extra roles.
-enum CrewChoice: Equatable {
-  case team(ExecutionReference)
-  case roles(Set<Int64>)
-}
-
 extension AppModel {
   // The Lead role: the default crew's orchestrator member. Role names are user
   // text and never identify the Lead.
@@ -56,7 +50,6 @@ enum EffortText {
 struct NewTaskScreen: View {
   @ObservedObject var model: AppModel
   let created: () -> Void
-  @State private var choice: CrewChoice?
   @State private var picking = false
   @FocusState private var focused: Bool
 
@@ -72,6 +65,14 @@ struct NewTaskScreen: View {
           Label(warning, systemImage: "exclamationmark.triangle")
             .font(Typeface.text(12)).foregroundStyle(Palette.fog)
             .frame(maxWidth: .infinity, alignment: .center)
+        }
+        if model.previousDraft != nil && model.newRequest.isEmpty && model.creation == nil {
+          HStack(spacing: 10) {
+            Text("작성하던 초안을 비웠어요").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Button("되돌리기", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
+              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          }
+          .frame(maxWidth: .infinity, alignment: .center)
         }
         if let error = model.error {
           Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
@@ -208,12 +209,12 @@ struct NewTaskScreen: View {
     .help("담당 고르기")
     .accessibilityLabel("담당 고르기")
     .popover(isPresented: $picking, arrowEdge: .top) {
-      CrewPicker(model: model, choice: resolvedChoice) { choice = $0 }
+      CrewPicker(model: model, choice: resolvedChoice) { model.newChoice = $0 }
     }
   }
 
   private var resolvedChoice: CrewChoice? {
-    if let choice { return choice }
+    if let choice = model.newChoice { return choice }
     guard let id = model.home?.default_team else { return nil }
     return .team(id)
   }

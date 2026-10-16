@@ -63,6 +63,8 @@ struct WorkspaceView: View {
       Sidebar(
         model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
         newTask: {
+          // The button and ⌘N share this path: always a fresh draft.
+          model.startNewDraft()
           newTask = true
           crewOpen = false
           showingTrash = false
