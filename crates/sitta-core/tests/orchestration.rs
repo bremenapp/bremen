@@ -322,6 +322,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     let mut proposal = serde_json::to_value(&flow::Decision {
+        next_instruction: None,
         notes: vec![],
         pull_request: None,
         response: Some("사용자에게 전달할 응답입니다.".into()),
@@ -1223,7 +1224,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        33
+        32
     );
     Ok(())
 }
@@ -2919,6 +2920,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                     &p,
                     provider,
                     &serde_json::to_string(&flow::Decision {
+                        next_instruction: None,
                         notes: vec![],
                         pull_request: None,
                         response: Some("Completed result explained".into()),
@@ -4117,7 +4119,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
             "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
             rusqlite::params![p.task.id, raw],
         )?;
-        db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery_request; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+        db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
         p.reopen()?;
         assert_eq!(
             db.query_row(
@@ -4141,6 +4143,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
                 &p,
                 Provider::Gemini,
                 &serde_json::to_string(&flow::Decision {
+                    next_instruction: None,
                     notes: vec![],
                     pull_request: None,
                     response: Some("Completed result explained".into()),
@@ -4217,7 +4220,7 @@ fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_auth
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![p.task.id, raw],
     )?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery_request; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
+    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
     p.reopen()?;
     let restored = p
         .store

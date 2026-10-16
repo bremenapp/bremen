@@ -471,7 +471,7 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
         p.store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,?2,?3,0,?3,8,?4)",
             rusqlite::params![id,task,format!("message-{id}"),status]).unwrap();
     }
-    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery_request; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
+    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
     p.reopen();
     assert_eq!(
         serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap(),
@@ -632,7 +632,7 @@ fn v27_tasks_keep_manual_cleanup_while_new_tasks_use_observations() {
     let mut p = Project::new();
     p.store
         .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=27;")
+        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; PRAGMA user_version=27;")
         .unwrap();
     p.reopen();
     assert!(!p.store.observed_cleanup(p.task.id).unwrap());

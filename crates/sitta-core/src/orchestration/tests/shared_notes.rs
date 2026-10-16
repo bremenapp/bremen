@@ -210,6 +210,7 @@ fn notes_do_not_supply_role_or_completion_evidence_and_rejected_decisions_do_not
     assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
     assert_eq!(f.verification_count()?, 0);
     let decision = Decision {
+        next_instruction: None,
         notes: claimed,
         response: None,
         pull_request: None,
@@ -265,6 +266,7 @@ fn accepted_notes_and_question_handoff_are_atomic_and_survive_reopen() -> Result
         attempt,
         Some(f.command),
         Decision {
+            next_instruction: None,
             notes: vec![fact("The API source is available")],
             response: None,
             pull_request: None,
@@ -377,7 +379,7 @@ fn older_task_records_have_no_notes_without_backfill() -> Result<()> {
     assert!(entries.iter().all(|e| e.notes.is_empty()));
     f.store
         .db
-        .execute_batch("DROP TABLE shared_notes; ALTER TABLE user_messages DROP COLUMN delivery_request; PRAGMA user_version=29;")?;
+        .execute_batch("DROP TABLE shared_notes; PRAGMA user_version=29;")?;
     drop(f.store);
     let store = Store::open(&path)?;
     assert_eq!(

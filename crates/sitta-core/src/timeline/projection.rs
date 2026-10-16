@@ -77,21 +77,13 @@ pub(crate) fn audit(
             e
         }
         "user_message" => {
-            let id = raw["id"].as_i64().context("missing message ID")?;
-            let (text, request): (String, Option<String>) = db.query_row(
-                "SELECT text,delivery_request FROM user_messages WHERE task_id=?1 AND id=?2",
-                params![task_id, id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
             let mut e = entry(TimelineKind::Task, "사용자 메시지");
-            if let Some(request) = request {
-                let request: crate::DeliveryRequest = serde_json::from_str(&request)?;
-                e.text = "결과 반영 요청".into();
-                e.payload = Some(TimelinePayload::DeliveryRequest {
-                    intent: request.intent,
-                });
-            }
-            e.detail = text;
+            let id = raw["id"].as_i64().context("missing message ID")?;
+            e.detail = db.query_row(
+                "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
+                params![task_id, id],
+                |r| r.get(0),
+            )?;
             e.reference = Some(TimelineReference::Message(id));
             e
         }

@@ -718,19 +718,29 @@ impl ExecutionConfig {
         role: &str,
         function: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
-        let member = self.role(role)?;
-        configured_role_execution(
-            member.requires_computer_use,
-            member.effort_requires_selection,
-            self.execution_preferences(role, function)?,
-        )
+        self.ensure_role_tools(role)?;
+        ensure!(
+            !self.role(role)?.effort_requires_selection,
+            "choose an effort supported by the role's current model before starting work"
+        );
+        let choices = self.execution_preferences(role, function)?;
+        let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
+        else {
+            anyhow::bail!("configure a concrete team model and effort before orchestration");
+        };
+        Ok((model, effort))
     }
 
     // No supported adapter currently exposes screen tools under Sitta's
     // headless, per-call approval and confirmed-stop contract. Keep this check
     // shared by Lead availability, handoffs, resumes and direct admission.
     fn ensure_role_tools(&self, role: &str) -> Result<()> {
-        ensure_role_tools(self.role(role)?.requires_computer_use)
+        if let Some(reason) =
+            crate::roles::role_tool_unavailability(self.role(role)?.requires_computer_use)
+        {
+            bail!(reason);
+        }
+        Ok(())
     }
 
     pub(crate) fn role(&self, id: &str) -> Result<&ExecutionRole> {
@@ -790,31 +800,6 @@ impl ExecutionConfig {
             .cloned()
             .unwrap_or(choices))
     }
-}
-
-fn ensure_role_tools(requires_computer_use: bool) -> Result<()> {
-    ensure!(
-        !requires_computer_use,
-        "Computer Use를 실행할 수 없습니다. 현재 Sitta의 Codex·Claude·Gemini 연결에는 호출별 승인과 종료 확인을 지원하는 화면 도구가 없습니다. 화면 작업은 직접 수행하고 결과를 알려 주세요"
-    );
-    Ok(())
-}
-
-pub(crate) fn configured_role_execution(
-    requires_computer_use: bool,
-    effort_requires_selection: bool,
-    choices: ExecutionPreferences,
-) -> Result<(ModelId, Effort)> {
-    ensure_role_tools(requires_computer_use)?;
-    ensure!(
-        !effort_requires_selection,
-        "현재 역할 모델에서 지원하는 effort를 선택해 주세요"
-    );
-    let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
-    else {
-        anyhow::bail!("역할에 사용할 모델과 effort를 선택해 주세요");
-    };
-    Ok((model, effort))
 }
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {

@@ -488,7 +488,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 33, "database requires a newer Sitta version");
+            ensure!(version <= 32, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -509,7 +509,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 33, "database requires a newer Sitta version");
+        ensure!(version <= 32, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -682,14 +682,6 @@ impl Store {
                 AND json_extract(data,'$.source') IS NULL
                 AND json_extract(data,'$.payload') IS NULL;
                 PRAGMA user_version=32;")?;
-        }
-        if version < 33 {
-            // Older writers would deliver only the short label and lose the
-            // separate instruction attached to a pending delivery action.
-            tx.execute_batch(
-                "ALTER TABLE user_messages ADD COLUMN delivery_request TEXT;
-                PRAGMA user_version=33;",
-            )?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

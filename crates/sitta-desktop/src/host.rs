@@ -196,16 +196,6 @@ pub(super) enum Request {
     ContinueWithoutWorktree {
         operation_id: String,
     },
-    DeliveryStatus {
-        task_id: i64,
-        session: String,
-    },
-    DeliverTask {
-        task_id: i64,
-        session: String,
-        message_id: String,
-        intent: DeliveryIntent,
-    },
     PrepareTask {
         task_id: i64,
     },
@@ -922,74 +912,6 @@ impl AppHost {
         Ok(response)
     }
 
-    fn delivery_status(&mut self, task_id: i64, session: &str) -> Result<Value> {
-        self.check_view(task_id, session)?;
-        let location = self.store.workspace_location(task_id)?;
-        let control = self
-            .view
-            .as_ref()
-            .context("작업을 선택하세요")?
-            .1
-            .snapshot()?;
-        let blocked_reason = if control.recovering || control.recovery.is_some() {
-            Some("cleanup_required")
-        } else if control.pending.is_some()
-            || control.question.is_some()
-            || control.limit_question.is_some()
-        {
-            Some("question_pending")
-        } else if control.running || control.cancelling || control.pending_messages > 0 {
-            Some("working")
-        } else {
-            None
-        };
-        let git = if blocked_reason.is_none() && location.mode == WorkspaceKind::GitWorktree {
-            Some(self.store.git_delivery_status(task_id)?)
-        } else {
-            None
-        };
-        let conflict = git
-            .as_ref()
-            .is_some_and(|g| g.operation_in_progress || g.changes.iter().any(|f| f.conflicted));
-        Ok(json!({"workspace": location, "git": git,
-            "actions": {"publish_review": git.is_some() && !conflict, "bring_back": git.is_some() && !conflict && location.base_branch.is_some(), "resolve_conflicts": conflict},
-            "blocked_reason": blocked_reason, "remote_status": "unknown"}))
-    }
-
-    fn deliver_task(
-        &mut self,
-        task_id: i64,
-        session: String,
-        message_id: String,
-        intent: DeliveryIntent,
-    ) -> Result<Value> {
-        self.check_view(task_id, &session)?;
-        if self
-            .store
-            .delivery_request_received(task_id, &message_id, intent)?
-        {
-            return self.current(None);
-        }
-        let status = self.delivery_status(task_id, &session)?;
-        let key = match intent {
-            DeliveryIntent::PublishReview => "publish_review",
-            DeliveryIntent::BringBack => "bring_back",
-            DeliveryIntent::ResolveConflicts => "resolve_conflicts",
-        };
-        ensure!(
-            status["actions"][key] == true,
-            "현재 작업에서는 이 결과 반영 요청을 사용할 수 없습니다"
-        );
-        self.view.as_mut().context("작업을 선택하세요")?.1.apply(
-            interactive::Action::DeliveryRequest {
-                session,
-                message_id,
-                intent,
-            },
-        )?;
-        self.current(None)
-    }
-
     fn ensure_creation_released(&self, task_id: i64) -> Result<()> {
         // Read after commit before inspecting the reservation that the worker
         // records before commit; an unpublished task cannot pass this check.
@@ -1226,9 +1148,9 @@ impl AppHost {
                 "git": self.store.git_source_summary(&project)?,
             })),
             Request::Crews {} => self.crews(),
-            Request::Roles {} => Ok(
-                json!({ "roles": self.store.roles()?.iter().map(RoleRevision::display_value).collect::<Result<Vec<_>>>()?, "models": self.settings.catalog }),
-            ),
+            Request::Roles {} => {
+                Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
+            }
             Request::RecommendRoles { model, effort } => {
                 let workspace = self.directory.join("role-recommendations");
                 fs::create_dir_all(&workspace)?;
@@ -1253,10 +1175,14 @@ impl AppHost {
                 task_id,
                 revision,
                 role,
-            } => self
-                .store
-                .apply_role_recommendation(task_id, revision, role, &self.settings.catalog)?
-                .display_value(),
+            } => Ok(serde_json::to_value(
+                self.store.apply_role_recommendation(
+                    task_id,
+                    revision,
+                    role,
+                    &self.settings.catalog,
+                )?,
+            )?),
             Request::Teams {} => Ok(serde_json::to_value(
                 self.store
                     .teams()?
@@ -1264,17 +1190,17 @@ impl AppHost {
                     .map(ExecutionSnapshot::display_value)
                     .collect::<Result<Vec<_>>>()?,
             )?),
-            Request::CreateRole { definition } => self
-                .store
-                .create_role(definition, &self.settings.catalog)?
-                .display_value(),
+            Request::CreateRole { definition } => Ok(serde_json::to_value(
+                self.store.create_role(definition, &self.settings.catalog)?,
+            )?),
             Request::UpdateRole {
                 expected,
                 definition,
-            } => self
-                .store
-                .update_role(expected, definition, &self.settings.catalog)?
-                .display_value(),
+            } => Ok(serde_json::to_value(self.store.update_role(
+                expected,
+                definition,
+                &self.settings.catalog,
+            )?)?),
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;
                 self.crews()
@@ -1433,13 +1359,6 @@ impl AppHost {
             Request::ContinueWithoutWorktree { operation_id } => {
                 self.stop_creation(&operation_id, true)
             }
-            Request::DeliveryStatus { task_id, session } => self.delivery_status(task_id, &session),
-            Request::DeliverTask {
-                task_id,
-                session,
-                message_id,
-                intent,
-            } => self.deliver_task(task_id, session, message_id, intent),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
                 self.open_task(task_id)

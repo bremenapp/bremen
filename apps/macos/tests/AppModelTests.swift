@@ -88,7 +88,6 @@ final class FakeNative: NativeCalling {
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkSidebarRefresh()
-    checkDelivery()
     checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
@@ -260,37 +259,6 @@ private func checkSidebarRefresh() {
   model.poll()
   native.reply("poll", state(running: false, status: "작업을 완료했습니다"))
   precondition(homeRequests() == 1)
-}
-
-// An idle worktree task offers result delivery once; a choice is sent as a
-// request with a message ID and clears the bar. A plain folder offers none.
-@MainActor
-private func checkDelivery() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.openTask(1)
-  guard case .object(var fields) = view("d") else { preconditionFailure() }
-  fields["workspace"] = fixtureJSON(#"{"mode":"git_worktree","project":"/p","path":"/w","branch":"sitta/task-1","base_branch":"main","baseline_commit":"abc"}"#)
-  native.reply("open_task", .object(fields))
-  let status = native.request("delivery_status")
-  precondition(status["task_id"].int == 1 && status["session"].text == "d")
-  native.reply("delivery_status", fixtureJSON(#"{"workspace":{},"git":{"changes":[]},"actions":{"publish_review":true,"bring_back":true,"resolve_conflicts":false},"blocked_reason":null,"remote_status":"unknown"}"#))
-  precondition(model.delivery?.actions.bring_back == true)
-  model.deliver(.bringBack)
-  let sent = native.request("deliver_task")
-  precondition(sent["intent"].text == "bring_back" && !sent["message_id"].text.isEmpty)
-  native.reply("deliver_task", error: "temporary")
-  model.deliver(.bringBack)
-  precondition(native.request("deliver_task")["message_id"] == sent["message_id"])
-  native.reply("deliver_task", view("d"))
-  precondition(model.delivery == nil)
-
-  model.openTask(2)
-  native.reply("open_task", view("plain"))
-  precondition(!native.pending.contains { $0.request["op"].text == "delivery_status" })
 }
 
 // Deleting the default with several crews left sends the user's replacement;

@@ -55,8 +55,6 @@ final class AppModel: ObservableObject {
   @Published private(set) var creation: TaskCreation?
   // One-line notes about how a task started, such as a failed fetch.
   @Published var startNotices: [Int64: String] = [:]
-  // Result delivery for the open worktree task once it is idle; nil hides it.
-  @Published private(set) var delivery: DeliveryStatusReply?
   @Published var projectInfo: ProjectInfoReply?
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
@@ -69,9 +67,6 @@ final class AppModel: ObservableObject {
   private var drafts: [Int64: String] = [:]
   private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
   private var creationPolling = false
-  private var deliveryLoaded: Int64?
-  private var deliveryDirty = false
-  private var deliveryReceipt: (task: Int64, intent: DeliveryIntent, id: String)?
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
   // A task still being created cannot be opened or trashed yet.
@@ -238,8 +233,6 @@ final class AppModel: ObservableObject {
     executionMembers = [:]
     executionLoaded = nil
     historyNotice = ""
-    delivery = nil
-    deliveryLoaded = nil
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
       guard let self else { return }
@@ -264,7 +257,6 @@ final class AppModel: ObservableObject {
     if control != value { control = value }
     if stateChanged {
       refreshHome()
-      deliveryDirty = true
     }
     connected = true
     rebuildTrunk()
@@ -355,40 +347,6 @@ final class AppModel: ObservableObject {
       historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
     }
     if page.has_more { requestRefresh() }
-    if deliveryDirty || deliveryLoaded != selected { loadDelivery() }
-  }
-  // Reads Git status only when the open task first shows or changes state.
-  private func loadDelivery() {
-    deliveryDirty = false
-    deliveryLoaded = selected
-    guard let selected, let control, workspace?.mode == .gitWorktree, !control.running else {
-      delivery = nil
-      return
-    }
-    let epoch = generation
-    native.call(NativeRequests.DeliveryStatus(task_id: selected, session: control.session)) {
-      [weak self] result in
-      guard let self, self.generation == epoch, case .success(let value) = result else { return }
-      self.delivery = value.blocked_reason == nil && value.git != nil ? value : nil
-    }
-  }
-  // A delivery choice is a request to the Lead; a retry after a failure reuses
-  // its message ID so the host does not take it twice.
-  func deliver(_ intent: DeliveryIntent) {
-    guard let selected, let control else { return }
-    if deliveryReceipt?.task != selected || deliveryReceipt?.intent != intent {
-      deliveryReceipt = (selected, intent, UUID().uuidString)
-    }
-    let id = deliveryReceipt!.id
-    submit(
-      NativeRequests.DeliverTask(
-        task_id: selected, session: control.session, message_id: id, intent: intent)
-    ) { value in
-      self.deliveryReceipt = nil
-      self.delivery = nil
-      self.applyState(value.control, storage: value.storage)
-      self.requestRefresh()
-    }
   }
   private func failed(_ failure: NativeFailure) {
     if failure.invalidResponse { connected = false }
@@ -829,8 +787,6 @@ final class AppModel: ObservableObject {
     leadRole = nil
     executionMembers = [:]
     executionLoaded = nil
-    delivery = nil
-    deliveryLoaded = nil
     cursor = nil
     historyNotice = ""
     applyView(value.view)

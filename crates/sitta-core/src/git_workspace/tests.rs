@@ -9,8 +9,6 @@ use tempfile::TempDir;
 
 #[path = "tests_creation.rs"]
 mod creation;
-#[path = "tests_delivery.rs"]
-mod delivery;
 
 thread_local! {
     static DIFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -405,9 +403,7 @@ fn native_checkout_and_diff_handle_attributes_without_running_extensions() {
         String::from_utf8_lossy(&p.store.git_diff(task.id).unwrap().patch).contains("+changed\n")
     );
     p.git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
-    let status = p.store.git_delivery_status(task.id).unwrap();
-    assert_eq!(status.changes[0].status, ".M");
-    p.store.check_git_delivery_status(&status).unwrap();
+    p.store.git_diff(task.id).unwrap();
     assert!(!marker.exists());
 }
 
@@ -1425,7 +1421,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        33
+        32
     );
     assert!(p
         .store

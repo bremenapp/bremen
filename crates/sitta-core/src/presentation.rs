@@ -3,31 +3,13 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-impl RoleRevision {
-    /// Availability is a current projection, never part of a saved revision.
-    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
-        let mut value = serde_json::to_value(self)?;
-        value["definition"]["unavailable"] = serde_json::to_value(
-            self.definition
-                .configured_execution()
-                .err()
-                .map(|e| e.to_string()),
-        )?;
-        Ok(value)
-    }
-}
-
 impl ExecutionSnapshot {
-    /// Resolves each member's effective model/effort, including task overrides.
-    /// This reports configuration/tool availability, not quota or runtime approval.
+    /// Current tool support is display data, not part of a saved configuration.
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
         let mut value = serde_json::to_value(self)?;
         for (index, role) in self.config.roles.iter().enumerate() {
-            value["config"]["roles"][index]["unavailable"] = serde_json::to_value(
-                self.config
-                    .configured_execution(&role.id, None)
-                    .err()
-                    .map(|e| e.to_string()),
+            value["config"]["roles"][index]["tool_unavailability"] = serde_json::to_value(
+                crate::roles::role_tool_unavailability(role.requires_computer_use),
             )?;
         }
         Ok(value)
@@ -37,7 +19,7 @@ impl ExecutionSnapshot {
 impl Crew {
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
-            Self::Role(role) => serde_json::json!({"kind":"role", "value": role.display_value()?}),
+            Self::Role(role) => serde_json::json!({"kind":"role", "value": role}),
             Self::Team(team) => serde_json::json!({"kind":"team", "value": team.display_value()?}),
         })
     }

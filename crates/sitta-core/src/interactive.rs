@@ -78,6 +78,7 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
+    pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
     pub task_plan: Option<crate::TaskPlanState>,
@@ -99,11 +100,6 @@ pub enum Action {
         text: String,
         #[serde(default)]
         reply_to: Option<i64>,
-    },
-    DeliveryRequest {
-        session: String,
-        message_id: String,
-        intent: crate::DeliveryIntent,
     },
     Run {
         session: String,
@@ -143,7 +139,6 @@ impl Action {
     fn session(&self) -> &str {
         match self {
             Self::Message { session, .. }
-            | Self::DeliveryRequest { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
@@ -154,7 +149,7 @@ impl Action {
     }
     fn revision(&self) -> Option<u64> {
         match self {
-            Self::Message { .. } | Self::DeliveryRequest { .. } => None,
+            Self::Message { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
@@ -259,7 +254,30 @@ impl TaskController {
         } else {
             None
         };
+        let next_instruction = if task.state == TaskState::Completed
+            && matches!(
+                flow.action,
+                flow::Action::Complete { .. } | flow::Action::Reply
+            )
+            && !state.closed
+            && !state.running
+            && !state.cancelling
+            && !state.recovering
+            && state.pending.is_none()
+            && state.waiting_until.is_none()
+            && owner.is_none()
+            && flow.active.is_none()
+            && flow.pending_conversation.is_none()
+            && flow.decision_repair.is_none()
+            && limit.is_none()
+            && outstanding_messages == 0
+        {
+            flow::normalize_next_instruction(flow.next_instruction.as_deref())
+        } else {
+            None
+        };
         Ok(Snapshot {
+            next_instruction,
             session: self.session.clone(),
             revision: state.revision,
             workflow_revision: flow.revision,
@@ -359,30 +377,21 @@ impl TaskController {
         let store = &mut self.store;
         let mut state = self.execution.shared.state.lock().unwrap();
         ensure!(!state.closed, "앱 실행기를 종료했습니다");
-        let is_message = matches!(
-            &action,
-            Action::Message { .. } | Action::DeliveryRequest { .. }
-        );
+        let is_message = matches!(&action, Action::Message { .. });
         ensure!(
             action
                 .revision()
                 .is_none_or(|revision| state.revision == revision),
             "작업 상태가 바뀌었습니다. 갱신된 화면에서 다시 선택하세요"
         );
-        let received = match &action {
-            Action::Message {
-                message_id,
-                text,
-                reply_to,
-                ..
-            } => Some(store.send_message_at(self.task_id, message_id, text, *reply_to)?),
-            Action::DeliveryRequest {
-                message_id, intent, ..
-            } => Some(store.send_delivery_request(self.task_id, message_id, *intent)?),
-            _ => None,
-        };
-        if let Some(received) = received {
-            if !received {
+        if let Action::Message {
+            message_id,
+            text,
+            reply_to,
+            ..
+        } = &action
+        {
+            if !store.send_message_at(self.task_id, message_id, text, *reply_to)? {
                 return Ok(());
             }
             state.changed();
@@ -466,7 +475,7 @@ impl TaskController {
             .workflow(self.task_id)?
             .context("작업 실행 정보를 찾을 수 없습니다")?;
         match action {
-            Action::Message { .. } | Action::DeliveryRequest { .. } => {}
+            Action::Message { .. } => {}
             Action::Run {
                 workflow_revision, ..
             } => ensure!(

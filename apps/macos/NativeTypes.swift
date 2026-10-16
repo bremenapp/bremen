@@ -67,11 +67,6 @@ struct ConversationModel: Codable, Equatable, Sendable {
 }
 
 struct RoleDefinition: Codable, Equatable, Sendable {
-  // Current core reason blocking this role's primary call, or nil when the
-  // configuration/tool gate accepts it. Display this verbatim;
-  // do not infer availability from requires_computer_use. Recomputed on read,
-  // ignored on edits; nil is not CLI health, quota, authorization or runtime approval.
-  var unavailable: String? = nil
   // Internal tool requirement, preserved through edits, not a user permission.
   // Missing on historical roles means false.
   var requires_computer_use: Bool? = nil
@@ -86,6 +81,10 @@ struct RoleDefinition: Codable, Equatable, Sendable {
 }
 
 struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
+  // Core's tool blocker, shared with execution admission (currently Computer Use).
+  // Nil means no known tool blocker, not that model/account/effort/limits are ready.
+  // Read-only display data; never a setting or permission. Historical replies may omit it.
+  var tool_unavailability: String? = nil
   let reference: RoleReference
   let definition: RoleDefinition
   var id: Int64 { reference.id }
@@ -385,10 +384,11 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let conversation: ConversationModel?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
-      // Same meaning as RoleDefinition.unavailable, resolved using this crew or
-      // task's effective model/effort (including task overrides), not role defaults.
-      // Current core support is projected even for a historical pinned snapshot.
-      let unavailable: String?
+      // Same core tool blocker as RoleRevision.tool_unavailability. Display the
+      // reason verbatim; do not infer it from requires_computer_use. Recomputed
+      // on read even for pinned historical tasks; nil only means no tool blocker,
+      // not that model/account/effort/limits or runtime approval are ready.
+      let tool_unavailability: String?
       let requires_computer_use: Bool?
       let symbol: RoleSymbol
       let required: Bool
@@ -582,6 +582,14 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var status: String?
   let can_run: Bool
   let can_cancel: Bool
+  // Optional instruction the user could send next, written by Lead or its configured
+  // conversation model in the existing response. Null except after completion or
+  // a completed follow-up reply, while no execution, question, limit or cleanup is
+  // pending. Sending a message or starting another execution clears it. It is not
+  // a user message, timeline entry or authorization; accepting/sending belongs to UI.
+  // Core collapses whitespace/newlines, strips controls and caps at 160 Unicode
+  // scalar values (not Swift grapheme clusters). No suggestion is JSON null.
+  @RequiredNullable var next_instruction: String? = nil
   // A structured limit_question takes precedence and leaves question nil.
   @RequiredNullable var question: String?
   @RequiredNullable var limit_question: LimitQuestion?
@@ -887,23 +895,6 @@ struct TaskCreation: Decodable, Sendable {
   var stop_confirmed: Bool? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
 }
-enum DeliveryIntent: String, Codable, Sendable {
-  case publishReview = "publish_review", bringBack = "bring_back", resolveConflicts = "resolve_conflicts"
-}
-// Ways to bring a finished worktree task's result back. The host does not scan
-// Git while blocked_reason is set (working, question_pending, cleanup_required),
-// and git is nil then or outside a managed worktree. An action is a request to
-// the Lead, not proof that a PR or merge happened.
-struct DeliveryStatusReply: Decodable, Sendable {
-  struct Actions: Decodable, Sendable, Equatable {
-    let publish_review: Bool
-    let bring_back: Bool
-    let resolve_conflicts: Bool
-  }
-  let actions: Actions
-  @RequiredNullable var blocked_reason: String?
-  @RequiredNullable var git: JSON?
-}
 struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
 struct ShutdownReply: Decodable, Sendable {
   let stopped: Bool
@@ -1013,22 +1004,15 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   case tool(ToolActivity)
   // Stable event identity; display text may change independently.
   case taskModelChanged
-  // A user-clicked delivery action, not authored chat text or delivery success.
-  // The row detail is the short action label; text is the event caption.
-  // reference.message retains the usual message ID and receipts. Lead
-  // instructions are not in this row or its message reference.
-  case deliveryRequest(DeliveryIntent)
   private enum Key: String, CodingKey {
-    case kind, planned_work, end_reason, assessment, handoff, ids, activity, intent
+    case kind, planned_work, end_reason, assessment, handoff, ids, activity
   }
-  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed, delivery_request }
+  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(Kind.self, forKey: .kind) {
     case .task_model_changed:
       self = .taskModelChanged
-    case .delivery_request:
-      self = .deliveryRequest(try fields.decode(DeliveryIntent.self, forKey: .intent))
     case .assignment:
       self = .assignment(try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
     case .transition:
@@ -1048,9 +1032,6 @@ enum TimelinePayload: Codable, Equatable, Sendable {
     switch self {
     case .taskModelChanged:
       try fields.encode(Kind.task_model_changed, forKey: .kind)
-    case .deliveryRequest(let intent):
-      try fields.encode(Kind.delivery_request, forKey: .kind)
-      try fields.encode(intent, forKey: .intent)
     case .assignment(let work):
       try fields.encode(Kind.assignment, forKey: .kind)
       try fields.encode(work, forKey: .planned_work)

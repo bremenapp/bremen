@@ -105,6 +105,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
             reason: "Local app host test".into(),
         });
     let text = serde_json::to_string(&flow::Decision {
+        next_instruction: None,
         notes: vec![],
         pull_request: None,
         response: Some("로컬 앱 실행 확인".into()),
@@ -606,12 +607,13 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     replies.insert(
         "computer_use_role".into(),
-        host.store
-            .roles()?
-            .into_iter()
-            .find(|r| r.definition.name == "Computer Use")
-            .unwrap()
-            .display_value()?,
+        serde_json::to_value(
+            host.store
+                .roles()?
+                .into_iter()
+                .find(|r| r.definition.name == "Computer Use")
+                .unwrap(),
+        )?,
     );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
@@ -728,24 +730,7 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("changes".into(), changes);
     replies.insert("diff".into(), diff);
     replies.insert("home".into(), host.home(None)?);
-    let mut view = host.current(None)?;
-    // Exercise the new payload decoder without changing the Swift UI/test files.
-    let mut delivery_row = view["timeline"]["entries"].as_array().unwrap()[0].clone();
-    let seq = view["timeline"]["cursor"]["seq"].as_i64().unwrap() + 1;
-    delivery_row["seq"] = json!(seq);
-    delivery_row["source"] = Value::Null;
-    delivery_row["reference"] = json!({"kind":"message", "id":7});
-    delivery_row["payload"] = serde_json::to_value(TimelinePayload::DeliveryRequest {
-        intent: DeliveryIntent::PublishReview,
-    })?;
-    delivery_row["text"] = json!("결과 반영 요청");
-    delivery_row["detail"] = json!("검토 요청 보내기");
-    view["timeline"]["entries"]
-        .as_array_mut()
-        .unwrap()
-        .push(delivery_row);
-    view["timeline"]["cursor"]["seq"] = json!(seq);
-    replies.insert("view".into(), view);
+    replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
     replies.insert(
         "state".into(),
@@ -855,7 +840,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 68);
+    assert_eq!(requests.len(), 66);
     for replacement in [None, Some(original_default.id)] {
         assert!(requests.iter().any(|request| matches!(request,
             Request::DeleteTeam { expected, replacement_default }
@@ -897,16 +882,6 @@ fn native_contract_matches_swift() -> Result<()> {
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::DeliveryStatus { .. })));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::DeliverTask {
-            intent: DeliveryIntent::BringBack,
-            ..
-        }
-    )));
     assert!(requests.iter().any(|r| matches!(r, Request::SetRoleExecution { effort: Some(Effort::Level(value)), .. } if value == "high")));
     assert!(requests.iter().any(|r| matches!(
         r,
@@ -2231,7 +2206,7 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
 }
 
 #[test]
-fn crew_and_task_replies_expose_core_availability_for_each_role() -> Result<()> {
+fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result<()> {
     let (p, mut host) = fixture()?;
     let lead = configured_host_lead(&mut host)?;
     let screen = host
@@ -2247,12 +2222,9 @@ fn crew_and_task_replies_expose_core_availability_for_each_role() -> Result<()> 
         expected: screen.reference,
         definition,
     })?;
-    let reason = screen
-        .definition
-        .configured_execution()
-        .unwrap_err()
-        .to_string();
-    assert_eq!(edited["definition"]["unavailable"], reason);
+    let reason = serde_json::to_value(&screen)?["tool_unavailability"].clone();
+    assert!(reason.as_str().unwrap().contains("Computer Use"));
+    assert_eq!(edited["tool_unavailability"], reason);
     let screen: RoleRevision = serde_json::from_value(edited)?;
     let team: ExecutionSnapshot =
         serde_json::from_value(host.dispatch(Request::CreateRoleTeam {
@@ -2273,16 +2245,35 @@ fn crew_and_task_replies_expose_core_availability_for_each_role() -> Result<()> 
         .iter()
         .find(|r| r["kind"] == "role" && r["value"]["reference"]["id"] == screen.reference.id)
         .unwrap();
-    assert_eq!(role["value"]["definition"]["unavailable"], reason);
+    assert_eq!(role["value"]["tool_unavailability"], reason);
     let crew = rows
         .iter()
         .find(|r| r["kind"] == "team" && r["value"]["reference"]["id"] == team.reference.id)
         .unwrap();
     assert!(crew["value"]["config"]["roles"][0]
-        .get("unavailable")
+        .get("tool_unavailability")
         .unwrap()
         .is_null());
-    assert_eq!(crew["value"]["config"]["roles"][1]["unavailable"], reason);
+    assert_eq!(
+        crew["value"]["config"]["roles"][1]["tool_unavailability"],
+        reason
+    );
+    let teams = host.dispatch(Request::Teams {})?;
+    let listed = teams
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert_eq!(listed["config"]["roles"], crew["value"]["config"]["roles"]);
+    let home = host.home(None)?;
+    let listed = home["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["reference"]["id"] == team.reference.id)
+        .unwrap();
+    assert_eq!(listed["config"]["roles"], crew["value"]["config"]["roles"]);
     let workspace = p.root.path().join("availability");
     fs::create_dir(&workspace)?;
     let task = host.store.create_task_with_team(
@@ -3004,6 +2995,7 @@ fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_c
         limitations: vec!["성능 측정은 하지 않았습니다".into()],
     };
     let decision = flow::Decision {
+        next_instruction: None,
         notes: vec![],
         pull_request: None,
         response: Some(serde_json::to_string(&choices)?),
@@ -3210,12 +3202,6 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
         host.dispatch(Request::OpenTask { task_id })?;
         assert_eq!(host.store.task(task_id)?.workspace, task.workspace);
         assert!(!snapshot(&host)?.running);
-        let session = snapshot(&host)?.session;
-        let delivery = host.dispatch(Request::DeliveryStatus { task_id, session })?;
-        assert_eq!(delivery["actions"]["publish_review"], true);
-        assert_eq!(delivery["actions"]["bring_back"], true);
-        assert_eq!(delivery["actions"]["resolve_conflicts"], false);
-        assert_eq!(delivery["remote_status"], "unknown");
     }
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,
@@ -3316,107 +3302,6 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
         .git_workspace(response["task_id"].as_i64().unwrap())?
         .is_some());
     wait(&host, |s| !s.running)?;
-    Ok(())
-}
-
-#[test]
-fn delivery_actions_use_existing_message_authority_and_reject_unavailable_or_stale_actions(
-) -> Result<()> {
-    let (p, mut host) = fixture()?;
-    p.mode(FixtureProvider::Codex, "quota-high")?;
-    init_creation_project(&p)?;
-    let id = begin_creation(&mut host, &p.workspace, None)?;
-    let result = finish_creation(&mut host, &id)?;
-    let task_id = result["result"]["task_id"]
-        .as_i64()
-        .context("creation failed")?;
-    let snapshot = wait(&host, |s| !s.running && s.limit_question.is_some())?;
-    assert!(host
-        .dispatch(Request::DeliverTask {
-            task_id,
-            session: snapshot.session.clone(),
-            message_id: "conflict".into(),
-            intent: DeliveryIntent::ResolveConflicts,
-        })
-        .is_err());
-    assert!(host
-        .dispatch(Request::DeliverTask {
-            task_id,
-            session: "stale".into(),
-            message_id: "stale".into(),
-            intent: DeliveryIntent::PublishReview,
-        })
-        .is_err());
-    assert!(host.store.user_messages(task_id, 0, 100)?.is_empty());
-    let blocked = host.dispatch(Request::DeliveryStatus {
-        task_id,
-        session: snapshot.session.clone(),
-    })?;
-    assert_eq!(blocked["blocked_reason"], "question_pending");
-    assert_eq!(blocked["actions"]["publish_review"], false);
-    apply(
-        &mut host,
-        Action::AnswerLimit {
-            session: snapshot.session.clone(),
-            revision: snapshot.revision,
-            workflow_revision: snapshot.workflow_revision,
-            choice: LimitChoice::Stop,
-        },
-    )?;
-    host.dispatch(Request::DeliverTask {
-        task_id,
-        session: snapshot.session.clone(),
-        message_id: "publish".into(),
-        intent: DeliveryIntent::PublishReview,
-    })?;
-    wait(&host, |s| !s.running)?;
-    let messages = host.store.user_messages(task_id, 0, 100)?;
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text, "검토 요청 보내기");
-    assert!(messages[0]
-        .delivery_request
-        .as_ref()
-        .unwrap()
-        .instructions
-        .contains("PR로 게시"));
-    // A lost acknowledgement is recoverable even while the new limit question
-    // blocks further actions. Reusing its ID for another action is rejected.
-    let attempts = host.store.report(task_id)?.attempts.len();
-    host.dispatch(Request::DeliverTask {
-        task_id,
-        session: snapshot.session.clone(),
-        message_id: "publish".into(),
-        intent: DeliveryIntent::PublishReview,
-    })?;
-    assert!(host
-        .dispatch(Request::DeliverTask {
-            task_id,
-            session: snapshot.session.clone(),
-            message_id: "publish".into(),
-            intent: DeliveryIntent::BringBack,
-        })
-        .is_err());
-    assert_eq!(host.store.user_messages(task_id, 0, 100)?.len(), 1);
-    assert_eq!(host.store.report(task_id)?.attempts.len(), attempts);
-    let page = host.reader.page(task_id, None, 100)?;
-    let row = page
-        .entries
-        .iter()
-        .find(|e| {
-            matches!(
-                e.payload,
-                Some(sitta_core::timeline::TimelinePayload::DeliveryRequest { .. })
-            )
-        })
-        .unwrap();
-    assert_eq!(row.text, "결과 반영 요청");
-    assert_eq!(row.detail, "검토 요청 보내기");
-    assert!(!serde_json::to_string(&page)?.contains("PR로 게시"));
-    assert!(host.store.commands(task_id)?.is_empty());
-    assert_eq!(
-        fs::read_to_string(p.workspace.join("tracked.txt"))?,
-        "dirty\n"
-    );
     Ok(())
 }
 

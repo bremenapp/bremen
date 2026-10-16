@@ -74,7 +74,7 @@ mod workspace;
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
 pub use crews::*;
 pub use limits::*;
-pub use messages::{DeliveryIntent, DeliveryRequest, StaleMessageQuestion, UserMessage};
+pub use messages::{StaleMessageQuestion, UserMessage};
 pub use model::*;
 pub use policy::*;
 pub use roles::*;
