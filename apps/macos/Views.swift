@@ -58,11 +58,7 @@ struct WorkspaceView: View {
     .onReceive(commands.newTask) {
       if model.opened && !model.closing && !onboarding { startNewTask() }
     }
-    .onReceive(commands.search) {
-      guard !onboarding else { return }
-      if !sidebarShown { toggleSidebar() }
-      searchRequested = true
-    }
+    .onReceive(commands.search) { if !onboarding { searchTasks() } }
   }
 
   private func decideOnboarding() {
@@ -74,9 +70,10 @@ struct WorkspaceView: View {
     }
   }
 
-  // Below this width the sidebar, a 480pt column and the changes pane no longer
-  // fit together; an open pane hides the sidebar until the user asks for it.
-  private static let roomy: CGFloat = 256 + 480 + 296
+  // Below this width the sidebar, a 440pt column and the changes pane no longer
+  // fit together; an open pane folds the sidebar to its rail until the user asks.
+  private static let column: CGFloat = 440
+  private static let roomy: CGFloat = 256 + column + 296
   private var sidebarShown: Bool {
     guard !sidebarHidden else { return false }
     guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash else {
@@ -95,19 +92,17 @@ struct WorkspaceView: View {
       }
     }
   }
-  // While the sidebar is hidden, its toggle and the usage summary sit by the traffic lights.
-  private var leadingControls: some View {
-    HStack(spacing: 4) {
-      SidebarToggle(hidden: true, toggle: toggleSidebar)
-      MiniUsage(model: model) { SettingsWindowController.shared.show(model, tab: .limits) }
-    }
+  // Search lives in the full sidebar; asking from the rail or ⌘K opens it.
+  private func searchTasks() {
+    if !sidebarShown { toggleSidebar() }
+    searchRequested = true
   }
 
   private var workspace: some View {
     GeometryReader { proxy in
       HStack(spacing: 0) {
-        if sidebarShown { sidebar.transition(.move(edge: .leading)) }
-        screen.environment(\.toolbarLeading, sidebarShown ? nil : AnyView(leadingControls))
+        sidebar
+        screen
       }
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
@@ -139,7 +134,7 @@ struct WorkspaceView: View {
         newTask = false
         crewOpen = false
         showingTrash = false
-      }, hide: toggleSidebar)
+      }, compact: !sidebarShown, toggle: toggleSidebar, search: searchTasks)
   }
 
   @ViewBuilder private var screen: some View {
@@ -184,7 +179,7 @@ struct WorkspaceView: View {
           .frame(maxWidth: TrunkView.column)
           .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
         }
-        .frame(minWidth: 480, maxWidth: .infinity)
+        .frame(minWidth: Self.column, maxWidth: .infinity)
         .background(Palette.sheet)
         if paneBinding(id).wrappedValue {
           ChangesPane(

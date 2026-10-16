@@ -16,7 +16,11 @@ struct Sidebar: View {
   let openTrash: () -> Void
   let openLimits: () -> Void
   var opened: () -> Void = {}
-  var hide: () -> Void = {}
+  // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
+  var compact = false
+  var toggle: () -> Void = {}
+  // Search from the rail opens the full sidebar first.
+  var search: () -> Void = {}
   @AppStorage("seenActivity") private var seenData = Data()
   @State private var usageOpen = false
   @State private var searching = false
@@ -26,10 +30,24 @@ struct Sidebar: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
+    Group {
+      if compact { rail } else { full }
+    }
+    .frame(width: compact ? Self.railWidth : 256)
+    .background(Palette.side)
+    .onChange(of: searchRequested, initial: true) { _, requested in
+      guard requested, !compact else { return }
+      searchRequested = false
+      startSearch()
+    }
+  }
+  static let railWidth: CGFloat = 76
+
+  private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {  // traffic lights on the left
         Spacer()
-        SidebarToggle(hidden: false, toggle: hide)
+        SidebarToggle(hidden: false, toggle: toggle)
       }
       .padding(.trailing, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
@@ -103,13 +121,90 @@ struct Sidebar: View {
       }
       .padding(8)
     }
-    .frame(width: 256)
-    .background(Palette.side)
-    .onChange(of: searchRequested, initial: true) { _, requested in
-      guard requested else { return }
-      searchRequested = false
-      startSearch()
+  }
+
+  // The collapsed sidebar: navigation, usage and one status mark per task.
+  private var rail: some View {
+    VStack(spacing: 2) {
+      Color.clear.frame(height: Toolbar.height)  // traffic lights
+        .background(TitlebarBackground())
+      SidebarToggle(hidden: true, toggle: toggle).padding(.bottom, 4)
+      RailButton(symbol: "plus", label: "새 작업", key: "⌘N", action: newTask)
+        .disabled(!model.opened || model.closing)
+      RailButton(symbol: "magnifyingglass", label: "검색", key: "⌘K", action: search)
+      RailButton(symbol: "person.2", label: "크루", selected: crewOpen, action: openCrew)
+      if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
+      ScrollView {
+        LazyVStack(spacing: 2) {
+          ForEach(projects, id: \.self) { project in
+            Color.clear.frame(height: 10)
+            ForEach(rows.filter { $0.project == project }) { task in
+              RailTask(
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                selection: selection
+              ) {
+                markSeen(task)
+                opened()
+                model.openTask(task.id, prepare: !task.prepared)
+              }
+              .disabled(model.busy || model.closing)
+            }
+          }
+        }
+        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
+        .padding(.bottom, 8)
+      }
+      .scrollIndicators(.never)
+      VStack(spacing: 2) {
+        FootButton(symbol: "gearshape", label: "설정", help: "설정") {
+          SettingsWindowController.shared.show(model)
+        }
+        FootButton(
+          symbol: "trash", label: "휴지통", help: trashHelp, selected: trashOpen,
+          alert: model.storage?.error != nil, action: openTrash)
+      }
+      .padding(.bottom, 8)
     }
+    .frame(maxWidth: .infinity)
+  }
+
+  // One line per provider: its busiest window's percentage, red over the cap.
+  private var railUsage: some View {
+    Button {
+      usageOpen.toggle()
+    } label: {
+      VStack(spacing: 4) {
+        ForEach(model.activeUsage, id: \.provider) { usage in
+          if let top = model.busiest(usage) {
+            HStack(spacing: 4) {
+              Circle().fill(Palette.provider(usage.provider)).frame(width: 6, height: 6)
+              Text(top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
+                .rolling(top.window.used_percent)
+            }
+            .font(Typeface.mono(11)).foregroundStyle(top.over ? Palette.red : Palette.fog)
+          }
+        }
+      }
+      .padding(.vertical, 6).frame(width: 60).contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.row, radius: 8))
+    .help(usageSummary + "\n누르면 모든 구간과 리셋 시각")
+    .accessibilityLabel("사용률, " + usageSummary)
+    .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+      UsagePopover(model: model) {
+        usageOpen = false
+        openLimits()
+      }
+    }
+  }
+  private var usageSummary: String {
+    model.activeUsage.compactMap { usage in
+      model.busiest(usage).map { top in
+        "\(ProviderName.text(usage.provider)) \(UsageWindowLabel.text(top.window)) "
+          + (top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "모름")
+          + (top.over ? " 상한 넘음" : "")
+      }
+    }.joined(separator: ", ")
   }
 
   private var searchField: some View {
@@ -231,8 +326,59 @@ private struct FootButton: View {
   }
 }
 
+private struct RailButton: View {
+  let symbol: String
+  let label: String
+  var key: String? = nil
+  var selected = false
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 14))
+        .foregroundStyle(selected ? Palette.black : Palette.ink)
+        .frame(width: 40, height: 32)
+        .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Palette.selection : Color.clear))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.row, radius: 8))
+    .help(key.map { "\(label), \($0)" } ?? label)
+    .accessibilityLabel(label)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+// A task in the rail: its status mark, with the request as the tooltip.
+private struct RailTask: View {
+  let task: TaskRow
+  let selected: Bool
+  let unread: Bool
+  let selection: Namespace.ID
+  let open: () -> Void
+  var body: some View {
+    Button(action: open) {
+      StatusIcon(status: task.status)
+        .frame(width: 40, height: 32)
+        .background {
+          if selected {
+            RoundedRectangle(cornerRadius: 8).fill(Palette.selection)
+              .matchedGeometryEffect(id: "selected-task", in: selection)
+          }
+        }
+        .overlay(alignment: .topTrailing) {
+          if unread { Circle().fill(Palette.black).frame(width: 5, height: 5).offset(x: -6, y: 6) }
+        }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.row, radius: 8))
+    .help("\(TaskRowView.title(task))\n\(StatusIcon.label(task.status))")
+    .accessibilityLabel(
+      "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
 // Two lines: the request, then what the task is doing or waiting for.
-private struct TaskRowView: View {
+struct TaskRowView: View {
   let task: TaskRow
   let selected: Bool
   let unread: Bool
@@ -438,6 +584,15 @@ extension AppModel {
   func cap(provider: String, window: String) -> Double? {
     home?.policy.windows.first { $0.provider == provider && $0.window == window }?.percent
   }
+  // The window closest to its limit, shown where there is room for one per provider.
+  func busiest(_ usage: ProviderUsage) -> (window: ProviderUsage.Window, over: Bool)? {
+    guard let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) })
+    else { return nil }
+    let over = top.used_percent.flatMap { used in
+      cap(provider: usage.provider, window: top.window).map { used >= $0 }
+    } ?? false
+    return (top, over)
+  }
 }
 
 private struct UsageMeters: View {
@@ -446,8 +601,7 @@ private struct UsageMeters: View {
     VStack(alignment: .leading, spacing: 6) {
       Text("사용률").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
       ForEach(model.activeUsage, id: \.provider) { usage in
-        if let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }) {
-          let over = isOver(usage.provider, top)
+        if let (top, over) = model.busiest(usage) {
           HStack(spacing: 8) {
             Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
             Text(ProviderName.text(usage.provider)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
@@ -465,11 +619,6 @@ private struct UsageMeters: View {
       }
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
-  }
-  private func isOver(_ provider: String, _ window: ProviderUsage.Window) -> Bool {
-    guard let used = window.used_percent, let cap = model.cap(provider: provider, window: window.window)
-    else { return false }
-    return used >= cap
   }
 }
 
@@ -561,8 +710,6 @@ private struct UsagePopover: View {
 // The window's top row: 46pt, with the traffic lights centred in it.
 enum Toolbar {
   static let height: CGFloat = 46
-  // Room for the traffic lights when the sidebar is hidden.
-  static let lights: CGFloat = 78
 
   // Moves the window buttons into the middle of the row. AppKit lays them out
   // again on resize and full screen, so the window delegate calls this again.
@@ -610,32 +757,12 @@ private struct TitlebarBackground: NSViewRepresentable {
   }
 }
 
-// While the sidebar is hidden, every screen's top row starts with its toggle
-// and the usage summary; the workspace hands them down.
-private struct ToolbarLeadingKey: EnvironmentKey {
-  static var defaultValue: AnyView? { nil }
-}
-extension EnvironmentValues {
-  var toolbarLeading: AnyView? {
-    get { self[ToolbarLeadingKey.self] }
-    set { self[ToolbarLeadingKey.self] = newValue }
-  }
-}
-
-// The top row of a screen: what the sidebar would show when hidden, then the
-// screen's own title and actions.
+// The top row of a screen: its title and actions, in the traffic-light row.
 struct ScreenBar<Content: View>: View {
-  @Environment(\.toolbarLeading) private var leading
   @ViewBuilder let content: Content
   var body: some View {
-    HStack(spacing: 8) {
-      if let leading {
-        Color.clear.frame(width: Toolbar.lights - 12)
-        leading.padding(.trailing, 6)
-      }
-      content
-    }
-    .padding(.leading, leading == nil ? 20 : 12).padding(.trailing, 12)
+    HStack(spacing: 8) { content }
+    .padding(.leading, 20).padding(.trailing, 12)
     .frame(maxWidth: .infinity, alignment: .leading).frame(height: Toolbar.height)
     .background(TitlebarBackground())
   }
@@ -655,49 +782,6 @@ struct SidebarToggle: View {
     .keyboardShortcut("\\", modifiers: .command)
     .help(hidden ? "사이드바 보기, ⌘\\" : "사이드바 숨기기, ⌘\\")
     .accessibilityLabel(hidden ? "사이드바 보기" : "사이드바 숨기기")
-  }
-}
-
-// Usage stays in view while the sidebar is hidden: the busiest window per provider.
-struct MiniUsage: View {
-  @ObservedObject var model: AppModel
-  let openLimits: () -> Void
-  @State private var open = false
-  var body: some View {
-    if !model.activeUsage.isEmpty {
-      Button {
-        open.toggle()
-      } label: {
-        HStack(spacing: 10) {
-          ForEach(model.activeUsage, id: \.provider) { usage in
-            if let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) }) {
-              let cap = model.cap(provider: usage.provider, window: top.window)
-              let over = (top.used_percent ?? 0) >= (cap ?? 101)
-              HStack(spacing: 5) {
-                Circle().fill(Palette.provider(usage.provider)).frame(width: 6, height: 6)
-                Text(UsageWindowLabel.text(top))
-                Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(top.used_percent)
-              }
-              .foregroundStyle(over ? Palette.red : Palette.fog)
-              .accessibilityElement(children: .combine)
-              .accessibilityLabel(
-                "\(ProviderName.text(usage.provider)) \(UsageWindowLabel.text(top)) "
-                  + (top.used_percent.map { "\(Int($0.rounded()))%" } ?? "모름") + (over ? ", 상한 넘음" : ""))
-            }
-          }
-        }
-        .font(Typeface.mono(11)).lineLimit(1).fixedSize()
-        .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.ghost, radius: 8))
-      .help("사용률. 누르면 구간별 사용률과 리셋 시각")
-      .popover(isPresented: $open, arrowEdge: .bottom) {
-        UsagePopover(model: model) {
-          open = false
-          openLimits()
-        }
-      }
-    }
   }
 }
 
