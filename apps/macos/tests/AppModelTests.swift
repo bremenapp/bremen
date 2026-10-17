@@ -96,6 +96,7 @@ final class FakeNative: NativeCalling {
     checkQueuedMessageEdits()
     checkCrewDeletion()
     checkAccountRenameAndRemoval()
+    checkAccountCredits()
     checkTaskAccountLabels()
     checkOlderTaskPages()
     checkQuestionOptionAnswer()
@@ -118,6 +119,31 @@ final class FakeNative: NativeCalling {
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkAccountCredits() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
+  fields["policy"] = fixtureJSON(#"{"revision":"credits","models":[],"windows":[],"account_credits":{"codex":{"work":true,"personal":false},"claude":{"work":false}}}"#)
+  model.home = fixtureDecode(HomeReply.self, .object(fields))
+  model.setAccountCredits("codex", account: "personal", true)
+  let request = native.request("set_account_credits")
+  precondition(request["provider"].text == "codex" && request["account"].text == "personal")
+  precondition(request["allowed"] == .bool(true))
+  // A pending or rejected change must not optimistically enable spending.
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == false)
+  native.reply("set_account_credits", error: "Account unavailable")
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == false)
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "work") == true)
+  model.setAccountCredits("codex", account: "personal", true)
+  fields["policy"] = fixtureJSON(#"{"revision":"updated","models":[],"windows":[],"account_credits":{"codex":{"work":true,"personal":true},"claude":{"work":false}}}"#)
+  native.reply("set_account_credits", .object(fields))
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == true)
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "work") == true)
+  precondition(model.home?.policy.allowsCredits(provider: "claude", account: "work") == false)
+  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "new") == false)
 }
 
 @MainActor

@@ -28,9 +28,7 @@ fn assignment() -> Assignment {
 }
 fn policy(a: &Assignment) -> Policy {
     Policy {
-        allow_codex_credits: false,
-        allow_gemini_credits: false,
-        allow_claude_credits: Default::default(),
+        account_credits: Default::default(),
         revision: "fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -153,7 +151,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .unwrap();
         a.selection.as_mut().unwrap().preferences.speed = speed;
         let mut p = policy(&a);
-        p.allow_claude_credits = true; // Claude's opt-in grants nothing to Gemini.
+        p.set_credits(crate::providers::Provider::Claude, &a.model.account, true); // Claude's opt-in grants nothing to Gemini.
         let attempt = store
             .start_attempt(task.id, a, &p, &discovery.quota.observations, "fixture")
             .unwrap();
@@ -1490,12 +1488,14 @@ fn gemini_credits_require_own_permission_and_fresh_settings_evidence() {
     let at = now().unwrap();
     let a = assignment();
     let mut p = policy(&a);
-    p.allow_codex_credits = true;
-    p.allow_claude_credits = true;
+    p.set_credits(crate::providers::Provider::Codex, &a.model.account, true);
+    p.set_credits(crate::providers::Provider::Claude, &a.model.account, true);
     let mut quota = protocol::quota("fixture", &quota_value(0.9), at).unwrap();
     quota.credits_enabled = true;
     assert!(quota.authorize(&a, &p, at).is_err());
-    p.allow_gemini_credits = true;
+    p.set_credits(crate::providers::Provider::Gemini, "other-account", true);
+    assert!(quota.authorize(&a, &p, at).is_err());
+    p.set_credits(crate::providers::Provider::Gemini, &a.model.account, true);
     quota.authorize(&a, &p, at).unwrap();
     let mut api = a.clone();
     api.billing = Billing::Api;

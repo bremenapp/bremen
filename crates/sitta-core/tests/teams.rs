@@ -102,9 +102,7 @@ fn with_function(mut config: ExecutionConfig, execution: ExecutionOverrides) -> 
 }
 fn policy() -> Policy {
     Policy {
-        allow_codex_credits: false,
-        allow_gemini_credits: false,
-        allow_claude_credits: Default::default(),
+        account_credits: Default::default(),
         revision: "fixture".into(),
         models: ["a", "b"]
             .into_iter()

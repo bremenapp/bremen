@@ -19,6 +19,7 @@ use anyhow::{ensure, Context, Result};
 pub use native::CodexApproval;
 use protocol::text;
 pub use protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::{
     collections::{HashSet, VecDeque},
@@ -299,23 +300,25 @@ fn credit_speed(speed: Speed, plan: &str) -> bool {
 impl Store {
     /// Revoke credit-dependent choices offline, without granting new speeds or
     /// changing saved roles and task selections. Execution still refreshes usage.
-    pub fn revoke_codex_credit_speeds(&self, catalog: &mut [ModelCapabilities]) -> Result<()> {
-        let mut query = self
+    pub fn revoke_codex_credit_speeds(
+        &self,
+        catalog: &mut [ModelCapabilities],
+        account: &str,
+    ) -> Result<()> {
+        let raw: Option<String> = self
             .db
-            .prepare("SELECT account,data FROM provider_snapshots WHERE provider='openai'")?;
-        let snapshots = query
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
-        let snapshots: std::collections::HashMap<_, _> = snapshots
-            .into_iter()
-            .map(|(account, raw)| (account, serde_json::from_str::<CodexQuota>(&raw).ok()))
-            .collect();
-        for capability in catalog.iter_mut().filter(|c| c.model.provider == "openai") {
-            let quota = snapshots
-                .get(&capability.model.account)
-                .and_then(Option::as_ref);
+            .query_row(
+                "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
+                [account],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let quota = raw.and_then(|raw| serde_json::from_str::<CodexQuota>(&raw).ok());
+        for capability in catalog
+            .iter_mut()
+            .filter(|c| c.model.provider == "openai" && c.model.account == account)
+        {
+            let quota = quota.as_ref();
             let plan = quota.and_then(|q| q.plan.as_deref()).unwrap_or("");
             let ordinary_usage_allowed = quota.and_then(|q| q.ordinary_usage_allowed);
             let revoked: Vec<_> = capability
@@ -871,7 +874,7 @@ impl CodexAttempt {
                     .preferences
                     .speed,
                 &plan,
-            ) && self.policy.allow_codex_credits
+            ) && self.policy.allows_credits(crate::providers::Provider::Codex, &self.assignment.model.account)
                 && self.state.quota.credits_ready()),
             "Could not verify included Codex usage or an authorized additional-credit path for this speed"
         );

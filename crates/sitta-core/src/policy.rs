@@ -1,7 +1,7 @@
-use crate::{Assignment, Billing, ModelId};
+use crate::{providers::Provider, Assignment, Billing, ModelId};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bucket {
@@ -39,31 +39,36 @@ pub struct ModelPolicy {
 /// Trusted settings for one assignment; model output must not construct this policy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
-    /// Provider subscription credits require both this opt-in and CLI evidence.
-    /// None of these permissions authorize API-key billing.
+    /// Opt-ins keyed by CLI provider and account identity; absent means false.
+    /// They never authorize API-key billing or bypass quota/spending checks.
     #[serde(default)]
-    pub allow_codex_credits: bool,
-    #[serde(default)]
-    pub allow_gemini_credits: bool,
-    #[serde(default)]
-    pub allow_claude_credits: bool,
+    pub account_credits: BTreeMap<Provider, BTreeMap<String, bool>>,
     pub revision: String,
     pub models: Vec<ModelPolicy>,
 }
 
 impl Policy {
-    pub fn allows_credits(&self, provider: crate::providers::Provider) -> bool {
-        match provider {
-            crate::providers::Provider::Codex => self.allow_codex_credits,
-            crate::providers::Provider::Claude => self.allow_claude_credits,
-            crate::providers::Provider::Gemini => self.allow_gemini_credits,
-        }
+    pub fn allows_credits(&self, provider: Provider, account: &str) -> bool {
+        !account.is_empty()
+            && self
+                .account_credits
+                .get(&provider)
+                .and_then(|accounts| accounts.get(account))
+                .copied()
+                .unwrap_or(false)
     }
-    pub fn set_credits(&mut self, provider: crate::providers::Provider, allowed: bool) {
-        match provider {
-            crate::providers::Provider::Codex => self.allow_codex_credits = allowed,
-            crate::providers::Provider::Claude => self.allow_claude_credits = allowed,
-            crate::providers::Provider::Gemini => self.allow_gemini_credits = allowed,
+    pub fn set_credits(&mut self, provider: Provider, account: &str, allowed: bool) {
+        self.account_credits
+            .entry(provider)
+            .or_default()
+            .insert(account.into(), allowed);
+    }
+    pub fn remove_credits(&mut self, provider: Provider, account: &str) {
+        if let Some(accounts) = self.account_credits.get_mut(&provider) {
+            accounts.remove(account);
+            if accounts.is_empty() {
+                self.account_credits.remove(&provider);
+            }
         }
     }
 }
@@ -106,7 +111,7 @@ pub fn authorize(
             .is_some_and(|s| s.preferences.speed == crate::Speed::Fast)
     {
         ensure!(
-            policy.allow_claude_credits,
+            policy.allows_credits(Provider::Claude, &assignment.model.account),
             "Claude Fast requires permission to use additional credits"
         );
     }
@@ -234,9 +239,7 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: Default::default(),
+            account_credits: Default::default(),
             revision: "r".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),

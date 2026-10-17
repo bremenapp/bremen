@@ -258,8 +258,13 @@ impl GeminiAttempt {
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
-        let mut profile =
-            Profile::with_credits(&discovery.executable, policy.allow_gemini_credits)?;
+        let mut profile = Profile::with_credits(
+            &discovery.executable,
+            policy.allows_credits(
+                crate::providers::Provider::Gemini,
+                &assignment.model.account,
+            ),
+        )?;
         profile.verify_version()?;
         if let Some(state) = &previous {
             session::restore(store, &profile, state)?;

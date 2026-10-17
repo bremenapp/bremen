@@ -322,9 +322,7 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: Default::default(),
+            account_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -884,9 +882,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
             })
             .collect();
         let policy = Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: Default::default(),
+            account_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -2515,10 +2511,24 @@ fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits()
         "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
     let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
     let mut policy = p.policy.clone();
-    policy.allow_claude_credits = true;
-    policy.allow_gemini_credits = true;
+    policy.set_credits(
+        crate::providers::Provider::Claude,
+        &p.attempt.assignment.model.account,
+        true,
+    );
+    policy.set_credits(
+        crate::providers::Provider::Gemini,
+        &p.attempt.assignment.model.account,
+        true,
+    );
     assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
-    policy.allow_codex_credits = true;
+    policy.set_credits(crate::providers::Provider::Codex, "other-account", true);
+    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
+    policy.set_credits(
+        crate::providers::Provider::Codex,
+        &p.attempt.assignment.model.account,
+        true,
+    );
     quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
     let mut api = p.attempt.assignment.clone();
     api.billing = Billing::Api;
@@ -2583,4 +2593,60 @@ fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits()
     assert!(!discovery.capabilities()[0]
         .speeds
         .contains(&Speed::Ultrafast));
+}
+
+#[test]
+fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    let mut policy = p.policy.clone();
+    let mut sibling = p.attempt.assignment.clone();
+    sibling.model.account = "other-account".into();
+    let mut sibling_rule = policy.models[0].clone();
+    sibling_rule.model = sibling.model.clone();
+    policy.models.push(sibling_rule);
+    policy.set_credits(
+        crate::providers::Provider::Codex,
+        &sibling.model.account,
+        true,
+    );
+    // Another account's opt-in cannot turn a billing denial into a continue card.
+    assert!(!quota
+        .authorize(&p.attempt.assignment, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
+    policy.set_credits(
+        crate::providers::Provider::Codex,
+        &p.discovery.account,
+        true,
+    );
+    let error = quota
+        .authorize(&p.attempt.assignment, &policy, at)
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<QuotaLimitReached>()
+            .unwrap()
+            .can_continue
+    );
+    // Even with both opt-ins, usage/credit evidence from one account is not reusable.
+    assert!(!quota
+        .authorize(&sibling, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
+    policy.set_credits(
+        crate::providers::Provider::Codex,
+        &p.discovery.account,
+        false,
+    );
+    assert!(!quota
+        .authorize(&p.attempt.assignment, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
 }

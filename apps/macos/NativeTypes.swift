@@ -113,7 +113,7 @@ struct UnavailableSpeed: Codable, Equatable, Sendable {
   var message: String {
     switch reason {
     case "additional_billing": return "Extra credits and API billing aren't allowed."
-    case "credits_not_allowed": return "Turn on extra credits for Claude first."
+    case "credits_not_allowed": return "Turn on extra credits for this Claude account first."
     case "credits_disabled": return "Usage credits are off for this Anthropic account."
     case "provider_disabled": return "The provider doesn't allow this speed for the account."
     default: return "Availability or billing path unknown"
@@ -412,7 +412,8 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
 
 // can_continue permits continueTo100 only for a Sitta cap
 // with a known, unexpired reset. A provider limit cannot be bypassed.
-// Continue-to-100 applies only to this task/model/window/reset.
+// Continue-to-100 applies only to this task/model/window/reset. Credit checks
+// use this model's provider/account permission; the UI must not infer it from a sibling account.
 // waiting describes an explicit wait in the current app session; restart does not resume it.
 struct LimitQuestion: Codable, Equatable, Sendable {
   var window: String? = nil
@@ -929,11 +930,13 @@ struct HomeReply: Decodable, Sendable {
   let storage: StorageStatus
 }
 struct PolicyReply: Decodable, Sendable {
-  // Independent opt-ins; missing values in older snapshots mean false. They
-  // never permit API-key billing or bypass quota/spending checks.
-  let allow_codex_credits: Bool?
-  let allow_gemini_credits: Bool?
-  let allow_claude_credits: Bool?
+  // Keys are CLI providers (codex/claude/gemini), then verified account IDs.
+  // Missing providers/accounts mean false. An opt-in never permits API-key
+  // billing or bypasses quota/spending checks, including Continue to 100%.
+  let account_credits: [String: [String: Bool]]?
+  func allowsCredits(provider: String, account: String) -> Bool {
+    !account.isEmpty && account_credits?[provider]?[account] == true
+  }
   struct Limit: Decodable, Sendable {
     let window: String
     // 100 means no earlier Sitta cap; subscription exhaustion and API blocks still apply.

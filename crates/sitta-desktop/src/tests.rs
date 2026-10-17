@@ -1236,9 +1236,9 @@ fn native_contract_matches_swift() -> Result<()> {
     ] {
         assert!(requests
             .iter()
-            .any(|r| matches!(r, Request::SetProviderCredits {
-            provider: found, allowed: value
-        } if *found == provider && *value == allowed)));
+            .any(|r| matches!(r, Request::SetAccountCredits {
+            provider: found, account, allowed: value
+        } if *found == provider && account == "second" && *value == allowed)));
     }
     for name in [Some("계약 프로젝트"), Some(""), None] {
         assert!(requests.iter().any(|r| matches!(r,
@@ -3163,10 +3163,32 @@ fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Resu
         max_percent: 80.0,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+    let account = host
+        .settings
+        .runtime
+        .clients
+        .iter()
+        .find(|c| c.provider == Provider::Claude)
+        .unwrap()
+        .account
+        .clone()
+        .unwrap();
+    host.dispatch(Request::SetAccountCredits {
+        provider: Provider::Claude,
+        account: account.clone(),
+        allowed: true,
+    })?;
     fs::remove_file(&client.executable)?;
-    host.dispatch(Request::SetClaudeCredits { allowed: false })?;
-    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    host.dispatch(Request::SetAccountCredits {
+        provider: Provider::Claude,
+        account: account.clone(),
+        allowed: false,
+    })?;
+    assert!(!host
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Claude, &account));
     let capability = host
         .settings
         .catalog
@@ -3179,13 +3201,25 @@ fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Resu
         SpeedUnavailableReason::CreditsNotAllowed
     );
     assert!(host
-        .dispatch(Request::SetClaudeCredits { allowed: true })
+        .dispatch(Request::SetAccountCredits {
+            provider: Provider::Claude,
+            account: account.clone(),
+            allowed: true
+        })
         .is_err());
-    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    assert!(!host
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Claude, &account));
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut reopened = AppHost::open(p.root.path())?;
-    assert!(!reopened.settings.runtime.policy.allow_claude_credits);
+    assert!(!reopened
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Claude, &account));
     reopened.dispatch(Request::Shutdown {})?;
     Ok(())
 }
@@ -3202,7 +3236,21 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         max_percent: 80.0,
         limits: BTreeMap::new(),
     })?;
-    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    let account = host
+        .settings
+        .runtime
+        .clients
+        .iter()
+        .find(|c| c.provider == Provider::Claude)
+        .unwrap()
+        .account
+        .clone()
+        .unwrap();
+    assert!(!host
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Claude, &account));
     let capability = host
         .settings
         .catalog
@@ -3233,7 +3281,11 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
             definition: definition.clone()
         })
         .is_err());
-    host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+    host.dispatch(Request::SetAccountCredits {
+        provider: Provider::Claude,
+        account: account.clone(),
+        allowed: true,
+    })?;
     assert!(host
         .settings
         .catalog
@@ -3263,7 +3315,11 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
     // Known disabled and unknown states both remain closed even with permission.
     for mode in ["fast-disabled", "fast-unknown"] {
         fs::write(directory.join("mode"), mode)?;
-        host.dispatch(Request::SetClaudeCredits { allowed: true })?;
+        host.dispatch(Request::SetAccountCredits {
+            provider: Provider::Claude,
+            account: account.clone(),
+            allowed: true,
+        })?;
         let capability = host
             .settings
             .catalog
@@ -3281,8 +3337,16 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
             })
             .is_err());
     }
-    host.dispatch(Request::SetClaudeCredits { allowed: false })?;
-    assert!(!host.settings.runtime.policy.allow_claude_credits);
+    host.dispatch(Request::SetAccountCredits {
+        provider: Provider::Claude,
+        account: account.clone(),
+        allowed: false,
+    })?;
+    assert!(!host
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Claude, &account));
     // Permission changes do not rewrite the role's requested speed.
     assert_eq!(
         host.store
@@ -3992,11 +4056,7 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     saved["runtime"]["policy"]
         .as_object_mut()
         .unwrap()
-        .remove("allow_codex_credits");
-    saved["runtime"]["policy"]
-        .as_object_mut()
-        .unwrap()
-        .remove("allow_gemini_credits");
+        .remove("account_credits");
     fs::write(&settings_path, serde_json::to_vec(&saved)?)?;
     fs::write(p.root.path().join("cli/releases.json"), "[]")?;
     host.dispatch(Request::Shutdown {})?;
@@ -4010,8 +4070,20 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     );
     let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
     assert!(migrated.get("previous_clients").is_none());
-    assert!(!reopened.settings.runtime.policy.allow_codex_credits);
-    assert!(!reopened.settings.runtime.policy.allow_gemini_credits);
+    assert!(!reopened.settings.runtime.policy.allows_credits(
+        Provider::Codex,
+        reopened.settings.runtime.clients[0]
+            .account
+            .as_deref()
+            .unwrap()
+    ));
+    assert!(!reopened.settings.runtime.policy.allows_credits(
+        Provider::Gemini,
+        reopened.settings.runtime.clients[0]
+            .account
+            .as_deref()
+            .unwrap()
+    ));
     assert!(!p.root.path().join("cli/releases.json").exists());
     for op in [
         "cli_updates",
@@ -4083,24 +4155,65 @@ fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache()
 fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Result<()> {
     let p = Project::new()?;
     let mut host = AppHost::open(p.root.path())?;
-    for provider in [Provider::Codex, Provider::Gemini, Provider::Claude] {
-        assert!(!host.settings.runtime.policy.allows_credits(provider));
-        host.dispatch(Request::SetProviderCredits {
+    let mut accounts = Vec::new();
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Gemini, FixtureProvider::Gemini),
+        (Provider::Claude, FixtureProvider::Claude),
+    ] {
+        let fixture = p.fixture(fixture_provider)?;
+        host.connect(
+            Client::new(provider, fixture.executable),
+            Some(&p.workspace),
+            90.,
+            &BTreeMap::new(),
+        )?;
+        let account = host
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .find(|c| c.provider == provider)
+            .unwrap()
+            .account
+            .clone()
+            .unwrap();
+        assert!(!host
+            .settings
+            .runtime
+            .policy
+            .allows_credits(provider, &account));
+        host.dispatch(Request::SetAccountCredits {
             provider,
+            account: account.clone(),
             allowed: true,
         })?;
-        assert!(host.settings.runtime.policy.allows_credits(provider));
+        assert!(host
+            .settings
+            .runtime
+            .policy
+            .allows_credits(provider, &account));
+        accounts.push((provider, account));
     }
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut host = AppHost::open(p.root.path())?;
-    for provider in [Provider::Codex, Provider::Gemini, Provider::Claude] {
-        assert!(host.settings.runtime.policy.allows_credits(provider));
-        host.dispatch(Request::SetProviderCredits {
+    for (provider, account) in accounts {
+        assert!(host
+            .settings
+            .runtime
+            .policy
+            .allows_credits(provider, &account));
+        host.dispatch(Request::SetAccountCredits {
             provider,
+            account: account.clone(),
             allowed: false,
         })?;
-        assert!(!host.settings.runtime.policy.allows_credits(provider));
+        assert!(!host
+            .settings
+            .runtime
+            .policy
+            .allows_credits(provider, &account));
     }
     Ok(())
 }
@@ -4126,6 +4239,11 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
         })?)?;
     let roles = serde_json::to_value(host.store.roles()?)?;
     let task = serde_json::to_value(host.store.task(p.task.id)?)?;
+    let mut sibling = host.settings.catalog[0].clone();
+    sibling.model.account = "other-account".into();
+    // No snapshot exists for this sibling. Revoking it by mistake would strip
+    // these speeds, so the unchanged entry proves the account boundary.
+    host.settings.catalog.push(sibling.clone());
     host.settings.runtime.clients[0].executable = p.root.path().join("offline-codex");
     for (plan, ordinary, available, expected) in [
         (
@@ -4172,11 +4290,15 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
             "UPDATE provider_snapshots SET data=?1 WHERE provider='openai' AND account=?2",
             rusqlite::params![serde_json::to_string(&snapshot)?, account],
         )?;
-        host.settings.runtime.policy.allow_codex_credits = true;
+        host.settings
+            .runtime
+            .policy
+            .set_credits(Provider::Codex, &account, true);
         host.settings.catalog[0].speeds = available.clone();
         host.settings.catalog[0].unavailable_speeds.clear();
-        host.dispatch(Request::SetProviderCredits {
+        host.dispatch(Request::SetAccountCredits {
             provider: Provider::Codex,
+            account: account.clone(),
             allowed: false,
         })?;
         assert_eq!(
@@ -4202,17 +4324,20 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
                 })
                 .is_err());
         }
+        assert_eq!(host.settings.catalog[1], sibling);
         assert_eq!(host.store.default_team()?, saved);
         assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
         assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
     }
     db.execute("DELETE FROM provider_snapshots WHERE provider='openai'", [])?;
     host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    host.dispatch(Request::SetProviderCredits {
+    host.dispatch(Request::SetAccountCredits {
         provider: Provider::Codex,
+        account: account.clone(),
         allowed: false,
     })?;
     assert_eq!(host.settings.catalog[0].speeds, vec![Speed::Standard]);
+    assert_eq!(host.settings.catalog[1], sibling);
     Ok(())
 }
 
@@ -4656,7 +4781,10 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allow_codex_credits);
+    assert!(!host.settings.runtime.policy.allows_credits(
+        Provider::Codex,
+        host.settings.runtime.clients[0].account.as_deref().unwrap()
+    ));
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;
@@ -4664,6 +4792,9 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allow_codex_credits);
+    assert!(!host.settings.runtime.policy.allows_credits(
+        Provider::Codex,
+        host.settings.runtime.clients[0].account.as_deref().unwrap()
+    ));
     Ok(())
 }

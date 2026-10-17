@@ -175,15 +175,12 @@ enum NativeRequests {
     let provider: String
     var account: String? = nil
   }
-  struct SetProviderCredits: NativeRequest {
-    static let operation = "set_provider_credits"
+  // Account is ClientConfiguration.account, the verified identity, never its label.
+  struct SetAccountCredits: NativeRequest {
+    static let operation = "set_account_credits"
     typealias Reply = HomeReply
     let provider: String
-    let allowed: Bool
-  }
-  struct SetClaudeCredits: NativeRequest {
-    static let operation = "set_claude_credits"
-    typealias Reply = HomeReply
+    let account: String
     let allowed: Bool
   }
   struct SetLimits: NativeRequest {

@@ -846,8 +846,10 @@ impl ClaudeAttempt {
             .is_some_and(|s| s.preferences.speed == Speed::Fast)
         {
             ensure!(
-                self.policy.allow_claude_credits
-                    && fast_ready(&init)
+                self.policy.allows_credits(
+                    crate::providers::Provider::Claude,
+                    &self.assignment.model.account
+                ) && fast_ready(&init)
                     && protocol::models(&init)?
                         .iter()
                         .any(|m| m.model == self.assignment.model.model && m.supports_fast),
@@ -1085,8 +1087,11 @@ impl ClaudeAttempt {
                     if observed.applied != Some(requested) {
                         observed.reason = Some("The applied speed differs from the requested speed. This usage report provides no reason for the change.".into());
                     }
-                    let unauthorized =
-                        observed.applied == Some(Speed::Fast) && !self.policy.allow_claude_credits;
+                    let unauthorized = observed.applied == Some(Speed::Fast)
+                        && !self.policy.allows_credits(
+                            crate::providers::Provider::Claude,
+                            &self.assignment.model.account,
+                        );
                     store.record_speed_observation(self.state.attempt_id, observed)?;
                     if unauthorized {
                         self.interrupt(store, Outcome::Fallback)?;

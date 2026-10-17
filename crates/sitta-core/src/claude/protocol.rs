@@ -147,7 +147,9 @@ impl ClaudeQuota {
         };
         if self.blocked
             || !self.unsupported.is_empty()
-            || (!extra.disabled && !(p.allow_claude_credits && self.credits_enabled == Some(true)))
+            || (!extra.disabled
+                && !(p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
+                    && self.credits_enabled == Some(true)))
         {
             return false;
         }
@@ -215,7 +217,8 @@ impl ClaudeQuota {
             .is_some_and(|s| s.preferences.speed == Speed::Fast)
         {
             ensure!(
-                p.allow_claude_credits && self.credits_enabled == Some(true),
+                p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
+                    && self.credits_enabled == Some(true),
                 "Could not verify usage credit availability for Claude Fast"
             );
         }
@@ -224,7 +227,9 @@ impl ClaudeQuota {
             .as_ref()
             .context("Could not verify Claude additional billing status")?;
         ensure!(
-            (extra.disabled || (p.allow_claude_credits && self.credits_enabled == Some(true)))
+            (extra.disabled
+                || (p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
+                    && self.credits_enabled == Some(true)))
                 && extra.observed_ms <= now
                 && extra.observed_ms >= 0
                 && rule

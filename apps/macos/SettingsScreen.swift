@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // Settings in the main window (canvas boards 26–29): one Providers page where
-// each account carries its connection, usage caps and the provider's extra
+// each account carries its connection, usage caps and its own extra
 // credits. First run shows the same list. Crews and roles live on the crew screen.
 struct SettingsScreen: View {
   @ObservedObject var model: AppModel
@@ -72,7 +72,6 @@ private struct ProviderCard: View {
         Text(ProviderName.text(provider)).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         if accounts.isEmpty { connect } else {
-          if accounts.contains(where: { $0.account != nil }) { CreditsSwitch(model: model, provider: usageProvider) }
           if multiple {
             Button {
               label = ""
@@ -270,7 +269,9 @@ private struct AccountRow: View {
       }
       .disabled(busyElsewhere || model.busy)
       menu
-    } else {
+    } else if let account = client.account {
+      CreditsSwitch(model: model, provider: client.provider, account: account, label: name)
+        .disabled(busyElsewhere)
       menu
     }
   }
@@ -530,23 +531,19 @@ private enum InheritanceName {
   }
 }
 
-// Off by default for each provider. On, that provider's CLI may use credits
+// Off by default for each account. On, that account's CLI may use credits
 // outside the subscription; API keys stay blocked and limits still apply.
 private struct CreditsSwitch: View {
   @ObservedObject var model: AppModel
   let provider: String
+  let account: String
+  let label: String
 
-  private var client: String { ["openai": "codex", "anthropic": "claude", "google": "gemini"][provider] ?? provider }
   private var allowed: Bool {
-    let policy = model.home?.policy
-    return switch client {
-    case "codex": policy?.allow_codex_credits == true
-    case "claude": policy?.allow_claude_credits == true
-    default: policy?.allow_gemini_credits == true
-    }
+    model.home?.policy.allowsCredits(provider: provider, account: account) == true
   }
   private var tip: String {
-    switch client {
+    switch provider {
     case "claude": "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"
     case "codex": "Allows speeds that use credits outside your plan"
     default: "Allows your personal AI credits"
@@ -558,9 +555,9 @@ private struct CreditsSwitch: View {
       Text("Extra credits").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
       Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
         .accessibilityLabel(tip)
-      Toggle("", isOn: Binding(get: { allowed }, set: { model.setProviderCredits(client, $0) }))
+      Toggle("", isOn: Binding(get: { allowed }, set: { model.setAccountCredits(provider, account: account, $0) }))
         .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
-        .accessibilityLabel("Use \(ProviderName.text(provider)) extra credits")
+        .accessibilityLabel("Use extra credits for \(ProviderName.text(provider)) · \(label)")
     }
 
   }
