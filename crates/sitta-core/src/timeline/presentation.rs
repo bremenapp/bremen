@@ -29,6 +29,8 @@ pub struct RoleHandoff {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimelinePayload {
+    TaskRequested,
+    TaskResumed,
     TaskModelChanged,
     Assignment {
         planned_work: Option<AssignedWork>,
@@ -139,6 +141,13 @@ pub struct MessageReceipt {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MessageDelivery {
+    /// Current authoritative text, including edits; empty for deleted messages.
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default)]
+    pub deleted: bool,
     pub message_id: i64,
     pub state: Option<MessageDeliveryState>,
     pub delivered_ms: Option<i64>,
@@ -362,13 +371,17 @@ pub(super) fn page_facts(
     let mut receipts = Vec::new();
     if version >= 15 {
         for id in messages {
-            let (status, delivery, at, attempt): (
+            let (status, delivery, at, attempt, text, deleted): (
                 String,
                 Option<String>,
                 Option<i64>,
                 Option<i64>,
-            ) = if version >= 24 {
-                db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?
+                Option<String>,
+                bool,
+            ) = if version >= 33 {
+                db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?
+            } else if version >= 24 {
+                db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,None,false)))?
             } else {
                 (
                     db.query_row(
@@ -379,6 +392,8 @@ pub(super) fn page_facts(
                     None,
                     None,
                     None,
+                    None,
+                    false,
                 )
             };
             let state = if status == "cancelled" {
@@ -392,6 +407,12 @@ pub(super) fn page_facts(
                 }
             };
             receipts.push(MessageDelivery {
+                text,
+                deleted,
+                editable: version >= 33
+                    && matches!(status.as_str(), "pending" | "applied")
+                    && delivery.as_deref() == Some("pending")
+                    && !deleted,
                 message_id: id,
                 state,
                 delivered_ms: at,
@@ -574,9 +595,9 @@ pub(crate) fn check_handoff(
     let mut e = entry(
         TimelineKind::Handoff,
         if failed {
-            "검사 실패 후 역할에 반환"
+            "Returned to role after failed checks"
         } else {
-            "검사 통과 후 역할 인계"
+            "Handed off to role after passed checks"
         },
     );
     e.source = Some(previous.source.clone());

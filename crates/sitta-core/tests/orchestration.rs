@@ -536,7 +536,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 page.entries
                     .iter()
                     .filter(|e| e.kind == timeline::TimelineKind::Approval
-                        && e.text == "Antigravity 승인 전달")
+                        && e.text == "Antigravity approval sent")
                     .count(),
                 2
             );
@@ -1225,7 +1225,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        32
+        33
     );
     Ok(())
 }
@@ -3570,7 +3570,7 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.resets_ms > now);
-    assert_eq!(question.reason, "Sitta에 설정한 사용량 상한에 닿았습니다.");
+    assert_eq!(question.reason, "The Sitta usage cap has been reached.");
     assert!(!question.waiting);
     assert!(!question.models.is_empty());
     let page = p.store.timeline(p.task.id, None, 100)?;
@@ -4525,7 +4525,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
     ));
     let next = p.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(next.window, question.window);
-    assert_eq!(next.reason, "제공사가 알려 준 사용 한도에 닿았습니다.");
+    assert_eq!(next.reason, "The provider's usage limit has been reached.");
     assert!(!next.can_continue);
     let flow = p.store.workflow(p.task.id)?.unwrap();
     assert!(p

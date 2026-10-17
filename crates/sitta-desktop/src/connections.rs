@@ -98,7 +98,7 @@ impl Connection {
         database: PathBuf,
         allow_credits: bool,
     ) -> Result<()> {
-        ensure!(!self.busy(), "다른 CLI 연결을 확인하고 있습니다");
+        ensure!(!self.busy(), "Another CLI connection is being verified");
         self.cancelled.store(false, Ordering::Release);
         self.login_active = pending.login;
         let mut snapshot = Snapshot::new(pending.provider);
@@ -139,7 +139,7 @@ impl Connection {
                 }
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
-                    "계정 연결을 취소했습니다"
+                    "Account connection cancelled"
                 );
                 let mut store = Store::open(&database)?;
                 let discovery = client.discover_with_progress(
@@ -157,7 +157,7 @@ impl Connection {
                 );
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
-                    "계정 연결을 취소했습니다"
+                    "Account connection cancelled"
                 );
                 discovery.map(|discovery| Connected {
                     pending,
@@ -165,7 +165,7 @@ impl Connection {
                     discovery,
                 })
             }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("CLI 연결 확인이 중단됐습니다")));
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("CLI connection verification stopped")));
             let _ = sender.send(result);
             crate::bridge::changed();
         }));
@@ -176,7 +176,7 @@ impl Connection {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("CLI 연결 확인이 중단됐습니다"))
+                Err(anyhow::anyhow!("CLI connection verification stopped"))
             }
         };
         self.result = None;
@@ -271,21 +271,19 @@ fn stop_login_child(child: &mut Child) -> Result<()> {
             if error.raw_os_error() != Some(libc::ESRCH)
                 && !sitta_core::supervisor::utility_group_stopped(child)?
             {
-                return Err(error).context("로그인 프로세스를 종료하지 못했습니다");
+                return Err(error).context("Could not stop the sign-in process");
             }
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         while !sitta_core::supervisor::utility_group_stopped(child)? {
             ensure!(
                 Instant::now() < deadline,
-                "로그인 프로세스 그룹의 종료를 확인하지 못했습니다"
+                "Could not confirm sign-in process group termination"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    child
-        .wait()
-        .context("로그인 프로세스를 회수하지 못했습니다")?;
+    child.wait().context("Could not reap the sign-in process")?;
     Ok(())
 }
 fn login_process(
@@ -316,11 +314,7 @@ fn login_process(
         Stdio::null()
     });
     let mut child = LoginChild {
-        child: Some(
-            command
-                .spawn()
-                .context("로그인 CLI를 시작하지 못했습니다")?,
-        ),
+        child: Some(command.spawn().context("Could not start the sign-in CLI")?),
         cleanup_pending: cleanup_pending.clone(),
     };
     let result = (|| {
@@ -328,11 +322,11 @@ fn login_process(
         loop {
             ensure!(
                 !cancelled.load(Ordering::Acquire),
-                "계정 연결을 취소했습니다"
+                "Account connection cancelled"
             );
             ensure!(
                 Instant::now() < deadline,
-                "로그인 시간이 지났습니다. 다시 로그인하세요"
+                "Sign-in timed out. Sign in again."
             );
             // waitid WNOWAIT keeps the process ID owned until the group is cleaned up.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -344,12 +338,12 @@ fn login_process(
                     libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
                 )
             };
-            ensure!(result == 0, "로그인 프로세스의 종료를 확인하지 못했습니다");
+            ensure!(result == 0, "Could not confirm sign-in process termination");
             if info.si_pid != 0 {
                 let status = info.si_status;
                 ensure!(
                     info.si_code == libc::CLD_EXITED && status == 0,
-                    "로그인을 완료하지 못했습니다. 브라우저에서 로그인을 마친 뒤 다시 시도하세요"
+                    "Sign-in is incomplete. Finish signing in through the browser, then try again."
                 );
                 break;
             }
@@ -358,7 +352,7 @@ fn login_process(
         if version {
             ensure!(
                 output.metadata()?.len() <= 4096,
-                "CLI 버전 응답이 너무 큽니다"
+                "The CLI version response is too large"
             );
             output.seek(SeekFrom::Start(0))?;
             let mut text = String::new();
@@ -385,7 +379,7 @@ fn login(
         true,
         cleanup_pending,
     )?
-    .context("CLI 버전을 확인하지 못했습니다")?;
+    .context("Could not verify the CLI version")?;
     client.validate_login_version(&version)?;
     login_process(
         client.login_command()?,
@@ -410,7 +404,7 @@ fn resolve(
     if let Some(path) = explicit {
         ensure!(
             executable(path),
-            "선택한 CLI 경로가 없거나 실행할 수 없습니다: {}",
+            "The selected CLI path is missing or not executable: {}",
             path.display()
         );
         // Keep launcher symlinks: Node and native distributions may resolve
@@ -447,7 +441,7 @@ fn resolve(
     for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         candidates.push(Path::new(directory).join(name));
     }
-    candidates.into_iter().find(|p| executable(p)).with_context(|| format!("{name} CLI를 찾지 못했습니다. 설치·로그인을 확인하거나 실행 파일 경로를 지정하세요"))
+    candidates.into_iter().find(|p| executable(p)).with_context(|| format!("Could not find the {name} CLI. Check installation and sign-in, or specify the executable path."))
 }
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {
     resolve(

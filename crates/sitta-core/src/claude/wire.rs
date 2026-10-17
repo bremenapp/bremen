@@ -34,7 +34,7 @@ impl Wire {
         self.next_id = self
             .next_id
             .checked_add(1)
-            .context("Claude 요청 번호가 넘쳤습니다")?;
+            .context("The Claude request counter overflowed")?;
         data["subtype"] = subtype.into();
         self.send(&json!({"type":"control_request","request_id":id,"request":data}))?;
         Ok(id)
@@ -50,22 +50,19 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Claude 응답을 기다리다 시간이 초과됐습니다")?;
+                .context("Timed out waiting for Claude")?;
             if response_id(&value) == Some(id.as_str()) {
                 return response(value);
             }
             event(self, value)?;
-            ensure!(
-                Instant::now() < deadline,
-                "Claude 응답을 기다리다 시간이 초과됐습니다"
-            );
+            ensure!(Instant::now() < deadline, "Timed out waiting for Claude");
         }
     }
     pub fn reply(&mut self, id: &str, data: Value) -> Result<()> {
         self.send(&json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":data}}))
     }
     pub fn deny(&mut self, id: &str) -> Result<()> {
-        self.send(&json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Sitta에서 허용하지 않은 기능입니다"}}))
+        self.send(&json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Sitta does not allow this feature"}}))
     }
 }
 pub(super) fn response_id(v: &Value) -> Option<&str> {
@@ -76,11 +73,11 @@ pub(super) fn response_id(v: &Value) -> Option<&str> {
 pub(super) fn response(v: Value) -> Result<Value> {
     ensure!(
         v.pointer("/response/subtype").and_then(Value::as_str) == Some("success"),
-        "Claude 제어 요청이 실패했습니다"
+        "The Claude control request failed"
     );
     v.pointer("/response/response")
         .cloned()
-        .context("Claude 제어 응답이 없습니다")
+        .context("The Claude control response is missing")
 }
 pub(super) fn mcp_specs() -> Value {
     let mut value = file_tools::specs();
@@ -93,11 +90,11 @@ pub(super) fn mcp_reply(wire: &mut Wire, value: &Value, result: Value) -> Result
     let id = super::protocol::text(value, "request_id")?;
     let message = value
         .pointer("/request/message")
-        .context("Claude MCP 메시지가 없습니다")?;
+        .context("The Claude MCP message is missing")?;
     let response = if let Some(id) = message.get("id") {
         ensure!(
             id.is_string() || id.is_i64(),
-            "Claude MCP 요청 번호가 잘못됐습니다"
+            "Invalid Claude MCP request ID"
         );
         json!({"mcp_response":{"jsonrpc":"2.0","id":id,"result":result}})
     } else {
@@ -108,19 +105,19 @@ pub(super) fn mcp_reply(wire: &mut Wire, value: &Value, result: Value) -> Result
 pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
     ensure!(
         value.get("type").and_then(Value::as_str) == Some("control_request"),
-        "Claude 메타데이터 연결에 예상하지 않은 이벤트가 도착했습니다"
+        "An unexpected event arrived on the Claude metadata connection"
     );
     let request = value
         .get("request")
-        .context("Claude 제어 요청이 없습니다")?;
+        .context("The Claude control request is missing")?;
     ensure!(
         super::protocol::text(request, "subtype")? == "mcp_message"
             && super::protocol::text(request, "server_name")? == "sitta",
-        "Claude 외부 도구 연결이 감지됐습니다"
+        "An external Claude tool connection was detected"
     );
     let message = request
         .get("message")
-        .context("Claude MCP 메시지가 없습니다")?;
+        .context("The Claude MCP message is missing")?;
     let result = match super::protocol::text(message, "method")? {
         "initialize" => {
             ensure!(
@@ -128,7 +125,7 @@ pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
                     .pointer("/params/protocolVersion")
                     .and_then(Value::as_str)
                     == Some("2025-11-25"),
-                "검증하지 않은 MCP 버전입니다"
+                "Unverified MCP version"
             );
             json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sitta","version":env!("CARGO_PKG_VERSION")}})
         }
@@ -136,7 +133,7 @@ pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
         "notifications/initialized" | "notifications/cancelled" | "ping" => json!({}),
         _ => {
             wire.deny(super::protocol::text(&value, "request_id")?)?;
-            anyhow::bail!("Claude 메타데이터 단계에서 도구 실행을 요청했습니다");
+            anyhow::bail!("Claude requested tool execution during metadata discovery");
         }
     };
     mcp_reply(wire, &value, result)

@@ -60,7 +60,7 @@ impl ThreadSignals {
         let error = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &empty, &mut previous) };
         if error != 0 {
             return Err(std::io::Error::from_raw_os_error(error))
-                .context("앱 실행 스레드의 신호 설정을 준비하지 못했습니다");
+                .context("Could not configure signals for the app runtime thread");
         }
         Ok(Self(previous))
     }
@@ -72,14 +72,14 @@ impl Drop for ThreadSignals {
 }
 
 fn dispatch(input: &[u8]) -> Result<Value> {
-    anyhow::ensure!(input.len() <= 1024 * 1024, "앱 요청이 너무 큽니다");
+    anyhow::ensure!(input.len() <= 1024 * 1024, "The app request is too large");
     let request: Request = serde_json::from_slice(input)?;
     let mut host = APP
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .map_err(|_| anyhow::anyhow!("앱 실행기가 중단됐습니다. 앱을 다시 실행하세요"))?;
+        .map_err(|_| anyhow::anyhow!("The app runtime stopped unexpectedly. Restart the app."))?;
     if let Request::Open { directory } = request {
-        anyhow::ensure!(host.is_none(), "앱이 이미 열려 있습니다");
+        anyhow::ensure!(host.is_none(), "The app is already open");
         *host = Some(AppHost::open(&directory)?);
         return host
             .as_mut()
@@ -92,7 +92,7 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     }
     let result = host
         .as_mut()
-        .context("앱을 먼저 열어야 합니다")?
+        .context("Open the app first")?
         .dispatch(request)?;
     if shutdown {
         *host = None;
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
         .unwrap_or_else(|error| error.into_inner())
         .pending = false;
     let result = std::panic::catch_unwind(|| {
-        anyhow::ensure!(!input.is_null(), "빈 앱 요청입니다");
+        anyhow::ensure!(!input.is_null(), "The app request is empty");
         let _signals = ThreadSignals::unblocked()?;
         dispatch(unsafe { CStr::from_ptr(input) }.to_bytes())
     });
@@ -127,7 +127,7 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
         Ok(Err(error)) => failure_response(&error),
         Err(_) => {
-            json!({ "ok": false, "error": "앱 실행기가 예기치 않게 중단됐습니다. 작업 상태를 확인한 뒤 앱을 다시 실행하세요" })
+            json!({ "ok": false, "error": "The app runtime stopped unexpectedly. Check the task state, then restart the app." })
         }
     };
     CString::new(response.to_string()).unwrap().into_raw()

@@ -138,7 +138,7 @@ fn snapshot_does_not_mix_a_concurrent_commit_with_its_first_read() -> Result<()>
     assert_eq!(after.question, None);
     assert_eq!(after.pending_messages, 1);
     assert!(after.can_run && after.can_cancel);
-    assert!(after.status.as_deref().unwrap().contains("중단"));
+    assert!(after.status.as_deref().unwrap().contains("interrupted"));
     assert!(c.store.db.is_autocommit());
     Ok(())
 }
@@ -362,6 +362,77 @@ fn next_instruction_is_hidden_during_execution_questions_and_cleanup() -> Result
     assert!(
         c.snapshot()?.next_instruction.is_none(),
         "cancelling a pending message cannot restore an old suggestion"
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_message_edits_and_deletion_are_atomic_and_refresh_history() -> Result<()> {
+    let (root, mut controller, _) = fixture()?;
+    let id = controller.task_id;
+    controller.store.send_message(id, "queue-1", "original")?;
+    let message = controller.store.user_messages(id, 0, 10)?[0].id;
+    let action = |text: &str, expected: &str| Action::EditPendingMessage {
+        session: "view".into(),
+        message_id: message,
+        expected_text: expected.into(),
+        text: text.into(),
+    };
+    controller.apply(action("edited", "original"))?;
+    assert!(controller.apply(action("stale", "original")).is_err());
+    assert!(controller.apply(action(" ", "edited")).is_err());
+    assert_eq!(controller.store.user_messages(id, 0, 10)?[0].text, "edited");
+    assert_eq!(controller.store.pending_messages(id)?, 1);
+    let reader = crate::timeline::TimelineReader::open(&root.path().join("tasks.sqlite"))?;
+    let page = reader.page(id, None, 100)?;
+    let receipt = page
+        .messages
+        .iter()
+        .find(|m| m.message_id == message)
+        .unwrap();
+    assert_eq!(receipt.text.as_deref(), Some("edited"));
+    assert!(receipt.editable && !receipt.deleted);
+    assert!(page
+        .entries
+        .iter()
+        .filter(|e| matches!(e.reference, Some(crate::timeline::TimelineReference::Message(id)) if id == message))
+        .all(|e| e.detail == "edited"));
+    controller.apply(Action::DeletePendingMessage {
+        session: "view".into(),
+        message_id: message,
+        expected_text: "edited".into(),
+    })?;
+    assert_eq!(controller.store.pending_messages(id)?, 0);
+    let page = reader.page(id, None, 100)?;
+    let receipt = page
+        .messages
+        .iter()
+        .find(|m| m.message_id == message)
+        .unwrap();
+    assert!(receipt.deleted && !receipt.editable);
+    assert_eq!(receipt.text.as_deref(), Some(""));
+    assert!(controller.apply(action("revive", "")).is_err());
+    // A concurrent store can claim a queued message; no stale edit can alter it.
+    controller.store.send_message(id, "queue-2", "delivered")?;
+    let next = controller.store.user_messages(id, message, 10)?[0].id;
+    let other = Store::open(&root.path().join("tasks.sqlite"))?;
+    for delivery in ["sending", "delivered", "handled"] {
+        other.db.execute(
+            "UPDATE user_messages SET delivery=?2 WHERE id=?1",
+            params![next, delivery],
+        )?;
+        assert!(controller
+            .store
+            .change_pending_message(id, next, "delivered", Some("changed"))
+            .is_err());
+        assert!(controller
+            .store
+            .change_pending_message(id, next, "delivered", None)
+            .is_err());
+    }
+    assert_eq!(
+        controller.store.user_messages(id, message, 10)?[0].text,
+        "delivered"
     );
     Ok(())
 }

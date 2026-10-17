@@ -159,7 +159,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .all(|r| r.definition.model.is_none()));
     let team = host.store.default_team()?.reference;
     let view = host.dispatch(Request::CreateTask {
-        project: p.workspace.clone(),
+        project: Some(p.workspace.clone()),
         mode: WorkspaceMode::Current,
         base: "HEAD".into(),
         team,
@@ -482,7 +482,7 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
     fs::write(p.workspace.join("file"), "dirty")?;
     let team = host.store.default_team()?.reference;
     let value = host.dispatch(Request::CreateTask {
-        project: p.workspace.clone(),
+        project: Some(p.workspace.clone()),
         mode: WorkspaceMode::GitWorktree,
         base: "HEAD".into(),
         team,
@@ -669,10 +669,37 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert(
         "receipt".into(),
         serde_json::to_value(MessageDelivery {
+            text: Some("Pending instruction".into()),
+            editable: false,
+            deleted: false,
             message_id: 7,
             state: Some(MessageDeliveryState::Delivered),
             delivered_ms: Some(150),
             attempt_id: Some(42),
+        })?,
+    );
+    replies.insert(
+        "pending_receipt".into(),
+        serde_json::to_value(MessageDelivery {
+            text: Some("Edited instruction".into()),
+            editable: true,
+            deleted: false,
+            message_id: 8,
+            state: Some(MessageDeliveryState::Pending),
+            delivered_ms: None,
+            attempt_id: None,
+        })?,
+    );
+    replies.insert(
+        "deleted_receipt".into(),
+        serde_json::to_value(MessageDelivery {
+            text: Some("".into()),
+            editable: false,
+            deleted: true,
+            message_id: 9,
+            state: Some(MessageDeliveryState::Cancelled),
+            delivered_ms: None,
+            attempt_id: None,
         })?,
     );
     replies.insert(
@@ -710,6 +737,18 @@ fn native_contract_matches_swift() -> Result<()> {
             RoleSymbol::Cursor,
         ])?,
     );
+    for (key, payload) in [
+        (
+            "task_requested_payload",
+            sitta_core::timeline::TimelinePayload::TaskRequested,
+        ),
+        (
+            "task_resumed_payload",
+            sitta_core::timeline::TimelinePayload::TaskResumed,
+        ),
+    ] {
+        replies.insert(key.into(), serde_json::to_value(payload)?);
+    }
     replies.insert(
         "model_change_payload".into(),
         serde_json::to_value(sitta_core::timeline::TimelinePayload::TaskModelChanged)?,
@@ -939,7 +978,7 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert(
         "created".into(),
         host.dispatch(Request::CreateTask {
-            project: p.workspace.clone(),
+            project: Some(p.workspace.clone()),
             mode: WorkspaceMode::Current,
             base: "HEAD".into(),
             team,
@@ -952,6 +991,18 @@ fn native_contract_matches_swift() -> Result<()> {
             project: p.workspace.clone(),
         })?,
     );
+    let chat = host.store.create_chat_task_notified(
+        "Contract chat",
+        &CrewSelection::Team { team },
+        |_| {},
+    )?;
+    let chat_home = host.home(None)?;
+    assert!(chat_home["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == chat.id));
+    replies.insert("home_chat".into(), chat_home);
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
     let (cleanup_project, mut cleanup_host) = fixture()?;
@@ -996,7 +1047,10 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 74);
+    assert_eq!(requests.len(), 78);
+    assert!(requests.iter().any(
+        |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
+    ));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::BeginAccountLogin {
@@ -1064,6 +1118,23 @@ fn native_contract_matches_swift() -> Result<()> {
                 choice: LimitChoice::ContinueTo100,
                 ..
             },
+            ..
+        }
+    )));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::CreateCrewTask { project: None, .. })));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::EditPendingMessage { .. },
+            ..
+        }
+    )));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::DeletePendingMessage { .. },
             ..
         }
     )));
@@ -1210,7 +1281,7 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
     assert!(info["git"].is_null());
     let team = host.store.default_team()?.reference;
     let created = host.dispatch(Request::CreateTask {
-        project: p.workspace.clone(),
+        project: Some(p.workspace.clone()),
         mode: WorkspaceMode::Current,
         base: "HEAD".into(),
         team,
@@ -1926,7 +1997,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         p.mode(FixtureProvider::Codex, "quota-high")?;
         let request = if kind == "legacy" {
             Request::CreateTaskWithRoles {
-                project: p.workspace.clone(),
+                project: Some(p.workspace.clone()),
                 mode,
                 base: "HEAD".into(),
                 roles: roles.clone(),
@@ -1935,7 +2006,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
             }
         } else {
             Request::CreateCrewTask {
-                project: p.workspace.clone(),
+                project: Some(p.workspace.clone()),
                 mode,
                 base: "HEAD".into(),
                 crew,
@@ -2124,6 +2195,9 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
     let limit = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let question = limit.limit_question.as_ref().unwrap();
+    assert_eq!(question.reason, "The Sitta usage cap has been reached.");
+    assert!(question.text().contains("reached the usage limit"));
     response(
         &p,
         &host,
@@ -3116,161 +3190,11 @@ fn cli_switch_cannot_replace_a_running_runtime() -> Result<()> {
     run(&mut host)?;
     assert!(host.runtime.has_active_work());
     let error = host.switch_cli(original.clone()).unwrap_err().to_string();
-    assert!(error.contains("실행 중인 작업"), "{error}");
+    assert!(error.contains("running tasks"), "{error}");
     assert_eq!(
         host.settings.runtime.clients[0].executable,
         original.executable
     );
-    host.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
-#[test]
-fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_choices(
-) -> Result<()> {
-    let p = Project::new()?;
-    let client = p.fixture(FixtureProvider::Codex)?;
-    let mut host = AppHost::open(p.root.path())?;
-    host.dispatch(Request::Connect {
-        client: Client::new(Provider::Codex, client.executable),
-        workspace: Some(p.workspace.clone()),
-        max_percent: 90.0,
-        limits: BTreeMap::new(),
-    })?;
-    let roles = host.store.roles()?;
-    assert_eq!(roles.len(), 8);
-    assert!(roles.iter().all(|role| role.definition.model.is_none()));
-    let original_teams = host.store.teams()?;
-    let original_task = host.store.task_execution_snapshot(p.task.id)?;
-    let model = host.settings.catalog[0].model.clone();
-    let choices = RoleModelRecommendations {
-        roles: roles
-            .iter()
-            .map(|role| RoleModelRecommendation {
-                role: role.reference,
-                model: model.clone(),
-                effort: "high".into(),
-                reason: "연결된 모델의 지원 effort와 역할 지침을 확인했습니다.".into(),
-            })
-            .collect(),
-    };
-    let assessment = Assessment {
-        summary: "역할별 추천을 검토했습니다".into(),
-        evidence: "요청에 포함된 일곱 역할과 모델 목록을 비교했습니다".into(),
-        limitations: vec!["성능 측정은 하지 않았습니다".into()],
-    };
-    let decision = flow::Decision {
-        next_instruction: None,
-        notes: vec![],
-        pull_request: None,
-        response: Some(serde_json::to_string(&choices)?),
-        plan: Some(TaskPlan {
-            responsibilities: vec![RoleResponsibility {
-                role: "orchestrator".into(),
-                scope: "모든 역할의 모델과 effort 추천".into(),
-                acceptance: "연결된 모델 목록에서 각 역할에 맞는 값을 제안".into(),
-                requires_review: false,
-            }],
-            omitted: vec![],
-            reason: "Lead가 제공된 목록으로 추천할 수 있습니다".into(),
-        }),
-        contribution: Some(assessment.clone()),
-        progress: Progress {
-            completed: vec!["역할별 추천 작성".into()],
-            remaining: vec![],
-            constraints: vec![],
-        },
-        action: flow::Action::Complete { assessment },
-    };
-    p.mode(FixtureProvider::Codex, "workflow")?;
-    fs::write(
-        p.root.path().join("codex/workflow.json"),
-        serde_json::to_vec(&json!({"text":serde_json::to_string(&decision)?,"write":null}))?,
-    )?;
-    let created = host.dispatch(Request::RecommendRoles {
-        model: model.clone(),
-        effort: "high".into(),
-    })?;
-    let task_id = created["task_id"].as_i64().unwrap();
-    assert!(created["run_error"].is_null(), "{created}");
-    let settled = wait(&host, |s| !s.running)?;
-    assert_eq!(
-        host.store.task(task_id)?.state,
-        TaskState::Completed,
-        "{settled:?}"
-    );
-    assert_eq!(host.store.roles()?, roles);
-    assert_eq!(host.store.teams()?, original_teams);
-    assert!(host.settings.projects.is_empty());
-    let report = host.store.report(task_id)?;
-    assert_eq!(report.attempts.len(), 1);
-    assert_eq!(report.attempts[0].attempt.assignment.model, model);
-    let preview = host.dispatch(Request::RoleRecommendations { task_id })?;
-    assert_eq!(preview["roles"].as_array().unwrap().len(), 8);
-    let revision = preview["revision"].as_i64().unwrap();
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let mut host = AppHost::open(p.root.path())?;
-    assert_eq!(
-        host.dispatch(Request::RoleRecommendations { task_id })?,
-        preview
-    );
-    // Stale previews cannot apply even if the proposed model remains supported.
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendation {
-            task_id,
-            revision: revision - 1,
-            role: roles[0].reference
-        })
-        .is_err());
-    for role in &roles {
-        let saved = host.dispatch(Request::ApplyRoleRecommendation {
-            task_id,
-            revision,
-            role: role.reference,
-        })?;
-        let saved: RoleRevision = serde_json::from_value(saved)?;
-        assert_eq!(saved.definition.model, Some(model.clone()));
-        let mut expected = role.definition.clone();
-        expected.model = Some(model.clone());
-        expected.effort = Some("high".into());
-        assert_eq!(saved.definition, expected);
-    }
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendation {
-            task_id,
-            revision,
-            role: roles[0].reference
-        })
-        .is_err());
-    assert_eq!(
-        host.store.task_execution_snapshot(p.task.id)?,
-        original_task
-    );
-    assert_eq!(host.store.teams()?.len(), 1);
-    assert_eq!(host.store.default_team()?.config.roles.len(), 4);
-    assert!(host
-        .store
-        .default_team()?
-        .config
-        .roles
-        .iter()
-        .all(|role| role.execution.model == Some(Preference::Fixed(model.clone()))));
-    // The same entry point must stop on a subscription limit before a model call.
-    p.mode(FixtureProvider::Codex, "quota-high")?;
-    let blocked = host.dispatch(Request::RecommendRoles {
-        model,
-        effort: "high".into(),
-    })?;
-    let blocked_id = blocked["task_id"].as_i64().unwrap();
-    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
-    assert!(question.limit_question.is_some());
-    assert!(host.store.report(blocked_id)?.attempts.is_empty());
-    assert!(host
-        .dispatch(Request::RoleRecommendations {
-            task_id: blocked_id
-        })
-        .is_err());
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
@@ -3502,7 +3426,7 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
     wait(&host, |s| !s.running)?;
     init_creation_project(&p)?;
     let response = host.dispatch(Request::CreateTask {
-        project: p.workspace.clone(),
+        project: Some(p.workspace.clone()),
         mode: WorkspaceMode::Current,
         base: "".into(),
         team: host.store.default_team()?.reference,
@@ -3814,7 +3738,7 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     assert!(failed["connection"]["error"]
         .as_str()
         .unwrap()
-        .contains("실행"));
+        .contains("missing or not executable"));
     assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
     assert_eq!(host.store.task(p.task.id)?.workspace, task.workspace);
     let client = host.settings.runtime.clients[0].clone();
@@ -4287,7 +4211,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
         );
         assert_eq!(
             host.settings.runtime.clients[0].label.as_deref(),
-            Some("기존 계정")
+            Some("Existing account")
         );
         fs::write(root.join("login-fails"), "")?;
         host.dispatch(Request::BeginAccountLogin {
@@ -4314,7 +4238,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
         assert!(duplicate["connection"]["error"]
             .as_str()
             .unwrap()
-            .contains("이미 등록한 계정"));
+            .contains("already registered"));
         assert_eq!(host.settings.catalog.len(), 1);
         assert!(host.settings.runtime.clients[1].account.is_none());
         assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
@@ -4338,5 +4262,133 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
             .all(|limit| limit.max_percent == 90.));
         assert!(!root.join("account-turns").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting_history(
+) -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let old_folder = host.directory.join("role-recommendations");
+    fs::create_dir_all(&old_folder)?;
+    fs::write(old_folder.join("preserved.txt"), "history")?;
+    let legacy = host
+        .store
+        .create_task("Legacy recommendation result", &old_folder)?;
+    host.settings
+        .projects
+        .extend([old_folder.clone(), host.directory.join("discovery")]);
+    host.settings.project_preferences.insert(
+        old_folder.clone(),
+        ProjectPreferences {
+            display_name: Some("Legacy".into()),
+            hidden: false,
+        },
+    );
+    let saved = host.store.task(legacy.id)?;
+    let request = serde_json::from_value(json!({"op":"create_crew_task",
+        "crew":{"kind":"team","team":host.store.default_team()?.reference}, "request":"Start a chat"}))?;
+    let pending = host.dispatch(request)?;
+    let operation_id = pending["operation_id"].as_str().unwrap();
+    let finished = host.finish_creation(operation_id, true)?;
+    assert_eq!(finished["state"], "ready");
+    let result = &finished["result"];
+    assert!(result["git_start"].is_null());
+    let id = result["task_id"].as_i64().unwrap();
+    let task = host.store.task(id)?;
+    assert!(task.workspace.starts_with(host.directory.join("chats")));
+    wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let home = host.home(None)?;
+    assert!(home["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id));
+    assert!(home["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == legacy.id));
+    assert!(!home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id));
+    assert!(home["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|path| !host.internal_workspace(Path::new(path.as_str().unwrap()))));
+    assert!(home["project_preferences"]
+        .get(old_folder.to_str().unwrap())
+        .is_none());
+    assert_eq!(home["next_before"], p.task.id);
+    assert_eq!(host.store.task(legacy.id)?.request, saved.request);
+    assert_eq!(host.store.task(legacy.id)?.workspace, saved.workspace);
+    assert_eq!(
+        fs::read_to_string(old_folder.join("preserved.txt"))?,
+        "history"
+    );
+    // The removed operations cannot be dispatched, including for legacy tasks.
+    for op in [
+        "recommend_roles",
+        "role_recommendations",
+        "apply_role_recommendation",
+    ] {
+        assert!(serde_json::from_value::<Request>(json!({"op":op,"task_id":legacy.id})).is_err());
+    }
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(p.root.path())?;
+    assert!(host.home(None)?["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id));
+    assert_eq!(host.store.task(id)?.workspace, task.workspace);
+    Ok(())
+}
+
+#[test]
+fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let ceilings = host.settings.runtime.policy.models[0]
+        .limits
+        .iter()
+        .map(|limit| (limit.window.clone(), 100.0))
+        .collect();
+    host.dispatch(Request::SetLimits {
+        provider: Provider::Codex,
+        account: None,
+        limits: ceilings,
+    })?;
+    response(
+        &p,
+        &host,
+        flow::Action::Ask {
+            question: "Above saved cap".into(),
+        },
+    )?;
+    fs::write(p.root.path().join("codex/native-quota"), "95")?;
+    run(&mut host)?;
+    let done = wait(&host, |s| {
+        !s.running && s.question.as_deref() == Some("Above saved cap")
+    })?;
+    assert!(done.limit_question.is_none());
+    assert_eq!(
+        host.settings.runtime.policy.models[0].limits[0].max_percent,
+        100.0
+    );
+    assert!(!host.settings.runtime.policy.allow_codex_credits);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(p.root.path())?;
+    assert_eq!(
+        host.settings.runtime.policy.models[0].limits[0].max_percent,
+        100.0
+    );
+    assert!(!host.settings.runtime.policy.allow_codex_credits);
     Ok(())
 }

@@ -488,7 +488,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 32, "database requires a newer Sitta version");
+            ensure!(version <= 33, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -509,7 +509,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 32, "database requires a newer Sitta version");
+        ensure!(version <= 33, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -682,6 +682,29 @@ impl Store {
                 AND json_extract(data,'$.source') IS NULL
                 AND json_extract(data,'$.payload') IS NULL;
                 PRAGMA user_version=32;")?;
+        }
+        if version < 33 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);")?;
+            let has_deleted: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('user_messages') WHERE name='deleted')",
+                [], |r| r.get(0),
+            )?;
+            if !has_deleted {
+                tx.execute_batch(
+                    "ALTER TABLE user_messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
+            // Remove obsolete recommendation provenance, retaining every pinned choice.
+            tx.execute("UPDATE team_revisions SET data=json_remove(data,'$.origin') WHERE json_type(data,'$.origin') IS NOT NULL", [])?;
+            // Enrich legacy host events without changing their displayed text.
+            tx.execute_batch("UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_requested\"}'))
+                WHERE json_extract(data,'$.kind')='task'
+                AND json_extract(data,'$.text') IN ('작업 요청','작업 요청 · 작업 공간 준비')
+                AND json_extract(data,'$.source') IS NULL AND json_extract(data,'$.payload') IS NULL;
+                UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_resumed\"}'))
+                WHERE json_extract(data,'$.kind')='task' AND json_extract(data,'$.text')='작업 재개'
+                AND json_extract(data,'$.source') IS NULL AND json_extract(data,'$.payload') IS NULL;")?;
+            tx.pragma_update(None, "user_version", 33)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;

@@ -43,7 +43,7 @@ impl ModelCapabilities {
             !self.unavailable_speeds.iter().any(|v| v.value == speed)
                 && (self.speeds.contains(&speed)
                     || (speed == Speed::Standard && self.speeds.is_empty())),
-            "선택한 speed를 이 모델·계정에서 사용할 수 없습니다. 지원하는 값을 다시 선택하세요"
+            "This speed is unavailable for the selected model and account. Select a supported speed."
         );
         Ok(())
     }

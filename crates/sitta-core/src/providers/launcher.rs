@@ -37,7 +37,7 @@ pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
             .chain(std::env::split_paths(&inherited).filter(|path| path != &directory));
         command.env.insert(
             "PATH".into(),
-            std::env::join_paths(paths).context("CLI 런타임 검색 경로를 만들 수 없습니다")?,
+            std::env::join_paths(paths).context("Could not create the CLI runtime search path")?,
         );
     }
     Ok(command)

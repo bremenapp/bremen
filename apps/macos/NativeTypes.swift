@@ -90,23 +90,6 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
   var id: Int64 { reference.id }
 }
 
-// A completed model's advice, bound to the role revisions it saw. A preview
-// does not change settings; each Apply action rechecks the saved task and role.
-struct RoleRecommendationPreview: Decodable, Sendable {
-  struct Choice: Decodable, Sendable, Identifiable {
-    let role: RoleReference
-    let model: ModelIdentity
-    let effort: Effort
-    let reason: String
-    var id: Int64 { role.id }
-    var effortLabel: String {
-      switch effort { case .modelDefined: return "Model default"; case .level(let value): return value }
-    }
-  }
-  let revision: Int64
-  let roles: [Choice]
-}
-
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
   let effort: EffortSupport
@@ -424,7 +407,9 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
   var id: Int64 { reference.id }
 }
 
-// Continue-to-100 needs a known window/reset and applies only to this task/model/window/reset.
+// can_continue permits continueTo100 only for a Sitta cap
+// with a known, unexpired reset. A provider limit cannot be bypassed.
+// Continue-to-100 applies only to this task/model/window/reset.
 // waiting describes an explicit wait in the current app session; restart does not resume it.
 struct LimitQuestion: Codable, Equatable, Sendable {
   var window: String? = nil
@@ -784,6 +769,11 @@ struct HomeReply: Decodable, Sendable {
   let response_needed: UInt64
   let usage: [ProviderUsage]
   let tasks: [TaskRow]
+  // Folderless tasks and legacy internal tasks. Their workspaces are managed by
+  // Sitta and never appear in projects or project_preferences. Existing IDs stay intact.
+  let chats: [TaskRow]
+  // Cursor for the combined tasks + chats page; nil means the page is empty.
+  @RequiredNullable var next_before: Int64?
   let teams: [TeamRow]
   let default_team: ExecutionReference
   let clients: [ClientConfiguration]
@@ -803,6 +793,7 @@ struct PolicyReply: Decodable, Sendable {
   let allow_claude_credits: Bool?
   struct Limit: Decodable, Sendable {
     let window: String
+    // 100 means no earlier Sitta cap; subscription exhaustion and API blocks still apply.
     let max_percent: Double
   }
   struct Model: Decodable, Sendable {
@@ -1021,14 +1012,18 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   case messageDelivery([Int64])
   case tool(ToolActivity)
   // Stable event identity; display text may change independently.
-  case taskModelChanged
+  case taskModelChanged, taskRequested, taskResumed
   private enum Key: String, CodingKey {
     case kind, planned_work, end_reason, assessment, handoff, ids, activity
   }
-  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed }
+  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed, task_requested, task_resumed }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(Kind.self, forKey: .kind) {
+    case .task_requested:
+      self = .taskRequested
+    case .task_resumed:
+      self = .taskResumed
     case .task_model_changed:
       self = .taskModelChanged
     case .assignment:
@@ -1048,6 +1043,10 @@ enum TimelinePayload: Codable, Equatable, Sendable {
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .taskRequested:
+      try fields.encode(Kind.task_requested, forKey: .kind)
+    case .taskResumed:
+      try fields.encode(Kind.task_resumed, forKey: .kind)
     case .taskModelChanged:
       try fields.encode(Kind.task_model_changed, forKey: .kind)
     case .assignment(let work):
@@ -1124,11 +1123,32 @@ struct MessageReceipt: Codable, Equatable, Sendable {
 // Uses MessageReceipt semantics. IDs let later pages update earlier follow-ups;
 // the initial request receipt refreshes through TimelineTask on every page.
 struct MessageDelivery: Codable, Equatable, Sendable {
+  // Authoritative current text for a follow-up; nil in historical snapshots.
+  // An edit receipt refreshes the original message. Deleted messages have empty text.
+  var text: String? = nil
+  // Undelivered messages can request edits; admitted execution may temporarily
+  // refuse them. The store rechecks atomically and expected_text rejects stale edits.
+  var editable: Bool = false
+  // A deletion tombstone. Suppress the original message; do not treat it as new input.
+  var deleted: Bool = false
   enum State: String, Codable, Sendable { case pending, delivered, handled, cancelled }
   let message_id: Int64
   let state: State?
   let delivered_ms: Int64?
   let attempt_id: Int64?
+  private enum CodingKeys: String, CodingKey {
+    case text, editable, deleted, message_id, state, delivered_ms, attempt_id
+  }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    text = try fields.decodeIfPresent(String.self, forKey: .text)
+    editable = try fields.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+    deleted = try fields.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
+    message_id = try fields.decode(Int64.self, forKey: .message_id)
+    state = try fields.decodeIfPresent(State.self, forKey: .state)
+    delivered_ms = try fields.decodeIfPresent(Int64.self, forKey: .delivered_ms)
+    attempt_id = try fields.decodeIfPresent(Int64.self, forKey: .attempt_id)
+  }
 }
 // Listing does not reconstruct workers. A saved lease after restart needs recovery;
 // a saved limit is a question until explicitly answered. Unknown history gives nil

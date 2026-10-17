@@ -128,7 +128,7 @@ impl CodexQuota {
                     && self.credits_observed_ms.is_some_and(|at| at >= 0
                         && at <= now
                         && rule.limits.iter().all(|limit| now - at <= limit.max_age_ms)),
-                "Codex 추가 크레딧 사용 허용 또는 CLI의 과금 상태를 확인해야 합니다"
+                "Check permission to use additional Codex credits or the CLI billing status"
             );
         }
         let blocked = self.blocked_products.contains(&assignment.model.product);
@@ -164,7 +164,7 @@ impl CodexQuota {
     pub(super) fn check_usage(&self, allow_credits: bool) -> Result<()> {
         ensure!(
             self.ordinary_usage_allowed == Some(true) || (allow_credits && self.credits_ready()),
-            "Codex 구독 포함 사용량 또는 허용된 추가 크레딧 경로를 확인할 수 없습니다"
+            "Could not verify included Codex usage or an authorized additional-credit path"
         );
         Ok(())
     }

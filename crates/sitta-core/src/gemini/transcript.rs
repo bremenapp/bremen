@@ -47,7 +47,7 @@ pub(super) fn child_report(root: &Path, session: &str) -> anyhow::Result<(Option
         }
         anyhow::ensure!(
             count <= LINE_LIMIT && line.last() == Some(&b'\n'),
-            "Gemini 하위 응답 기록이 불완전하거나 너무 큽니다"
+            "Gemini subagent response history is incomplete or too large"
         );
         let row: Report = serde_json::from_slice(&line)?;
         if row.source == "MODEL" && row.kind == "PLANNER_RESPONSE" && row.status == "DONE" {

@@ -35,9 +35,9 @@ impl DecisionRepair {
 
     pub fn status(&self) -> String {
         if self.repeated {
-            format!("같은 종류의 응답 오류가 반복돼 보완을 멈췄습니다: {}. 후속 메시지로 작업 방향을 알려 주세요", self.reason)
+            format!("Response repair stopped after the same error recurred: {}. Send a follow-up to guide the task.", self.reason)
         } else {
-            format!("모델 응답을 보완할 준비가 됐습니다: {}. 실행하면 같은 담당 모델이 저장된 작업을 확인해 이어갑니다", self.reason)
+            format!("Ready to repair the model response: {}. Running will let the same assigned model review the saved work and continue.", self.reason)
         }
     }
 }

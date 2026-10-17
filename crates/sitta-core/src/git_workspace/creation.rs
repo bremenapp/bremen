@@ -65,7 +65,7 @@ impl GitCreationControl {
     pub fn check(&self) -> Result<()> {
         ensure!(
             !self.cancelled.load(Ordering::SeqCst),
-            "작업 공간 생성을 취소했습니다"
+            "Workspace creation cancelled"
         );
         Ok(())
     }
@@ -111,7 +111,7 @@ pub(super) fn wait_git(child: &mut Child, lock: &Lock) -> std::io::Result<ExitSt
             }
             ensure!(
                 !stopping.is_some_and(|at| at.elapsed() > Duration::from_secs(2)),
-                "Git 전송 프로세스의 종료를 확인하지 못했습니다"
+                "Could not confirm Git transfer process termination"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -157,13 +157,13 @@ impl Store {
                 .iter()
                 .find(|b| b.default)
                 .map(|b| b.reference.clone())
-                .context("기본 브랜치를 찾지 못했습니다. 시작 브랜치를 선택하세요")?
+                .context("The default branch was not found. Select a starting branch.")?
         } else {
             base.to_owned()
         };
         ensure!(
             selected.len() <= 1024 && !selected.starts_with('-'),
-            "시작 브랜치를 확인하세요"
+            "Check the starting branch"
         );
         if selected != "HEAD" && !selected.starts_with("refs/") {
             let local_ref = format!("refs/heads/{selected}");
@@ -199,7 +199,7 @@ impl Store {
         let branch = symbolic
             .strip_prefix("refs/heads/")
             .or_else(|| remote_selection.map(|(_, b)| b))
-            .context("시작할 브랜치를 선택하세요")?
+            .context("Select a starting branch")?
             .to_owned();
         let local = oid(&metadata(
             &lock,
@@ -290,10 +290,10 @@ impl Store {
             // Cleanup queries must run even after cancellation, once the process stopped.
             lock.creation = None;
             if control.snapshot().termination_uncertain {
-                return Err(fetched
-                    .err()
-                    .unwrap_or_else(|| anyhow::anyhow!("Git 전송 종료를 확인하지 못했습니다")))
-                .context("Git 전송 종료를 확인한 뒤 다시 시도하세요");
+                return Err(fetched.err().unwrap_or_else(|| {
+                    anyhow::anyhow!("Could not confirm Git transfer termination")
+                }))
+                .context("Confirm Git transfer termination before trying again");
             }
             match fetched {
                 Ok(_) => {
