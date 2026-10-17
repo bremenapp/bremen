@@ -7,6 +7,8 @@ private enum Geometry {
   static let leadInset: CGFloat = 36
   static let branchX: CGFloat = 43
   static let branchInset: CGFloat = 66
+  // Role nodes sit quietly on the lines; the text beside them carries the weight.
+  static let node: CGFloat = 20
 }
 
 struct TrunkView: View {
@@ -144,14 +146,14 @@ private struct LeadNode: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 3))
-      .overlay(RoleMark(symbol: .compass, size: 14, weight: 1.9, color: Palette.trunk))
+      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 2))
+      .overlay(RoleMark(symbol: .compass, size: 11, weight: 1.7, color: Palette.trunk))
       .overlay(alignment: .bottomTrailing) {
         if checked {
-          DoneBadge().offset(x: 6, y: 5).transition(.scale(scale: 0.2).combined(with: .opacity))
+          DoneBadge().offset(x: 4, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
         }
       }
-      .frame(width: 26, height: 26)
+      .frame(width: Geometry.node, height: Geometry.node)
       .animation(reduceMotion ? nil : Motion.spring, value: checked)
   }
 }
@@ -159,13 +161,13 @@ private struct LeadNode: View {
 private struct DoneBadge: View {
   var body: some View {
     Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.5))
+      .overlay(Circle().strokeBorder(Palette.fog, lineWidth: 1.2))
       .overlay(
-        Image(systemName: "checkmark").font(.system(size: 6.5, weight: .heavy))
-          .foregroundStyle(Palette.ink)
+        Image(systemName: "checkmark").font(.system(size: 5, weight: .heavy))
+          .foregroundStyle(Palette.fog)
       )
-      .frame(width: 13, height: 13)
-      .background(Circle().fill(Palette.sheet).frame(width: 17, height: 17))
+      .frame(width: 10, height: 10)
+      .background(Circle().fill(Palette.sheet).frame(width: 13, height: 13))
   }
 }
 
@@ -224,7 +226,7 @@ private struct LeadView: View {
       }
       .padding(.leading, Geometry.leadInset)
       .overlay(alignment: .topLeading) {
-        LeadNode(checked: lead.endedMs != nil).offset(x: Geometry.trunkX - 13, y: 1)
+        LeadNode(checked: lead.endedMs != nil).offset(x: Geometry.trunkX - Geometry.node / 2, y: 4)
       }
     }
   }
@@ -244,9 +246,9 @@ private struct HandoffTarget: View {
         .foregroundStyle(Palette.faint)
       if let symbol {
         Circle().fill(live ? Palette.lime : Palette.sheet)
-          .overlay(Circle().strokeBorder(live ? Palette.onLime : Palette.ink, lineWidth: 1.8))
-          .overlay(RoleMark(symbol: symbol, size: 10, color: live ? Palette.onLime : Palette.ink))
-          .frame(width: 18, height: 18)
+          .overlay(Circle().strokeBorder(live ? Palette.onLime : Palette.fog, lineWidth: 1.2))
+          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.onLime : Palette.fog))
+          .frame(width: 16, height: 16)
       }
       Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
     }.fixedSize()
@@ -310,7 +312,7 @@ private struct BranchView: View {
       .animation(reduceMotion ? nil : Motion.ease, value: now)
     }
     .overlay(alignment: .topLeading) {
-      mark.offset(x: Geometry.branchX - 13, y: 0)
+      mark.offset(x: Geometry.branchX - Geometry.node / 2, y: 3)
         .scaleEffect(arrived && grown < 1 ? 0.3 : 1, anchor: .center)
     }
     .onAppear {
@@ -344,15 +346,16 @@ private struct BranchView: View {
   }
 
   private var mark: some View {
+    // Only the working role stands out; finished ones fall back to the lines' tone.
     Circle().fill(now ? Palette.lime : Palette.sheet)
-      .overlay(Circle().strokeBorder(now ? Palette.onLime : Palette.ink, lineWidth: 2.5))
-      .overlay(RoleMark(symbol: branch.symbol, size: 13, color: now ? Palette.onLime : Palette.ink))
+      .overlay(Circle().strokeBorder(now ? Palette.onLime : Palette.fog, lineWidth: 1.5))
+      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.onLime : Palette.fog))
       .overlay(alignment: .bottomTrailing) {
         if branch.state == .done && branch.endReason == .completed {
-          DoneBadge().offset(x: 5, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
+          DoneBadge().offset(x: 4, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
         }
       }
-      .frame(width: 26, height: 26)
+      .frame(width: Geometry.node, height: Geometry.node)
       .background { if streaming && !reduceMotion { NowRing() } }
       .animation(reduceMotion ? nil : Motion.spring, value: branch.state)
   }
@@ -916,7 +919,7 @@ private struct NowRing: View {
   @State private var spread = false
   var body: some View {
     Circle().strokeBorder(Palette.lime, lineWidth: 2)
-      .frame(width: 26, height: 26)
+      .frame(width: Geometry.node, height: Geometry.node)
       .scaleEffect(spread ? 1.6 : 1)
       .opacity(spread ? 0 : 0.9)
       .onAppear {

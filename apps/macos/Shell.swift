@@ -159,7 +159,7 @@ struct Sidebar: View {
     }
   }
 
-  // The collapsed sidebar: navigation, usage and one status mark per task.
+  // The collapsed sidebar: navigation and usage.
   private var rail: some View {
     VStack(spacing: 2) {
       Color.clear.frame(height: fullScreen ? 8 : Toolbar.height)  // traffic lights
@@ -170,39 +170,8 @@ struct Sidebar: View {
       RailButton(symbol: "magnifyingglass", label: "Search", key: "⌘K", action: search)
       RailButton(symbol: "person.2", label: "Crews", selected: crewOpen, action: openCrew)
       if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
-      ScrollView {
-        LazyVStack(spacing: 2) {
-          ForEach(projects, id: \.self) { project in
-            Color.clear.frame(height: 10)
-            ForEach(rows.filter { $0.project == project }) { task in
-              RailTask(
-                task: task, project: model.projectName(project), selected: model.selected == task.id,
-                unread: unread(task), selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
-              }
-              .disabled(model.busy || model.closing)
-            }
-          }
-          if !chats.isEmpty { Color.clear.frame(height: 10) }
-          ForEach(chats) { task in
-            RailTask(
-              task: task, project: "Chats", selected: model.selected == task.id,
-              unread: unread(task), selection: selection
-            ) {
-              markSeen(task)
-              opened()
-              model.openTask(task.id, prepare: !task.prepared)
-            }
-            .disabled(model.busy || model.closing)
-          }
-        }
-        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
-        .padding(.bottom, 8)
-      }
-      .scrollIndicators(.never)
+      // Status marks alone can't tell tasks apart; the full sidebar and ⌘K do that.
+      Spacer(minLength: 0)
       VStack(spacing: 2) {
         FootButton(symbol: "gearshape", label: "Settings", help: "Settings") {
           SettingsWindowController.shared.show(model)
@@ -433,37 +402,6 @@ private struct RailButton: View {
     .buttonStyle(.tactile(.row, radius: 8))
     .tip(key.map { "\(label), \($0)" } ?? label)
     .accessibilityLabel(label)
-    .accessibilityAddTraits(selected ? .isSelected : [])
-  }
-}
-
-// A task in the rail: its status mark, with the request as the tooltip.
-private struct RailTask: View {
-  let task: TaskRow
-  var project = ""
-  let selected: Bool
-  let unread: Bool
-  let selection: Namespace.ID
-  let open: () -> Void
-  var body: some View {
-    Button(action: open) {
-      StatusIcon(status: task.status)
-        .frame(width: 40, height: 32)
-        .background {
-          if selected {
-            RoundedRectangle(cornerRadius: 8).fill(Palette.selection)
-              .matchedGeometryEffect(id: "selected-task", in: selection)
-          }
-        }
-        .overlay(alignment: .topTrailing) {
-          if unread { Circle().fill(Palette.black).frame(width: 5, height: 5).offset(x: -6, y: 6) }
-        }
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.tactile(.row, radius: 8))
-    .tip("\(TaskRowView.title(task))\n\(project), \(StatusIcon.label(task.status))")
-    .accessibilityLabel(
-      "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", unread" : "")")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
