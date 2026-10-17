@@ -100,6 +100,7 @@ final class FakeNative: NativeCalling {
     checkTaskAccountLabels()
     checkOlderTaskPages()
     checkQuestionOptionAnswer()
+    checkTaskAlerts()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -281,6 +282,26 @@ private func checkNewDraft() {
 
 // Deleting the default with several crews left sends the user's replacement;
 // the reply alone updates the crew list and the default.
+private func checkTaskAlerts() {
+  func row(_ id: Int, _ status: String) -> TaskRow {
+    fixtureDecode(TaskRow.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","state":"Ready","prepared":true,"workspace":"/w","project":"/w","status":\#(status),"last_activity_ms":null}"#))
+  }
+  let running = #"{"kind":"running","reason":null,"detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null,"pull_request_url":null}"#
+  let done = #"{"kind":"done","reason":"completed","detail":null,"resets_ms":null,"pull_request_url":null}"#
+  var alerts = TaskAlerts()
+  // The first look at a task never notifies, whatever its state.
+  precondition(alerts.update([row(1, running), row(2, question)], showing: nil, active: false).isEmpty)
+  // A task that starts waiting on the user notifies, with a sound and its first line as the title.
+  let asked = alerts.update([row(1, question), row(2, question)], showing: nil, active: false)
+  precondition(asked == [TaskAlerts.Alert(task: 1, title: "Task 1", body: "Question: Keep the label?", urgent: true)])
+  // The task on screen in an active app stays quiet; finishing elsewhere notifies without sound.
+  precondition(alerts.update([row(1, done), row(2, done)], showing: 1, active: true)
+    == [TaskAlerts.Alert(task: 2, title: "Task 2", body: "Finished", urgent: false)])
+  // The same state again is not news.
+  precondition(alerts.update([row(1, done), row(2, done)], showing: nil, active: false).isEmpty)
+}
+
 @MainActor
 private func checkQuestionOptionAnswer() {
   let native = FakeNative()
