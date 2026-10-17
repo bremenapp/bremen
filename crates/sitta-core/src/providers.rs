@@ -71,6 +71,7 @@ pub enum ConnectionStage {
     LoadingModels,
     Connected,
     Failed,
+    Cancelled,
 }
 impl Client {
     pub fn new(provider: Provider, executable: PathBuf) -> Self {

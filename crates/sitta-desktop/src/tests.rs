@@ -1006,6 +1006,10 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_connection_failed".into(),
         connection_result(&mut connection_host)?,
     );
+    replies.insert(
+        "home_connection_cancelled".into(),
+        runtime_check_connection_result(true)?,
+    );
 
     replies.insert("view".into(), host.current(None, None)?);
     replies.insert("action".into(), action);
@@ -3742,13 +3746,68 @@ fn connection_result(host: &mut AppHost) -> Result<Value> {
         let home = host.dispatch(Request::ConnectionStatus {})?;
         if matches!(
             home["connection"]["stage"].as_str(),
-            Some("connected" | "failed")
+            Some("connected" | "failed" | "cancelled")
         ) {
             return Ok(home);
         }
         ensure!(Instant::now() < until, "connection did not settle: {home}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
+    let (p, mut host) = fixture()?;
+    let client = host.settings.runtime.clients[0].clone();
+    let root = client.executable.parent().unwrap();
+    let saved = fs::read(p.root.path().join("settings.json"))?;
+    fs::write(root.join("mode"), "pause-runtime-check")?;
+    host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    })?;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !root.join("runtime-ready").exists() {
+        ensure!(Instant::now() < until, "runtime check did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        host.dispatch(Request::ConnectionStatus {})?["connection"]["stage"],
+        "checking_login"
+    );
+    if cancel {
+        host.dispatch(Request::CancelConnection {})?;
+    }
+    // Closing the peer after cancellation must not turn it into a runtime failure.
+    fs::write(root.join("runtime-release"), "")?;
+    let done = connection_result(&mut host)?;
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    assert!(!host.connection.busy());
+    assert!(!root.join("turn-requests").exists());
+    Ok(done)
+}
+
+#[test]
+fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason() -> Result<()> {
+    let cancelled = runtime_check_connection_result(true)?;
+    assert_eq!(cancelled["connection"]["stage"], "cancelled");
+    assert!(cancelled["connection"]["error"].is_null());
+    assert!(cancelled["connection"]["failed_stage"].is_null());
+    assert_eq!(
+        cancelled["connection"]["stages"],
+        json!(["finding_executable", "checking_login", "cancelled"])
+    );
+    let failed = runtime_check_connection_result(false)?;
+    assert_eq!(failed["connection"]["stage"], "failed");
+    assert_eq!(failed["connection"]["failed_stage"], "checking_login");
+    assert!(failed["connection"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("provider event stream closed"));
+    Ok(())
 }
 
 #[test]
@@ -4258,10 +4317,10 @@ fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> R
         let pid: i32 = fs::read_to_string(root.join("login-ready"))?.parse()?;
         let profile = host.settings.runtime.clients[0].profile.clone();
         host.dispatch(Request::CancelConnection {})?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
+        let cancelled = connection_result(&mut host)?;
+        assert_eq!(cancelled["connection"]["stage"], "cancelled");
+        assert!(cancelled["connection"]["error"].is_null());
+        assert!(cancelled["connection"]["failed_stage"].is_null());
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         let last_write = fs::read(root.join("login-writes"))?;
         std::thread::sleep(Duration::from_millis(100));

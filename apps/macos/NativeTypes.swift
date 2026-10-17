@@ -850,9 +850,13 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
   let inheritance: [CLIInheritance]
 }
 // BeginConnection returns Home immediately. Read ConnectionStatus or Home on
-// native change notifications until connected/failed. No stage calls a model.
+// native change notifications until connected/failed/cancelled. No stage calls a model.
 // stages retains transitions that a fast CLI completed between refreshes.
 // failed_stage and error explain the failure; existing account bindings stay intact.
+// cancelled means the user cancelled: display "Cancelled by you", not a failure.
+// Its failed_stage and error are nil, including errors from cancellation cleanup.
+// This outcome does not confirm process termination; the host still blocks new
+// sign-ins/execution while login cleanup is unconfirmed and retries it on shutdown.
 // Reconnection targets an account and preserves its caps/model permissions.
 // signing_in runs the official CLI login for a separately registered profile.
 // Cancellation leaves that registration available for retry; it grants no model access.
@@ -862,7 +866,7 @@ struct CLIConnectionProgress: Decodable, Sendable {
     case checkingLogin = "checking_login"
     case signingIn = "signing_in"
     case loadingModels = "loading_models"
-    case connected, failed
+    case connected, failed, cancelled
   }
   let provider: String
   var account: String? = nil
