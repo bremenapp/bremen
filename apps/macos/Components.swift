@@ -101,7 +101,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
     VStack(alignment: .leading, spacing: 10) {
       RoundedRectangle(cornerRadius: 8).fill(Palette.black).frame(width: 32, height: 32)
         .overlay(Mascot(size: 22)).accessibilityHidden(true)
-      Text(title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         .fixedSize(horizontal: false, vertical: true)
       Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)
         .fixedSize(horizontal: false, vertical: true)
@@ -321,7 +321,7 @@ struct DetailCard: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        Text(title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+        Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         if let changes {
           Text("\(changes.files.count)개 파일").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
