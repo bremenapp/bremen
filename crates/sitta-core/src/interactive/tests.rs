@@ -507,3 +507,49 @@ fn pending_message_edits_and_deletion_are_atomic_and_refresh_history() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn question_options_follow_question_visibility_and_keep_free_form_reply_guards() -> Result<()> {
+    let (_root, mut c, mut flow) = fixture()?;
+    assert!(c.snapshot()?.question_options.is_empty()); // Historical record without options.
+    flow["action"]["options"] = json!([
+        {"label":"Inspect","description":"Review the result.","recommended":true},
+        {"label":"Revise","description":"Update the result."}
+    ]);
+    c.store.db.execute(
+        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+        params![c.task_id, flow.to_string()],
+    )?;
+    let shown = c.snapshot()?;
+    assert_eq!(shown.question_options.len(), 2);
+    c.execution.shared.state.lock().unwrap().running = true;
+    let hidden = c.snapshot()?;
+    assert!(hidden.question.is_none() && hidden.question_options.is_empty());
+    c.execution.shared.state.lock().unwrap().running = false;
+    crate::store::state(&c.store.db, c.task_id, TaskState::Blocked)?;
+    let hidden = c.snapshot()?;
+    assert!(hidden.question.is_none() && hidden.question_options.is_empty());
+    crate::store::state(&c.store.db, c.task_id, TaskState::Ready)?;
+    assert!(c
+        .store
+        .send_message_at(
+            c.task_id,
+            "stale-choice",
+            "Inspect",
+            Some(shown.workflow_revision + 1)
+        )
+        .unwrap_err()
+        .is::<crate::StaleMessageQuestion>());
+    assert!(c.store.user_messages(c.task_id, 0, 10)?.is_empty());
+    c.store.send_message_at(
+        c.task_id,
+        "custom-reply",
+        "다른 방법으로 진행해 줘",
+        Some(shown.workflow_revision),
+    )?;
+    assert_eq!(
+        c.store.user_messages(c.task_id, 0, 10)?[0].text,
+        "다른 방법으로 진행해 줘"
+    );
+    Ok(())
+}

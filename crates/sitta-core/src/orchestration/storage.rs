@@ -1108,7 +1108,7 @@ impl Store {
         next.team = team.reference;
         next.checkpoint = Some(saved.id);
         next.feedback = match &flow.action {
-            Action::Ask { question } => format!("The preceding question was: {question}. Interpret the user's new messages in that context; they may answer it or change the request."),
+            Action::Ask { .. } => format!("The preceding question was: {}. Interpret the user's new messages in that context; they may answer it or change the request.", serde_json::to_string(&flow.action)?),
             _ => "New user messages supersede conflicting earlier instructions. Reassess the saved responsibility plan and completion evidence for this scope; retain completed work and inspect actual command results before deciding what to do next.".into(),
         };
         next.source = request.clone();
@@ -1182,10 +1182,10 @@ impl Store {
             task.team == Some(flow.team),
             "team changed; explicitly replan"
         );
-        let Action::Ask { question } = &flow.action else {
-            unreachable!()
-        };
-        flow.feedback = format!("Question: {question}\nUser answer: {answer}");
+        flow.feedback = format!(
+            "Question: {}\nUser answer: {answer}",
+            serde_json::to_string(&flow.action)?
+        );
         flow.action = Action::Model {
             request: flow.source.clone(),
         };

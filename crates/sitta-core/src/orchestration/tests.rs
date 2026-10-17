@@ -678,6 +678,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
         }),
         progress: Progress::default(),
         action: Action::Ask {
+            options: Vec::new(),
             question: "Continue?".into(),
         },
     };
@@ -984,6 +985,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
         contribution: None,
         progress: Progress::default(),
         action: Action::Ask {
+            options: Vec::new(),
             question: "Next requirement?".into(),
         },
     };
@@ -1099,6 +1101,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
     for action in [
         Action::Reply,
         Action::Ask {
+            options: Vec::new(),
             question: "Which branch?".into(),
         },
     ] {
@@ -1446,6 +1449,7 @@ fn historical_completed_followup_adoption_preserves_purpose_and_proof() -> Resul
             contribution: None,
             progress: Progress::default(),
             action: Action::Ask {
+                options: Vec::new(),
                 question: "Which part?".into(),
             },
         },
@@ -2049,5 +2053,153 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
         .change_pending_message(id, message, "new instruction", None)?;
     let (input, _, ids) = prompt(&f.store, &f.store.workflow(id)?.unwrap(), request)?;
     assert!(!input.contains("new instruction") && !ids.contains(&message));
+    Ok(())
+}
+
+#[test]
+fn question_options_decode_old_decisions_and_preserve_model_recommendations() -> Result<()> {
+    let team = ExecutionSnapshot {
+        reference: ExecutionRef { id: 1, revision: 1 },
+        config: ExecutionConfig::new("Question contract")?,
+    };
+    for action in [
+        json!({"kind":"ask","question":"어떻게 진행할까요?"}),
+        json!({"kind":"ask","question":"어떻게 진행할까요?","options":[]}),
+    ] {
+        let decision = parse_action(action.clone(), &team)?;
+        assert!(matches!(decision.action, Action::Ask { ref options, .. } if options.is_empty()));
+        let saved: Action = serde_json::from_value(action)?;
+        assert!(matches!(saved, Action::Ask { options, .. } if options.is_empty()));
+    }
+    for count in 2..=4 {
+        for recommendation in [None, Some(count - 1)] {
+            let options: Vec<_> = (0..count)
+                .map(|i| {
+                    json!({
+                        "label":format!("Choice {i}"), "description":format!("Explanation {i}."),
+                        "recommended":recommendation == Some(i)
+                    })
+                })
+                .collect();
+            let decision = parse_action(
+                json!({"kind":"ask","question":"어떻게 진행할까요?","options":options}),
+                &team,
+            )?;
+            let Action::Ask { question, options } = &decision.action else {
+                unreachable!()
+            };
+            assert_eq!(question, "어떻게 진행할까요?");
+            assert_eq!(options.len(), count);
+            assert_eq!(options[0].recommended, recommendation.is_some());
+            assert_eq!(
+                options[0].label,
+                format!("Choice {}", recommendation.unwrap_or(0))
+            );
+            let expected: Vec<_> = (0..count)
+                .filter(|i| Some(*i) != recommendation)
+                .map(|i| format!("Choice {i}"))
+                .collect();
+            assert_eq!(
+                options
+                    .iter()
+                    .filter(|o| !o.recommended)
+                    .map(|o| o.label.clone())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let serialized = serde_json::to_value(&decision)?;
+            let reopened: Decision = serde_json::from_value(serialized.clone())?;
+            assert_eq!(serde_json::to_value(reopened)?, serialized);
+        }
+    }
+    let option = json!({"label":"Inspect","description":"Review the current result."});
+    let other = json!({"label":"Revise","description":"Update the current result."});
+    let decision = parse_action(
+        json!({"kind":"ask","question":"Next?","options":[option, other]}),
+        &team,
+    )?;
+    assert!(
+        matches!(decision.action, Action::Ask { options, .. } if options.iter().all(|o| !o.recommended))
+    );
+    for options in [
+        json!(null),
+        json!({}),
+        json!([option]),
+        json!([option, other, option, other, option]),
+        json!([option, option]),
+        json!([{ "label":"Inspect", "description":"First.", "recommended":true },
+            { "label":"Revise", "description":"Second.", "recommended":true }]),
+        json!([{ "label":"", "description":"Empty name." },other]),
+        json!([{ "label":"Inspect", "description":" \t" },other]),
+        json!([{ "label":"Inspect\nnow", "description":"Multiline name." },other]),
+        json!([{ "label":"Inspect", "description":"Two\nlines." },other]),
+        json!([{ "label":"x".repeat(16 * 1024 + 1), "description":"Cannot fit in a reply." },other]),
+        json!([{ "label":"Inspect" },other]),
+        json!([{ "label":"Inspect", "description":"Wrong type.", "recommended":"true" },other]),
+    ] {
+        assert!(parse_action(
+            json!({"kind":"ask","question":"Next?","options":options}),
+            &team
+        )
+        .unwrap_err()
+        .is::<Rejected>());
+    }
+    Ok(())
+}
+
+#[test]
+fn question_options_remain_in_reply_context_after_unsent_edits_and_new_messages() -> Result<()> {
+    for edit in [false, true] {
+        let mut f = CompletedCheck::new()?;
+        let id = f.flow.task_id;
+        f.flow.action = Action::Ask {
+            question: "Which scope?".into(),
+            options: vec![
+                QuestionOption {
+                    label: "Focused".into(),
+                    description: "Inspect only the authentication module.".into(),
+                    recommended: true,
+                },
+                QuestionOption {
+                    label: "Full".into(),
+                    description: "Inspect every application module.".into(),
+                    recommended: false,
+                },
+            ],
+        };
+        f.flow.active = None;
+        storage::update(&f.store.db, &mut f.flow)?;
+        state(&f.store.db, id, TaskState::Waiting)?;
+        f.store
+            .send_message_at(id, "choice", "Focused", Some(f.flow.revision))?;
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        if edit {
+            let message = f.store.user_messages(id, 0, 10)?[0].id;
+            f.store
+                .change_pending_message(id, message, "Focused", Some("Full"))?;
+        } else {
+            f.store
+                .send_message(id, "more", "Include the current changes")?;
+        }
+        f.flow = f.store.workflow(id)?.unwrap();
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+        f.store = Store::open(&f.store.path)?;
+        f.flow = f.store.workflow(id)?.unwrap();
+        let Action::Model { request } = &f.flow.action else {
+            unreachable!()
+        };
+        let (input, _, _) = prompt(&f.store, &f.flow, request)?;
+        assert!(input.contains("Inspect only the authentication module."));
+        assert!(input.contains("Inspect every application module."));
+        let messages = f.store.message_context(id, f.flow.user_message)?;
+        assert_eq!(
+            messages["messages"][0]["text"],
+            if edit { "Full" } else { "Focused" }
+        );
+        assert!(messages["messages"][0]["question"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect every application module."));
+    }
     Ok(())
 }

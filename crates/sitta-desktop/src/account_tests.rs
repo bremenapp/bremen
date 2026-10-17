@@ -81,6 +81,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         &p,
         &host,
         flow::Action::Ask {
+            options: Vec::new(),
             question: "Continue?".into(),
         },
     )?;

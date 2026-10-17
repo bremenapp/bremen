@@ -78,6 +78,7 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
+    pub question_options: Vec<flow::QuestionOption>,
     pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
@@ -263,7 +264,7 @@ impl TaskController {
         let limit = store.limit_question(self.task_id)?;
         let question = if idle && limit.is_none() {
             match &flow.action {
-                flow::Action::Ask { question } => Some(
+                flow::Action::Ask { question, .. } => Some(
                     flow.conversation_question
                         .clone()
                         .unwrap_or_else(|| question.clone()),
@@ -272,6 +273,10 @@ impl TaskController {
             }
         } else {
             None
+        };
+        let question_options = match &flow.action {
+            flow::Action::Ask { options, .. } if question.is_some() => options.clone(),
+            _ => Vec::new(),
         };
         let next_instruction = if task.state == TaskState::Completed
             && matches!(
@@ -364,6 +369,7 @@ impl TaskController {
                     || (flow.decision_repair.is_some()
                         && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
             question,
+            question_options,
             limit_question: limit,
             task_plan: store.task_plan(self.task_id)?,
             native_plan: if state.running && !state.recovering {

@@ -186,6 +186,7 @@ fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
         &decision(
             p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Next?".into(),
             },
         ),
@@ -558,6 +559,7 @@ fn control_native_approval_cancel_and_close_preserve_writer_ownership() -> Resul
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ),
@@ -642,6 +644,7 @@ fn control_answers_bind_to_the_displayed_question_revision() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "First question".into(),
             },
         ),
@@ -658,6 +661,7 @@ fn control_answers_bind_to_the_displayed_question_revision() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "New question".into(),
             },
         ),
@@ -901,6 +905,7 @@ fn cancel_during_native_cleanup_stops_owned_children_without_another_answer() ->
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ),
@@ -996,6 +1001,7 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ),
@@ -1079,6 +1085,7 @@ fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result
                 &decision(
                     &p,
                     flow::Action::Ask {
+                        options: Vec::new(),
                         question: "Which output should change?".into(),
                     },
                 ),
@@ -1302,6 +1309,7 @@ fn followup_replies_bind_to_the_question_and_retry_without_duplication() -> Resu
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Original question".into(),
             },
         ),
@@ -1328,6 +1336,7 @@ fn followup_replies_bind_to_the_question_and_retry_without_duplication() -> Resu
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Current question".into(),
             },
         ),
@@ -1576,6 +1585,7 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
                 &decision(
                     &p,
                     flow::Action::Ask {
+                        options: Vec::new(),
                         question: "Next?".into(),
                     },
                 ),
@@ -1617,6 +1627,7 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
                     &decision(
                         &p,
                         flow::Action::Ask {
+                            options: Vec::new(),
                             question: "Updated?".into(),
                         },
                     ),
@@ -1676,6 +1687,7 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Next?".into(),
             },
         ),
@@ -1752,6 +1764,7 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Next?".into(),
             },
         ),

@@ -556,6 +556,14 @@ struct TaskPlanState: Codable, Equatable, Sendable {
   let evidence: [Evidence]
 }
 
+// Lead chooses these in its existing question response. Labels and descriptions
+// are English UI text; question and user/model bodies keep their original language.
+struct QuestionOption: Codable, Equatable, Sendable {
+  let label: String
+  let description: String
+  let recommended: Bool
+}
+
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
 struct ControlSnapshot: Codable, Equatable, Sendable {
@@ -582,6 +590,14 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var next_instruction: String? = nil
   // A structured limit_question takes precedence and leaves question nil.
   @RequiredNullable var question: String?
+  // 2–4 choices, or an empty list when choices do not fit. At most one is
+  // recommended, always first; recommendation is not a default selection.
+  // Older responses may omit this field (nil means no choices). No choices are
+  // exposed while question is nil, including execution, limits and recovery.
+  // Send the selected label as text through TaskAction.message with the
+  // displayed workflow_revision as reply_to, exactly like a typed answer.
+  // Keep free-form input available. Rendering and selection belong to the UI.
+  var question_options: [QuestionOption]? = nil
   @RequiredNullable var limit_question: LimitQuestion?
   @RequiredNullable var task_plan: TaskPlanState? = nil
   @RequiredNullable var native_plan: NativePlan? = nil

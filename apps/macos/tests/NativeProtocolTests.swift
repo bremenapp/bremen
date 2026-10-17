@@ -419,8 +419,30 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(ApprovalPrompt.cleanupReferences(targetLinks) == [
       TimelineReference(kind: .tool, id: 7), TimelineReference(kind: .command, id: 9)])
     precondition(ApprovalPrompt.cleanupDescription(.null) == "Command: unknown\nDirectory: unknown")
+    let question = try decode(ControlSnapshot.self, "question_control")
+    precondition(question.question == "다음에 무엇을 할까요?")
+    precondition(question.question_options == [])
+    let choices = try decode(ControlSnapshot.self, "options_control")
+    precondition(choices.question == question.question)
+    precondition(choices.question_options == [
+      QuestionOption(label: "Inspect", description: "Review the result.", recommended: true),
+      QuestionOption(label: "Revise", description: "Update the result.", recommended: false)])
+    let oldQuestion = try NativeResponse<ControlSnapshot>.decode(responseData(
+      changing(fixtures["options_control"]!, "question_options", to: nil)))
+    precondition(oldQuestion.question == question.question && oldQuestion.question_options == nil)
+    let noRecommendation = changing(fixtures["options_control"]!["question_options"].items[0], "recommended", to: .bool(false))
+    let neutral = try NativeResponse<ControlSnapshot>.decode(responseData(changing(
+      fixtures["options_control"]!, "question_options", to: .array([
+        noRecommendation, fixtures["options_control"]!["question_options"].items[1]]))))
+    precondition(neutral.question_options!.allSatisfy { !$0.recommended })
+    for key in ["label", "description", "recommended"] {
+      let invalid = changing(fixtures["options_control"]!["question_options"].items[0], key, to: nil)
+      try rejects(ControlSnapshot.self, changing(fixtures["options_control"]!, "question_options", to: .array([invalid])))
+    }
+    try rejects(ControlSnapshot.self, changing(fixtures["options_control"]!, "question_options", to: .string("Inspect")))
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question == nil)
+    precondition(limit.question_options == [])
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)
@@ -485,6 +507,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "next_instruction", to: nil))
     let prompt = snapshot.pending!
     let requests: [JSON] = try [
+      requestJSON(NativeRequests.Action(task_id: id, action: .message(
+        session: choices.session, id: "option-reply", text: choices.question_options![0].label,
+        reply: choices.workflow_revision))),
       requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
       requestJSON(NativeRequests.Home()), requestJSON(NativeRequests.Storage()),
       requestJSON(NativeRequests.RenameProject(project: project, name: "계약 프로젝트")),
