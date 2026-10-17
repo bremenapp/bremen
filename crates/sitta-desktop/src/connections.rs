@@ -9,15 +9,24 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
-    os::unix::fs::PermissionsExt,
+    io::{Read, Seek, SeekFrom},
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Serialize)]
 pub(super) struct Snapshot {
     pub provider: Provider,
+    pub account: Option<String>,
+    pub profile: Option<PathBuf>,
+    pub label: Option<String>,
     pub stage: ConnectionStage,
     pub stages: Vec<ConnectionStage>,
     pub failed_stage: Option<ConnectionStage>,
@@ -30,6 +39,9 @@ impl Snapshot {
     fn new(provider: Provider) -> Self {
         Self {
             provider,
+            account: None,
+            profile: None,
+            label: None,
             stage: ConnectionStage::FindingExecutable,
             stages: vec![ConnectionStage::FindingExecutable],
             failed_stage: None,
@@ -43,6 +55,10 @@ impl Snapshot {
 
 pub(super) struct Pending {
     pub provider: Provider,
+    pub account: Option<String>,
+    pub profile: Option<PathBuf>,
+    pub label: Option<String>,
+    pub login: bool,
     pub executable: Option<PathBuf>,
     pub workspace: PathBuf,
     pub max_percent: f64,
@@ -60,6 +76,9 @@ pub(super) struct Connection {
     state: Arc<Mutex<Option<Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
+    cancelled: Arc<AtomicBool>,
+    login_active: bool,
+    cleanup_pending: Arc<Mutex<Option<Child>>>,
 }
 impl Connection {
     pub fn snapshot(&self) -> Option<Snapshot> {
@@ -67,6 +86,11 @@ impl Connection {
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
+            || self
+                .cleanup_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
     }
     pub fn start(
         &mut self,
@@ -75,10 +99,17 @@ impl Connection {
         allow_credits: bool,
     ) -> Result<()> {
         ensure!(!self.busy(), "다른 CLI 연결을 확인하고 있습니다");
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Snapshot::new(pending.provider));
+        self.cancelled.store(false, Ordering::Release);
+        self.login_active = pending.login;
+        let mut snapshot = Snapshot::new(pending.provider);
+        snapshot.account = pending.account.clone();
+        snapshot.profile = pending.profile.clone();
+        snapshot.label = pending.label.clone();
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
         crate::bridge::changed();
         let state = self.state.clone();
+        let cancelled = self.cancelled.clone();
+        let cleanup_pending = self.cleanup_pending.clone();
         let (sender, receiver) = mpsc::channel();
         self.result = Some(receiver);
         self.worker = Some(thread::spawn(move || {
@@ -86,6 +117,9 @@ impl Connection {
                 let client = Client {
                     provider: pending.provider,
                     executable: find_executable(pending.provider, pending.executable.as_deref())?,
+                    account: pending.account.clone(),
+                    profile: pending.profile.clone(),
+                    label: pending.label.clone(),
                 };
                 state
                     .lock()
@@ -93,6 +127,20 @@ impl Connection {
                     .as_mut()
                     .unwrap()
                     .executable = Some(client.executable.clone());
+                if pending.login {
+                    {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        let snapshot = guard.as_mut().unwrap();
+                        snapshot.stage = ConnectionStage::SigningIn;
+                        snapshot.stages.push(ConnectionStage::SigningIn);
+                    }
+                    crate::bridge::changed();
+                    login(&client, &pending.workspace, &cancelled, &cleanup_pending)?;
+                }
+                ensure!(
+                    !cancelled.load(Ordering::Acquire),
+                    "계정 연결을 취소했습니다"
+                );
                 let mut store = Store::open(&database)?;
                 let discovery = client.discover_with_progress(
                     &mut store,
@@ -106,6 +154,10 @@ impl Connection {
                         drop(guard);
                         crate::bridge::changed();
                     },
+                );
+                ensure!(
+                    !cancelled.load(Ordering::Acquire),
+                    "계정 연결을 취소했습니다"
                 );
                 discovery.map(|discovery| Connected {
                     pending,
@@ -150,17 +202,199 @@ impl Connection {
         drop(guard);
         crate::bridge::changed();
     }
-    pub fn stop(&mut self) {
+    pub fn login_active(&self) -> bool {
+        self.busy() && self.login_active
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+    pub fn stop(&mut self) -> Result<()> {
+        self.cancel();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
         self.result = None;
+        let mut pending = self
+            .cleanup_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(child) = pending.as_mut() {
+            stop_login_child(child)?;
+            *pending = None;
+        }
+        Ok(())
     }
 }
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
+}
+
+/// Login output may contain OAuth URLs or codes. Never expose or persist it.
+/// The unreaped child anchors group cancellation; no shell or model is started.
+struct LoginChild {
+    child: Option<Child>,
+    cleanup_pending: Arc<Mutex<Option<Child>>>,
+}
+impl LoginChild {
+    fn stop(&mut self) -> Result<()> {
+        if let Some(child) = &mut self.child {
+            stop_login_child(child)?;
+            self.child = None;
+        }
+        Ok(())
+    }
+}
+impl Drop for LoginChild {
+    fn drop(&mut self) {
+        if self.stop().is_err() {
+            // Keep the unreaped leader and block another login or model run.
+            // Explicit host shutdown retries cleanup and reports uncertainty.
+            *self
+                .cleanup_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = self.child.take();
+        }
+    }
+}
+fn stop_login_child(child: &mut Child) -> Result<()> {
+    if !sitta_core::supervisor::utility_group_stopped(child)? {
+        let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            // XNU may return EPERM when the last live group member just exited.
+            // Only a fresh stopped observation can make that error harmless.
+            if error.raw_os_error() != Some(libc::ESRCH)
+                && !sitta_core::supervisor::utility_group_stopped(child)?
+            {
+                return Err(error).context("로그인 프로세스를 종료하지 못했습니다");
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !sitta_core::supervisor::utility_group_stopped(child)? {
+            ensure!(
+                Instant::now() < deadline,
+                "로그인 프로세스 그룹의 종료를 확인하지 못했습니다"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    child
+        .wait()
+        .context("로그인 프로세스를 회수하지 못했습니다")?;
+    Ok(())
+}
+fn login_process(
+    mut spec: sitta_core::supervisor::ProcessCommand,
+    workspace: &Path,
+    cancelled: &AtomicBool,
+    version: bool,
+    cleanup_pending: &Arc<Mutex<Option<Child>>>,
+) -> Result<Option<String>> {
+    if version {
+        spec.args = vec!["--version".into()];
+    }
+    let mut output = tempfile::tempfile()?;
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .envs(spec.env)
+        .current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    for name in spec.env_remove {
+        command.env_remove(name);
+    }
+    command.stdout(if version {
+        Stdio::from(output.try_clone()?)
+    } else {
+        Stdio::null()
+    });
+    let mut child = LoginChild {
+        child: Some(
+            command
+                .spawn()
+                .context("로그인 CLI를 시작하지 못했습니다")?,
+        ),
+        cleanup_pending: cleanup_pending.clone(),
+    };
+    let result = (|| {
+        let deadline = Instant::now() + Duration::from_secs(if version { 20 } else { 600 });
+        loop {
+            ensure!(
+                !cancelled.load(Ordering::Acquire),
+                "계정 연결을 취소했습니다"
+            );
+            ensure!(
+                Instant::now() < deadline,
+                "로그인 시간이 지났습니다. 다시 로그인하세요"
+            );
+            // waitid WNOWAIT keeps the process ID owned until the group is cleaned up.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.child.as_ref().unwrap().id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            ensure!(result == 0, "로그인 프로세스의 종료를 확인하지 못했습니다");
+            if info.si_pid != 0 {
+                let status = info.si_status;
+                ensure!(
+                    info.si_code == libc::CLD_EXITED && status == 0,
+                    "로그인을 완료하지 못했습니다. 브라우저에서 로그인을 마친 뒤 다시 시도하세요"
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if version {
+            ensure!(
+                output.metadata()?.len() <= 4096,
+                "CLI 버전 응답이 너무 큽니다"
+            );
+            output.seek(SeekFrom::Start(0))?;
+            let mut text = String::new();
+            output.read_to_string(&mut text)?;
+            Ok(Some(text))
+        } else {
+            Ok(None)
+        }
+    })();
+    child.stop()?;
+    result
+}
+
+fn login(
+    client: &Client,
+    workspace: &Path,
+    cancelled: &AtomicBool,
+    cleanup_pending: &Arc<Mutex<Option<Child>>>,
+) -> Result<()> {
+    let version = login_process(
+        client.login_command()?,
+        workspace,
+        cancelled,
+        true,
+        cleanup_pending,
+    )?
+    .context("CLI 버전을 확인하지 못했습니다")?;
+    client.validate_login_version(&version)?;
+    login_process(
+        client.login_command()?,
+        workspace,
+        cancelled,
+        false,
+        cleanup_pending,
+    )?;
+    Ok(())
 }
 
 fn executable(path: &Path) -> bool {
@@ -286,6 +520,30 @@ pub(super) fn retire_legacy_data(directory: &Path, clients: &[Client]) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn uncertain_login_cleanup_keeps_ownership_and_blocks_reuse() -> Result<()> {
+        // A child outside its promised group must not be mistaken for a stop.
+        let child = Command::new("/bin/sleep").arg("30").spawn()?;
+        let mut connection = Connection::default();
+        let owned = LoginChild {
+            child: Some(child),
+            cleanup_pending: connection.cleanup_pending.clone(),
+        };
+        drop(owned);
+        connection.login_active = true;
+        assert!(connection.busy());
+        assert!(connection.login_active());
+        assert!(connection.stop().is_err());
+        let mut pending = connection.cleanup_pending.lock().unwrap();
+        let mut child = pending.take().unwrap();
+        let stopped = child.kill();
+        child.wait()?;
+        stopped?;
+        drop(pending);
+        connection.stop()?;
+        assert!(!connection.busy());
+        Ok(())
+    }
+    #[test]
     fn explicit_path_path_and_known_locations_are_ordered_and_never_install() -> Result<()> {
         let root = tempfile::tempdir()?;
         let home = root.path().canonicalize()?;
@@ -349,13 +607,7 @@ mod tests {
         let alias = directory.join("codex");
         std::os::unix::fs::symlink(root.join("codex-active/codex"), &alias)?;
         fs::write(root.join("releases.json"), "[]")?;
-        retire_legacy_data(
-            &directory,
-            &[Client {
-                provider: Provider::Codex,
-                executable: alias.clone(),
-            }],
-        )?;
+        retire_legacy_data(&directory, &[Client::new(Provider::Codex, alias.clone())])?;
         assert!(alias.is_file());
         assert!(root.join("codex-active/codex").is_file());
         assert!(root.join("unrelated/codex").is_file());

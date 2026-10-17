@@ -114,6 +114,8 @@ struct ModelCapability: Codable, Equatable, Sendable {
   let unavailable_efforts: [UnavailableEffort]
   var speeds: [Speed] = []
   var unavailable_speeds: [UnavailableSpeed] = []
+  // User-chosen connection name, for display only. Identity always includes account.
+  var account_label: String? = nil
 }
 
 // Only advertised and verified speeds are selectable; Antigravity has no picker.
@@ -718,6 +720,11 @@ struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
 struct ClientConfiguration: Codable, Equatable, Sendable {
   let provider: String
   let executable: String
+  var account: String? = nil
+  var profile: String? = nil
+  var label: String? = nil
+  // A profile without an account is a durable registration awaiting login.
+  // It is never an executable model choice. No credential is included here.
 }
 // Adapter behavior for each source (user_instructions, project_instructions,
 // skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
@@ -737,17 +744,22 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // BeginConnection returns Home immediately. Read ConnectionStatus or Home on
 // native change notifications until connected/failed. No stage calls a model.
 // stages retains transitions that a fast CLI completed between refreshes.
-// failed_stage and error explain the failure; saved clients remain unchanged.
-// An existing provider reconnects to the same account and preserves its caps
-// and model permissions. Use Connect to explicitly reconfigure account/models.
+// failed_stage and error explain the failure; existing account bindings stay intact.
+// Reconnection targets an account and preserves its caps/model permissions.
+// signing_in runs the official CLI login for a separately registered profile.
+// Cancellation leaves that registration available for retry; it grants no model access.
 struct CLIConnectionProgress: Decodable, Sendable {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
     case checkingLogin = "checking_login"
+    case signingIn = "signing_in"
     case loadingModels = "loading_models"
     case connected, failed
   }
   let provider: String
+  var account: String? = nil
+  var profile: String? = nil
+  var label: String? = nil
   let stage: Stage
   let stages: [Stage]
   let failed_stage: Stage?
@@ -800,9 +812,11 @@ struct PolicyReply: Decodable, Sendable {
   let revision: String
   let models: [Model]
   // Rust supplies durations; the screen must not interpret window IDs. Unknown
-  // durations stay nil. The first saved ceiling per provider/window is shown.
+  // durations stay nil. Ceilings are grouped by provider/account/product/window.
   struct Window: Decodable, Sendable {
     let provider: String
+    var account: String? = nil
+    var product: String? = nil
     let window: String
     @RequiredNullable var duration_minutes: Int64?
     let percent: Double

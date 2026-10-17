@@ -13,7 +13,7 @@ use std::{
     io::Write,
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt},
+        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -54,15 +54,25 @@ pub(super) enum Request {
     },
     BeginConnection {
         provider: Provider,
+        account: Option<String>,
         executable: Option<PathBuf>,
         workspace: Option<PathBuf>,
         max_percent: f64,
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
+    BeginAccountLogin {
+        provider: Provider,
+        label: String,
+        executable: Option<PathBuf>,
+        /// Only a previously registered profile may be used for another login.
+        profile: Option<PathBuf>,
+    },
+    CancelConnection {},
     ConnectionStatus {},
     VerifyCliConnection {
         provider: Provider,
+        account: Option<String>,
     },
     SetProviderCredits {
         provider: Provider,
@@ -74,6 +84,7 @@ pub(super) enum Request {
     },
     SetLimits {
         provider: Provider,
+        account: Option<String>,
         limits: BTreeMap<String, f64>,
     },
     ProjectInfo {
@@ -307,7 +318,7 @@ impl Drop for AppHost {
             let _ = creation.stop();
         }
         let _ = self.runtime.shutdown();
-        self.connection.stop();
+        let _ = self.connection.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
         // Release the claim explicitly after our workers have joined.
@@ -340,7 +351,7 @@ impl AppHost {
             "이 저장소를 사용하는 Sitta 앱이 이미 실행 중입니다"
         );
         let config_path = directory.join("settings.json");
-        let (settings, migrated): (Settings, bool) = if config_path.try_exists()? {
+        let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {
             ensure!(
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
                 "앱 설정 파일이 너무 큽니다"
@@ -369,6 +380,24 @@ impl AppHost {
             settings.version == 1,
             "앱 설정에 더 새로운 Sitta 버전이 필요합니다"
         );
+        // Bind historical provider-only clients from their saved catalog without
+        // touching logins, model selections or task snapshots.
+        for client in &mut settings.runtime.clients {
+            if client.account.is_none() && client.profile.is_none() {
+                let accounts: std::collections::BTreeSet<_> = settings
+                    .catalog
+                    .iter()
+                    .filter(|m| m.model.provider == client.provider.identity().0)
+                    .map(|m| m.model.account.clone())
+                    .collect();
+                ensure!(accounts.len() <= 1, "기존 연결의 계정을 확인할 수 없습니다");
+                if let Some(account) = accounts.into_iter().next() {
+                    client.account = Some(account);
+                    client.label = Some("기존 계정".into());
+                    migrated = true;
+                }
+            }
+        }
         let database = directory.join("tasks.sqlite");
         OpenOptions::new()
             .write(true)
@@ -434,7 +463,7 @@ impl AppHost {
         Ok(
             json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
-            "clients": self.settings.runtime.clients, "catalog": self.settings.catalog,
+            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "projects": self.settings.projects, "project_modes": self.settings.project_modes,
             "project_preferences": self.settings.project_preferences,
             "policy": policy,
@@ -477,10 +506,29 @@ impl AppHost {
         Ok(())
     }
 
+    fn catalog_value(&self) -> Result<Value> {
+        let mut catalog = serde_json::to_value(&self.settings.catalog)?;
+        for entry in catalog.as_array_mut().unwrap() {
+            entry["account_label"] = self
+                .settings
+                .runtime
+                .clients
+                .iter()
+                .find(|c| {
+                    c.provider.identity().0 == entry["model"]["provider"].as_str().unwrap_or("")
+                        && c.account.as_deref() == entry["model"]["account"].as_str()
+                })
+                .and_then(|c| c.label.as_deref())
+                .map(Value::from)
+                .unwrap_or(Value::Null);
+        }
+        Ok(catalog)
+    }
+
     fn crews(&self) -> Result<Value> {
         Ok(json!({
             "crews": self.store.crews()?.iter().map(Crew::display_value).collect::<Result<Vec<_>>>()?,
-            "models": self.settings.catalog,
+            "models": self.catalog_value()?,
             "default_team": self.store.default_team()?.reference,
         }))
     }
@@ -543,18 +591,22 @@ impl AppHost {
             !catalog.is_empty(),
             "연결된 계정에서 지원 모델을 확인하지 못했습니다"
         );
+        let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
+        let account = discovery.account();
         let mut next = self.settings.clone();
-        next.runtime
-            .clients
-            .retain(|c| c.provider != client.provider);
+        next.runtime.clients.retain(|c| {
+            !(c.provider == client.provider
+                && (c.account.as_deref() == Some(account) || c.profile == client.profile))
+        });
         next.runtime.clients.push(client.clone());
-        next.catalog.retain(|c| c.model.provider != provider);
+        next.catalog
+            .retain(|c| c.model.provider != provider || c.model.account != account);
         next.catalog.extend(catalog.clone());
         next.runtime
             .policy
             .models
-            .retain(|p| p.model.provider != provider);
+            .retain(|p| p.model.provider != provider || p.model.account != account);
         for entry in catalog {
             let mut limits = vec![];
             for observation in observations {
@@ -598,6 +650,49 @@ impl AppHost {
         Ok(json!({ "home": self.home(None)?, "observations": observations }))
     }
 
+    fn bind_client(
+        &self,
+        mut client: Client,
+        discovery: &sitta_core::providers::Discovery,
+    ) -> Result<Client> {
+        let account = discovery.account();
+        ensure!(
+            client.account.as_deref().is_none_or(|id| id == account),
+            "로그인 계정이 등록한 계정과 다릅니다. 기존 계정으로 다시 로그인하세요"
+        );
+        for saved in self
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .filter(|c| c.provider == client.provider)
+        {
+            if saved.profile == client.profile {
+                ensure!(
+                    saved.account.as_deref().is_none_or(|id| id == account),
+                    "이 연결의 로그인 계정이 바뀌었습니다. 다른 계정은 계정 추가로 등록하세요"
+                );
+                if client.label.is_none() {
+                    client.label = saved.label.clone();
+                }
+            } else {
+                ensure!(
+                    saved.account.as_deref() != Some(account),
+                    "이미 등록한 계정입니다. 다른 계정으로 로그인하세요"
+                );
+                ensure!(
+                    client.provider != Provider::Gemini,
+                    "이 제공사는 여러 계정의 등록을 지원하지 않습니다"
+                );
+            }
+        }
+        client.account = Some(account.to_owned());
+        if client.label.is_none() {
+            client.label = Some("기존 계정".into());
+        }
+        Ok(client)
+    }
+
     fn switch_cli(&mut self, client: Client) -> Result<()> {
         ensure!(
             !self.connection.busy(),
@@ -627,12 +722,14 @@ impl AppHost {
             "실행 중인 작업을 마친 뒤 CLI를 연결하세요"
         );
         let catalog = discovery.capabilities();
+        let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
+        let account = discovery.account();
         let existing: Vec<_> = self
             .settings
             .catalog
             .iter()
-            .filter(|m| m.model.provider == provider)
+            .filter(|m| m.model.provider == provider && m.model.account == account)
             .collect();
         ensure!(
             !catalog.is_empty()
@@ -644,11 +741,12 @@ impl AppHost {
         let mut next = self.settings.clone();
         next.runtime
             .clients
-            .retain(|c| c.provider != client.provider);
+            .retain(|c| !(c.provider == client.provider && c.account.as_deref() == Some(account)));
         next.runtime.clients.push(client.clone());
         // Updating a runtime does not grant new spending or quota permissions.
         // Keep policies intact; expose only models that already have a policy.
-        next.catalog.retain(|m| m.model.provider != provider);
+        next.catalog
+            .retain(|m| m.model.provider != provider || m.model.account != account);
         next.catalog.extend(catalog.into_iter().filter(|m| {
             next.runtime
                 .policy
@@ -657,7 +755,9 @@ impl AppHost {
                 .any(|p| p.model == m.model)
         }));
         ensure!(
-            next.catalog.iter().any(|m| m.model.provider == provider),
+            next.catalog
+                .iter()
+                .any(|m| m.model.provider == provider && m.model.account == account),
             "기존 한도 설정으로 사용할 모델이 없습니다. 기존 연결을 유지합니다"
         );
         let replacement =
@@ -672,6 +772,7 @@ impl AppHost {
     fn begin_connection(
         &mut self,
         provider: Provider,
+        account: Option<String>,
         executable: Option<PathBuf>,
         workspace: Option<PathBuf>,
         max_percent: f64,
@@ -694,15 +795,24 @@ impl AppHost {
         };
         let workspace = workspace.canonicalize()?;
         ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
-        let saved = self
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.provider == provider);
+        let saved = self.settings.runtime.clients.iter().find(|c| {
+            c.provider == provider
+                && match account.as_deref() {
+                    Some(id) => c.account.as_deref() == Some(id),
+                    None => c.profile.is_none(),
+                }
+        });
+        ensure!(
+            account.is_none() || saved.is_some(),
+            "등록한 계정을 찾을 수 없습니다"
+        );
         self.connection.start(
             crate::connections::Pending {
                 provider,
+                account: saved.and_then(|c| c.account.clone()),
+                profile: saved.and_then(|c| c.profile.clone()),
+                label: saved.and_then(|c| c.label.clone()),
+                login: false,
                 executable: executable.or_else(|| saved.map(|c| c.executable.clone())),
                 workspace,
                 max_percent,
@@ -716,12 +826,148 @@ impl AppHost {
         self.home(None)
     }
 
+    fn begin_account_login(
+        &mut self,
+        provider: Provider,
+        label: String,
+        executable: Option<PathBuf>,
+        profile: Option<PathBuf>,
+    ) -> Result<Value> {
+        ensure!(
+            matches!(provider, Provider::Codex | Provider::Claude),
+            "계정 추가는 GPT와 Claude에서 지원합니다"
+        );
+        ensure!(
+            !self.runtime.has_active_work(),
+            "실행 중인 작업을 마친 뒤 계정을 등록하세요"
+        );
+        ensure!(
+            !self.connection.busy(),
+            "진행 중인 계정 연결을 마치거나 취소하세요"
+        );
+        ensure!(
+            self.creation.as_ref().is_none_or(|c| c.response.is_some()),
+            "작업 공간 생성이 끝난 뒤 계정을 등록하세요"
+        );
+        let label = label.trim().to_owned();
+        ensure!(
+            !label.is_empty()
+                && label.chars().count() <= 40
+                && !label.chars().any(char::is_control),
+            "계정 이름은 1~40자로 입력하세요"
+        );
+        let saved = if let Some(profile) = &profile {
+            Some(
+                self.settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .find(|c| c.provider == provider && c.profile.as_ref() == Some(profile))
+                    .cloned()
+                    .context("등록한 계정 프로필을 찾을 수 없습니다")?,
+            )
+        } else {
+            None
+        };
+        ensure!(
+            !self
+                .settings
+                .runtime
+                .clients
+                .iter()
+                .any(|c| c.provider == provider
+                    && (saved.is_none() || c.profile != profile)
+                    && c.label.as_deref() == Some(&label)),
+            "이미 사용 중인 계정 이름입니다"
+        );
+        if saved.is_none() {
+            ensure!(
+                !self
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .any(|c| c.provider == provider && c.profile.is_some() && c.account.is_none()),
+                "먼저 등록 중인 계정의 로그인을 완료하세요"
+            );
+        }
+        let executable = crate::connections::find_executable(
+            provider,
+            executable
+                .as_deref()
+                .or_else(|| saved.as_ref().map(|c| c.executable.as_path())),
+        )?;
+        let workspace = self.directory.join("discovery");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&workspace)?;
+        let mut next = self.settings.clone();
+        let new_registration = saved.is_none();
+        let mut new_profile = None;
+        let client = if let Some(mut saved) = saved {
+            saved.executable = executable;
+            saved.label = Some(label);
+            saved
+        } else {
+            let root = self.directory.join("accounts");
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)?;
+            let profile = tempfile::Builder::new()
+                .prefix(provider.identity().0)
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(root)?;
+            let path = profile.path().to_path_buf();
+            new_profile = Some(profile);
+            Client {
+                provider,
+                executable,
+                profile: Some(path),
+                account: None,
+                label: Some(label),
+            }
+        };
+        if new_registration {
+            next.runtime.clients.push(client.clone());
+            let replacement =
+                TaskRuntime::new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
+            self.save_settings(&next)?;
+            if let Some(profile) = new_profile {
+                let _ = profile.keep();
+            }
+            self.view = None;
+            self.runtime = replacement;
+            self.settings = next;
+        }
+        self.connection.start(
+            crate::connections::Pending {
+                provider,
+                account: client.account.clone(),
+                profile: client.profile,
+                label: client.label,
+                login: true,
+                executable: Some(client.executable),
+                workspace,
+                max_percent: 90.0,
+                limits: BTreeMap::new(),
+                policy_revision: self.settings.runtime.policy.revision.clone(),
+                preserve_policy: client.account.is_some(),
+            },
+            self.directory.join("tasks.sqlite"),
+            self.settings.runtime.policy.allows_credits(provider),
+        )?;
+        self.home(None)
+    }
+
     fn finish_connection(&mut self) {
         let Some(result) = self.connection.take_finished() else {
             return;
         };
         let mut version = None;
         let result = result.and_then(|connected| {
+            ensure!(!self.connection.cancelled(), "계정 연결을 취소했습니다");
             version = Some(connected.discovery.cli_version().to_owned());
             ensure!(
                 connected.pending.policy_revision == self.settings.runtime.policy.revision,
@@ -775,18 +1021,26 @@ impl AppHost {
                     });
                 }
             }
-        } else if let Some(client) = next
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.provider == provider && allowed)
-        {
+        } else if allowed {
+            ensure!(
+                !self.connection.login_active(),
+                "계정 로그인을 마친 뒤 크레딧 설정을 바꾸세요"
+            );
             let workspace = self.directory.join("discovery");
             fs::create_dir_all(&workspace)?;
-            let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-            next.catalog
-                .retain(|c| c.model.provider != provider.identity().0);
-            next.catalog.extend(discovery.capabilities());
+            for client in
+                next.runtime.clients.iter().filter(|c| {
+                    c.provider == provider && (c.account.is_some() || c.profile.is_none())
+                })
+            {
+                let discovery =
+                    client.discover_with_credits(&mut self.store, &workspace, allowed)?;
+                next.catalog.retain(|c| {
+                    c.model.provider != provider.identity().0
+                        || c.model.account != discovery.account()
+                });
+                next.catalog.extend(discovery.capabilities());
+            }
         }
         next.runtime.policy.set_credits(provider, allowed);
         next.runtime.policy.revision = format!(
@@ -801,12 +1055,18 @@ impl AppHost {
 
     /// Change saved ceilings without rediscovery. Running tasks keep working
     /// and admit their next model call or command under the new limits.
-    fn set_limits(&mut self, provider: Provider, limits: &BTreeMap<String, f64>) -> Result<Value> {
+    fn set_limits(
+        &mut self,
+        provider: Provider,
+        account: Option<&str>,
+        limits: &BTreeMap<String, f64>,
+    ) -> Result<Value> {
         let provider = provider.identity().0;
         let mut next = self.settings.clone();
         let mut found = Vec::new();
         for model in &mut next.runtime.policy.models {
-            if model.model.provider != provider {
+            if model.model.provider != provider || account.is_some_and(|a| model.model.account != a)
+            {
                 continue;
             }
             for limit in &mut model.limits {
@@ -1122,9 +1382,10 @@ impl AppHost {
             // A current-folder creation may share their workspace, so defer its
             // trash transition until cancellation has been durably saved.
             let runtime_stopped = self.runtime.shutdown();
-            self.connection.stop();
+            let connection_stopped = self.connection.stop();
             let task_id = creation_task?;
             runtime_stopped?;
+            connection_stopped?;
             if let Some(task_id) = task_id {
                 self.store.trash_task(task_id)?;
             }
@@ -1137,7 +1398,23 @@ impl AppHost {
             !self.closing,
             "앱 종료가 진행 중입니다. 종료를 다시 시도하세요"
         );
+        if matches!(request, Request::CancelConnection {}) {
+            self.connection.cancel();
+        }
         self.finish_connection();
+        if matches!(
+            request,
+            Request::CreateTask { .. }
+                | Request::CreateCrewTask { .. }
+                | Request::CreateTaskWithRoles { .. }
+                | Request::RecommendRoles { .. }
+                | Request::Action { .. }
+        ) {
+            ensure!(
+                !self.connection.login_active(),
+                "계정 로그인을 마치거나 취소한 뒤 작업을 실행하세요"
+            );
+        }
         match request {
             Request::Open { .. } | Request::Shutdown {} => bail!("앱이 이미 열려 있습니다"),
             Request::Home { before } => self.home(before),
@@ -1179,19 +1456,40 @@ impl AppHost {
             } => self.connect(client, workspace.as_deref(), max_percent, &limits),
             Request::BeginConnection {
                 provider,
+                account,
                 executable,
                 workspace,
                 max_percent,
                 limits,
-            } => self.begin_connection(provider, executable, workspace, max_percent, limits),
+            } => self.begin_connection(
+                provider,
+                account,
+                executable,
+                workspace,
+                max_percent,
+                limits,
+            ),
+            Request::BeginAccountLogin {
+                provider,
+                label,
+                executable,
+                profile,
+            } => self.begin_account_login(provider, label, executable, profile),
+            Request::CancelConnection {} => self.home(None),
             Request::ConnectionStatus {} => self.home(None),
-            Request::VerifyCliConnection { provider } => {
+            Request::VerifyCliConnection { provider, account } => {
                 let client = self
                     .settings
                     .runtime
                     .clients
                     .iter()
-                    .find(|c| c.provider == provider)
+                    .find(|c| {
+                        c.provider == provider
+                            && match account.as_deref() {
+                                Some(id) => c.account.as_deref() == Some(id),
+                                None => c.profile.is_none(),
+                            }
+                    })
                     .cloned()
                     .context("먼저 제공사를 연결하세요")?;
                 self.switch_cli(client)?;
@@ -1203,7 +1501,11 @@ impl AppHost {
             Request::SetClaudeCredits { allowed } => {
                 self.set_provider_credits(Provider::Claude, allowed)
             }
-            Request::SetLimits { provider, limits } => self.set_limits(provider, &limits),
+            Request::SetLimits {
+                provider,
+                account,
+                limits,
+            } => self.set_limits(provider, account.as_deref(), &limits),
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
@@ -1224,7 +1526,7 @@ impl AppHost {
             }
             Request::Crews {} => self.crews(),
             Request::Roles {} => {
-                Ok(json!({ "roles": self.store.roles()?, "models": self.settings.catalog }))
+                Ok(json!({ "roles": self.store.roles()?, "models": self.catalog_value()? }))
             }
             Request::RecommendRoles { model, effort } => {
                 let workspace = self.directory.join("role-recommendations");

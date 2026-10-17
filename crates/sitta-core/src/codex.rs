@@ -122,9 +122,32 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
             format!("mcp_servers.{name}.enabled=false").into(),
         ]);
     }
-    spec.env_remove = ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"]
+    spec.env_remove = [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
+    ]
+    .map(Into::into)
+    .to_vec();
+    Ok(spec)
+}
+
+fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
+    if let Some(profile) = profile {
+        spec.env
+            .insert("CODEX_HOME".into(), profile.as_os_str().into());
+        spec.args
+            .extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
+    }
+}
+
+pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
+    let mut spec = command(executable, &[], false)?;
+    spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
         .map(Into::into)
         .to_vec();
+    apply_profile(&mut spec, profile);
     Ok(spec)
 }
 
@@ -229,6 +252,7 @@ fn update_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Res
 pub struct CodexDiscovery {
     pub(crate) cli_version: String,
     executable: PathBuf,
+    profile: Option<PathBuf>,
     mcp_names: Vec<String>,
     pub account: String,
     pub plan: String,
@@ -395,7 +419,18 @@ impl CodexDiscovery {
         allow_credits: bool,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
-        let spec = command(executable, &[], false)?;
+        Self::read_with_profile(store, executable, workspace, allow_credits, None, progress)
+    }
+    pub(crate) fn read_with_profile(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        profile: Option<&Path>,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
+        let mut spec = command(executable, &[], false)?;
+        apply_profile(&mut spec, profile);
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
             .envs(spec.env)
@@ -466,6 +501,7 @@ impl CodexDiscovery {
             allow_credits,
             cli_version,
             executable: executable.into(),
+            profile: profile.map(Path::to_path_buf),
             mcp_names,
             account,
             plan,
@@ -539,11 +575,9 @@ impl CodexAttempt {
         discovery
             .quota
             .authorize(&attempt.assignment, &policy, now()?)?;
-        let mut running = RunningProcess::spawn(
-            store,
-            id,
-            command(&discovery.executable, &discovery.mcp_names, native)?,
-        )?;
+        let mut spec = command(&discovery.executable, &discovery.mcp_names, native)?;
+        apply_profile(&mut spec, discovery.profile.as_deref());
+        let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
             running.take_stdin().context("missing Codex input")?,
             running.take_stdout().context("missing Codex events")?,

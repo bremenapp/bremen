@@ -10,6 +10,8 @@ use support::{Project, Provider, PROVIDERS};
 
 const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
 const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
+#[path = "accounts/mod.rs"]
+mod accounts;
 #[path = "conversational_publication/mod.rs"]
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
@@ -201,10 +203,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                     .collect(),
             });
         }
-        clients.push(flow::Client {
-            provider: provider(provider_id),
-            executable: client.executable,
-        });
+        clients.push(flow::Client::new(provider(provider_id), client.executable));
         catalog.extend(caps);
     }
     Ok(Models {
@@ -1316,10 +1315,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     review.role = "verification".into();
     review.purpose = flow::Purpose::Review;
     start(&mut p, first, &[implementation, review])?;
-    let clients = vec![flow::Client {
-        provider: flow::Provider::Codex,
-        executable: live.executable,
-    }];
+    let clients = vec![flow::Client::new(flow::Provider::Codex, live.executable)];
     let mut host = LiveHost {
         workspace: p.workspace.clone(),
         deadline: Instant::now() + Duration::from_secs(180),

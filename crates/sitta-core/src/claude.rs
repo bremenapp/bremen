@@ -119,6 +119,21 @@ fn command(
     s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }
+fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
+    if let Some(profile) = profile {
+        spec.env_remove.retain(|key| key != "CLAUDE_CONFIG_DIR");
+        spec.env
+            .insert("CLAUDE_CONFIG_DIR".into(), profile.as_os_str().into());
+    }
+}
+
+pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
+    let mut spec = command(executable, None, None)?;
+    spec.args = ["auth", "login", "--claudeai"].map(Into::into).to_vec();
+    apply_profile(&mut spec, profile);
+    Ok(spec)
+}
+
 fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
     let i = spec
         .args
@@ -383,8 +398,10 @@ fn probe_fast_model(
     account: &str,
     model: &str,
     effort: &str,
+    profile: Option<&Path>,
 ) -> Result<FastAvailability> {
     let mut spec = command(executable, Some((model, effort)), None)?;
+    apply_profile(&mut spec, profile);
     configure_speed(&mut spec, true)?;
     let (_guard, mut wire) = metadata_wire(spec, workspace)?;
     let init = initialize(&mut wire)?;
@@ -409,6 +426,7 @@ fn probe_fast_model(
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     executable: PathBuf,
+    profile: Option<PathBuf>,
     pub account: String,
     pub plan: String,
     pub models: Vec<ClaudeModel>,
@@ -489,7 +507,18 @@ impl ClaudeDiscovery {
         allow_credits: bool,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
+        Self::read_with_profile(store, executable, workspace, allow_credits, None, progress)
+    }
+    pub(crate) fn read_with_profile(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        profile: Option<&Path>,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
         let mut spec = command(executable, None, None)?;
+        apply_profile(&mut spec, profile);
         configure_speed(&mut spec, allow_credits)?;
         let (_guard, mut wire) = metadata_wire(spec, workspace)?;
         let init = initialize(&mut wire)?;
@@ -519,11 +548,18 @@ impl ClaudeDiscovery {
                 if let Some(effort) = model.efforts.first() {
                     fast_models.insert(
                         model.model.clone(),
-                        probe_fast_model(executable, workspace, &account, &model.model, effort)
-                            .unwrap_or(FastAvailability {
-                                ready: false,
-                                reason: None,
-                            }),
+                        probe_fast_model(
+                            executable,
+                            workspace,
+                            &account,
+                            &model.model,
+                            effort,
+                            profile,
+                        )
+                        .unwrap_or(FastAvailability {
+                            ready: false,
+                            reason: None,
+                        }),
                     );
                 }
             }
@@ -532,6 +568,7 @@ impl ClaudeDiscovery {
             fast_models,
             allow_credits,
             executable: executable.into(),
+            profile: profile.map(Path::to_path_buf),
             account,
             plan,
             models,
@@ -622,6 +659,7 @@ impl ClaudeAttempt {
             Some((&a.model.model, &effort)),
             Some(&session),
         )?;
+        apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
         if native {
             native::configure(&mut spec)?;
