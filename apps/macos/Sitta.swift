@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private var quitConfirmed = false
   private var quitDialog = false
   private var badge: AnyCancellable?
+  private let notifier = TaskNotifier()
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
     get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
@@ -23,10 +24,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     installMenus()
     showWindow()
     model.open()
-    // The Dock badge counts tasks waiting for the user (canvas board 12).
-    badge = model.$home.sink { home in
+    notifier.start()
+    notifier.open = { [weak self] task in
+      guard let self else { return }
+      self.showWindow()
+      let prepared = self.model.taskRows.first { $0.id == task }?.prepared ?? true
+      self.model.openTask(task, prepare: !prepared)
+    }
+    // The Dock badge counts tasks waiting for the user (canvas board 12), and a
+    // task that starts waiting, finishes or fails posts a notification.
+    badge = model.$home.sink { [weak self] home in
       let count = home?.response_needed ?? 0
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+      guard let self, let home else { return }
+      self.notifier.observe(home.tasks + home.chats, showing: self.model.selected)
     }
   }
   @objc func showWindow() {
