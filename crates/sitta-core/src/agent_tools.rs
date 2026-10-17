@@ -64,6 +64,34 @@ pub struct AgentStop {
     pub detail: String,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ObservedFile {
+    pub path: Vec<u8>,
+    pub state: Option<crate::workspace::FileState>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn observe_files(root: &std::path::Path, paths: &[String]) -> Vec<ObservedFile> {
+    use std::{collections::HashSet, os::unix::ffi::OsStrExt, path::Path};
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .filter_map(|reported| {
+            let path = crate::workspace::relative_path(root, reported)?;
+            if !seen.insert(path.clone()) {
+                return None;
+            }
+            let state = crate::current_folder::observe_file(
+                root,
+                Path::new(std::ffi::OsStr::from_bytes(&path)),
+            )
+            .ok()?;
+            Some(ObservedFile { path, state })
+        })
+        .collect()
+}
+
 impl Store {
     /// Bounded handoff context. Full records remain available through agent_tools.
     pub(crate) fn recent_agent_tools(&self, task_id: i64) -> Result<Vec<AgentToolRun>> {
@@ -140,6 +168,31 @@ impl Store {
             !run.turn_id.is_empty() && !run.item_id.is_empty(),
             "agent tool identity is missing"
         );
+        // Capture only this completed tool's paths, before taking the writer
+        // lock. Duplicate terminal observations must never refresh old proof.
+        let observations = if let (AgentToolStatus::Completed, AgentTool::FileChange { paths }) =
+            (&run.status, &run.tool)
+        {
+            let owner = attempt(&self.db, run.attempt_id)?;
+            owns_lease(&self.db, &owner)?;
+            ensure!(
+                owner.ended_ms.is_none(),
+                "agent tool arrived after attempt end"
+            );
+            let running: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_tools WHERE attempt_id=?1 AND turn_id=?2 AND item_id=?3 AND json_extract(data,'$.status')='Running')",
+                params![run.attempt_id, run.turn_id, run.item_id], |row| row.get(0))?;
+            if running {
+                Some(observe_files(
+                    &task(&self.db, owner.task_id)?.workspace,
+                    paths,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -219,10 +272,16 @@ impl Store {
                 previous.status == AgentToolStatus::Running || previous == run,
                 "completed agent tool changed"
             );
-            tx.execute(
-                "UPDATE agent_tools SET data=?2 WHERE id=?1",
-                params![id, encode(&run)?],
-            )?;
+            if previous.status == AgentToolStatus::Running {
+                let mut data = serde_json::to_value(&run)?;
+                if let Some(observations) = observations {
+                    data["observed_files"] = serde_json::to_value(observations)?;
+                }
+                tx.execute(
+                    "UPDATE agent_tools SET data=?2 WHERE id=?1",
+                    params![id, encode(&data)?],
+                )?;
+            }
         } else {
             ensure!(
                 run.status == AgentToolStatus::Running,

@@ -908,6 +908,15 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("overridden_role_team".into(), override_value);
     replies.insert("inherited_role_team".into(), inherited_value);
     replies.insert("changes".into(), changes);
+    let mut attributed: WorkspaceChanges = serde_json::from_value(diff.clone())?;
+    attributed.files[0].last_attempt_id = Some(42);
+    attributed.files[0].last_role = Some(FileChangeRole {
+        id: "implementation".into(),
+        name: Some("Implementation".into()),
+        symbol: Some(RoleSymbol::Code),
+    });
+    attributed.files[0].modifying_attempt_ids = vec![7, 42];
+    replies.insert("attributed_diff".into(), serde_json::to_value(attributed)?);
     replies.insert("diff".into(), diff);
     replies.insert(
         "project_renamed".into(),

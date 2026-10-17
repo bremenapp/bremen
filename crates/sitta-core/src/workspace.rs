@@ -4,10 +4,71 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
     path::{Component, Path, PathBuf},
     process::{Command, Output},
 };
+
+/// Host-observed file state. Stored tool evidence and diff scans use the same
+/// content, entry-kind and mode semantics; this is not a filesystem watcher.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileState {
+    pub kind: String,
+    pub mode: u32,
+    pub hash: String,
+    pub identity: FileIdentity,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileIdentity {
+    device: u64,
+    inode: u64,
+    changed_seconds: i64,
+    changed_nanos: i64,
+}
+impl FileIdentity {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            changed_seconds: meta.ctime(),
+            changed_nanos: meta.ctime_nsec(),
+        }
+    }
+}
+pub(crate) type FileStates = std::collections::HashMap<Vec<u8>, Option<Option<FileState>>>;
+
+/// Normalize only unambiguous spelling differences, without filesystem access.
+/// Parent traversal may cross a symlink, so it cannot be resolved from records.
+pub(crate) fn relative_path(root: &Path, reported: &str) -> Option<Vec<u8>> {
+    use std::path::Component;
+    if reported.is_empty() || reported.contains('\0') {
+        return None;
+    }
+    let path = Path::new(reported);
+    if path
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+    {
+        return None;
+    }
+    let path = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => normalized.push(name),
+            Component::CurDir => (),
+            _ => return None,
+        }
+    }
+    (!normalized.as_os_str().is_empty()).then(|| normalized.as_os_str().as_bytes().to_vec())
+}
 
 fn field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update((value.len() as u64).to_le_bytes());
@@ -107,6 +168,7 @@ fn git_revision(
     baseline: Option<&str>,
     hash: &mut Sha256,
     buffer: &mut [u8],
+    states: &mut FileStates,
 ) -> Result<()> {
     let paths = git_paths(workspace, baseline)?;
     field(hash, b"git-artifacts-v1");
@@ -139,7 +201,11 @@ fn git_revision(
             }
         }
         field(hash, path.as_os_str().as_bytes());
+        let state = states.get_mut(path.as_os_str().as_bytes());
         if absent {
+            if let Some(state) = state {
+                *state = Some(None);
+            }
             field(hash, b"missing");
             continue;
         }
@@ -150,20 +216,49 @@ fn git_revision(
                     "nested Git repositories and submodules are outside the artifact scope"
                 );
                 field(hash, b"directory-replacement");
+                if let Some(state) = state {
+                    *state = Some(Some(FileState {
+                        kind: "directory".into(),
+                        identity: FileIdentity::from_metadata(&meta),
+                        mode: meta.permissions().mode() & 0o777,
+                        hash: format!("{:x}", Sha256::digest([])),
+                    }));
+                }
             }
-            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, buffer)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => field(hash, b"missing"),
+            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, buffer, state)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(state) = state {
+                    *state = Some(None);
+                }
+                field(hash, b"missing");
+            }
             Err(e) => return Err(e.into()),
         }
     }
     Ok(())
 }
 
-fn hash_file(path: &Path, meta: &fs::Metadata, hash: &mut Sha256, buffer: &mut [u8]) -> Result<()> {
+fn hash_file(
+    path: &Path,
+    meta: &fs::Metadata,
+    hash: &mut Sha256,
+    buffer: &mut [u8],
+    state: Option<&mut Option<Option<FileState>>>,
+) -> Result<()> {
     field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
     if meta.file_type().is_symlink() {
         field(hash, b"symlink");
-        field(hash, fs::read_link(path)?.as_os_str().as_bytes());
+        let target = fs::read_link(path)?;
+        let bytes = target.as_os_str().as_bytes();
+        field(hash, bytes);
+        if let Some(state) = state {
+            *state = Some(Some(FileState {
+                kind: "symlink".into(),
+                identity: FileIdentity::from_metadata(meta),
+                mode: meta.permissions().mode() & 0o777,
+                hash: format!("{:x}", Sha256::digest(bytes)),
+            }));
+        }
     } else if meta.is_file() {
         field(hash, b"file");
         let mut file_hash = Sha256::new();
@@ -175,7 +270,16 @@ fn hash_file(path: &Path, meta: &fs::Metadata, hash: &mut Sha256, buffer: &mut [
             }
             file_hash.update(&buffer[..count]);
         }
-        field(hash, &file_hash.finalize());
+        let digest = file_hash.finalize();
+        field(hash, &digest);
+        if let Some(state) = state {
+            *state = Some(Some(FileState {
+                kind: "file".into(),
+                identity: FileIdentity::from_metadata(meta),
+                mode: meta.permissions().mode() & 0o777,
+                hash: format!("{digest:x}"),
+            }));
+        }
     } else {
         bail!("unsupported workspace entry: {}", path.display());
     }
@@ -197,7 +301,7 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, buffer: &mut [u8]) -> R
             field(hash, b"directory");
             walk(root, &path, hash, buffer)?;
         } else {
-            hash_file(&entry.path(), &meta, hash, buffer)?;
+            hash_file(&entry.path(), &meta, hash, buffer, None)?;
         }
     }
     Ok(())
@@ -213,12 +317,21 @@ pub fn workspace_revision(workspace: &Path) -> Result<String> {
 }
 
 pub(crate) fn revision_with_baseline(workspace: &Path, baseline: Option<&str>) -> Result<String> {
+    revision_with_states(workspace, baseline, &mut FileStates::new())
+}
+
+// Retain only requested file states from the existing revision scan.
+pub(crate) fn revision_with_states(
+    workspace: &Path,
+    baseline: Option<&str>,
+    states: &mut FileStates,
+) -> Result<String> {
     ensure!(workspace.is_dir(), "workspace is not a directory");
     let mut hash = Sha256::new();
     // Reuse scratch space across files; only bytes actually read enter the hash.
     let mut buffer = [0_u8; 64 * 1024];
     if workspace.join(".git").try_exists()? {
-        git_revision(workspace, baseline, &mut hash, &mut buffer)
+        git_revision(workspace, baseline, &mut hash, &mut buffer, states)
             .context("cannot fingerprint Git artifacts")?;
     } else {
         walk(workspace, Path::new(""), &mut hash, &mut buffer)

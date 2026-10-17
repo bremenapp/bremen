@@ -33,6 +33,8 @@ pub struct WorkspaceFile {
     pub size: u64,
     pub hash: String,
     pub text_available: bool,
+    #[serde(skip)]
+    pub(crate) identity: crate::workspace::FileIdentity,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreexistingGitChange {
@@ -88,7 +90,30 @@ fn paths(root: &Path, dir: &Path, selected: &mut BTreeSet<PathBuf>) -> Result<()
     }
     Ok(())
 }
-fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String>)>> {
+pub(crate) fn file_state(file: &WorkspaceFile) -> crate::workspace::FileState {
+    crate::workspace::FileState {
+        kind: match file.kind {
+            WorkspaceEntryKind::File => "file",
+            WorkspaceEntryKind::Directory => "directory",
+            WorkspaceEntryKind::Symlink => "symlink",
+        }
+        .into(),
+        mode: file.mode,
+        hash: file.hash.clone(),
+        identity: file.identity.clone(),
+    }
+}
+pub(crate) fn observe_file(
+    root: &Path,
+    path: &Path,
+) -> Result<Option<crate::workspace::FileState>> {
+    Ok(read(root, path, false)?.map(|(file, _)| file_state(&file)))
+}
+fn read(
+    root: &Path,
+    path: &Path,
+    retain_text: bool,
+) -> Result<Option<(WorkspaceFile, Option<String>)>> {
     let mut parent = root.to_path_buf();
     for part in path.parent().unwrap_or(Path::new("")).components() {
         parent.push(part);
@@ -137,7 +162,7 @@ fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String
             }
             hash.update(&buffer[..count]);
             size += count as u64;
-            if size <= TEXT_LIMIT as u64 {
+            if retain_text && size <= TEXT_LIMIT as u64 {
                 bytes.extend_from_slice(&buffer[..count]);
             } else {
                 bytes.clear();
@@ -145,7 +170,8 @@ fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String
         }
         WorkspaceEntryKind::File
     };
-    let text = if kind != WorkspaceEntryKind::Directory
+    let text = if retain_text
+        && kind != WorkspaceEntryKind::Directory
         && size <= TEXT_LIMIT as u64
         && !bytes.contains(&0)
     {
@@ -160,6 +186,7 @@ fn read(root: &Path, path: &Path) -> Result<Option<(WorkspaceFile, Option<String
             size,
             hash: format!("{:x}", hash.finalize()),
             text_available: text.is_some(),
+            identity: crate::workspace::FileIdentity::from_metadata(&info),
         },
         text,
     )))
@@ -181,7 +208,7 @@ fn scan(
     }
     let mut entries = BTreeMap::new();
     for path in selected {
-        if let Some((info, text)) = read(root, &path)? {
+        if let Some((info, text)) = read(root, &path, true)? {
             let raw = path.as_os_str().as_bytes().to_vec();
             visit(&raw, &info, text)?;
             entries.insert(raw, info);
@@ -288,7 +315,19 @@ impl Store {
         let mut add =
             |path: &[u8], after: Option<&WorkspaceFile>, text: Option<String>| -> Result<()> {
                 let old = before.get(path);
-                if old == after {
+                // File identity is live authorship evidence, not a baseline
+                // content change: identical rewrites must not add diff rows.
+                if match (old, after) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => {
+                        old.kind == new.kind
+                            && old.mode == new.mode
+                            && old.size == new.size
+                            && old.hash == new.hash
+                            && old.text_available == new.text_available
+                    }
+                    _ => false,
+                } {
                     return Ok(());
                 }
                 let mut before_text = None;
