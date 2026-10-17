@@ -347,7 +347,9 @@ fn writers_stopped(baseline: &[Observed]) -> Result<bool> {
     final_user_snapshot(baseline, &current, &final_pids, observe)
 }
 
-pub(crate) fn utility_group_stopped(child: &Child) -> Result<bool> {
+/// Confirm that an unreaped utility child and its owned process group stopped.
+/// The caller must retain the child until this succeeds, then reap it.
+pub fn utility_group_stopped(child: &Child) -> Result<bool> {
     if peek_exit(child)?.is_none() {
         return Ok(false);
     }

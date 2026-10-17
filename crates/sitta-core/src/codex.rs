@@ -30,6 +30,9 @@ use std::{
 use wire::{Wire, RPC_WAIT};
 
 pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
+// The desktop catalog excludes this source while retaining durable history.
+// It is a desktop compatibility marker, not a permission or retention policy.
+const HIDDEN_THREAD_SOURCE: &str = "chatgpt_hidden";
 const DISABLED: &[&str] = &[
     "apps",
     "plugins",
@@ -123,9 +126,32 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
             format!("mcp_servers.{name}.enabled=false").into(),
         ]);
     }
-    spec.env_remove = ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"]
+    spec.env_remove = [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
+    ]
+    .map(Into::into)
+    .to_vec();
+    Ok(spec)
+}
+
+fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
+    if let Some(profile) = profile {
+        spec.env
+            .insert("CODEX_HOME".into(), profile.as_os_str().into());
+        spec.args
+            .extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
+    }
+}
+
+pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
+    let mut spec = command(executable, &[], false)?;
+    spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
         .map(Into::into)
         .to_vec();
+    apply_profile(&mut spec, profile);
     Ok(spec)
 }
 
@@ -231,6 +257,7 @@ pub struct CodexDiscovery {
     pub(crate) cli_version: String,
     executable: PathBuf,
     codex_home: runtime::Home,
+    profile: Option<PathBuf>,
     mcp_names: Vec<String>,
     pub account: String,
     pub plan: String,
@@ -397,7 +424,18 @@ impl CodexDiscovery {
         allow_credits: bool,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
-        let spec = command(executable, &[], false)?;
+        Self::read_with_profile(store, executable, workspace, allow_credits, None, progress)
+    }
+    pub(crate) fn read_with_profile(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        profile: Option<&Path>,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
+        let mut spec = command(executable, &[], false)?;
+        apply_profile(&mut spec, profile);
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
             .envs(spec.env)
@@ -469,6 +507,7 @@ impl CodexDiscovery {
             cli_version,
             executable: executable.into(),
             codex_home: runtime::home(&initialized)?,
+            profile: profile.map(Path::to_path_buf),
             mcp_names,
             account,
             plan,
@@ -547,6 +586,7 @@ impl CodexAttempt {
             .authorize(&attempt.assignment, &policy, now()?)?;
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut spec = command(&discovery.executable, &discovery.mcp_names, native)?;
+        apply_profile(&mut spec, discovery.profile.as_deref());
         let native_policy = native
             .then(|| {
                 isolation::NativePolicy::apply(
@@ -568,6 +608,7 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
+                hidden_thread: native && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
                 cli_version: String::new(),
                 account: discovery.account.clone(),
@@ -683,6 +724,9 @@ impl CodexAttempt {
             params.as_object_mut().unwrap().remove("ephemeral");
             "thread/resume"
         } else {
+            if native {
+                params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+            }
             "thread/start"
         };
         let response = this.rpc(store, method, params)?;
@@ -740,6 +784,13 @@ impl CodexAttempt {
         let thread = response
             .get("thread")
             .context("Codex thread is unavailable")?;
+        if this.state.hidden_thread {
+            ensure!(
+                thread.get("threadSource").and_then(Value::as_str) == Some(HIDDEN_THREAD_SOURCE)
+                    && thread.get("ephemeral").and_then(Value::as_bool) == Some(false),
+                "Codex did not preserve a durable hidden execution thread"
+            );
+        }
         let cli_version = text(thread, "cliVersion")?;
         ensure!(
             CLI_VERSIONS.contains(&cli_version),

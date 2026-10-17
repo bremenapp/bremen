@@ -104,6 +104,8 @@ pub(crate) fn duration_minutes(window: &str) -> Option<i64> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicyWindow {
     pub provider: String,
+    pub account: String,
+    pub product: String,
     pub window: String,
     pub duration_minutes: Option<i64>,
     pub percent: f64,
@@ -114,9 +116,16 @@ impl Policy {
         let mut windows = Vec::new();
         for model in &self.models {
             for limit in &model.limits {
-                if seen.insert((&model.model.provider, &limit.window)) {
+                if seen.insert((
+                    &model.model.provider,
+                    &model.model.account,
+                    &model.model.product,
+                    &limit.window,
+                )) {
                     windows.push(PolicyWindow {
                         provider: model.model.provider.clone(),
+                        account: model.model.account.clone(),
+                        product: model.model.product.clone(),
                         window: limit.window.clone(),
                         duration_minutes: duration_minutes(&limit.window),
                         percent: limit.max_percent,

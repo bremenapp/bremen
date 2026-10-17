@@ -92,7 +92,7 @@ struct TrunkView: View {
     case .question(_, let text, let author):
       TrunkKnot(fill: Palette.black, edge: Palette.black, alignTop: true) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text("질문").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+          Text("Question").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
           VStack(alignment: .leading, spacing: 4) {
             Text(text).font(Typeface.text(13)).foregroundStyle(Palette.black)
               .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -185,7 +185,7 @@ private struct LeadView: View {
             withAnimation(Motion.ease) { expanded.toggle() }
           } label: {
             HStack(spacing: 8) {
-              Text("확인").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+              Text("Checked").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
               Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
               ForEach(lead.handoffNotes) { NoteRef(line: $0) }
               if let name = lead.handoffName {
@@ -204,7 +204,7 @@ private struct LeadView: View {
           withAnimation(Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 10) {
-            Text(lead.kind == .plan ? "계획" : "최종 확인").font(Typeface.text(15, .bold))
+            Text(lead.kind == .plan ? "Plan" : "Final check").font(Typeface.text(15, .semibold))
               .foregroundStyle(Palette.black)
             Text("Lead").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
             Spacer(minLength: 8)
@@ -228,7 +228,7 @@ private struct LeadView: View {
   }
 
   private var reason: String {
-    lead.handoff?.reason ?? lead.assessment?.summary ?? (lead.live ? "확인하는 중" : "확인함")
+    lead.handoff?.reason ?? lead.assessment?.summary ?? (lead.live ? "Checking" : "Checked")
   }
 }
 
@@ -281,7 +281,7 @@ private struct BranchView: View {
         header.contentShape(Rectangle())
       }.buttonStyle(.tactile)
         .accessibilityLabel("\(branch.role), \(branch.title)")
-        .accessibilityHint(expanded ? "접기" : "펼치기")
+        .accessibilityHint(expanded ? "Collapse" : "Expand")
       if expanded {
         BlockList(blocks: branch.blocks, inspect: inspect, live: now, spine: now ? .now : .done)
         if now, let label = branch.liveLabel {
@@ -331,7 +331,7 @@ private struct BranchView: View {
         .lineLimit(1).truncationMode(.tail)
       Text(branch.role).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).fixedSize()
       if branch.redo > 0 {
-        Label("다시 \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
+        Label("Retry \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
       }
       Spacer(minLength: 10)
@@ -423,7 +423,7 @@ private struct BlockList: View {
 
   private func lineCount(_ text: String) -> String {
     let lines = text.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false)
-    return "\(lines.count)줄"
+    return "\(lines.count) lines"
   }
 
   @ViewBuilder private func view(_ block: TrunkBlock) -> some View {
@@ -435,7 +435,7 @@ private struct BlockList: View {
           .font(Typeface.text(14)).lineSpacing(5).foregroundStyle(Palette.ink)
           .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         if let author { AuthorLine(author: author) }
-        if interrupted { CutTag(text: "중간에 끊김") }
+        if interrupted { CutTag(text: "Cut off") }
       }
     case .thinking(let id, let seconds, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
@@ -444,8 +444,8 @@ private struct BlockList: View {
         } label: {
           HStack(spacing: 6) {
             Chevron(open: opened.contains(id) || (streaming && live))
-            Text("생각")
-            if let seconds { Text("\(seconds)s").font(Typeface.mono(11.5)) }
+            Text("Thinking")
+            if let seconds { Text("\(seconds)s").font(Typeface.text(11.5)).monospacedDigit() }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
         }.buttonStyle(.tactile)
         if opened.contains(id) || (streaming && live) {
@@ -474,9 +474,9 @@ private struct BlockList: View {
         } label: {
           HStack(spacing: 6) {
             Chevron(open: opened.contains(id))
-            Text("명령 출력")
+            Text("Command output")
             Text(lineCount(text)).font(Typeface.mono(11.5))
-            if streaming && live { Text("받는 중") }
+            if streaming && live { Text("Receiving") }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
         }.buttonStyle(.tactile)
         if opened.contains(id) {
@@ -512,7 +512,7 @@ private struct NoteBlock: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 8) {
-        Text("노트").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Text("Notes").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         Rectangle().fill(Palette.rule).frame(height: 1)
       }.padding(.bottom, 2)
       ForEach(lines) { line in
@@ -559,7 +559,7 @@ private struct NoteBlock: View {
           Text(target)
           if line.passed {
             Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold))
-            Text("넘김")
+            Text("Handoff")
           }
         }.font(Typeface.text(11.5)).foregroundStyle(Palette.fog).frame(height: 20)
       }
@@ -568,11 +568,11 @@ private struct NoteBlock: View {
 
   private static func label(_ line: NoteLine) -> String {
     let kind = switch line.kind {
-    case .fact: "사실"
-    case .question: "질문"
-    case .concern: "우려"
+    case .fact: "Fact"
+    case .question: "Question"
+    case .concern: "Concern"
     }
-    return [kind, line.text, line.target.map { "\($0)에게" } ?? "", line.passed ? "넘김" : ""]
+    return [kind, line.text, line.target.map { "To \($0)" } ?? "", line.passed ? "Handoff" : ""]
       .filter { !$0.isEmpty }.joined(separator: ", ")
   }
 }
@@ -588,10 +588,10 @@ private struct NoteMark: View {
         Image(systemName: "checkmark").font(.system(size: 7, weight: .heavy)).foregroundStyle(Palette.ink)
       case .question:
         Circle().strokeBorder(Palette.ink, lineWidth: 2)
-        Text("?").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+        Text("?").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       case .concern:
         Circle().strokeBorder(Palette.faint, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
-        Text("!").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+        Text("!").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       }
     }
     .frame(width: 16, height: 16)
@@ -622,7 +622,7 @@ private struct ToolChip: View {
   var body: some View {
     HStack(spacing: 5) {
       Image(systemName: symbol).font(.system(size: 10, weight: .medium))
-      Text("\(count)").font(Typeface.mono(12)).foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
+      Text("\(count)").font(Typeface.text(12)).monospacedDigit().foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
       Text(label).font(Typeface.text(12))
     }
     .foregroundStyle(tone == Palette.ink ? Palette.fog : tone)
@@ -733,8 +733,8 @@ private struct CheckBlock: View {
   // Test counts are never parsed from output; show the result and the time only.
   private var stateLabel: String? {
     switch check.state {
-    case .failed: "실패"
-    case .cancelled: "취소됨"
+    case .failed: "Failed"
+    case .cancelled: "Cancelled"
     case .running, .passed: nil
     }
   }
@@ -776,7 +776,7 @@ private struct ResultCard: View {
       Text(assessment.summary).font(Typeface.text(13)).foregroundStyle(Palette.black)
         .textSelection(.enabled)
       if !assessment.limitations.isEmpty {
-        Text("확인하지 않은 것: " + assessment.limitations.joined(separator: ", "))
+        Text("Not checked: " + assessment.limitations.joined(separator: ", "))
           .font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
       if let usage, !usage.tokens.isEmpty { UsageLine(report: usage) }
@@ -802,17 +802,17 @@ struct UsageTotals: View {
   let report: TaskUsageReport
   var body: some View {
     HStack(spacing: 12) {
-      Text("사용량").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
+      Text("Usage").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
       ForEach(report.tokens, id: \.provider) { entry in
         HStack(spacing: 5) {
-          Circle().fill(Palette.provider(entry.provider)).frame(width: 6, height: 6)
-          Text("입력").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.mono(11.5))
+          ProviderMark(provider: entry.provider, size: 6)
+          Text("Input").foregroundStyle(Palette.fog)
+          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.text(11.5)).monospacedDigit()
             .rolling(entry.tokens.input_tokens.map(Double.init))
-          Text("출력").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.mono(11.5))
+          Text("Output").foregroundStyle(Palette.fog)
+          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.text(11.5)).monospacedDigit()
             .rolling(entry.tokens.output_tokens.map(Double.init))
-          if entry.tokens.incomplete { CutTag(text: "일부 미보고") }
+          if entry.tokens.incomplete { CutTag(text: "Partly unreported") }
         }
       }
       Spacer(minLength: 0)
@@ -829,9 +829,9 @@ private struct FoldLine: View {
     HStack(spacing: 8) {
       Text(text).lineLimit(1).truncationMode(.tail)
         .foregroundStyle(problem ? Palette.red : Palette.fog)
-      if !notes.isEmpty { CountChip(text: "노트 \(notes.count)") }
+      if !notes.isEmpty { CountChip(text: "Notes \(notes.count)") }
       let questions = notes.filter { $0.kind == .question }.count
-      if questions > 0 { CountChip(text: "질문 \(questions)", question: true) }
+      if questions > 0 { CountChip(text: "Questions \(questions)", question: true) }
       Spacer(minLength: 8)
       Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
         .foregroundStyle(Palette.faint)
@@ -847,8 +847,8 @@ private struct AuthorLine: View {
   let author: ProseAuthor
   var body: some View {
     HStack(spacing: 5) {
-      Circle().fill(Palette.provider(author.provider)).frame(width: 6, height: 6)
-      Text(author.model).font(Typeface.mono(11)) + Text("가 씀").font(Typeface.text(11))
+      ProviderMark(provider: author.provider, size: 6)
+      Text(author.model).font(Typeface.text(11)).monospacedDigit() + Text(" wrote this").font(Typeface.text(11))
     }
     .foregroundStyle(Palette.fog)
     .accessibilityElement(children: .combine)
@@ -861,7 +861,7 @@ private struct CountChip: View {
   var body: some View {
     HStack(spacing: 4) {
       if question {
-        Text("?").font(Typeface.text(8, .bold)).frame(width: 12, height: 12)
+        Text("?").font(Typeface.text(8, .semibold)).frame(width: 12, height: 12)
           .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.4))
       }
       Text(text).font(Typeface.text(11))
@@ -876,8 +876,8 @@ private struct ModelPill: View {
   let provider: String
   var body: some View {
     HStack(spacing: 5) {
-      Circle().fill(Palette.provider(provider)).frame(width: 6, height: 6)
-      Text(model).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
+      ProviderMark(provider: provider, size: 6)
+      Text(model).font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.ink)
     }
     .padding(.horizontal, 8).frame(height: 22)
     .background(Capsule().fill(Palette.paper))
@@ -900,7 +900,7 @@ private struct Elapsed: View {
     }
   }
   private func label(_ ms: Int64) -> some View {
-    Text(Clock.format(ms)).font(Typeface.mono(11, live ? .medium : .regular))
+    Text(Clock.format(ms)).font(Typeface.text(11, live ? .medium : .regular)).monospacedDigit()
       .foregroundStyle(live ? Palette.black : Palette.fog)
       .frame(minWidth: 32, alignment: .trailing)
   }
@@ -970,27 +970,27 @@ private struct CommandTools: View {
         HStack(spacing: 12) {
           if !tally.records.isEmpty {
             Chevron(open: expanded)
-            Text("명령 기록").font(Typeface.text(12))
+            Text("Command record").font(Typeface.text(12))
           }
-          if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "읽음") }
-          if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "수정") }
-          if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "명령") }
+          if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "Read") }
+          if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "Edited") }
+          if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "Commands") }
           if tally.failed > 0 {
-            ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "실패", tone: Palette.red)
+            ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "Failed", tone: Palette.red)
           }
           if tally.declined > 0 {
-            ToolChip(symbol: "nosign", count: tally.declined, label: "거절", tone: Palette.fog)
+            ToolChip(symbol: "nosign", count: tally.declined, label: "Deny", tone: Palette.fog)
           }
         }
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
-        .accessibilityLabel("명령 기록 보기")
+        .accessibilityLabel("Show command record")
       if expanded {
         ForEach(tally.records) { record in
           VStack(alignment: .leading, spacing: 4) {
-            Text(record.command ?? "명령: 알 수 없음").lineLimit(3)
-            Text("실행 위치: \(record.directory ?? "알 수 없음")").lineLimit(2)
+            Text(record.command ?? "Command: unknown").lineLimit(3)
+            Text("Directory: \(record.directory ?? "unknown")").lineLimit(2)
             if let reference = record.reference {
-              Button("원문 보기") { inspect(reference) }.buttonStyle(.tactile(.ghost))
+              Button("View raw") { inspect(reference) }.buttonStyle(.tactile(.ghost))
             }
           }.font(Typeface.mono(11)).foregroundStyle(Palette.fog).textSelection(.enabled)
         }

@@ -10,6 +10,8 @@ use support::{Project, Provider, PROVIDERS};
 
 const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
 const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
+#[path = "accounts/mod.rs"]
+mod accounts;
 #[path = "conversational_publication/mod.rs"]
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
@@ -211,10 +213,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                     .collect(),
             });
         }
-        clients.push(flow::Client {
-            provider: provider(provider_id),
-            executable: client.executable,
-        });
+        clients.push(flow::Client::new(provider(provider_id), client.executable));
         catalog.extend(caps);
     }
     Ok(Models {
@@ -1339,10 +1338,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     review.role = "verification".into();
     review.purpose = flow::Purpose::Review;
     start(&mut p, first, &[implementation, review])?;
-    let clients = vec![flow::Client {
-        provider: flow::Provider::Codex,
-        executable: live.executable,
-    }];
+    let clients = vec![flow::Client::new(flow::Provider::Codex, live.executable)];
     let mut host = LiveHost {
         workspace: p.workspace.clone(),
         deadline: Instant::now() + Duration::from_secs(180),
@@ -2126,6 +2122,10 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[1]["method"], "thread/resume");
     assert_eq!(starts[0]["thread"], starts[1]["thread"]);
+    assert_eq!(starts[0]["ephemeral"], false);
+    for start in &starts {
+        assert_eq!(start["threadSource"], "chatgpt_hidden");
+    }
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));

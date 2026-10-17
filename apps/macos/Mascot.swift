@@ -69,7 +69,7 @@ struct Mascot: View {
     .onAppear { startSwing() }
     .onChange(of: swinging) { _, _ in startSwing() }
     .onChange(of: reduceMotion) { _, _ in startSwing() }
-    .accessibilityLabel("Sitta 동고비")
+    .accessibilityLabel("Sitta nuthatch")
   }
 
   private func startSwing() {

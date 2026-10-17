@@ -195,6 +195,55 @@ fn native_read_only_assignment_denies_edits_and_sandboxes_shell_writes() {
 }
 
 #[test]
+fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
+    let mut p = Project::with_speed(
+        Effort::ModelDefined,
+        false,
+        Speed::Standard,
+        false,
+        "model-defined",
+    );
+    let profile = p.root.path().join("selected-profile");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("fixture-mode"), "native-command").unwrap();
+    fs::write(profile.join("fixture-account"), "test@example.invalid").unwrap();
+    fs::write(
+        p.root.path().join("native-command"),
+        "touch \"$CLAUDE_CONFIG_DIR/forbidden\"; printf '%s' \"$CLAUDE_CONFIG_DIR\"",
+    )
+    .unwrap();
+    p.discovery = ClaudeDiscovery::read_with_profile(
+        &mut p.store,
+        &p.root.path().join("claude"),
+        &p.task.workspace,
+        false,
+        Some(&profile),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut s = connect(&mut p);
+    assert!(s.effort.is_none());
+    s.start_turn(&mut p.store, "inspect selected profile")
+        .unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    completed(&mut s, &mut p.store);
+    let runs = settle(&mut s, &mut p.store);
+    let AgentTool::Command {
+        output: Some(output),
+        ..
+    } = &runs[0].tool
+    else {
+        panic!("missing command output");
+    };
+    assert!(output.contains(profile.to_str().unwrap()));
+    assert!(output.contains("Operation not permitted"));
+    assert!(!profile.join("forbidden").exists());
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn native_read_only_shell_reads_and_blocks_external_writes() {
     let mut p = Project::with_access("low", false);
     p.mode("native-command");

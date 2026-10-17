@@ -27,7 +27,7 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   }
   static func decode(_ data: Data) throws -> Reply {
     do { return try JSONDecoder().decode(Self.self, from: data).value } catch is DecodingError {
-      throw NativeFailure(message: "앱 응답 형식이 올바르지 않습니다. 작업 화면을 다시 연결하세요.", invalidResponse: true)
+      throw NativeFailure(message: "The app received an invalid response. Reconnect the task view.", invalidResponse: true)
     }
   }
 }
@@ -141,10 +141,23 @@ enum NativeRequests {
     static let operation = "begin_connection"
     typealias Reply = HomeReply
     let provider: String
+    var account: String? = nil
     var executable: String? = nil
     var workspace: String? = nil
     let max_percent: Double
     var limits: [String: Double] = [:]
+  }
+  struct BeginAccountLogin: NativeRequest {
+    static let operation = "begin_account_login"
+    typealias Reply = HomeReply
+    let provider: String
+    let label: String
+    var executable: String? = nil
+    var profile: String? = nil
+  }
+  struct CancelConnection: NativeRequest {
+    static let operation = "cancel_connection"
+    typealias Reply = HomeReply
   }
   struct ConnectionStatus: NativeRequest {
     static let operation = "connection_status"
@@ -154,6 +167,7 @@ enum NativeRequests {
     static let operation = "verify_cli_connection"
     typealias Reply = HomeReply
     let provider: String
+    var account: String? = nil
   }
   struct SetProviderCredits: NativeRequest {
     static let operation = "set_provider_credits"
@@ -170,6 +184,7 @@ enum NativeRequests {
     static let operation = "set_limits"
     typealias Reply = HomeReply
     let provider: String
+    var account: String? = nil
     let limits: [String: Double]
   }
   struct ProjectInfo: NativeRequest {

@@ -184,7 +184,7 @@ enum TrunkBuilder {
   static func items(_ input: TrunkInput) -> [TrunkItem] {
     var items: [TrunkItem] = []
     if input.historyGap {
-      items.append(.gap(id: "gap", text: "앞부분 기록 일부는 화면에 없음"))
+      items.append(.gap(id: "gap", text: "Some earlier history isn't shown"))
     }
     // Rows grouped into consecutive runs of one attempt, in journal order.
     var segments: [(attempt: Int64?, rows: [EventRow])] = []
@@ -497,10 +497,10 @@ enum TrunkBuilder {
     else { return nil }
     let name = activity.metadata.targets.first.map { ($0.path as NSString).lastPathComponent }
     switch activity.metadata.kind {
-    case .modify: return name.map { "\($0) 쓰는 중" } ?? "파일 쓰는 중"
-    case .read: return name.map { "\($0) 읽는 중" } ?? "파일 읽는 중"
-    case .search: return "찾는 중"
-    case .command, .other: return "명령 실행 중"
+    case .modify: return name.map { "Writing \($0)" } ?? "Writing a file"
+    case .read: return name.map { "Reading \($0)" } ?? "Reading a file"
+    case .search: return "Searching"
+    case .command, .other: return "Running a command"
     }
   }
 
@@ -522,6 +522,8 @@ enum TrunkBuilder {
     case "task":
       if let reference = row.reference, reference.kind == .message {
         let id = reference.id
+        // Queued follow-ups wait above the message box until delivered.
+        if input.messages[id]?.state == .pending { return nil }
         return .user(
           id: row.id, text: row.detail, delivery: deliveryLabel(input.messages[id]?.state))
       }
@@ -532,7 +534,7 @@ enum TrunkBuilder {
           : .user(
             id: row.id, text: text,
             delivery: input.task?.initial_delivery?.state == .pending
-              ? "시작 전" : deliveryLabel(input.task?.initial_delivery?.state))
+              ? "Not started" : deliveryLabel(input.task?.initial_delivery?.state))
       }
       return row.text == "작업 재개" ? .notice(id: row.id, text: row.text) : nil
     case "waiting":
@@ -548,20 +550,19 @@ enum TrunkBuilder {
 
   static func deliveryLabel(_ state: MessageDelivery.State?) -> String? {
     switch state {
-    case .pending: "다음 차례에 전달"
-    case .cancelled: "보내지 않음"
-    case .delivered, .handled, nil: nil
+    case .cancelled: "Not sent"
+    case .pending, .delivered, .handled, nil: nil
     }
   }
 
   static func endLabel(_ reason: AttemptEndReason?) -> String? {
     switch reason {
-    case .completed: "리드에게 돌아감"
-    case .continuing: "이어짐"
-    case .checksFailedReturn: "검사 실패로 돌아옴"
-    case .awaitingResponse: "응답을 기다림"
-    case .cancelled: "멈춤"
-    case .error: "오류로 멈춤"
+    case .completed: "Back to the Lead"
+    case .continuing: "Continued"
+    case .checksFailedReturn: "Returned after failed checks"
+    case .awaitingResponse: "Waiting for a response"
+    case .cancelled: "Stopped"
+    case .error: "Stopped on an error"
     case nil: nil
     }
   }

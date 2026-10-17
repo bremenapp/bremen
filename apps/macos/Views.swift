@@ -165,9 +165,9 @@ struct WorkspaceView: View {
           ) {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
-              title: "작업을 휴지통으로 이동할까요?",
-              message: "실행 중인 작업은 멈춰요. 기록과 Sitta가 만든 작업 폴더는 30일 동안 복구할 수 있고, 원래 프로젝트 폴더는 그대로예요.",
-              action: "휴지통으로 이동"
+              title: "Move the task to Trash?",
+              message: "A running task stops. History and Sitta's worktrees can be restored for 30 days; your project folder stays as it is.",
+              action: "Move to Trash"
             ) { model.trashTask(task.id) }
           }
           TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report, column: column(id))
@@ -176,12 +176,6 @@ struct WorkspaceView: View {
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
             if let notice = model.startNotices[id] {
               ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
-            }
-            if model.recommendationReadyTask == id {
-              Button("역할 추천 확인") {
-                model.previewRoleRecommendations(id)
-                crewOpen = true
-              }
             }
             ResponseCard(model: model)
             Composer(model: model)
@@ -202,9 +196,9 @@ struct WorkspaceView: View {
   @ViewBuilder private var banner: some View {
     if model.home?.clients.isEmpty == true {
       HStack {
-        Text("제공사를 연결하면 작업을 시작할 수 있어요.").font(.caption)
+        Text("Connect a provider to start a task.").font(.caption)
         Spacer()
-        Button("제공사 연결") { SettingsWindowController.shared.show(model) }
+        Button("Connect a provider") { SettingsWindowController.shared.show(model) }
       }.padding(10).background(Palette.sheet)
     }
   }
@@ -242,7 +236,7 @@ private struct ErrorLine: View {
       Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-        .buttonStyle(.tactile(.ghost)).help("닫기")
+        .buttonStyle(.tactile(.ghost)).help("Close")
     }
     .foregroundStyle(tone)
   }
@@ -255,13 +249,13 @@ struct TaskPane: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 2) {
-        tabButton(.changes, "변경", count: model.changes?.files.count)
-        tabButton(.task, "작업", count: nil)
+        tabButton(.changes, "Changes", count: model.changes?.files.count)
+        tabButton(.task, "Task", count: nil)
         Spacer()
         if tab == .changes, model.changes?.files.isEmpty == false {
-          Button("전체 diff", action: model.diff).buttonStyle(.tactile(.ghost))
+          Button("Full diff", action: model.diff).buttonStyle(.tactile(.ghost))
             .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
-            .help("모든 변경을 한 번에 보기")
+            .help("View all changes at once")
         }
       }
       .padding(.horizontal, 12).frame(height: Toolbar.height)
@@ -281,7 +275,7 @@ struct TaskPane: View {
     } label: {
       HStack(spacing: 5) {
         Text(title).font(Typeface.text(12.5, tab == value ? .semibold : .regular))
-        if let count, count > 0 { Text("\(count)").font(Typeface.mono(11)).foregroundStyle(Palette.fog) }
+        if let count, count > 0 { Text("\(count)").font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog) }
       }
       .foregroundStyle(tab == value ? Palette.black : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
@@ -299,7 +293,7 @@ private struct TaskInfo: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
       if let crew = model.taskCrew {
-        section(crew.name ?? "직접 고른 담당") {
+        section(crew.name ?? "Custom crew") {
           ForEach(Array(crew.members.enumerated()), id: \.offset) { _, member in
             HStack(spacing: 8) {
               RoleMark(symbol: member.symbol, size: 13, color: member.lead ? Palette.black : Palette.ink)
@@ -307,11 +301,11 @@ private struct TaskInfo: View {
                 .foregroundStyle(Palette.black).lineLimit(1)
               Spacer(minLength: 6)
               if let identity = member.model {
-                Circle().fill(Palette.provider(identity.provider)).frame(width: 6, height: 6)
-                Text(identity.model).font(Typeface.mono(11)).foregroundStyle(Palette.ink).lineLimit(1)
+                ProviderMark(provider: identity.provider, size: 6)
+                Text(identity.model).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
               }
               if let effort = member.effort, case .level(let level) = effort {
-                Text(level).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+                Text(level).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
               }
             }
             .frame(height: 24)
@@ -319,11 +313,11 @@ private struct TaskInfo: View {
         }
       }
       if let workspace = model.workspace {
-        section("작업 위치") {
+        section("Location") {
           HStack(spacing: 8) {
             Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
               .font(.system(size: 11)).foregroundStyle(Palette.fog)
-            Text(workspace.mode == .gitWorktree ? (workspace.branch ?? workspace.path) : "프로젝트 폴더")
+            Text(workspace.mode == .gitWorktree ? (workspace.branch ?? workspace.path) : "Project folder")
               .font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 6)
             if workspace.mode == .gitWorktree, let base = workspace.base_branch {
@@ -334,7 +328,7 @@ private struct TaskInfo: View {
         }
       }
       if let report = model.report, !report.tokens.isEmpty {
-        section("사용량") {
+        section("Usage") {
           TaskUsageView(report: report) { model.roleLabel($0).name }
         }
       }
@@ -384,35 +378,35 @@ private struct UsageRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 8) {
-        Circle().fill(Palette.provider(row.id.assigned.provider)).frame(width: 6, height: 6)
+        ProviderMark(provider: row.id.assigned.provider, size: 6)
         Text(row.roleLabel == row.id.role ? roleName(row.id.role) : row.roleLabel)
           .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-        Text(row.modelLabel).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
-        if row.incomplete { CutTag(text: "미완료") }
+        Text(row.modelLabel).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.ink)
+        if row.incomplete { CutTag(text: "Incomplete") }
         Spacer(minLength: 8)
-        pair("호출", row.callsLabel)
-        pair("입력", TaskUsageReport.count(row.input))
-        pair("출력", TaskUsageReport.count(row.output))
+        pair("Calls", row.callsLabel)
+        pair("Input", TaskUsageReport.count(row.input))
+        pair("Output", TaskUsageReport.count(row.output))
       }
       Group {
         if let reported = row.id.reportedModel, reported != row.id.assigned.model {
-          Text("배정 모델 \(row.id.assigned.model)")
+          Text("Assigned \(row.id.assigned.model)")
         }
         Text("\(ProviderName.text(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
-        Text("요청한 speed \(row.id.speed?.label ?? "미보고")")
-        if row.speedObservations.isEmpty { Text("실제 speed는 확인할 수 없어요") }
+        Text("Requested speed \(row.id.speed?.label ?? "not reported")")
+        if row.speedObservations.isEmpty { Text("Applied speed can't be confirmed") }
         ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
-          Text("적용된 speed \(observation.applied?.label ?? "확인 불가")" + (observation.reason.map { ", \($0)" } ?? ""))
+          Text("Applied speed \(observation.applied?.label ?? "unconfirmed")" + (observation.reason.map { ", \($0)" } ?? ""))
           if let cost = observation.estimated_cost {
-            Text("Claude usage credits, 확인된 Fast 요청 비용 \(cost.label)")
+            Text("Claude usage credits, confirmed Fast cost \(cost.label)")
           } else if observation.billing == "claude_usage_credits" {
-            Text("Claude usage credits, 비용 추정 미보고")
+            Text("Claude usage credits, no cost estimate")
           }
         }
-        if row.meters.isEmpty { Text("토큰과 비용 미보고") }
+        if row.meters.isEmpty { Text("Tokens and cost not reported") }
         ForEach(Array(row.meters.enumerated()), id: \.offset) { _, meter in
-          Text("캐시 읽기 \(TaskUsageReport.count(meter.cached_input_tokens)), 캐시 생성 \(TaskUsageReport.count(meter.cache_creation_input_tokens)), 추론 \(TaskUsageReport.count(meter.reasoning_output_tokens))")
-          Text("비용 \(meter.cost?.label ?? "미보고")" + (meter.is_final ? "" : ", 미완료"))
+          Text("Cache read \(TaskUsageReport.count(meter.cached_input_tokens)), cache write \(TaskUsageReport.count(meter.cache_creation_input_tokens)), reasoning \(TaskUsageReport.count(meter.reasoning_output_tokens))")
+          Text("Cost \(meter.cost?.label ?? "not reported")" + (meter.is_final ? "" : ", incomplete"))
         }
       }
       .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.leading, 14)
@@ -421,7 +415,7 @@ private struct UsageRow: View {
   private func pair(_ label: String, _ value: String) -> some View {
     HStack(spacing: 4) {
       Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-      Text(value).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
+      Text(value).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.black)
     }
   }
 }

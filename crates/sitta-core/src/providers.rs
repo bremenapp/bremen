@@ -7,7 +7,7 @@ pub use inheritance::{InheritanceItem, InheritanceState};
 pub(crate) use state::{saved_usage, State};
 
 use crate::{claude::*, codex::*, gemini::*, *};
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -51,6 +51,14 @@ impl Provider {
 pub struct Client {
     pub provider: Provider,
     pub executable: PathBuf,
+    /// Bound by metadata discovery, never inferred from a display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// None retains the existing CLI login. Managed accounts use separate homes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// Metadata-only connection progress. No stage starts a model turn.
@@ -59,11 +67,79 @@ pub struct Client {
 pub enum ConnectionStage {
     FindingExecutable,
     CheckingLogin,
+    SigningIn,
     LoadingModels,
     Connected,
     Failed,
 }
 impl Client {
+    pub fn new(provider: Provider, executable: PathBuf) -> Self {
+        Self {
+            provider,
+            executable,
+            account: None,
+            profile: None,
+            label: None,
+        }
+    }
+
+    pub(crate) fn matches(&self, model: &ModelId) -> bool {
+        self.provider.matches(model)
+            && (self.account.is_some() || self.profile.is_none())
+            && self
+                .account
+                .as_ref()
+                .is_none_or(|account| account == &model.account)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.executable.is_absolute(),
+            "실행 파일은 절대 경로여야 합니다"
+        );
+        if let Some(profile) = &self.profile {
+            ensure!(
+                matches!(self.provider, Provider::Codex | Provider::Claude),
+                "이 제공사는 여러 계정의 등록을 지원하지 않습니다"
+            );
+            ensure!(profile.is_absolute(), "계정 프로필 폴더를 찾을 수 없습니다");
+        }
+        ensure!(
+            self.account.as_ref().is_none_or(|s| !s.is_empty()),
+            "계정 식별자가 비어 있습니다"
+        );
+        Ok(())
+    }
+
+    /// Official login only; the CLI owns OAuth, credential storage and refresh.
+    pub fn login_command(&self) -> Result<crate::supervisor::ProcessCommand> {
+        self.validate()?;
+        ensure!(self.profile.is_some(), "별도 계정 프로필이 필요합니다");
+        match self.provider {
+            Provider::Codex => {
+                crate::codex::login_command(&self.executable, self.profile.as_deref())
+            }
+            Provider::Claude => {
+                crate::claude::login_command(&self.executable, self.profile.as_deref())
+            }
+            Provider::Gemini => anyhow::bail!("이 제공사는 계정 추가를 지원하지 않습니다"),
+        }
+    }
+
+    pub fn validate_login_version(&self, version: &str) -> Result<()> {
+        let supported = match self.provider {
+            Provider::Codex => crate::codex::CLI_VERSIONS,
+            Provider::Claude => &[crate::claude::CLI_VERSION],
+            Provider::Gemini => &[],
+        };
+        ensure!(
+            version.split_whitespace().any(|v| supported.contains(&v)),
+            "이 CLI 버전의 계정 등록은 지원하지 않습니다. 지원 버전: {}",
+            supported.join(", ")
+        );
+        Ok(())
+    }
+
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
         self.discover_with_credits(store, workspace, false)
     }
@@ -83,21 +159,27 @@ impl Client {
         allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
+        self.validate()?;
+        if let Some(profile) = &self.profile {
+            ensure!(profile.is_dir(), "계정 프로필 폴더를 찾을 수 없습니다");
+        }
         progress(ConnectionStage::CheckingLogin);
-        match self.provider {
-            Provider::Codex => CodexDiscovery::read_with_progress(
+        let discovery = match self.provider {
+            Provider::Codex => CodexDiscovery::read_with_profile(
                 store,
                 &self.executable,
                 workspace,
                 allow_credits,
+                self.profile.as_deref(),
                 progress,
             )
             .map(Discovery::Codex),
-            Provider::Claude => ClaudeDiscovery::read_with_progress(
+            Provider::Claude => ClaudeDiscovery::read_with_profile(
                 store,
                 &self.executable,
                 workspace,
                 allow_credits,
+                self.profile.as_deref(),
                 progress,
             )
             .map(Discovery::Claude),
@@ -108,7 +190,14 @@ impl Client {
                 progress,
             )
             .map(Discovery::Gemini),
-        }
+        }?;
+        ensure!(
+            self.account
+                .as_deref()
+                .is_none_or(|id| id == discovery.account()),
+            "로그인 계정이 등록한 계정과 다릅니다. 연결을 확인하세요"
+        );
+        Ok(discovery)
     }
 }
 pub enum Discovery {
@@ -117,6 +206,14 @@ pub enum Discovery {
     Gemini(GeminiDiscovery),
 }
 impl Discovery {
+    pub fn account(&self) -> &str {
+        match self {
+            Self::Codex(d) => &d.account,
+            Self::Claude(d) => &d.account,
+            Self::Gemini(d) => &d.account,
+        }
+    }
+
     /// Version established by the same handshake that checked the account and
     /// protocol; callers need not launch another CLI just to label a connection.
     pub fn cli_version(&self) -> &str {

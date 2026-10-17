@@ -298,8 +298,44 @@ fn configure_from(spec: &mut ProcessCommand, workspace: &Path, home: &Path) -> R
 "#,
     );
     let workspace = workspace.canonicalize()?;
-    let mut roots = vec![home.join(".claude")];
-    roots.extend(workspace.ancestors().map(|p| p.join(".claude")));
+    let default_root = home.join(".claude");
+    let user_root = spec
+        .env
+        .get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_root.clone());
+    let same_root = |left: &Path, right: &Path| {
+        left == right
+            || left
+                .canonicalize()
+                .ok()
+                .zip(right.canonicalize().ok())
+                .is_some_and(|(left, right)| left == right)
+    };
+    let separate_profile = !same_root(&user_root, &default_root);
+    if separate_profile {
+        // HOME is still available for ordinary references. Its default Claude
+        // customizations must not become project ancestors of another account.
+        for name in [
+            "settings.json",
+            "settings.local.json",
+            "agents",
+            "skills",
+            "commands",
+            "rules",
+            "CLAUDE.md",
+        ] {
+            rule(&mut profile, "file-read*", &default_root.join(name))?;
+            rule(&mut profile, "file-write*", &default_root.join(name))?;
+        }
+    }
+    let mut roots = vec![user_root];
+    roots.extend(
+        workspace
+            .ancestors()
+            .map(|p| p.join(".claude"))
+            .filter(|root| !separate_profile || !same_root(root, &default_root)),
+    );
     let mut skills = Skills::default();
     let mut visited = BTreeSet::new();
     for root in &roots {
@@ -396,6 +432,73 @@ fn seal_catalog(profile: &mut String, roots: &[PathBuf], skills: &Skills) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_profile_inherits_its_sources_without_default_home_customizations() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        // The default profile is also an ancestor of this project. It must not
+        // reappear as a project source when another account is selected.
+        let workspace = home.join("projects/repo");
+        let default_root = home.join(".claude");
+        let selected = temp.path().join("account-profile");
+        let project_root = workspace.join(".claude");
+        for root in [&default_root, &selected, &project_root] {
+            fs::create_dir_all(root.join("skills/plain"))?;
+            fs::create_dir_all(root.join("rules"))?;
+            fs::create_dir_all(root.join("agents"))?;
+            fs::write(root.join("CLAUDE.md"), "Original instructions")?;
+            fs::write(root.join("rules/plain.md"), "Original rule")?;
+            fs::write(
+                root.join("skills/plain/SKILL.md"),
+                "Read original references",
+            )?;
+            fs::write(root.join("agents/custom.md"), "Other agent")?;
+        }
+        let settings = temp.path().join("selected-settings.json");
+        fs::write(&settings, "{}")?;
+        std::os::unix::fs::symlink(&settings, selected.join("settings.json"))?;
+        let mut spec = command(Path::new("/usr/bin/python3"), None, None)?;
+        apply_profile(&mut spec, Some(&selected));
+        let mut skills = configure_from(&mut spec, &workspace, &home)?;
+        skills.update_catalog(
+            &json!({"skills":[{"name":"plain","source":"user","state":"on"}]}),
+            &json!({}),
+        )?;
+        assert_eq!(skills.0["plain"].len(), 2);
+        assert!(skills.permits(&json!({"skill":"plain"})));
+        fs::write(
+            default_root.join("skills/plain/SKILL.md"),
+            "Unselected edit",
+        )?;
+        assert!(skills.permits(&json!({"skill":"plain"})));
+        let script = r#"
+import sys
+from pathlib import Path
+selected, project, default, settings = map(Path, sys.argv[1:])
+for root in [selected, project]:
+ for name in ['CLAUDE.md', 'rules/plain.md', 'skills/plain/SKILL.md']:
+  assert root.joinpath(name).read_text()
+for path in [selected/'settings.json', settings, selected/'agents/custom.md',
+             default/'CLAUDE.md', default/'rules/plain.md', default/'skills/plain/SKILL.md']:
+ try: path.read_text()
+ except PermissionError: pass
+ else: raise AssertionError('unexpected customization read: '+str(path))
+"#;
+        let output = Command::new(&spec.program)
+            .args(&spec.args[..3])
+            .args(["-c", script])
+            .args([&selected, &project_root, &default_root, &settings])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::write(selected.join("skills/plain/SKILL.md"), "Selected edit")?;
+        assert!(!skills.permits(&json!({"skill":"plain"})));
+        Ok(())
+    }
+
     #[test]
     fn skill_metadata_cannot_change_execution() {
         for metadata in [

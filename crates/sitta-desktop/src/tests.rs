@@ -9,10 +9,7 @@ fn fixture() -> Result<(Project, AppHost)> {
     let client = p.fixture(FixtureProvider::Codex)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Codex,
-            executable: client.executable,
-        },
+        client: Client::new(Provider::Codex, client.executable),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
         limits: BTreeMap::new(),
@@ -891,6 +888,7 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("home".into(), host.home(None)?);
     let (_connection_fixture, mut connection_host) = fixture()?;
     connection_host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: None,
         workspace: None,
@@ -902,6 +900,7 @@ fn native_contract_matches_swift() -> Result<()> {
         connection_result(&mut connection_host)?,
     );
     connection_host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: Some(PathBuf::from("/missing/sitta-cli")),
         workspace: None,
@@ -1023,10 +1022,32 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 69);
+    assert_eq!(requests.len(), 74);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::BeginAccountLogin {
+        provider: Provider::Codex, label, executable: None, profile: None
+    } if label == "회사")));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::BeginAccountLogin {
+        provider: Provider::Claude, label, executable: Some(_), profile: Some(_)
+    } if label == "개인")));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::CancelConnection {})));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::BeginConnection {
+        account: Some(account), ..
+    } if account == "second")));
+    assert!(requests.iter().any(|r| matches!(r, Request::SetLimits {
+        account: Some(account), limits, ..
+    } if account == "second" && limits.get("300m") == Some(&70.))));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::BeginConnection {
+        account: None,
         provider: Provider::Codex, executable: None, workspace: None, max_percent: 90.0, limits
     } if limits.is_empty())));
     assert!(requests
@@ -1237,6 +1258,7 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
     let revision = host.settings.runtime.policy.revision.clone();
     let limits: BTreeMap<String, f64> = windows.iter().map(|w| (w.clone(), 55.0)).collect();
     let home = host.dispatch(Request::SetLimits {
+        account: None,
         provider: Provider::Codex,
         limits: limits.clone(),
     })?;
@@ -1247,12 +1269,14 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
         .all(|l| l.max_percent == 55.0));
     assert!(host
         .dispatch(Request::SetLimits {
+            account: None,
             provider: Provider::Codex,
             limits: BTreeMap::from([("unreported".into(), 50.0)]),
         })
         .is_err());
     assert!(host
         .dispatch(Request::SetLimits {
+            account: None,
             provider: Provider::Codex,
             limits: windows.iter().map(|w| (w.clone(), 0.0)).collect(),
         })
@@ -1465,10 +1489,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
         .is_empty());
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Claude,
-            executable: other.executable,
-        },
+        client: Client::new(Provider::Claude, other.executable),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
         limits: BTreeMap::new(),
@@ -1630,7 +1651,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
         .flat_map(|m| &m.limits)
         .map(|l| (l.window.clone(), 100.0))
         .collect();
-    host.set_limits(Provider::Codex, &ceilings)?;
+    host.set_limits(Provider::Codex, None, &ceilings)?;
     apply(
         &mut host,
         Action::Message {
@@ -1993,10 +2014,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     let pinned = host.store.task_execution_snapshot(p.task.id)?;
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Claude,
-            executable: other.executable,
-        },
+        client: Client::new(Provider::Claude, other.executable),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.,
         limits: BTreeMap::new(),
@@ -2930,10 +2948,7 @@ fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Resu
         "fast-enabled",
     )?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Claude,
-            executable: client.executable.clone(),
-        },
+        client: Client::new(Provider::Claude, client.executable.clone()),
         workspace: None,
         max_percent: 80.0,
         limits: BTreeMap::new(),
@@ -2972,10 +2987,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
     let directory = client.executable.parent().unwrap();
     fs::write(directory.join("mode"), "fast-enabled")?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Claude,
-            executable: client.executable.clone(),
-        },
+        client: Client::new(Provider::Claude, client.executable.clone()),
         workspace: None,
         max_percent: 80.0,
         limits: BTreeMap::new(),
@@ -3085,17 +3097,15 @@ fn reconnect_preserves_limits_roles_and_saved_connection() -> Result<()> {
         .iter()
         .map(|limit| (limit.window.clone(), 74.0))
         .collect();
-    host.set_limits(Provider::Codex, &windows)?;
+    host.set_limits(Provider::Codex, None, &windows)?;
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
     let team = serde_json::to_value(host.store.default_team()?)?;
     let replacement = original.executable.with_file_name("another-peer");
     fs::copy(&original.executable, &replacement)?;
-    host.switch_cli(Client {
-        provider: Provider::Codex,
-        executable: replacement.clone(),
-    })?;
+    host.switch_cli(Client::new(Provider::Codex, replacement.clone()))?;
     assert_eq!(host.settings.runtime.clients[0].executable, replacement);
     host.dispatch(Request::VerifyCliConnection {
+        account: None,
         provider: Provider::Codex,
     })?;
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
@@ -3149,10 +3159,7 @@ fn first_run_role_recommendations_run_preview_and_apply_without_changing_saved_c
     let client = p.fixture(FixtureProvider::Codex)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
-        client: Client {
-            provider: Provider::Codex,
-            executable: client.executable,
-        },
+        client: Client::new(Provider::Codex, client.executable),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
         limits: BTreeMap::new(),
@@ -3747,6 +3754,7 @@ fn shutdown_stops_running_work_before_waiting_for_connection_metadata() -> Resul
     fs::set_permissions(&stalled, fs::Permissions::from_mode(0o700))?;
     command(&p, &host, "import time; open('started','w').close(); time.sleep(1); open('late-write','w').close(); time.sleep(30)")?;
     host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: Some(stalled),
         workspace: None,
@@ -3781,6 +3789,7 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
     let saved = fs::read(p.root.path().join("settings.json"))?;
     fs::write(root.join("mode"), "pause-model-list")?;
     let begin = host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: None,
         workspace: None,
@@ -3819,6 +3828,7 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     let saved = fs::read(p.root.path().join("settings.json"))?;
     let task = host.store.task(p.task.id)?;
     host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: Some(p.root.path().join("missing")),
         workspace: None,
@@ -3837,6 +3847,7 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     let client = host.settings.runtime.clients[0].clone();
     fs::write(client.executable.parent().unwrap().join("mode"), "apikey")?;
     host.dispatch(Request::BeginConnection {
+        account: None,
         provider: Provider::Codex,
         executable: None,
         workspace: None,
@@ -4084,5 +4095,275 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
         allowed: false,
     })?;
     assert_eq!(host.settings.catalog[0].speeds, vec![Speed::Standard]);
+    Ok(())
+}
+
+#[test]
+fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Claude, FixtureProvider::Claude),
+    ] {
+        let p = Project::new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        let root = fixture.executable.parent().unwrap();
+        let mut host = AppHost::open(p.root.path())?;
+        host.connect(
+            Client::new(provider, fixture.executable.clone()),
+            Some(&p.workspace),
+            73.,
+            &BTreeMap::new(),
+        )?;
+        let first = host.settings.catalog[0].model.clone();
+        let policy = serde_json::to_value(&host.settings.runtime.policy.models)?;
+        fs::write(root.join("login-account"), "second@example.test")?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "회사".into(),
+            executable: Some(fixture.executable.clone()),
+            profile: None,
+        })?;
+        let done = connection_result(&mut host)?;
+        assert_eq!(done["connection"]["stage"], "connected", "{done}");
+        assert_eq!(host.settings.runtime.clients.len(), 2);
+        assert_eq!(host.settings.catalog.len(), 2);
+        let second = host
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .find(|c| c.profile.is_some())
+            .unwrap()
+            .clone();
+        let profile = second.profile.clone().unwrap();
+        assert_eq!(fs::metadata(&profile)?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::read_to_string(root.join("login-profile"))?,
+            profile.to_string_lossy()
+        );
+        assert_ne!(second.account.as_deref(), Some(first.account.as_str()));
+        assert_eq!(
+            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
+            policy
+        );
+        assert!(!root.join("account-turns").exists());
+        // One account's ceiling cannot overwrite its sibling's policy.
+        let window = host.settings.runtime.policy.models[1].limits[0]
+            .window
+            .clone();
+        host.set_limits(
+            provider,
+            second.account.as_deref(),
+            &BTreeMap::from([(window, 61.)]),
+        )?;
+        assert_eq!(
+            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
+            policy
+        );
+        let saved = fs::read(p.root.path().join("settings.json"))?;
+        fs::write(root.join("login-fails"), "")?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "변경한 이름".into(),
+            executable: None,
+            profile: Some(profile.clone()),
+        })?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "failed"
+        );
+        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        fs::remove_file(root.join("login-fails"))?;
+        host.dispatch(Request::BeginConnection {
+            provider,
+            account: second.account.clone(),
+            executable: None,
+            workspace: None,
+            max_percent: 10.,
+            limits: BTreeMap::new(),
+        })?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "connected"
+        );
+        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        fs::write(profile.join("fixture-account"), "unexpected@example.test")?;
+        host.dispatch(Request::BeginConnection {
+            provider,
+            account: second.account.clone(),
+            executable: None,
+            workspace: None,
+            max_percent: 10.,
+            limits: BTreeMap::new(),
+        })?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "failed"
+        );
+        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        host.dispatch(Request::Shutdown {})?;
+        drop(host);
+        let host = AppHost::open(p.root.path())?;
+        assert_eq!(host.settings.runtime.clients.len(), 2);
+        assert_eq!(host.settings.catalog.len(), 2);
+        assert_eq!(host.home(None)?["catalog"][1]["account_label"], "회사");
+        assert_eq!(
+            host.home(None)?["policy"]["windows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> Result<()> {
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Claude, FixtureProvider::Claude),
+    ] {
+        let p = Project::new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        let root = fixture.executable.parent().unwrap();
+        let mut host = AppHost::open(p.root.path())?;
+        fs::write(root.join("login-blocked"), "")?;
+        fs::write(root.join("login-child-writer"), "")?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "개인".into(),
+            executable: Some(fixture.executable.clone()),
+            profile: None,
+        })?;
+        let until = Instant::now() + Duration::from_secs(10);
+        while !root.join("login-ready").exists() || !root.join("login-writes").exists() {
+            ensure!(Instant::now() < until, "login did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: i32 = fs::read_to_string(root.join("login-ready"))?.parse()?;
+        let profile = host.settings.runtime.clients[0].profile.clone();
+        host.dispatch(Request::CancelConnection {})?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "failed"
+        );
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        let last_write = fs::read(root.join("login-writes"))?;
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fs::read(root.join("login-writes"))?, last_write);
+        assert!(!host.connection.busy());
+        assert!(host.settings.catalog.is_empty());
+        assert!(host.settings.runtime.policy.models.is_empty());
+        assert!(host.settings.runtime.clients[0].account.is_none());
+        host.dispatch(Request::Shutdown {})?;
+        drop(host);
+        let mut host = AppHost::open(p.root.path())?;
+        fs::remove_file(root.join("login-blocked"))?;
+        fs::remove_file(root.join("login-child-writer"))?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "개인".into(),
+            executable: None,
+            profile: profile.clone(),
+        })?;
+        let done = connection_result(&mut host)?;
+        assert_eq!(done["connection"]["stage"], "connected", "{done}");
+        assert_eq!(host.settings.runtime.clients.len(), 1);
+        assert_eq!(host.settings.runtime.clients[0].profile, profile);
+        assert!(host.settings.runtime.clients[0].account.is_some());
+        assert!(!root.join("account-turns").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority() -> Result<()> {
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Claude, FixtureProvider::Claude),
+    ] {
+        let p = Project::new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        let root = fixture.executable.parent().unwrap();
+        let mut host = AppHost::open(p.root.path())?;
+        host.connect(
+            Client::new(provider, fixture.executable.clone()),
+            Some(&p.workspace),
+            73.,
+            &BTreeMap::new(),
+        )?;
+        let account = host.settings.catalog[0].model.account.clone();
+        let policy = serde_json::to_value(&host.settings.runtime.policy)?;
+        let roles = serde_json::to_value(host.store.roles()?)?;
+        let team = host.store.default_team()?;
+        host.dispatch(Request::Shutdown {})?;
+        drop(host);
+        let settings_path = p.root.path().join("settings.json");
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
+        for client in legacy["runtime"]["clients"].as_array_mut().unwrap() {
+            client.as_object_mut().unwrap().remove("account");
+            client.as_object_mut().unwrap().remove("label");
+        }
+        fs::write(&settings_path, serde_json::to_vec(&legacy)?)?;
+        let mut host = AppHost::open(p.root.path())?;
+        assert_eq!(
+            host.settings.runtime.clients[0].account.as_deref(),
+            Some(account.as_str())
+        );
+        assert_eq!(
+            host.settings.runtime.clients[0].label.as_deref(),
+            Some("기존 계정")
+        );
+        fs::write(root.join("login-fails"), "")?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "회사".into(),
+            executable: Some(fixture.executable.clone()),
+            profile: None,
+        })?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "failed"
+        );
+        let profile = host.settings.runtime.clients[1].profile.clone();
+        fs::remove_file(root.join("login-fails"))?;
+        // The fixture's default login identity is already registered.
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "회사".into(),
+            executable: None,
+            profile: profile.clone(),
+        })?;
+        let duplicate = connection_result(&mut host)?;
+        assert_eq!(duplicate["connection"]["stage"], "failed");
+        assert!(duplicate["connection"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("이미 등록한 계정"));
+        assert_eq!(host.settings.catalog.len(), 1);
+        assert!(host.settings.runtime.clients[1].account.is_none());
+        assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
+        assert_eq!(host.store.default_team()?, team);
+        fs::write(root.join("login-account"), "second@example.test")?;
+        host.dispatch(Request::BeginAccountLogin {
+            provider,
+            label: "회사".into(),
+            executable: None,
+            profile,
+        })?;
+        assert_eq!(
+            connection_result(&mut host)?["connection"]["stage"],
+            "connected"
+        );
+        assert_eq!(host.settings.catalog.len(), 2);
+        assert!(host.settings.runtime.policy.models[1]
+            .limits
+            .iter()
+            .all(|limit| limit.max_percent == 90.));
+        assert!(!root.join("account-turns").exists());
+    }
     Ok(())
 }

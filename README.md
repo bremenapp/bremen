@@ -11,7 +11,7 @@ Use macOS 14 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-to
 open target/macos/debug/Sitta.app
 ```
 
-Omit `--debug` for a release build at `target/macos/release/Sitta.app`. The bundle has a local ad hoc signature. Sitta connects to an existing, signed-in Codex, Claude Code, or Antigravity CLI. It searches PATH and known installation locations or accepts an explicit executable path. Connection checks read login and model metadata without model calls. Unsupported versions report their compatibility error; Sitta does not install or update CLIs. Existing connections, task history and quota settings are preserved. The native connection progress, inheritance information and per-provider credit policy are ready for Swift screen integration.
+Omit `--debug` for a release build at `target/macos/release/Sitta.app`. The bundle has a local ad hoc signature. Sitta connects to an existing, signed-in Codex, Claude Code, or Antigravity CLI. It searches PATH and known installation locations or accepts an explicit executable path. Connection checks read login and model metadata without model calls. Unsupported versions report their compatibility error; Sitta does not install or update CLIs. Existing connections, task history and quota settings are preserved. The native host supports multiple GPT and Claude accounts through separate official CLI login profiles. Account-specific selection, quota settings and retryable registration are available through the native request/response types; the account UI is not connected yet. A usage limit waits for explicit account/model selection and never rotates accounts automatically.
 
 App data lives in `~/Library/Application Support/Sitta`. To run with separate test data:
 

@@ -29,10 +29,9 @@ impl TaskRuntime {
     }
 
     pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
-        ensure!(
-            config.clients.iter().all(|c| c.executable.is_absolute()),
-            "실행 파일은 절대 경로여야 합니다"
-        );
+        for client in &config.clients {
+            client.validate()?;
+        }
         Ok(Self {
             store: Store::open(path)?,
             config: Arc::new(RuntimeSettings::new(config)),

@@ -4,6 +4,24 @@ from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
 state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
+profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
+if '--version' in sys.argv:
+ print('2.1.286 (Claude Code)');sys.exit(0)
+if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
+ assert profile is not None
+ (root/'login-profile').write_text(str(profile))
+ if (root/'login-child-writer').exists():
+  import subprocess
+  writer = subprocess.Popen([sys.executable, '-c', "import sys,time;from pathlib import Path;p=Path(sys.argv[1]);\nwhile True:p.write_text(str(time.time_ns()));time.sleep(.002)", str(root/'login-writes')])
+ (root/'login-ready').write_text(str(os.getpid()))
+ while (root/'login-blocked').exists():time.sleep(.01)
+ if (root/'login-fails').exists():sys.exit(1)
+ account = (root/'login-account').read_text() if (root/'login-account').exists() else 'test@example.invalid'
+ (profile/'fixture-account').write_text(account)
+ sys.exit(0)
+def account_identity():
+ source = profile/'fixture-account' if profile else root/'fixture-account'
+ return source.read_text() if source.exists() else 'test@example.invalid'
 quota_epoch_path=root/'quota-epoch'
 if not quota_epoch_path.exists():
  try:quota_epoch_path.write_text(str(int(time.time())))
@@ -29,7 +47,7 @@ def workflow():
 settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
 settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
 if session!='metadata':(state/'launch-settings').write_text(json.dumps(settings))
-def mode():return (root/'mode').read_text()
+def mode():return (profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode').read_text()
 if mode() in ['fast-model-specific','fast-model-probe-fails']:model=sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else 'sonnet-model'
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):
@@ -133,6 +151,7 @@ for line in sys.stdin:
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
+  with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)
@@ -181,7 +200,7 @@ for line in sys.stdin:
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'default' if native else 'dontAsk','account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
  elif name=='get_skills_dialog':reply(i,{'skills':[{'name':'sitta-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})

@@ -31,7 +31,7 @@ final class ModalCenter: ObservableObject {
   ) {
     present {
       DialogCard(title: title, message: message) {
-        Button("취소") { self.dismiss() }
+        Button("Cancel") { self.dismiss() }
           .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
         Button(action) {
           self.dismiss()
@@ -63,10 +63,13 @@ private struct ModalHost: ViewModifier {
           Color.black.opacity(0.18).ignoresSafeArea()
             .onTapGesture { center.dismiss() }
             .transition(.opacity)
+          // The shadow belongs to the card's shape; on the whole card it would
+          // also fall from every field and fill inside it.
           card
-            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+            .background(
+              RoundedRectangle(cornerRadius: 12).fill(Palette.sheet)
+                .shadow(color: .black.opacity(0.16), radius: 20, y: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
-            .shadow(color: .black.opacity(0.16), radius: 20, y: 12)
             .transition(.scale(scale: 0.96).combined(with: .opacity))
             .onExitCommand { center.dismiss() }
             .accessibilityAddTraits(.isModal)
@@ -98,7 +101,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
     VStack(alignment: .leading, spacing: 10) {
       RoundedRectangle(cornerRadius: 8).fill(Palette.black).frame(width: 32, height: 32)
         .overlay(Mascot(size: 22)).accessibilityHidden(true)
-      Text(title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         .fixedSize(horizontal: false, vertical: true)
       Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)
         .fixedSize(horizontal: false, vertical: true)
@@ -286,7 +289,7 @@ struct SwitchStyle: ToggleStyle {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(.isToggle)
-    .accessibilityValue(configuration.isOn ? "켜짐" : "꺼짐")
+    .accessibilityValue(configuration.isOn ? "On" : "Off")
   }
 }
 
@@ -303,7 +306,7 @@ struct WorkingDot: View {
         guard !reduceMotion else { return }
         withAnimation(.easeInOut(duration: 0.8).repeatForever()) { breathe = true }
       }
-      .accessibilityLabel("진행 중")
+      .accessibilityLabel("In progress")
   }
 }
 
@@ -318,15 +321,15 @@ struct DetailCard: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        Text(title).font(Typeface.text(14, .bold)).foregroundStyle(Palette.black)
+        Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         if let changes {
-          Text("\(changes.files.count)개 파일").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          Text("\(changes.files.count) files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
         Spacer()
         Button(action: close) {
           Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
         }
-        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("닫기")
+        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("Close")
       }
       .padding(.horizontal, 18).frame(height: 48)
       Rectangle().fill(Palette.rule).frame(height: 1)
@@ -334,7 +337,7 @@ struct DetailCard: View {
         VStack(alignment: .leading, spacing: 18) {
           if let changes {
             if changes.files.isEmpty {
-              Text("바뀐 파일이 없어요").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+              Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
             }
             ForEach(changes.files, id: \.display_path) { file in
               VStack(alignment: .leading, spacing: 8) {
@@ -350,7 +353,7 @@ struct DetailCard: View {
                 if let patch = file.patch, !file.patch_omitted {
                   PatchText(patch: patch)
                 } else {
-                  Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(12))
+                  Text("No preview. The file is binary or too large.").font(Typeface.text(12))
                     .foregroundStyle(Palette.fog)
                 }
               }
@@ -380,5 +383,117 @@ extension View {
         RoundedRectangle(cornerRadius: 20).strokeBorder(
           emphasis ? Palette.black : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
       .shadow(color: .black.opacity(0.1), radius: 14, y: 8)
+  }
+}
+
+// Models grouped by provider and account, each marked with the provider's
+// color. A provider with several accounts gets one section per account, so a
+// choice names both the model and the account it runs on.
+struct ModelMenuItems: View {
+  let capabilities: [ModelCapability]
+  var checked: ModelIdentity? = nil
+  let choose: (ModelCapability) -> Void
+
+  private struct Group: Identifiable {
+    let provider: String
+    let account: String
+    let title: String
+    let items: [ModelCapability]
+    var id: String { provider + "/" + account }
+  }
+
+  private var groups: [Group] {
+    var keys: [(String, String)] = []
+    for capability in capabilities
+    where !keys.contains(where: { $0 == (capability.model.provider, capability.model.account) }) {
+      keys.append((capability.model.provider, capability.model.account))
+    }
+    let rank = ["anthropic": 0, "openai": 1, "google": 2]
+    keys.sort { (rank[$0.0] ?? 9, $0.1) < (rank[$1.0] ?? 9, $1.1) }
+    return keys.map { provider, account in
+      let items = capabilities.filter { $0.model.provider == provider && $0.model.account == account }
+      let several = keys.filter { $0.0 == provider }.count > 1
+      let label = items.first?.account_label ?? "Default"
+      let name = ProviderName.text(provider)
+      return Group(provider: provider, account: account, title: several ? "\(name) · \(label)" : name, items: items)
+    }
+  }
+
+  var body: some View {
+    ForEach(groups) { group in
+      Section(group.title) {
+        ForEach(group.items, id: \.model) { capability in
+          Toggle(
+            isOn: Binding(get: { checked == capability.model }, set: { _ in choose(capability) })
+          ) {
+            Label { Text(capability.model.model) } icon: { ProviderDot.image(group.provider) }
+          }
+        }
+      }
+    }
+  }
+
+  // The account a model runs on, when its provider has more than one.
+  static func accountLabel(_ model: ModelIdentity, in capabilities: [ModelCapability]) -> String? {
+    let accounts = Set(capabilities.filter { $0.model.provider == model.provider }.map(\.model.account))
+    guard accounts.count > 1 else { return nil }
+    return capabilities.first { $0.model == model }?.account_label ?? "Default"
+  }
+}
+
+// A colored dot as a non-template image; menus otherwise draw icons in one tone.
+@MainActor enum ProviderDot {
+  private static var cache: [String: NSImage] = [:]
+  static func image(_ provider: String) -> Image {
+    if let image = cache[provider] { return Image(nsImage: image) }
+    let colors = ProviderMark.multicolor(provider)
+      ? Palette.google.map { NSColor($0) } : [NSColor(Palette.provider(provider))]
+    let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+      let dot = rect.insetBy(dx: 2.5, dy: 2.5)
+      let center = NSPoint(x: dot.midX, y: dot.midY)
+      for (index, color) in colors.enumerated() {
+        color.setFill()
+        let path = NSBezierPath()
+        if colors.count == 1 {
+          path.appendOval(in: dot)
+        } else {
+          let start = 90 - CGFloat(index) * 360 / CGFloat(colors.count)
+          path.move(to: center)
+          path.appendArc(
+            withCenter: center, radius: dot.width / 2, startAngle: start,
+            endAngle: start - 360 / CGFloat(colors.count), clockwise: true)
+          path.close()
+        }
+        path.fill()
+      }
+      return true
+    }
+    image.isTemplate = false
+    cache[provider] = image
+    return Image(nsImage: image)
+  }
+}
+
+// A provider's dot: one color, or Google's four for Antigravity.
+struct ProviderMark: View {
+  let provider: String
+  var size: CGFloat = 6
+  static func multicolor(_ provider: String) -> Bool {
+    ["google", "gemini", "antigravity"].contains(provider)
+  }
+  var body: some View {
+    Group {
+      if Self.multicolor(provider) {
+        Circle().fill(
+          AngularGradient(
+            stops: Palette.google.enumerated().flatMap { index, color in
+              [Gradient.Stop(color: color, location: Double(index) / 4),
+               Gradient.Stop(color: color, location: Double(index + 1) / 4)]
+            }, center: .center, angle: .degrees(-90)))
+      } else {
+        Circle().fill(Palette.provider(provider))
+      }
+    }
+    .frame(width: size, height: size)
   }
 }

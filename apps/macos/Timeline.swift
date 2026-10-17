@@ -26,13 +26,13 @@ struct EventRow: Identifiable, Equatable {
   var notice: String {
     let state: String =
       switch status {
-      case .streaming: "출력 중"
-      case .complete: "출력 완료"
-      case .interrupted: "출력 중단"
+      case .streaming: "Writing"
+      case .complete: "Written"
+      case .interrupted: "Interrupted"
       case nil: ""
       }
     return [
-      partial ? "앞부분 기록 없음" : "", truncated ? "일부 출력 생략" : "",
+      partial ? "Earlier output missing" : "", truncated ? "Some output omitted" : "",
       state,
     ]
     .filter { !$0.isEmpty }.joined(separator: " · ")

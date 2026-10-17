@@ -100,7 +100,7 @@ struct RoleRecommendationPreview: Decodable, Sendable {
     let reason: String
     var id: Int64 { role.id }
     var effortLabel: String {
-      switch effort { case .modelDefined: return "모델 기본"; case .level(let value): return value }
+      switch effort { case .modelDefined: return "Model default"; case .level(let value): return value }
     }
   }
   let revision: Int64
@@ -114,6 +114,8 @@ struct ModelCapability: Codable, Equatable, Sendable {
   let unavailable_efforts: [UnavailableEffort]
   var speeds: [Speed] = []
   var unavailable_speeds: [UnavailableSpeed] = []
+  // User-chosen connection name, for display only. Identity always includes account.
+  var account_label: String? = nil
 }
 
 // Only advertised and verified speeds are selectable; Antigravity has no picker.
@@ -127,11 +129,11 @@ struct UnavailableSpeed: Codable, Equatable, Sendable {
   var provider_reason: String? = nil
   var message: String {
     switch reason {
-    case "additional_billing": return "추가 크레딧·API 과금 단계는 사용할 수 없습니다."
-    case "credits_not_allowed": return "Claude 추가 크레딧 사용 허용이 필요합니다."
-    case "credits_disabled": return "Anthropic 계정의 usage credits가 꺼져 있습니다."
-    case "provider_disabled": return "제공사가 이 계정의 speed를 허용하지 않습니다."
-    default: return "가용 여부 또는 과금 경로 확인 불가"
+    case "additional_billing": return "Extra credits and API billing aren't allowed."
+    case "credits_not_allowed": return "Turn on extra credits for Claude first."
+    case "credits_disabled": return "Usage credits are off for this Anthropic account."
+    case "provider_disabled": return "The provider doesn't allow this speed for the account."
+    default: return "Availability or billing path unknown"
     }
   }
 }
@@ -147,7 +149,7 @@ enum EffortUnavailableReason: String, Codable, Sendable {
   var message: String {
     switch self {
     case .uncontrolledDelegation:
-      return "Sitta가 하위 에이전트 위임을 통제할 수 없어 사용할 수 없습니다."
+      return "Unavailable because Sitta can't control subagent delegation."
     }
   }
 }
@@ -495,17 +497,17 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
   }
   static func cleanupDescription(_ detail: JSON) -> String {
     let targets = detail["targets"].items
-    guard !targets.isEmpty else { return "명령: 알 수 없음\n실행 위치: 알 수 없음" }
+    guard !targets.isEmpty else { return "Command: unknown\nDirectory: unknown" }
     var lines = targets.map { target in
       let command = target["command"].text
       let directory = target["working_directory"].text
-      var text = "명령: \(command.isEmpty ? "알 수 없음" : command)\n실행 위치: \(directory.isEmpty ? "알 수 없음" : directory)"
-      if target["tool_id"].int > 0 { text += "\n도구 기록 #\(target["tool_id"].int)" }
-      if target["truncated"].flag { text += "\n일부만 표시했습니다. 전체 명령은 원문 보기로 확인하세요." }
+      var text = "Command: \(command.isEmpty ? "unknown" : command)\nDirectory: \(directory.isEmpty ? "unknown" : directory)"
+      if target["tool_id"].int > 0 { text += "\nTool record #\(target["tool_id"].int)" }
+      if target["truncated"].flag { text += "\nTruncated. Open the raw record for the full command." }
       return text
     }
     if detail["targets_omitted"].flag {
-      lines.append("표시하지 않은 명령이 더 있습니다. 진행 기록을 확인하세요.")
+      lines.append("More commands aren't shown. See the task history.")
     }
     return lines.joined(separator: "\n\n")
   }
@@ -718,6 +720,11 @@ struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
 struct ClientConfiguration: Codable, Equatable, Sendable {
   let provider: String
   let executable: String
+  var account: String? = nil
+  var profile: String? = nil
+  var label: String? = nil
+  // A profile without an account is a durable registration awaiting login.
+  // It is never an executable model choice. No credential is included here.
 }
 // Adapter behavior for each source (user_instructions, project_instructions,
 // skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
@@ -737,17 +744,22 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // BeginConnection returns Home immediately. Read ConnectionStatus or Home on
 // native change notifications until connected/failed. No stage calls a model.
 // stages retains transitions that a fast CLI completed between refreshes.
-// failed_stage and error explain the failure; saved clients remain unchanged.
-// An existing provider reconnects to the same account and preserves its caps
-// and model permissions. Use Connect to explicitly reconfigure account/models.
+// failed_stage and error explain the failure; existing account bindings stay intact.
+// Reconnection targets an account and preserves its caps/model permissions.
+// signing_in runs the official CLI login for a separately registered profile.
+// Cancellation leaves that registration available for retry; it grants no model access.
 struct CLIConnectionProgress: Decodable, Sendable {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
     case checkingLogin = "checking_login"
+    case signingIn = "signing_in"
     case loadingModels = "loading_models"
     case connected, failed
   }
   let provider: String
+  var account: String? = nil
+  var profile: String? = nil
+  var label: String? = nil
   let stage: Stage
   let stages: [Stage]
   let failed_stage: Stage?
@@ -800,9 +812,11 @@ struct PolicyReply: Decodable, Sendable {
   let revision: String
   let models: [Model]
   // Rust supplies durations; the screen must not interpret window IDs. Unknown
-  // durations stay nil. The first saved ceiling per provider/window is shown.
+  // durations stay nil. Ceilings are grouped by provider/account/product/window.
   struct Window: Decodable, Sendable {
     let provider: String
+    var account: String? = nil
+    var product: String? = nil
     let window: String
     @RequiredNullable var duration_minutes: Int64?
     let percent: Double
@@ -1207,7 +1221,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
   }
   enum Billing: String, Codable, Sendable {
     case subscription = "Subscription", api = "Api"
-    var label: String { self == .subscription ? "구독" : "API" }
+    var label: String { self == .subscription ? "Subscription" : "API" }
   }
   struct Cost: Codable, Equatable, Sendable {
     enum Basis: String, Codable, Sendable { case reported = "Reported", estimated = "Estimated" }
@@ -1216,7 +1230,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     let basis: Basis
     var label: String {
       let amount = NSDecimalNumber(decimal: Decimal(micros) / 1_000_000).stringValue
-      return "\(currency) \(amount) · \(basis == .reported ? "실측" : "추정")"
+      return "\(currency) \(amount) · \(basis == .reported ? "reported" : "estimated")"
     }
   }
   struct Meter: Codable, Equatable, Sendable {
@@ -1322,16 +1336,16 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       }
     }
     var callsLabel: String {
-      guard let calls else { return "미보고" }
-      return "\(calls)\(callsIncomplete ? " + 미보고" : "")"
+      guard let calls else { return "Not reported" }
+      return "\(calls)\(callsIncomplete ? " + unreported" : "")"
     }
-    var roleLabel: String { id.function == "__lead_conversation" ? "Lead 대화" : id.role }
-    var modelLabel: String { id.reportedModel ?? "\(id.assigned.model) (사용 모델 미보고)" }
+    var roleLabel: String { id.function == "__lead_conversation" ? "Lead conversation" : id.role }
+    var modelLabel: String { id.reportedModel ?? "\(id.assigned.model) (model not reported)" }
     var effortLabel: String {
       switch id.effort {
       case .level(let value): return value
-      case .modelDefined: return "모델 기본값"
-      case nil: return "미보고"
+      case .modelDefined: return "Model default"
+      case nil: return "Not reported"
       }
     }
   }
@@ -1373,13 +1387,13 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     return rows
   }
   var summary: String {
-    guard !tokens.isEmpty else { return "사용량 · 보고 없음" }
+    guard !tokens.isEmpty else { return "Usage · not reported" }
     return tokens.map { provider in
       let paths = Set(attempts.filter { $0.attempt.assignment.model.provider == provider.provider }
         .map { $0.attempt.assignment.billing.label }).sorted().joined(separator: "/")
       let total = provider.tokens
-      return "\(provider.provider) 입력 \(Self.count(total.input_tokens)) · 출력 \(Self.count(total.output_tokens)) · \(paths)\(total.incomplete ? " · 미완료" : "")"
+      return "\(provider.provider) input \(Self.count(total.input_tokens)) · output \(Self.count(total.output_tokens)) · \(paths)\(total.incomplete ? " · incomplete" : "")"
     }.joined(separator: "  |  ")
   }
-  static func count(_ value: Int64?) -> String { value.map(String.init) ?? "미보고" }
+  static func count(_ value: Int64?) -> String { value.map(String.init) ?? "Not reported" }
 }
