@@ -41,6 +41,7 @@ final class FakeNative: NativeCalling {
 }
 @main struct AppModelTests {
   @MainActor static func main() async throws {
+    checkReportRevisions()
     let native = FakeNative()
     let model = AppModel(native: native)
     model.shown()
@@ -766,4 +767,38 @@ private func checkExistingConnectionRecovery() {
   model.verifyCLIConnection("codex")
   native.reply("verify_cli_connection", fixtureHome())
   precondition(model.cliConnectionErrors["codex"] == nil)
+}
+
+@MainActor
+private func checkReportRevisions() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var initial) = view("one", report: fixtureUsage(10)) else { fatalError() }
+  initial["report_revision"] = .integer(7)
+  native.reply("open_task", .object(initial))
+  model.poll()
+  precondition(native.request("poll")["report_revision"].int == 7)
+  initial["report"] = .null
+  native.reply("poll", .object(initial))
+  precondition(model.report?.tokens.first?.tokens.input_tokens == 10)
+  model.browsingHistory = true
+  model.poll()
+  precondition(native.request("poll")["report_revision"].int == 7)
+  precondition(native.request("poll")["state_only"].flag)
+  initial["report"] = fixtureUsage(20)
+  initial["report_revision"] = .integer(8)
+  native.reply("poll", .object(initial))
+  precondition(model.report?.tokens.first?.tokens.input_tokens == 20)
+  model.openTask(2)
+  precondition(model.report == nil)
+  native.reply("open_task", view("two"))
+  model.poll()
+  precondition(native.request("poll")["report_revision"] == .null)
+  native.reply("poll", view("two"))
+  model.shutdown { _ in }
+  native.reply("shutdown", .object(["stopped": .bool(true)]))
 }

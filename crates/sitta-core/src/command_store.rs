@@ -9,94 +9,23 @@ mod tests;
 pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024;
 
 #[cfg(target_os = "macos")]
-struct CommandWorkspace {
-    task_id: i64,
-    workspace: std::path::PathBuf,
-    team: Option<ExecutionRef>,
-    checkpoint: i64,
-    managed: Option<GitWorkspace>,
-    identity: FileIdentity,
-    revision: String,
-}
-
-#[cfg(target_os = "macos")]
-fn directory_identity(path: &std::path::Path) -> Result<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::symlink_metadata(path)?;
-    ensure!(metadata.is_dir(), "workspace identity changed");
-    Ok(FileIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
-}
-
-#[cfg(target_os = "macos")]
-impl CommandWorkspace {
-    fn checkpoint(db: &Connection, task_id: i64) -> Result<i64> {
-        db.query_row(
-            "SELECT id FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-            [task_id],
-            |row| row.get(0),
-        )
-        .context("missing task checkpoint")
-    }
-
-    // The durable command lease excludes other Sitta writers throughout this
-    // read transaction. Scanning must not hold SQLite's database-wide writer.
-    fn observe(
-        db: &Connection,
-        id: i64,
-        ready: impl FnOnce(&CommandRun) -> Result<()>,
-    ) -> Result<Self> {
-        let tx = db.unchecked_transaction()?;
-        let value = run(&tx, id)?;
-        owns(&tx, &value)?;
-        ready(&value)?;
-        let task = task(&tx, value.task_id)?;
-        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
-        ensure!(
-            task.workspace.canonicalize()? == task.workspace,
-            "workspace identity changed"
-        );
-        let identity = directory_identity(&task.workspace)?;
-        let checkpoint = Self::checkpoint(&tx, task.id)?;
-        let managed = crate::git_workspace::for_workspace(&tx, &task.workspace)?;
-        #[cfg(test)]
-        tests::during_scan(id);
-        let revision = task_workspace_revision(&tx, &task.workspace)?;
-        tx.commit()?;
-        #[cfg(test)]
-        tests::after_scan(id);
-        Ok(Self {
-            task_id: task.id,
-            workspace: task.workspace,
-            team: task.team,
-            checkpoint,
-            managed,
-            identity,
-            revision,
-        })
-    }
-
-    // The caller reloads the command and checks its lease/process/cancellation
-    // inside the write transaction before using this observation.
-    fn validate(&self, db: &Connection, task: &Task) -> Result<()> {
-        ensure!(
-            task.id == self.task_id
-                && task.workspace == self.workspace
-                && task.team == self.team
-                && Self::checkpoint(db, task.id)? == self.checkpoint
-                && crate::git_workspace::for_workspace(db, &task.workspace)? == self.managed,
-            "command workspace context changed during inspection"
-        );
-        crate::git_workspace::validate_managed(db, &task.workspace)?;
-        ensure!(
-            task.workspace.canonicalize()? == task.workspace
-                && directory_identity(&task.workspace)? == self.identity,
-            "workspace identity changed during command inspection"
-        );
-        Ok(())
-    }
+fn observe_command_workspace(
+    db: &Connection,
+    id: i64,
+    ready: impl FnOnce(&CommandRun) -> Result<()>,
+) -> Result<crate::workspace_observation::WorkspaceObservation> {
+    let tx = db.unchecked_transaction()?;
+    let value = run(&tx, id)?;
+    owns(&tx, &value)?;
+    ready(&value)?;
+    let task = task(&tx, value.task_id)?;
+    #[cfg(test)]
+    tests::during_scan(id);
+    let observed = crate::workspace_observation::WorkspaceObservation::read(&tx, &task)?;
+    tx.commit()?;
+    #[cfg(test)]
+    tests::after_scan(id);
+    Ok(observed)
 }
 
 #[cfg(target_os = "macos")]
@@ -424,7 +353,7 @@ impl Store {
         id: i64,
         activate: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let observed = CommandWorkspace::observe(&self.db, id, ready_to_activate)?;
+        let observed = observe_command_workspace(&self.db, id, ready_to_activate)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -511,7 +440,7 @@ impl Store {
     ) -> Result<CommandRun> {
         let observed = stop
             .confirmed()
-            .then(|| CommandWorkspace::observe(&self.db, id, ready_to_finish))
+            .then(|| observe_command_workspace(&self.db, id, ready_to_finish))
             .transpose()?;
         let tx = self
             .db

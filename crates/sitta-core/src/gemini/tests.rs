@@ -1452,3 +1452,28 @@ fn gemini_connection_applies_credits_only_in_private_profile_and_checks_effectiv
     )
     .is_err());
 }
+
+#[test]
+fn display_events_validate_identity_without_acquiring_the_database_writer() {
+    let mut p = SessionFixture::new();
+    let saved = serde_json::to_value(&p.session.state).unwrap();
+    let mut writer = rusqlite::Connection::open(&p.store.path).unwrap();
+    let tx = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    p.store.db.busy_timeout(Duration::ZERO).unwrap();
+    let event = json!({"event":"step_update","step_update":{"conversation_id":"fixture-session","step_type":"agent_response","text_delta":"visible"}});
+    p.session.handle(&mut p.store, event.clone()).unwrap();
+    assert!(p
+        .session
+        .events
+        .iter()
+        .any(|e| matches!(e, GeminiEvent::Text(text) if text == "visible")));
+    let mut foreign = event;
+    foreign["step_update"]["conversation_id"] = json!("another-session");
+    assert!(p.session.handle(&mut p.store, foreign).is_err());
+    assert_eq!(serde_json::to_value(&p.session.state).unwrap(), saved);
+    tx.rollback().unwrap();
+    p.send(SessionFixture::result(1, true)).unwrap();
+    assert!(p.session.close(&mut p.store).unwrap().confirmed());
+}

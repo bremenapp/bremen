@@ -1631,7 +1631,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        32
+        33
     );
     assert_eq!(
         p.store
@@ -2139,7 +2139,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        32
+        33
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -2638,7 +2638,7 @@ fn v25_role_deletion_migration_preserves_saved_json() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        32
+        33
     );
     assert!(p
         .store

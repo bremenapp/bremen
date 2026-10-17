@@ -19,6 +19,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var recommendationReadyTask: Int64?
   @Published var control: ControlSnapshot?
   @Published var report: TaskUsageReport?
+  private var reportRevision: Int64?
   @Published var selected: Int64?
   @Published var events: [EventRow] = []
   @Published private(set) var trunk: [TrunkItem] = []
@@ -233,6 +234,7 @@ final class AppModel: ObservableObject {
     busy = true
     control = nil
     report = nil
+    reportRevision = nil
     cursor = nil
     events = []
     timeline = TimelineModel()
@@ -272,7 +274,10 @@ final class AppModel: ObservableObject {
       refreshHome()
     }
     connected = true
-    rebuildTrunk()
+  }
+  private func applyReport(_ value: TaskUsageReport?, revision: Int64?) {
+    if let value, report != value { report = value }
+    reportRevision = revision
   }
   // The parts of a snapshot the sidebar status icon reflects. Status text
   // changes with task state, not with each turn.
@@ -314,6 +319,7 @@ final class AppModel: ObservableObject {
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
       checks: timeline.checks, messages: timeline.messages)
+    input.chapterIndex = timeline.chapterIndex()
     input.leadRole = leadRole
     input.historyGap = timeline.historyGap || timeline.omitted
     input.running = control?.running ?? false
@@ -323,8 +329,7 @@ final class AppModel: ObservableObject {
   }
   private func loadChanges(session: String) {
     guard let selected else { return }
-    let ended = timeline.chapters.values.filter { $0.ended_ms != nil }.count
-    let key = "\(selected)-\(ended)-\(timeline.checks.count)"
+    let key = "\(selected)-\(timeline.changesRevision)"
     guard changesKey != key else { return }
     changesKey = key
     let epoch = generation
@@ -363,8 +368,8 @@ final class AppModel: ObservableObject {
   }
   private func applyView(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
-    if report != value.report { report = value.report }
-    guard !browsingHistory else { return }
+    applyReport(value.report, revision: value.report_revision)
+    guard !browsingHistory else { rebuildTrunk(); return }
     let page = value.timeline
     cursor = page.cursor
     if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
@@ -396,12 +401,13 @@ final class AppModel: ObservableObject {
     guard visible && opened && !closing && !busy && !polling else { return }
     if let selected, let control {
       if browsingHistory {
-        readUpdate(NativeRequests.State(task_id: selected, session: control.session)) {
+        readUpdate(NativeRequests.State(task_id: selected, session: control.session, report_revision: reportRevision)) {
           $0.applyState($1.control, storage: $1.storage)
-          if $0.report != $1.report { $0.report = $1.report }
+          $0.applyReport($1.report, revision: $1.report_revision)
+          $0.rebuildTrunk()
         }
       } else {
-        readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor))
+        readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor, report_revision: reportRevision))
         {
           $0.applyView($1)
         }
@@ -439,8 +445,8 @@ final class AppModel: ObservableObject {
   // The task's pinned crew names every role, including ones that have not run yet.
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
     if let member = executionMembers[id] { return (member.name, member.symbol) }
-    let attempt = timeline.chapters.values.first { $0.source.role == id && $0.role_name != nil }
-    return (attempt?.role_name ?? id, attempt?.role_symbol)
+    let attempt = timeline.chapterIndex().roles[id]
+    return (attempt?.roleName ?? id, attempt?.roleSymbol)
   }
   func action(_ name: Action) {
     guard canAct, let selected, let control else { return }
@@ -856,6 +862,7 @@ final class AppModel: ObservableObject {
           self.selected = nil
           self.control = nil
           self.report = nil
+          self.reportRevision = nil
           self.connected = false
           self.events = []
           self.draft = ""

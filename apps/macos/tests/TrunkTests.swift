@@ -68,6 +68,8 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
   var input = TrunkInput(
     task: timeline.task, rows: timeline.rows, chapters: timeline.chapters,
     checks: timeline.checks, messages: timeline.messages)
+  var timeline = timeline
+  input.chapterIndex = timeline.chapterIndex()
   input.leadRole = lead
   input.historyGap = timeline.historyGap
   input.running = running
@@ -77,6 +79,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
 
 @main struct TrunkTests {
   static func main() {
+    checkRetainedWindowFacts()
     let handoff = #"{"from":"orchestrator","to":"implementation","reason":"원인이 맞음"}"#
     var timeline = TimelineModel()
     timeline.apply(
@@ -371,4 +374,49 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       if case .prose(_, _, _, _, let author) = $0 { author != nil } else { false }
     })
   }
+}
+
+private func checkRetainedWindowFacts() {
+  var timeline = TimelineModel()
+  var allChapters: [Int64: AttemptChapter] = [:]
+  var allChecks: [Int64: TimelineCheck] = [:]
+  var allMessages: [Int64: MessageDelivery] = [:]
+  for i in 1...600 {
+    let id = Int64(i)
+    let role = i % 3 == 0 ? "lead" : "worker"
+    let c = chapter(id, role: role, name: role, symbol: "compass", started: id,
+      ended: id + 1, reason: "completed",
+      function: i == 1 ? "__lead_conversation" : nil,
+      assessment: #"{"summary":"saved","evidence":"keep in history","limitations":[]}"#)
+    let receipt = fixtureJSON("{\"message_id\":\(i),\"state\":\"delivered\"}")
+    let command = check(id, after: id, state: "passed")
+    allChapters[id] = fixtureDecode(AttemptChapter.self, c)
+    allChecks[id] = fixtureDecode(TimelineCheck.self, command)
+    allMessages[id] = fixtureDecode(MessageDelivery.self, receipt)
+    timeline.apply(page([
+      row(i, attempt: id, role: role, kind: "answer", text: "saved",
+        reference: "{\"kind\":\"message\",\"id\":\(i)}")
+    ], seq: id, chapters: [c], checks: [command], messages: [receipt]))
+  }
+  precondition(timeline.rows.count == 200 && timeline.chapters.count == 200)
+  precondition(timeline.checks.count == 200 && timeline.messages.count == 200)
+  var full = TrunkInput(task: timeline.task, rows: timeline.rows, chapters: allChapters,
+    checks: allChecks, messages: allMessages)
+  full.leadRole = "lead"
+  full.historyGap = timeline.historyGap
+  full.running = false
+  // Same output as keeping every full historical record: first/last Lead,
+  // repeated scope counts, conversation authors and checks must not change.
+  precondition(build(timeline, lead: "lead", running: false) == TrunkBuilder.items(full))
+  let revision = timeline.changesRevision
+  timeline.apply(page([], seq: 600, chapters: [
+    chapter(601, role: "worker", name: "worker", symbol: "compass", started: 601)
+  ]))
+  precondition(timeline.chapters[601] != nil) // Active attempt with no visible row.
+  precondition(timeline.changesRevision == revision)
+  // A historical page can reload the original records without the live cache.
+  var history = TimelineModel()
+  history.apply(page([row(1, attempt: 1, role: "worker", kind: "answer", text: "saved")],
+    seq: 1, chapters: [fixtureJSON(String(data: try! JSONEncoder().encode(allChapters[1]!), encoding: .utf8)!) ]))
+  precondition(history.chapters[1]?.assessment?.evidence == "keep in history")
 }

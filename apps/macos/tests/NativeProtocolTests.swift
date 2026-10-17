@@ -110,8 +110,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       try NativeResponse<Value>.decode(responseData(fixtures[name]!))
     }
     let usageViews = try decode([TaskViewReply].self, "usage_views")
-    precondition(usageViews.first!.report.rows.isEmpty)
-    let report = usageViews.last!.report
+    precondition(usageViews.first!.report!.rows.isEmpty)
+    let report = usageViews.last!.report!
     precondition(report.attempts.count == 5 && report.tokens.count == 3)
     let primary = report.tokens.first { $0.provider == "primary" }!
     precondition(primary.tokens.input_tokens == 200 && primary.tokens.output_tokens == 20)
@@ -177,8 +177,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     overflow.addCalls(1)
     precondition(overflow.calls == nil && overflow.callsIncomplete)
 
-    precondition(usageViews[1].report.rows[0].incomplete) // Still executing, even with a final meter.
-    precondition(!usageViews[2].report.rows[0].incomplete) // Failed, but the meter and stop are final.
+    precondition(usageViews[1].report!.rows[0].incomplete) // Still executing, even with a final meter.
+    precondition(!usageViews[2].report!.rows[0].incomplete) // Failed, but the meter and stop are final.
     for key in ["input_tokens", "output_tokens", "incomplete"] {
       try rejects(TaskUsageReport.Tokens.self, changing(fixtureJSON(#"{"input_tokens":null,"output_tokens":null,"incomplete":true}"#), key, to: nil))
     }

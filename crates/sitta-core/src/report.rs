@@ -1,0 +1,326 @@
+//! Usage-report reads and transactional display invalidation. Revisions never
+//! grant execution authority; admission always reads the original records.
+use crate::{
+    store::{decode, task},
+    *,
+};
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+
+pub(crate) fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS task_report_revisions(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,revision INTEGER NOT NULL);")?;
+    // Keep invalidation in the same transaction as every contributing record,
+    // including writes from other connections and removal during cleanup.
+    for (table, owner, update) in [
+        ("tasks", "row.id", "old.request IS NOT new.request OR old.workspace IS NOT new.workspace OR old.state IS NOT new.state"),
+        ("task_teams", "row.task_id", "old.team_id IS NOT new.team_id OR old.revision IS NOT new.revision"),
+        ("attempts", "row.task_id", "old.task_id IS NOT new.task_id OR old.data IS NOT new.data"),
+        ("usage", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
+        ("speed_observations", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
+        ("provider_states", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "CASE WHEN json_valid(old.data) AND json_valid(new.data) THEN json_extract(old.data,'$.turns_started','$.protocol_failed') IS NOT json_extract(new.data,'$.turns_started','$.protocol_failed') ELSE old.data IS NOT new.data END"),
+        ("processes", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "CASE WHEN json_valid(old.data) AND json_valid(new.data) THEN json_extract(old.data,'$.phase') IS NOT json_extract(new.data,'$.phase') ELSE old.data IS NOT new.data END"),
+    ] {
+        for (operation, row) in [("INSERT", "new"), ("UPDATE", "new"), ("DELETE", "old")] {
+            if table == "tasks" && operation == "DELETE" { continue; }
+            let old_owner = owner.replace("row.", "old.");
+            let owner = owner.replace("row.", &format!("{row}."));
+            let condition = if operation == "UPDATE" {
+                format!(" WHEN ({update}) OR {old_owner} IS NOT {owner}")
+            } else { String::new() };
+            let previous = if operation == "UPDATE" {
+                format!("INSERT INTO task_report_revisions(task_id,revision) SELECT {old_owner},1 WHERE {old_owner} IS NOT NULL AND {old_owner} IS NOT {owner} ON CONFLICT(task_id) DO UPDATE SET revision=revision+1;")
+            } else { String::new() };
+            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS report_{table}_{operation} AFTER {operation} ON {table}{condition} BEGIN
+                INSERT INTO task_report_revisions(task_id,revision) SELECT {owner},1 WHERE {owner} IS NOT NULL
+                ON CONFLICT(task_id) DO UPDATE SET revision=revision+1;
+                {previous}
+                END;"))?;
+        }
+    }
+    db.pragma_update(None, "user_version", 33)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn report(&self, id: i64) -> Result<TaskReport> {
+        let tx = self.db.unchecked_transaction()?;
+        read(&tx, id)
+    }
+
+    /// Read the revision and optional report from one committed snapshot.
+    /// A matching revision omits only the report; it never validates an action.
+    pub fn report_update(&self, id: i64, known: Option<i64>) -> Result<(i64, Option<TaskReport>)> {
+        let tx = self.db.unchecked_transaction()?;
+        crate::trash::ensure_active(&tx, id)?;
+        let revision: i64 = tx.query_row("SELECT coalesce(r.revision,0) FROM tasks t LEFT JOIN task_report_revisions r ON r.task_id=t.id WHERE t.id=?1", [id], |row| row.get(0))?;
+        let report = if known == Some(revision) {
+            None
+        } else {
+            Some(read(&tx, id)?)
+        };
+        Ok((revision, report))
+    }
+}
+
+fn records<T: DeserializeOwned>(
+    db: &Connection,
+    sql: &str,
+    id: i64,
+) -> Result<BTreeMap<i64, Vec<T>>> {
+    let mut query = db.prepare(sql)?;
+    let rows = query.query_map([id], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut records: BTreeMap<i64, Vec<T>> = BTreeMap::new();
+    for row in rows {
+        let (id, raw) = row?;
+        records.entry(id).or_default().push(decode(raw)?);
+    }
+    Ok(records)
+}
+
+fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
+    let mut query = tx.prepare(
+        "SELECT a.data,s.data,p.data FROM attempts a
+         LEFT JOIN provider_states s ON s.attempt_id=a.id
+         LEFT JOIN processes p ON p.attempt_id=a.id
+         WHERE a.task_id=?1 ORDER BY a.id",
+    )?;
+    let raw = query
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut speeds = records::<crate::SpeedObservation>(tx,
+        "SELECT s.attempt_id,s.data FROM speed_observations s JOIN attempts a ON a.id=s.attempt_id WHERE a.task_id=?1 ORDER BY s.attempt_id,s.rowid", id)?;
+    let mut meters = records::<Usage>(tx,
+        "SELECT u.attempt_id,u.data FROM usage u JOIN attempts a ON a.id=u.attempt_id WHERE a.task_id=?1 ORDER BY u.attempt_id,u.meter", id)?;
+    let mut attempts = Vec::with_capacity(raw.len());
+    let mut providers = std::collections::BTreeMap::new();
+    for (data, provider_state, process) in raw {
+        let attempt: Attempt = decode(data)?;
+        // All three adapters persist these fields. Read only explicit
+        // counter evidence so missing historical fields remain unknown.
+        #[derive(serde::Deserialize)]
+        struct Submissions {
+            turns_started: Option<u64>,
+            protocol_failed: Option<bool>,
+        }
+        let saved: Option<Submissions> = provider_state.map(decode).transpose()?;
+        let process: Option<ProcessRecord> = process.map(decode).transpose()?;
+        let speed_observations = speeds.remove(&attempt.id).unwrap_or_default();
+        let submitted_turns = if process
+            .as_ref()
+            .is_some_and(|p| p.phase == ProcessPhase::NeverExecuted)
+        {
+            Some(0)
+        } else {
+            // A failed wire submission can leave an incremented counter.
+            // Without a clean protocol state, its delivery is uncertain.
+            saved
+                .filter(|s| s.protocol_failed == Some(false))
+                .and_then(|s| s.turns_started)
+        };
+        let tokens = providers
+            .entry(attempt.assignment.model.provider.clone())
+            .or_insert(TokenSubtotal {
+                input_tokens: None,
+                output_tokens: None,
+                incomplete: false,
+            });
+        if attempt.ended_ms.is_none() || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        {
+            tokens.incomplete = true;
+        }
+        let usage = meters.remove(&attempt.id).unwrap_or_default();
+        if usage.is_empty() {
+            tokens.incomplete = true;
+        }
+        for item in &usage {
+            if !item.is_final {
+                tokens.incomplete = true;
+            }
+            for (total, value) in [
+                (&mut tokens.input_tokens, item.input_tokens),
+                (&mut tokens.output_tokens, item.output_tokens),
+            ] {
+                if let Some(n) = value {
+                    *total = Some(
+                        total
+                            .unwrap_or(0)
+                            .checked_add(n)
+                            .context("token total overflow")?,
+                    );
+                } else {
+                    tokens.incomplete = true;
+                }
+            }
+        }
+        attempts.push(AttemptReport {
+            speed_observations,
+            attempt,
+            usage,
+            submitted_turns,
+        });
+    }
+    Ok(TaskReport {
+        task: task(tx, id)?,
+        attempts,
+        tokens: providers
+            .into_iter()
+            .map(|(provider, tokens)| ProviderTokenSubtotal { provider, tokens })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+    use serde_json::json;
+
+    #[test]
+    fn report_revisions_follow_committed_facts_across_connections() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let task = store.create_task("usage report", &workspace)?;
+        let other = store.create_task("another task", &workspace)?;
+        let mut writer = Connection::open(&store.path)?;
+        writer.pragma_update(None, "foreign_keys", true)?;
+        let (revision, initial) = store.report_update(task.id, None)?;
+        assert!(initial.unwrap().attempts.is_empty());
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        writer.execute(
+            "UPDATE tasks SET request='other changed' WHERE id=?1",
+            [other.id],
+        )?;
+        writer.execute(
+            "UPDATE tasks SET initial_delivery='null' WHERE id=?1",
+            [task.id],
+        )?;
+        assert_eq!(store.report_update(task.id, Some(revision))?.0, revision);
+        // Rolled-back writes must not invalidate a displayed report.
+        let tx = writer.transaction()?;
+        tx.execute(
+            "UPDATE tasks SET request='rolled back' WHERE id=?1",
+            [task.id],
+        )?;
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        tx.rollback()?;
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        writer.execute("UPDATE tasks SET request='updated' WHERE id=?1", [task.id])?;
+        let (mut revision, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().task.request, "updated");
+        let raw = json!({"id":1,"task_id":task.id,"assignment":{"model":{"provider":"fixture","account":"fixture","product":"subscription","model":"model"},"role":"implementation","billing":"Subscription","writes_workspace":true},"started_ms":1,"last_seq":0,"reason":"fixture"});
+        writer.execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(1,?1,?2)",
+            params![task.id, raw.to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].submitted_turns, None);
+        revision = next;
+        writer.execute(
+            "INSERT INTO provider_states VALUES(1,?1)",
+            [json!({"turns_started":1,"protocol_failed":false,"quota":0}).to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].submitted_turns, Some(1));
+        revision = next;
+        writer.execute(
+            "UPDATE provider_states SET data=json_set(data,'$.quota',50) WHERE attempt_id=1",
+            [],
+        )?;
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        writer.execute("UPDATE provider_states SET data=json_set(data,'$.protocol_failed',json('true')) WHERE attempt_id=1", [])?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].submitted_turns, None);
+        revision = next;
+        writer.execute(
+            "INSERT INTO processes VALUES(1,?1)",
+            [json!({"attempt_id":1,"phase":"NeverExecuted","members":[]}).to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].submitted_turns, Some(0));
+        revision = next;
+        writer.execute(
+            "UPDATE processes SET data=json_set(data,'$.phase','Running')",
+            [],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].submitted_turns, None);
+        revision = next;
+        let usage = json!({"meter":"turn","model":"model","input_tokens":10,"output_tokens":null,"is_final":false});
+        writer.execute("INSERT INTO usage VALUES(1,'turn',?1)", [usage.to_string()])?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        let report = updated.unwrap();
+        assert_eq!(report.tokens[0].tokens.input_tokens, Some(10));
+        assert!(report.tokens[0].tokens.incomplete);
+        revision = next;
+        writer.execute("UPDATE usage SET data=json_set(data,'$.input_tokens',20,'$.output_tokens',2,'$.is_final',json('true'))", [])?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().tokens[0].tokens.input_tokens, Some(20));
+        revision = next;
+        writer.execute(
+            "INSERT INTO speed_observations VALUES(1,'speed',?1)",
+            [json!({"source_id":"speed","applied":"standard"}).to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].speed_observations.len(), 1);
+        revision = next;
+        writer.execute_batch("DELETE FROM speed_observations; DELETE FROM usage; DELETE FROM provider_states; DELETE FROM processes; DELETE FROM attempts;")?;
+        let (_, updated) = store.report_update(task.id, Some(revision))?;
+        assert!(updated.unwrap().attempts.is_empty());
+        // Revision rows cannot keep purged tasks alive or survive ID deletion.
+        writer.execute("INSERT INTO tasks(id,request,workspace,state) VALUES(999,'purge fixture','/tmp','\"Ready\"')", [])?;
+        writer.execute("DELETE FROM tasks WHERE id=999", [])?;
+        let orphaned: i64 = writer.query_row(
+            "SELECT count(*) FROM task_report_revisions WHERE task_id=999",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(orphaned, 0);
+        assert!(store.report_update(i64::MAX, Some(0)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn version_32_reports_survive_migration_and_initialize_revisions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("tasks.sqlite");
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let mut store = Store::open(&path)?;
+        let task = store.create_task("migration fixture", &workspace)?;
+        let before = serde_json::to_value(store.report(task.id)?)?;
+        let names: Vec<String> = store
+            .db
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'report_%'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for name in names {
+            store.db.execute_batch(&format!("DROP TRIGGER {name}"))?;
+        }
+        store
+            .db
+            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=32;")?;
+        drop(store);
+        let store = Store::open(&path)?;
+        let (revision, report) = store.report_update(task.id, None)?;
+        assert_eq!(serde_json::to_value(report.unwrap())?, before);
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        store
+            .db
+            .execute("UPDATE tasks SET request='changed' WHERE id=?1", [task.id])?;
+        assert!(store.report_update(task.id, Some(revision))?.1.is_some());
+        Ok(())
+    }
+}

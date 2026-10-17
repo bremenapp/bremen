@@ -7,6 +7,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(target_os = "macos")]
+use crate::workspace_observation::{FreeWorkspaceObservation, WorkspaceObservation};
+
 const APPLICATION_ID: i64 = 0x53495454;
 
 /// Admission stopped before submission because newer user intent is waiting.
@@ -302,7 +305,7 @@ pub(crate) fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
     );
     Ok(())
 }
-fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
+pub(crate) fn ensure_releasable(db: &Connection, value: &Attempt) -> Result<()> {
     owns_lease(db, value)?;
     let process: Option<String> = db
         .query_row(
@@ -321,15 +324,23 @@ fn release(db: &Connection, value: &Attempt, task: &Task) -> Result<()> {
             "supervised process cleanup has not been recorded"
         );
     }
+    Ok(())
+}
+fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<String>) -> Result<()> {
+    ensure_releasable(db, value)?;
+    let revision = match revision {
+        Some(revision) => revision,
+        None => task_workspace_revision(db, &task.workspace)?,
+    };
     let saved = latest_checkpoint(db, task.id)?.context("missing task checkpoint")?;
     // Prose cannot replace the Lead's checkpoint or its completion evidence.
     if crate::orchestration::conversation::is_assignment(&value.assignment) {
         ensure!(
-            task_workspace_revision(db, &task.workspace)? == saved.workspace_revision,
+            revision == saved.workspace_revision,
             "conversation changed the workspace; cleanup and reconciliation are required"
         );
     } else {
-        checkpoint(db, task, Some(value), saved.progress)?;
+        save_checkpoint_record(db, task, Some(value), saved.progress, revision)?;
     }
     db.execute("DELETE FROM leases WHERE attempt_id=?1", [value.id])?;
     state(
@@ -488,7 +499,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 32, "database requires a newer Sitta version");
+            ensure!(version <= 33, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -509,7 +520,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 32, "database requires a newer Sitta version");
+        ensure!(version <= 33, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -682,6 +693,9 @@ impl Store {
                 AND json_extract(data,'$.source') IS NULL
                 AND json_extract(data,'$.payload') IS NULL;
                 PRAGMA user_version=32;")?;
+        }
+        if version < 33 {
+            crate::report::migrate(&tx)?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -929,6 +943,17 @@ impl Store {
         check_artifacts: bool,
         submit: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        let observed = check_artifacts
+            .then(|| {
+                WorkspaceObservation::attempt(&self.db, id, |_, value| {
+                    ensure!(
+                        value.ended_ms.is_none() && value.stop_requested.is_none(),
+                        "attempt cannot start another provider turn"
+                    );
+                    Ok(())
+                })
+            })
+            .transpose()?;
         let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
@@ -946,11 +971,12 @@ impl Store {
             crate::messages::pending(&tx, task.id)? == 0,
             PendingUserMessages
         );
-        if check_artifacts {
+        if let Some(observed) = observed {
+            observed.validate(&tx, &task)?;
             let saved =
                 latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
             ensure!(
-                task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
+                observed.revision == saved.workspace_revision,
                 "artifacts changed before native turn submission; reconcile before continuing"
             );
         }
@@ -1050,6 +1076,22 @@ impl Store {
         id: i64,
         activate: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        let observed = WorkspaceObservation::attempt(&self.db, id, |db, value| {
+            ensure!(
+                value.ended_ms.is_none() && value.stop_requested.is_none(),
+                "attempt cannot launch"
+            );
+            let record: ProcessRecord = decode(db.query_row(
+                "SELECT data FROM processes WHERE attempt_id=?1",
+                [id],
+                |r| r.get(0),
+            )?)?;
+            ensure!(
+                record.phase == ProcessPhase::Registered && record.leader.is_some(),
+                "process is not registered"
+            );
+            Ok(())
+        })?;
         let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
         let tx = self
             .db
@@ -1076,15 +1118,14 @@ impl Store {
         let (policy, observations): (Policy, Vec<QuotaObservation>) = decode(admission)?;
         let policy = live.as_deref().unwrap_or(&policy);
         let task = task(&tx, value.task_id)?;
-        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
+        observed.validate(&tx, &task)?;
         let input: Checkpoint = decode(tx.query_row(
             "SELECT data FROM checkpoints WHERE id=?1",
             [value.input_checkpoint.context("missing input checkpoint")?],
             |r| r.get(0),
         )?)?;
         ensure!(
-            task.workspace.canonicalize()? == task.workspace
-                && task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
+            observed.revision == input.workspace_revision,
             "workspace changed before process activation"
         );
         let mut policy = policy.clone();
@@ -1144,6 +1185,24 @@ impl Store {
         boundary: Option<WorkflowBoundary>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
+        #[cfg(target_os = "macos")]
+        {
+            // Reject invalid selections and permissions before inspecting files.
+            // Drop this policy guard before scanning so live edits can proceed.
+            let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+            let mut policy = live.as_deref().unwrap_or(policy).clone();
+            let tx = self.db.unchecked_transaction()?;
+            crate::limits::apply_grants(&tx, task_id, &mut policy)?;
+            authorize(&policy, &assignment, observations, now()?)?;
+        }
+        #[cfg(target_os = "macos")]
+        let observed = FreeWorkspaceObservation::read(&self.db, task_id, true, |task| {
+            ensure!(
+                matches!(task.state, TaskState::Ready | TaskState::Waiting),
+                "task cannot be assigned in this state"
+            );
+            Ok(())
+        })?;
         let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
@@ -1152,6 +1211,7 @@ impl Store {
         let mut policy = policy.clone();
         crate::limits::apply_grants(&tx, task_id, &mut policy)?;
         let policy = &policy;
+        #[cfg(not(target_os = "macos"))]
         authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
         crate::teams::bind_assignment(&tx, &task, &mut assignment)?;
@@ -1159,6 +1219,9 @@ impl Store {
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "task cannot be assigned in this state"
         );
+        #[cfg(target_os = "macos")]
+        observed.validate(&tx)?;
+        #[cfg(not(target_os = "macos"))]
         workspace_free(&tx, &task.workspace)?;
         let previous = last_attempt(&tx, task_id)?;
         if let Some(ref prior) = previous {
@@ -1170,11 +1233,33 @@ impl Store {
         }
         let input = match latest_checkpoint(&tx, task_id)? {
             Some(value) => value,
-            None => checkpoint(&tx, &task, None, Progress::default())?,
+            None => {
+                #[cfg(target_os = "macos")]
+                {
+                    save_checkpoint_record(
+                        &tx,
+                        &task,
+                        None,
+                        Progress::default(),
+                        observed
+                            .initial_revision
+                            .clone()
+                            .context("missing initial workspace observation")?,
+                    )?
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    checkpoint(&tx, &task, None, Progress::default())?
+                }
+            }
         };
         check_workflow_boundary(&tx, task_id, input.id, boundary)?;
+        #[cfg(target_os = "macos")]
+        let revision = observed.revision;
+        #[cfg(not(target_os = "macos"))]
+        let revision = task_workspace_revision(&tx, &task.workspace)?;
         ensure!(
-            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
+            revision == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         // A large workspace scan may outlive a previously fresh quota observation.
@@ -1234,6 +1319,13 @@ impl Store {
         seq: i64,
         progress: Progress,
     ) -> Result<Option<Checkpoint>> {
+        #[cfg(target_os = "macos")]
+        let Some(observed) = WorkspaceObservation::attempt_if(&self.db, id, |_, value| {
+            Ok(value.ended_ms.is_none() && seq > value.last_seq)
+        })?
+        else {
+            return Ok(None);
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1244,6 +1336,12 @@ impl Store {
         owns_lease(&tx, &value)?;
         let task = task(&tx, value.task_id)?;
         value.last_seq = seq;
+        #[cfg(target_os = "macos")]
+        let saved = {
+            observed.validate(&tx, &task)?;
+            save_checkpoint_record(&tx, &task, Some(&value), progress, observed.revision)?
+        };
+        #[cfg(not(target_os = "macos"))]
         let saved = checkpoint(&tx, &task, Some(&value), progress)?;
         save_attempt(&tx, &value)?;
         tx.commit()?;
@@ -1402,6 +1500,16 @@ impl Store {
         outcome: Outcome,
         evidence: StopEvidence,
     ) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        let observed = evidence
+            .confirmed()
+            .then(|| {
+                WorkspaceObservation::attempt(&self.db, id, |db, value| {
+                    ensure!(value.ended_ms.is_none(), "attempt already ended");
+                    ensure_releasable(db, value)
+                })
+            })
+            .transpose()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1409,6 +1517,10 @@ impl Store {
         ensure!(value.ended_ms.is_none(), "attempt already ended");
         owns_lease(&tx, &value)?;
         let task = task(&tx, value.task_id)?;
+        #[cfg(target_os = "macos")]
+        if let Some(observed) = &observed {
+            observed.validate(&tx, &task)?;
+        }
         value.ended_ms = Some(now()?);
         let outcome = value.stop_requested.unwrap_or(outcome);
         value.outcome = Some(outcome);
@@ -1416,7 +1528,11 @@ impl Store {
         save_attempt(&tx, &value)?;
         audit(&tx, task.id, Some(id), "ended", &(outcome, &evidence))?;
         if evidence.confirmed() {
-            release(&tx, &value, &task)?;
+            #[cfg(target_os = "macos")]
+            let revision = observed.map(|o| o.revision);
+            #[cfg(not(target_os = "macos"))]
+            let revision = None;
+            release(&tx, &value, &task, revision)?;
         } else {
             state(&tx, task.id, TaskState::Blocked)?;
         }
@@ -1431,12 +1547,16 @@ impl Store {
             evidence.confirmed(),
             "writer termination remains unconfirmed"
         );
+        #[cfg(target_os = "macos")]
+        let observed = WorkspaceObservation::attempt(&self.db, id, ensure_releasable)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut value = attempt(&tx, id)?;
         owns_lease(&tx, &value)?;
         let task = task(&tx, value.task_id)?;
+        #[cfg(target_os = "macos")]
+        observed.validate(&tx, &task)?;
         value.ended_ms.get_or_insert(now()?);
         value
             .outcome
@@ -1444,17 +1564,33 @@ impl Store {
         value.stop = Some(evidence.clone());
         save_attempt(&tx, &value)?;
         audit(&tx, task.id, Some(id), "stop_reconciled", &evidence)?;
-        release(&tx, &value, &task)?;
+        #[cfg(target_os = "macos")]
+        let revision = Some(observed.revision);
+        #[cfg(not(target_os = "macos"))]
+        let revision = None;
+        release(&tx, &value, &task, revision)?;
         tx.commit()?;
         Ok(())
     }
 
     /// Explicitly accept external file changes. Never called as an automatic retry.
     pub fn reconcile_workspace(&mut self, id: i64, progress: Progress) -> Result<Checkpoint> {
+        #[cfg(target_os = "macos")]
+        let observed = FreeWorkspaceObservation::read(&self.db, id, false, |task| {
+            ensure!(
+                matches!(
+                    task.state,
+                    TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
+                ),
+                "task cannot reconcile workspace in this state"
+            );
+            Ok(())
+        })?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, id)?;
+        #[cfg(not(target_os = "macos"))]
         workspace_free(&tx, &task.workspace)?;
         ensure!(
             matches!(
@@ -1463,6 +1599,12 @@ impl Store {
             ),
             "task cannot reconcile workspace in this state"
         );
+        #[cfg(target_os = "macos")]
+        let saved = {
+            observed.validate(&tx)?;
+            save_checkpoint_record(&tx, &task, None, progress, observed.revision)?
+        };
+        #[cfg(not(target_os = "macos"))]
         let saved = checkpoint(&tx, &task, None, progress)?;
         audit(&tx, id, None, "workspace_reconciled", &saved.id)?;
         tx.commit()?;
@@ -1512,113 +1654,6 @@ impl Store {
         complete_task(&tx, id, verification_id)?;
         tx.commit()?;
         Ok(())
-    }
-
-    pub fn report(&self, id: i64) -> Result<TaskReport> {
-        let tx = self.db.unchecked_transaction()?;
-        let mut query = tx.prepare(
-            "SELECT a.data,s.data,p.data FROM attempts a
-             LEFT JOIN provider_states s ON s.attempt_id=a.id
-             LEFT JOIN processes p ON p.attempt_id=a.id
-             WHERE a.task_id=?1 ORDER BY a.id",
-        )?;
-        let raw = query
-            .query_map([id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut attempts = Vec::new();
-        let mut providers = std::collections::BTreeMap::new();
-        for (data, provider_state, process) in raw {
-            let attempt: Attempt = decode(data)?;
-            // All three adapters persist these fields. Read only explicit
-            // counter evidence so missing historical fields remain unknown.
-            #[derive(serde::Deserialize)]
-            struct Submissions {
-                turns_started: Option<u64>,
-                protocol_failed: Option<bool>,
-            }
-            let saved: Option<Submissions> = provider_state.map(decode).transpose()?;
-            let process: Option<ProcessRecord> = process.map(decode).transpose()?;
-            let mut speeds = tx.prepare(
-                "SELECT data FROM speed_observations WHERE attempt_id=?1 ORDER BY rowid",
-            )?;
-            let speed_observations = speeds
-                .query_map([attempt.id], |r| r.get::<_, String>(0))?
-                .map(|r| decode(r?))
-                .collect::<Result<Vec<crate::SpeedObservation>>>()?;
-            let submitted_turns = if process
-                .as_ref()
-                .is_some_and(|p| p.phase == ProcessPhase::NeverExecuted)
-            {
-                Some(0)
-            } else {
-                // A failed wire submission can leave an incremented counter.
-                // Without a clean protocol state, its delivery is uncertain.
-                saved
-                    .filter(|s| s.protocol_failed == Some(false))
-                    .and_then(|s| s.turns_started)
-            };
-            let tokens = providers
-                .entry(attempt.assignment.model.provider.clone())
-                .or_insert(TokenSubtotal {
-                    input_tokens: None,
-                    output_tokens: None,
-                    incomplete: false,
-                });
-            if attempt.ended_ms.is_none()
-                || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
-            {
-                tokens.incomplete = true;
-            }
-            let mut query =
-                tx.prepare("SELECT data FROM usage WHERE attempt_id=?1 ORDER BY meter")?;
-            let raw = query
-                .query_map([attempt.id], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let usage: Vec<Usage> = raw.into_iter().map(decode).collect::<Result<_>>()?;
-            if usage.is_empty() {
-                tokens.incomplete = true;
-            }
-            for item in &usage {
-                if !item.is_final {
-                    tokens.incomplete = true;
-                }
-                for (total, value) in [
-                    (&mut tokens.input_tokens, item.input_tokens),
-                    (&mut tokens.output_tokens, item.output_tokens),
-                ] {
-                    if let Some(n) = value {
-                        *total = Some(
-                            total
-                                .unwrap_or(0)
-                                .checked_add(n)
-                                .context("token total overflow")?,
-                        );
-                    } else {
-                        tokens.incomplete = true;
-                    }
-                }
-            }
-            attempts.push(AttemptReport {
-                speed_observations,
-                attempt,
-                usage,
-                submitted_turns,
-            });
-        }
-        Ok(TaskReport {
-            task: task(&tx, id)?,
-            attempts,
-            tokens: providers
-                .into_iter()
-                .map(|(provider, tokens)| ProviderTokenSubtotal { provider, tokens })
-                .collect(),
-        })
     }
 
     pub fn events(&self, id: i64) -> Result<Vec<Event>> {
