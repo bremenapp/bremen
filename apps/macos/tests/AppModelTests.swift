@@ -97,6 +97,7 @@ final class FakeNative: NativeCalling {
     checkCrewDeletion()
     checkAccountRenameAndRemoval()
     checkTaskAccountLabels()
+    checkOlderTaskPages()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -253,6 +254,35 @@ private func checkNewDraft() {
 
 // Deleting the default with several crews left sends the user's replacement;
 // the reply alone updates the crew list and the default.
+@MainActor
+private func checkOlderTaskPages() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  func row(_ id: Int, chat: Bool = false) -> JSON {
+    let path = chat ? "/data/chats/task-\(id)" : "/dev/app"
+    return fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)","state":"Ready","prepared":true,"workspace":"\#(path)","project":"\#(path)","status":null,"last_activity_ms":null}"#)
+  }
+  func page(_ ids: ClosedRange<Int>, chats: [Int] = [], next: Int?) -> JSON {
+    guard case .object(var fields) = fixtureHome(tasks: ids.reversed().map { row($0) }) else { preconditionFailure() }
+    fields["chats"] = .array(chats.map { row($0, chat: true) })
+    fields["next_before"] = next.map { .integer(Int64($0)) } ?? .null
+    return .object(fields)
+  }
+  model.shown()
+  model.open()
+  // A full first page may have more behind it.
+  native.reply("open", page(51...100, next: 51))
+  precondition(model.hasOlderTasks && model.taskRows.count == 50)
+  model.loadOlderTasks()
+  precondition(native.request("home")["before"] == .integer(51))
+  native.reply("home", page(43...50, chats: [42], next: 42))
+  precondition(model.taskRows.count == 59 && model.isChat(42) && !model.hasOlderTasks)
+  // Refreshing the first page keeps the older rows.
+  model.refreshHome()
+  native.reply("home", page(51...100, next: 51))
+  precondition(model.taskRows.count == 59 && model.taskRows.last?.id == 42)
+}
+
 @MainActor
 private func checkTaskAccountLabels() {
   let model = AppModel(native: FakeNative())

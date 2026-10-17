@@ -135,6 +135,7 @@ struct Sidebar: View {
               }
             }
             hiddenRow
+            olderRow
             if searching && !query.isEmpty && rows.isEmpty {
               Text("No tasks match ‘\(query)’")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -279,6 +280,20 @@ struct Sidebar: View {
   private var chats: [TaskRow] { rows.filter { model.isChat($0.id) } }
   // Folding shares the project set; no folder path can be this key.
   private static let chatsKey = "chats"
+  // Home sends the newest 50; older ones come a page at a time, and search
+  // covers only what is loaded.
+  @ViewBuilder private var olderRow: some View {
+    if model.hasOlderTasks {
+      Button(action: model.loadOlderTasks) {
+        Text(model.older.loading ? "Loading…" : "Show older tasks")
+          .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+          .padding(.horizontal, 8).frame(height: 24).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.ghost, radius: 6))
+      .disabled(model.older.loading || model.closing)
+      .padding(.leading, 10).padding(.top, 10)
+    }
+  }
   // One quiet row brings a hidden project back.
   @ViewBuilder private var hiddenRow: some View {
     if !hiddenProjects.isEmpty && !searching {
