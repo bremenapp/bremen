@@ -547,11 +547,11 @@ final class AppModel: ObservableObject {
   }
   /// Save per-window ceilings keyed by policy provider (openai, anthropic,
   /// google). One request runs at a time, so providers are saved in sequence.
-  func setLimits(_ changes: [(provider: String, limits: [String: Double])]) {
+  func setLimits(_ changes: [(provider: String, account: String?, limits: [String: Double])]) {
     guard let first = changes.first else { return }
     let client =
       ["openai": "codex", "anthropic": "claude", "google": "gemini"][first.provider] ?? first.provider
-    submit(NativeRequests.SetLimits(provider: client, limits: first.limits)) {
+    submit(NativeRequests.SetLimits(provider: client, account: first.account, limits: first.limits)) {
       self.updateHome($0)
       self.setLimits(Array(changes.dropFirst()))
     }
@@ -586,8 +586,19 @@ final class AppModel: ObservableObject {
   }
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
-  func beginConnection(_ provider: String) {
-    submit(NativeRequests.BeginConnection(provider: provider, max_percent: 90)) { self.updateHome($0) }
+  func beginConnection(_ provider: String, account: String? = nil) {
+    submit(NativeRequests.BeginConnection(provider: provider, account: account, max_percent: 90)) {
+      self.updateHome($0)
+    }
+  }
+  // Registers another account under its own CLI profile; retrying passes that profile.
+  func beginAccountLogin(_ provider: String, label: String, profile: String? = nil) {
+    submit(NativeRequests.BeginAccountLogin(provider: provider, label: label, profile: profile)) {
+      self.updateHome($0)
+    }
+  }
+  func cancelConnection() {
+    submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
   }
   func setProviderCredits(_ provider: String, _ allowed: Bool) {
     submit(NativeRequests.SetProviderCredits(provider: provider, allowed: allowed)) { self.updateHome($0) }

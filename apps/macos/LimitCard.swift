@@ -21,6 +21,12 @@ struct LimitCard: View {
     usage?.windows.first { $0.window == question.window }
   }
   private var others: [ModelCapability] { question.models.filter { $0.model != question.model } }
+  // Another account of the same provider is on offer, not only other models.
+  private var otherAccounts: Bool {
+    question.models.contains {
+      $0.model.provider == question.model.provider && $0.model.account != question.model.account
+    }
+  }
   private var chosenOther: ModelCapability? {
     guard case .other(let identity) = pick else { return nil }
     return others.first { $0.model == identity }
@@ -69,7 +75,7 @@ struct LimitCard: View {
         ProviderMark(provider: question.model.provider, size: 6)
         Text(question.model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
-        if let window = question.window, let cap = model.cap(provider: question.model.provider, window: window) {
+        if let window = question.window, let cap = model.cap(provider: question.model.provider, account: question.model.account, window: window) {
           // Red only when this window passed the saved cap; a provider-side limit
           // can stop work before it.
           let over = (hit?.used_percent).map { $0 >= cap } ?? false
@@ -90,7 +96,7 @@ struct LimitCard: View {
   }
 
   private func meter(_ window: ProviderUsage.Window) -> some View {
-    let cap = model.cap(provider: question.model.provider, window: window.window)
+    let cap = model.cap(provider: question.model.provider, account: question.model.account, window: window.window)
     let used = window.used_percent
     let over = used.flatMap { used in cap.map { used >= $0 } } ?? false
     return HStack(spacing: 10) {
@@ -144,7 +150,8 @@ struct LimitCard: View {
     return VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 12) {
         Radio(on: on)
-        Text("Switch model").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Text(otherAccounts ? "Switch account or model" : "Switch model").font(Typeface.text(13, .semibold))
+          .foregroundStyle(Palette.black)
       }
       ForEach(others, id: \.model) { capability in
         Button {
@@ -155,6 +162,9 @@ struct LimitCard: View {
             ProviderMark(provider: capability.model.provider, size: 7)
             Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
               .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
+            if let account = ModelMenuItems.accountLabel(capability.model, in: question.models) {
+              Text("· \(account)").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            }
             Spacer()
             if let hot = hottest(capability.model) {
               Text(hot).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)

@@ -96,7 +96,8 @@ private struct SettingsView: View {
 // MARK: - Connections
 
 // Each provider's CLI, found on this Mac and signed in with the user's own
-// login. Connecting walks executable → login → models; Sitta installs nothing.
+// login. Codex and Claude can hold more accounts, each in its own CLI profile;
+// the first one is the CLI's own login. Sitta installs nothing.
 struct ConnectionsTab: View {
   @ObservedObject var model: AppModel
   private let providers = ["codex", "claude", "gemini"]
@@ -104,8 +105,8 @@ struct ConnectionsTab: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(providers, id: \.self) { provider in
-        if provider != providers.first { Rectangle().fill(Palette.rule).frame(height: 1) }
-        ConnectionRow(model: model, provider: provider)
+        if provider != providers.first { Rectangle().fill(Palette.rule).frame(height: 1).padding(.vertical, 6) }
+        ProviderAccounts(model: model, provider: provider)
       }
       if let error = model.error, model.home?.connection?.error == nil {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
@@ -115,102 +116,224 @@ struct ConnectionsTab: View {
   }
 }
 
-private struct ConnectionRow: View {
+private struct ProviderAccounts: View {
   @ObservedObject var model: AppModel
   let provider: String
-  @State private var details = false
+  @State private var adding = false
+  @State private var label = ""
+  @FocusState private var focused: Bool
 
-  private var saved: ClientConfiguration? { model.home?.clients.first { $0.provider == provider } }
-  private var info: ProviderConnectionInfo? { model.home?.connections?.first { $0.provider == provider } }
+  private var accounts: [ClientConfiguration] { (model.home?.clients ?? []).filter { $0.provider == provider } }
   private var progress: CLIConnectionProgress? {
     model.home?.connection.flatMap { $0.provider == provider ? $0 : nil }
   }
-  private var checking: Bool {
-    guard let stage = progress?.stage else { return false }
-    return stage != .connected && stage != .failed
+  // One connection runs at a time, across providers.
+  private var busyElsewhere: Bool {
+    guard let current = model.home?.connection else { return false }
+    return current.stage != .connected && current.stage != .failed
   }
-  // Another provider is being checked; one connection runs at a time.
-  private var elsewhere: Bool {
-    guard let other = model.home?.connection, other.provider != provider else { return false }
-    return other.stage != .connected && other.stage != .failed
-  }
+  // Google accounts can't be added yet; Antigravity keeps the CLI's own login.
+  private var multiple: Bool { provider != "gemini" }
+  private var usageProvider: String { ProviderID.usage(provider) }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 10) {
-        // Filled once connected, an empty ring until then.
-        if saved == nil {
-          Circle().strokeBorder(Palette.provider(ProviderID.usage(provider)), lineWidth: 1.5).frame(width: 8, height: 8)
+        if accounts.contains(where: { $0.account != nil }) {
+          ProviderMark(provider: usageProvider, size: 8)
         } else {
-          ProviderMark(provider: ProviderID.usage(provider), size: 8)
+          Circle().strokeBorder(Palette.provider(usageProvider), lineWidth: 1.5).frame(width: 8, height: 8)
         }
-        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
-          .frame(width: 110, alignment: .leading)
-        status.frame(maxWidth: .infinity, alignment: .leading)
-        action
+        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        if accounts.isEmpty {
+          if let progress, progress.account == nil, progress.profile == nil {
+            ConnectionSteps(progress: progress)
+          } else {
+            Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          }
+          SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
+            .disabled(busyElsewhere || model.busy)
+        } else if multiple {
+          Button {
+            label = ""
+            adding = true
+            focused = true
+          } label: {
+            Label("Add account", systemImage: "plus").font(Typeface.text(12.5))
+              .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+          .disabled(adding || busyElsewhere || model.busy)
+        }
       }
-      .frame(minHeight: 28)
-      if let progress, progress.stage == .failed, let error = progress.error {
+      .frame(height: 36)
+      if accounts.isEmpty, let progress, progress.stage == .failed, let error = progress.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true).padding(.leading, 18)
       }
-      if details, saved != nil { inheritance.padding(.leading, 18) }
+      ForEach(accounts, id: \.self.key) { client in
+        AccountRow(model: model, client: client, progress: progress, busyElsewhere: busyElsewhere)
+      }
+      if adding { addRow }
     }
-    .padding(.vertical, 12)
-    .animation(Motion.ease, value: progress?.stage)
   }
 
-  @ViewBuilder private var status: some View {
-    if let progress, checking || progress.stage == .failed {
-      ConnectionSteps(progress: progress)
-    } else if let saved {
+  private var addRow: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 8) {
+        TextField("Account name, like Personal", text: $label).textFieldStyle(.plain).font(Typeface.text(13))
+          .padding(.horizontal, 10).frame(height: 30)
+          .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.black : Palette.rule))
+          .focused($focused).onSubmit(signIn)
+        Button("Cancel") { adding = false }.buttonStyle(DialogButton(kind: .secondary))
+          .keyboardShortcut(.cancelAction)
+        Button("Sign in", action: signIn).buttonStyle(DialogButton(kind: .primary))
+          .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
+      }
+      .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Palette.soft))
+      Text("Opens \(ProviderName.text(provider))'s sign-in page in your browser.")
+        .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 10)
+    }
+    .padding(.leading, 18).padding(.top, 4)
+  }
+
+  private func signIn() {
+    let name = label.trimmingCharacters(in: .whitespaces)
+    guard !name.isEmpty else { return }
+    adding = false
+    model.beginAccountLogin(provider, label: name)
+  }
+}
+
+private extension ClientConfiguration {
+  var key: String { account ?? profile ?? executable }
+}
+
+// One account: its name, plan and busiest window, or its sign-in progress.
+private struct AccountRow: View {
+  @ObservedObject var model: AppModel
+  let client: ClientConfiguration
+  let progress: CLIConnectionProgress?
+  let busyElsewhere: Bool
+  @State private var details = false
+  @State private var hover = false
+
+  private var usageProvider: String { ProviderID.usage(client.provider) }
+  private var mine: CLIConnectionProgress? {
+    guard let progress else { return nil }
+    if let account = client.account, progress.account == account { return progress }
+    if let profile = client.profile, progress.profile == profile { return progress }
+    if client.account == nil, client.profile == nil, progress.account == nil, progress.profile == nil { return progress }
+    return nil
+  }
+  private var running: Bool { mine.map { $0.stage != .connected && $0.stage != .failed } ?? false }
+  private var usage: ProviderUsage? {
+    client.account.flatMap { account in
+      model.activeUsage.first { $0.provider == usageProvider && $0.account == account }
+    }
+  }
+  private var name: String { client.label ?? "Default" }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 10) {
+        Text(String(name.prefix(1)).uppercased()).font(Typeface.text(11, .semibold)).foregroundStyle(.white)
+          .frame(width: 24, height: 24)
+          .background(Circle().fill(Palette.provider(usageProvider)))
+          .opacity(client.account == nil ? 0.45 : 1)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 7) {
+            Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+            if let plan = usage?.plan { PlanBadge(plan: plan) }
+          }
+          subtitle
+        }
+        Spacer(minLength: 8)
+        trailing
+      }
+      if let mine, mine.stage == .failed, let error = mine.error {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+      }
+      if details { InheritanceList(model: model, provider: client.provider).padding(.leading, 34) }
+    }
+    .padding(.horizontal, 8).padding(.vertical, 7)
+    .background(RoundedRectangle(cornerRadius: 9).fill(hover ? Palette.soft : .clear))
+    .onHover { hover = $0 }
+    .padding(.leading, 10)
+    .animation(Motion.ease, value: mine?.stage)
+  }
+
+  @ViewBuilder private var subtitle: some View {
+    if let mine, running || mine.stage == .failed {
+      ConnectionSteps(progress: mine)
+    } else {
       Button {
         withAnimation(Motion.ease) { details.toggle() }
       } label: {
         HStack(spacing: 6) {
-          Text(saved.executable).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
-            .lineLimit(1).truncationMode(.middle)
-          if let version = progress?.cli_version {
-            Text(version).font(Typeface.mono(11.5)).foregroundStyle(Palette.faint)
-          }
-          Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .semibold))
+          Text(client.profile == nil ? "\(client.executable) · default login" : client.profile ?? "")
+            .font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
+          Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 7.5, weight: .semibold))
             .foregroundStyle(Palette.faint)
         }
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).tip("Inherited CLI settings").accessibilityLabel("\(ProviderName.text(provider)) inherited CLI settings")
-    } else {
-      Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+      .buttonStyle(.plain).tip("Inherited CLI settings")
     }
   }
 
-  @ViewBuilder private var action: some View {
-    if checking {
-      EmptyView()
-    } else if saved != nil {
+  @ViewBuilder private var trailing: some View {
+    if running {
+      SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+    } else if client.account == nil {
+      SoftButton(title: "Sign in again") {
+        model.beginAccountLogin(client.provider, label: name, profile: client.profile)
+      }
+      .disabled(busyElsewhere || model.busy)
+    } else {
+      if let usage, let top = model.busiest(usage) {
+        HStack(spacing: 4) {
+          Text(UsageWindowLabel.text(top.window)).foregroundStyle(Palette.fog)
+          Text(top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
+            .foregroundStyle(top.over ? Palette.red : Palette.ink)
+        }
+        .font(Typeface.text(12)).monospacedDigit()
+      }
       Menu {
-        Button("Check again", action: connect)
-        if let path = saved?.executable {
-          Button("Show in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-          }
+        Button("Check again") { model.beginConnection(client.provider, account: client.account) }
+          .disabled(busyElsewhere)
+        Button("Show in Finder") {
+          NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])
         }
       } label: {
         Image(systemName: "ellipsis").font(.system(size: 12)).frame(width: 28, height: 28).contentShape(Rectangle())
       }
       .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
-      .foregroundStyle(Palette.fog).disabled(elsewhere || model.busy)
-      .accessibilityLabel("\(ProviderName.text(provider)) connection menu")
-    } else {
-      SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect", action: connect)
-        .disabled(elsewhere || model.busy)
+      .foregroundStyle(Palette.fog).disabled(model.busy)
+      .accessibilityLabel("\(name) account menu")
     }
   }
+}
 
-  // Which CLI settings run as the user set them and which Sitta keeps apart, with the reason.
-  private var inheritance: some View {
-    let items = info?.inheritance ?? []
-    return VStack(alignment: .leading, spacing: 6) {
+struct PlanBadge: View {
+  let plan: String
+  var body: some View {
+    Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+      .padding(.horizontal, 5).padding(.vertical, 1)
+      .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
+  }
+}
+
+// Which CLI settings run as the user set them and which Sitta keeps apart, with the reason.
+private struct InheritanceList: View {
+  @ObservedObject var model: AppModel
+  let provider: String
+  var body: some View {
+    let items = model.home?.connections?.first { $0.provider == provider }?.inheritance ?? []
+    VStack(alignment: .leading, spacing: 6) {
       ForEach(items, id: \.item) { item in
         HStack(spacing: 8) {
           Image(systemName: item.state == .inherited ? "checkmark" : "minus")
@@ -225,17 +348,21 @@ private struct ConnectionRow: View {
       }
     }
   }
-
-  private func connect() { model.beginConnection(provider) }
 }
 
 // Executable → login → models, as the host reports them. A finished step is
 // checked, the running one breathes, and a failed one turns red.
 private struct ConnectionSteps: View {
   let progress: CLIConnectionProgress
-  private let steps: [(CLIConnectionProgress.Stage, String)] = [
-    (.findingExecutable, "Executable"), (.checkingLogin, "Login"), (.loadingModels, "Model"),
-  ]
+  private var steps: [(CLIConnectionProgress.Stage, String)] {
+    let signing = progress.stage == .signingIn || progress.stages.contains(.signingIn)
+      || progress.failed_stage == .signingIn
+    return [
+      (.findingExecutable, "Executable"),
+      signing ? (.signingIn, "Browser sign-in") : (.checkingLogin, "Login"),
+      (.loadingModels, "Models"),
+    ]
+  }
   var body: some View {
     HStack(spacing: 6) {
       ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
@@ -306,8 +433,7 @@ private struct LimitsTab: View {
           .foregroundStyle(Palette.fog).padding(.vertical, 20)
       }
       ForEach(providers, id: \.self) { provider in
-        ProviderLimits(model: model, provider: provider, first: provider == providers.first)
-        CreditsRow(model: model, provider: provider)
+        ProviderLimits(model: model, provider: provider, first: provider == providers.first, credits: true)
       }
       VStack(alignment: .leading, spacing: 4) {
         Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 8)
@@ -321,57 +447,94 @@ private struct LimitsTab: View {
   }
 }
 
+// A provider's limits: one block per account, with extra credits on the
+// provider line because the core stores that permission per provider.
 struct ProviderLimits: View {
   @ObservedObject var model: AppModel
   let provider: String
   var first = false
+  var credits = false
 
-  private var usage: ProviderUsage? { model.activeUsage.first { $0.provider == provider } }
-  private var windows: [PolicyReply.Window] {
-    (model.home?.policy.windows ?? []).filter { $0.provider == provider }
+  private var accounts: [String?] {
+    var order: [String?] = []
+    for usage in model.activeUsage where usage.provider == provider && !order.contains(usage.account) {
+      order.append(usage.account)
+    }
+    for entry in model.home?.policy.windows ?? [] where entry.provider == provider && !order.contains(entry.account) {
+      if entry.account == nil, !order.isEmpty { continue }
+      order.append(entry.account)
+    }
+    return order
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if !first { Rectangle().fill(Palette.rule).frame(height: 1) }
-      HStack(alignment: .top, spacing: 12) {
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 7) {
-            ProviderMark(provider: provider, size: 8)
-            Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium))
+      if !first { Rectangle().fill(Palette.rule).frame(height: 1).padding(.top, 4) }
+      HStack(spacing: 8) {
+        ProviderMark(provider: provider, size: 8)
+        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        if credits { CreditsSwitch(model: model, provider: provider) }
+      }
+      .frame(height: 36)
+      ForEach(accounts, id: \.self) { account in
+        AccountLimits(model: model, provider: provider, account: account, named: accounts.count > 1)
+      }
+    }
+  }
+}
+
+private struct AccountLimits: View {
+  @ObservedObject var model: AppModel
+  let provider: String
+  let account: String?
+  let named: Bool
+
+  private var usage: ProviderUsage? {
+    model.activeUsage.first { $0.provider == provider && (account == nil || $0.account == account) }
+  }
+  private var windows: [PolicyReply.Window] {
+    (model.home?.policy.windows ?? []).filter {
+      $0.provider == provider && (account == nil || $0.account == nil || $0.account == account)
+    }
+  }
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 7) {
+          if named, let account {
+            Text(model.accountLabel(provider: provider, account: account)).font(Typeface.text(13, .medium))
               .foregroundStyle(Palette.black)
-            if let plan = usage?.plan {
-              Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
-            }
           }
-          if let seen = usage?.observedMS {
-            Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
-              .padding(.leading, 15)
-          }
+          if let plan = usage?.plan { PlanBadge(plan: plan) }
         }
-        .frame(width: 150, alignment: .leading)
-        VStack(alignment: .leading, spacing: 10) {
-          if windows.isEmpty {
-            Text("This account hasn't reported limit windows.").font(Typeface.text(11.5))
-              .foregroundStyle(Palette.fog)
-          }
-          ForEach(windows, id: \.window) { entry in
-            LimitSlider(
-              model: model, provider: provider, window: entry.window, saved: entry.percent, durationMinutes: entry.duration_minutes,
-              usage: usage?.windows.first { $0.window == entry.window })
-          }
+        if let seen = usage?.observedMS {
+          Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
         }
       }
-      .padding(.vertical, 12)
+      .frame(width: 136, alignment: .leading)
+      VStack(alignment: .leading, spacing: 10) {
+        if windows.isEmpty {
+          Text("This account hasn't reported limit windows.").font(Typeface.text(11.5))
+            .foregroundStyle(Palette.fog)
+        }
+        ForEach(windows, id: \.window) { entry in
+          LimitSlider(
+            model: model, provider: provider, account: account ?? entry.account, window: entry.window,
+            saved: entry.percent, durationMinutes: entry.duration_minutes,
+            usage: usage?.windows.first { $0.window == entry.window })
+        }
+      }
     }
+    .padding(.leading, 16).padding(.vertical, 10)
   }
 }
 
 private struct LimitSlider: View {
   @ObservedObject var model: AppModel
   let provider: String
+  let account: String?
   let window: String
   let saved: Double
   let durationMinutes: Int64?
@@ -398,15 +561,20 @@ private struct LimitSlider: View {
           }
         }.frame(height: 6)
       }
+      // 100% leaves only the provider's own limit, so it reads as no cap.
       HStack(spacing: 2) {
-        TextField("", value: Binding(get: { shown }, set: { value = min(max($0.rounded(), 1), 100) }),
-          format: .number)
-          .textFieldStyle(.plain).multilineTextAlignment(.trailing)
-          .font(Typeface.mono(12)).frame(width: 34)
-          .onSubmit(save)
-        Text("%").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+        if shown >= 100 {
+          Text("No cap").font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(width: 46)
+        } else {
+          TextField("", value: Binding(get: { shown }, set: { value = min(max($0.rounded(), 1), 100) }),
+            format: .number)
+            .textFieldStyle(.plain).multilineTextAlignment(.trailing)
+            .font(Typeface.text(12)).monospacedDigit().frame(width: 34)
+            .onSubmit(save)
+          Text("%").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+        }
       }
-      .padding(.horizontal, 8).frame(height: 28)
+      .padding(.horizontal, 8).frame(width: 64, height: 28)
       .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
     }
     .onChange(of: saved) { _, _ in value = nil }
@@ -414,13 +582,13 @@ private struct LimitSlider: View {
 
   private func save() {
     guard let value, value != saved else { return }
-    model.setLimits([(provider: provider, limits: [window: value])])
+    model.setLimits([(provider: provider, account: account, limits: [window: value])])
   }
 }
 
 // Off by default for each provider. On, that provider's CLI may use credits
 // outside the subscription; API keys stay blocked and limits still apply.
-private struct CreditsRow: View {
+private struct CreditsSwitch: View {
   @ObservedObject var model: AppModel
   let provider: String
 
@@ -443,14 +611,13 @@ private struct CreditsRow: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      Text("Use extra credits").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+      Text("Extra credits").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
       Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
         .accessibilityLabel(tip)
-      Spacer()
       Toggle("", isOn: Binding(get: { allowed }, set: { model.setProviderCredits(client, $0) }))
         .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
         .accessibilityLabel("Use \(ProviderName.text(provider)) extra credits")
     }
-    .padding(.leading, 162).padding(.bottom, 14)
+
   }
 }

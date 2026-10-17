@@ -613,6 +613,9 @@ struct ModelCells: View {
         if let model = shown.model {
           ProviderMark(provider: model.provider, size: 6)
           Text(model.model).foregroundStyle(tone(\.model)).lineLimit(1).truncationMode(.middle)
+          if let account = ModelMenuItems.accountLabel(model, in: capabilities) {
+            Text("· \(account)").foregroundStyle(Palette.fog).lineLimit(1)
+          }
         } else {
           Text("Choose a model").foregroundStyle(Palette.red)
         }
