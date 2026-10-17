@@ -3,6 +3,9 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+mod file_authorship;
+
 impl ExecutionSnapshot {
     /// Current tool support is display data, not part of a saved configuration.
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
@@ -175,6 +178,12 @@ pub enum FileChangeStatus {
     ModeChanged,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileChangeRole {
+    pub id: String,
+    pub name: Option<String>,
+    pub symbol: Option<RoleSymbol>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileChange {
     /// Raw relative path bytes preserve names that are not valid UTF-8.
     pub path: Vec<u8>,
@@ -185,6 +194,16 @@ pub struct FileChange {
     /// Bounded display-only unified diff. Never use it to apply a change.
     pub patch: Option<String>,
     pub patch_omitted: bool,
+    #[serde(skip)]
+    pub(crate) current_state: Option<Option<crate::workspace::FileState>>,
+    /// Last completed file-change observation whose state matches this diff.
+    #[serde(default)]
+    pub last_attempt_id: Option<i64>,
+    #[serde(default)]
+    pub last_role: Option<FileChangeRole>,
+    /// Distinct attempts in first observed modification order.
+    #[serde(default)]
+    pub modifying_attempt_ids: Vec<i64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceChanges {
@@ -245,7 +264,8 @@ impl Store {
     /// Reuse both comparison engines and their writer/cleanup exclusion checks.
     pub fn workspace_changes(&mut self, task_id: i64) -> anyhow::Result<WorkspaceChanges> {
         let location = self.workspace_location(task_id)?;
-        let (baseline_available, files) = match location.mode {
+        let record_version = self.file_authorship_version(task_id)?;
+        let (baseline_available, mut files) = match location.mode {
             WorkspaceKind::GitWorktree => (true, self.git_diff(task_id)?.files),
             WorkspaceKind::Current => {
                 let changes = self.current_folder_changes(task_id)?;
@@ -279,6 +299,12 @@ impl Store {
                             deletions: None,
                             patch: None,
                             patch_omitted: true,
+                            last_attempt_id: None,
+                            last_role: None,
+                            modifying_attempt_ids: Vec::new(),
+                            current_state: Some(
+                                change.after.as_ref().map(crate::current_folder::file_state),
+                            ),
                         };
                         if text && std::time::Instant::now() < deadline {
                             let diff = similar::TextDiff::configure()
@@ -319,6 +345,13 @@ impl Store {
                 (changes.baseline.is_some(), files)
             }
         };
+        #[cfg(test)]
+        file_authorship::before_authors();
+        self.attach_file_authors(task_id, &location.path, &mut files)?;
+        anyhow::ensure!(
+            self.file_authorship_version(task_id)? == record_version,
+            "workspace activity changed while reading file authors; retry"
+        );
         Ok(WorkspaceChanges {
             location,
             baseline_available,

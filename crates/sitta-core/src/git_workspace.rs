@@ -62,6 +62,10 @@ fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
                 deletions: None,
                 patch: None,
                 patch_omitted: true,
+                last_attempt_id: None,
+                last_role: None,
+                modifying_attempt_ids: Vec::new(),
+                current_state: None,
             });
         } else {
             let mut parts = field.splitn(3, |b| *b == b'\t');
@@ -1479,11 +1483,18 @@ impl Store {
             DIFF_LIMIT,
         )?;
         attach_patches(&mut files, &out.bytes, out.total > out.bytes.len() as u64);
+        let mut states = files.iter().map(|file| (file.path.clone(), None)).collect();
         ensure!(
-            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
-                == revision,
+            crate::workspace::revision_with_states(
+                &value.directory,
+                Some(&value.source_head),
+                &mut states
+            )? == revision,
             "workspace changed while reading its diff"
         );
+        for file in &mut files {
+            file.current_state = states.remove(&file.path).flatten();
+        }
         tx.commit()?;
         let tx = self
             .db

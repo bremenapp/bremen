@@ -270,6 +270,23 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let diff = try decode(WorkspaceChanges.self, "diff")
     precondition(diff.location.mode == .current && diff.files[0].additions == 1)
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
+    precondition(diff.files[0].last_attempt_id == nil && diff.files[0].last_role == nil)
+    precondition(diff.files[0].modifying_attempt_ids.isEmpty)
+    let attributed = try decode(WorkspaceChanges.self, "attributed_diff").files[0]
+    precondition(attributed.last_attempt_id == 42 && attributed.modifying_attempt_ids == [7, 42])
+    precondition(attributed.last_role?.id == "implementation")
+    precondition(attributed.last_role?.name == "Implementation" && attributed.last_role?.symbol == .code)
+    var oldFile = fixtures["diff"]!["files"].items[0]
+    for key in ["last_attempt_id", "last_role", "modifying_attempt_ids"] {
+      oldFile = changing(oldFile, key, to: nil)
+    }
+    let oldChange = fixtureDecode(FileChange.self, oldFile)
+    precondition(oldChange.last_attempt_id == nil && oldChange.last_role == nil)
+    precondition(oldChange.modifying_attempt_ids.isEmpty)
+    let partialRole = changing(fixtures["attributed_diff"]!["files"].items[0], "last_role",
+      to: fixtureJSON(#"{"id":"historical","name":null,"symbol":null}"#))
+    let historical = fixtureDecode(FileChange.self, partialRole)
+    precondition(historical.last_role?.id == "historical" && historical.last_role?.symbol == nil)
     let home = try decode(HomeReply.self, "home")
     precondition(home.chats.isEmpty)
     try rejects(HomeReply.self, changing(fixtures["home"]!, "chats", to: nil))

@@ -1329,7 +1329,20 @@ struct WorkspaceLocation: Codable, Equatable, Sendable {
 // Both workspace modes share this shape. path preserves raw bytes; display_path
 // may replace invalid UTF-8. Binary, large or unavailable text keeps metadata and
 // marks patch_omitted. Nil line counts are unknown, not zero.
+// last_attempt_id identifies the latest completed file-change observation only
+// when its saved content, kind, mode and file identity match the current diff.
+// last_role uses that attempt's pinned role ID, name and symbol; missing metadata
+// stays nil. Unknown or changed states (including legacy path-only records) have
+// nil author fields. Deleted files also have nil authors: absence cannot prove
+// who last removed them. modifying_attempt_ids retains all observed modifying
+// attempts in first-observed order, even when the current author is unknown.
+// The UI must use these fields instead of matching paths against the timeline.
 struct FileChange: Codable, Equatable, Sendable {
+  struct Role: Codable, Equatable, Sendable {
+    let id: String
+    let name: String?
+    let symbol: RoleSymbol?
+  }
   enum Status: String, Codable, Sendable {
     case added, modified, deleted, typeChanged = "type_changed", modeChanged = "mode_changed"
   }
@@ -1340,6 +1353,27 @@ struct FileChange: Codable, Equatable, Sendable {
   let deletions: UInt64?
   let patch: String?
   let patch_omitted: Bool
+  let last_attempt_id: Int64?
+  let last_role: Role?
+  let modifying_attempt_ids: [Int64]
+
+  private enum CodingKeys: String, CodingKey {
+    case path, display_path, status, additions, deletions, patch, patch_omitted
+    case last_attempt_id, last_role, modifying_attempt_ids
+  }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    path = try fields.decode([UInt8].self, forKey: .path)
+    display_path = try fields.decode(String.self, forKey: .display_path)
+    status = try fields.decode(Status.self, forKey: .status)
+    additions = try fields.decodeIfPresent(UInt64.self, forKey: .additions)
+    deletions = try fields.decodeIfPresent(UInt64.self, forKey: .deletions)
+    patch = try fields.decodeIfPresent(String.self, forKey: .patch)
+    patch_omitted = try fields.decode(Bool.self, forKey: .patch_omitted)
+    last_attempt_id = try fields.decodeIfPresent(Int64.self, forKey: .last_attempt_id)
+    last_role = try fields.decodeIfPresent(Role.self, forKey: .last_role)
+    modifying_attempt_ids = try fields.decodeIfPresent([Int64].self, forKey: .modifying_attempt_ids) ?? []
+  }
 }
 struct WorkspaceChanges: Codable, Equatable, Sendable {
   let location: WorkspaceLocation
