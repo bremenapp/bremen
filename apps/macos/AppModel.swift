@@ -20,6 +20,16 @@ final class AppModel: ObservableObject {
   private var observing = false
   private var needsReattach = false
   private var homeBefore: Int64?
+  // Older Home pages the user asked for, kept across refreshes of the first page.
+  struct OlderTasks {
+    var rows: [TaskRow] = []
+    var chats: Set<Int64> = []
+    var cursor: Int64?
+    var pages = 0
+    var more = false
+    var loading = false
+  }
+  @Published private(set) var older = OlderTasks()
   @Published var home: HomeReply?
   @Published var cliConnectionErrors: [String: String] = [:]
   @Published var control: ControlSnapshot?
@@ -95,13 +105,57 @@ final class AppModel: ObservableObject {
   private var quitWait: Task<Void, Never>?
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
-  // Project tasks and chats. A task still being created cannot be opened or trashed yet.
+  // Project tasks and chats, newest page first, then any older pages the user
+  // loaded. A task still being created cannot be opened or trashed yet.
   var taskRows: [TaskRow] {
     let reserved = creation?.active == true ? creation?.progress?.task_id : nil
-    return ((home?.tasks ?? []) + (home?.chats ?? [])).filter { $0.id != reserved }
+    let first = (home?.tasks ?? []) + (home?.chats ?? [])
+    let shown = Set(first.map(\.id))
+    return (first + older.rows.filter { !shown.contains($0.id) }).filter { $0.id != reserved }
   }
   // Chats run in a workspace Sitta manages; their project path is internal.
-  func isChat(_ id: Int64?) -> Bool { home?.chats.contains { $0.id == id } ?? false }
+  func isChat(_ id: Int64?) -> Bool {
+    guard let id else { return false }
+    return home?.chats.contains { $0.id == id } == true || older.chats.contains(id)
+  }
+  // A full page may have more behind it; Home pages hold 50 tasks and chats together.
+  var hasOlderTasks: Bool {
+    guard let home else { return false }
+    return older.pages == 0 ? home.tasks.count + home.chats.count >= Self.homePage : older.more
+  }
+  static let homePage = 50
+  func loadOlderTasks() {
+    guard !older.loading else { return }
+    readOlderPage {}
+  }
+  // Trash and restore change which tasks the loaded pages hold; read them again.
+  private func reloadOlderTasks() {
+    let pages = older.pages
+    guard pages > 0 else { return }
+    older = OlderTasks()
+    func next(_ left: Int) { if left > 0 { readOlderPage { next(left - 1) } } }
+    next(pages)
+  }
+  private func readOlderPage(then done: @escaping @MainActor @Sendable () -> Void) {
+    guard opened && !closing, older.pages == 0 || older.more,
+      let cursor = older.pages == 0 ? home?.next_before : older.cursor
+    else { return }
+    older.loading = true
+    native.call(NativeRequests.Home(before: cursor)) { [weak self] result in
+      guard let self else { return }
+      self.older.loading = false
+      switch result {
+      case .success(let page):
+        self.older.rows += page.tasks + page.chats
+        self.older.chats.formUnion(page.chats.map(\.id))
+        self.older.cursor = page.next_before
+        self.older.pages += 1
+        self.older.more = page.tasks.count + page.chats.count >= Self.homePage
+        done()
+      case .failure(let failure): self.failed(failure)
+      }
+    }
+  }
   var teams: [TeamRow] { home?.teams ?? [] }
   var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
@@ -1020,6 +1074,7 @@ final class AppModel: ObservableObject {
         self.drafts.removeValue(forKey: id)
         self.messageReceipts.removeValue(forKey: id)
         self.updateHome(value)
+        self.reloadOlderTasks()
         self.refreshTrash()
       case .failure(let failure): self.failed(failure)
       }
@@ -1029,6 +1084,7 @@ final class AppModel: ObservableObject {
   func restoreTask(_ id: Int64) {
     submit(NativeRequests.RestoreTask(task_id: id)) {
       self.updateHome($0)
+      self.reloadOlderTasks()
       self.refreshTrash()
     }
   }
