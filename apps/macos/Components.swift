@@ -186,38 +186,48 @@ struct SlidingSegments<Value: Hashable>: View {
   }
 }
 
-// The usage-cap slider (canvas board 16): a thin track filled to the value and
-// a ringed knob. Dragging or arrow keys change it; the change is saved when
-// the drag ends, or once after arrow keys stop.
+// A usage cap as a booster gauge (canvas board 28): the filled part runs with
+// lime chevrons and the value sits in the knob. At 100% the cap is gone and the
+// knob burns. Drags stretch the knob; reaching the end ignites it once.
 struct CapSlider: View {
   @Binding var value: Double
   var range: ClosedRange<Double> = 1...100
+  // The window's current usage, marked under the track.
+  var now: Double? = nil
   let label: String
   let commit: () -> Void
   @State private var dragging = false
+  @State private var stretch: CGFloat = 0
+  @State private var lastX: CGFloat?
+  @State private var ignite = false
   @State private var pendingCommit: Task<Void, Never>?
   @FocusState private var focused: Bool
   @Environment(\.isEnabled) private var enabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  private var free: Bool { value >= range.upperBound }
+
   var body: some View {
     GeometryReader { geometry in
       let width = geometry.size.width
-      let x = width * fraction
+      let x = width * fraction(of: value)
+      let knob: CGFloat = free ? 92 : 54
       ZStack(alignment: .leading) {
-        Capsule().fill(Palette.branch).frame(height: 4)
-        Capsule().fill(Palette.black).frame(width: max(0, x), height: 4)
-        // A tick every 10%; the value snaps to one when dragged close to it.
-        ForEach(ticks, id: \.self) { tick in
-          Capsule().fill(tick == value ? Palette.black : Palette.faint)
-            .frame(width: 1.5, height: tick == value ? 10 : 6)
-            .offset(x: width * fraction(of: tick) - 0.75, y: 9)
+        Capsule().fill(Palette.rule).frame(height: 4)
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !free)) { context in
+          Chevrons(phase: phase(context.date))
+            .frame(width: max(0, x), height: free ? 8 : 6)
         }
-        Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.black, lineWidth: 2))
-          .frame(width: 16, height: 16)
-          .scaleEffect(dragging && !reduceMotion ? 1.15 : 1)
-          .shadow(color: .black.opacity(focused ? 0.25 : 0), radius: 3)
-          .offset(x: x - 8)
+        if let now {
+          Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
+            .offset(x: width * fraction(of: min(max(now, range.lowerBound), range.upperBound)) - 3, y: 13)
+            .help("Now \(Int(now.rounded()))%")
+        }
+        Knob(text: free ? "No cap" : "\(Int(value))%", free: free, focused: focused)
+          .frame(width: knob, height: 24)
+          .scaleEffect(x: 1 + stretch, y: 1 - stretch * 0.6)
+          .scaleEffect(ignite ? 1.15 : 1)
+          .offset(x: min(max(x - knob / 2, 0), width - knob))
       }
       .frame(maxHeight: .infinity)
       .contentShape(Rectangle())
@@ -225,29 +235,47 @@ struct CapSlider: View {
         DragGesture(minimumDistance: 0)
           .onChanged { drag in
             dragging = true
+            // The knob leans into fast drags and settles when the pointer slows.
+            if !reduceMotion, let lastX {
+              let speed = min(abs(drag.location.x - lastX) / 40, 1)
+              withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.6)) { stretch = speed * 0.14 }
+            }
+            lastX = drag.location.x
             set(drag.location.x / max(width, 1))
           }
           .onEnded { _ in
             dragging = false
+            lastX = nil
+            withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.45)) { stretch = 0 }
             commit()
           }
       )
     }
-    .frame(height: 30, alignment: .top)
+    .frame(height: 30)
     .opacity(enabled ? 1 : 0.4)
-    .animation(.easeOut(duration: Motion.quick), value: dragging)
-    .focusable().focused($focused)
+    .focusable().focused($focused).focusEffectDisabled()
     .onKeyPress(.leftArrow) { step(-1) }
     .onKeyPress(.rightArrow) { step(1) }
+    .onChange(of: free) { was, now in
+      guard now, !was, !reduceMotion else { return }
+      withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { ignite = true }
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(160))
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { ignite = false }
+      }
+    }
     .accessibilityElement()
     .accessibilityLabel(label)
-    .accessibilityValue("\(Int(value))%")
+    .accessibilityValue(free ? "No cap" : "\(Int(value))%")
     .accessibilityAdjustableAction { direction in
       _ = step(direction == .increment ? 1 : -1)
     }
   }
 
-  private var fraction: CGFloat { fraction(of: value) }
+  // The chevrons slide with the value while capped and run on their own once free.
+  private func phase(_ date: Date) -> CGFloat {
+    free ? CGFloat(date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 46) : CGFloat(value * 2)
+  }
   private func fraction(of value: Double) -> CGFloat {
     CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
   }
@@ -278,6 +306,106 @@ struct CapSlider: View {
   }
 }
 
+// The filled track: a solid bar with lime chevrons, faint at the start.
+private struct Chevrons: View {
+  let phase: CGFloat
+  var body: some View {
+    Canvas { context, size in
+      let bar = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+      context.fill(bar, with: .color(Palette.Solid.fill))
+      context.clip(to: bar)
+      let gap: CGFloat = 12, h = size.height
+      var x = phase.truncatingRemainder(dividingBy: gap) - gap
+      var marks = Path()
+      while x < size.width {
+        marks.move(to: CGPoint(x: x, y: h * 0.22))
+        marks.addLine(to: CGPoint(x: x + h * 0.3, y: h / 2))
+        marks.addLine(to: CGPoint(x: x, y: h * 0.78))
+        x += gap
+      }
+      context.stroke(marks, with: .color(Palette.lime.opacity(0.8)),
+        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+    }
+    .mask(LinearGradient(colors: [.black.opacity(0.35), .black], startPoint: .leading, endPoint: UnitPoint(x: 0.7, y: 0.5)))
+  }
+}
+
+// The knob carries the value; with no cap it turns lime, burns and glows.
+private struct Knob: View {
+  let text: String
+  let free: Bool
+  let focused: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !free)) { context in
+      let t = context.date.timeIntervalSinceReferenceDate
+      HStack(spacing: 5) {
+        if free { Flame(time: reduceMotion ? 0 : t).frame(width: 12, height: 14) }
+        Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
+          .foregroundStyle(free ? Palette.onLime : Palette.black).lineLimit(1).fixedSize()
+          .contentTransition(.numericText())
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Capsule().fill(free ? Palette.lime : Palette.sheet))
+      .overlay(Capsule().strokeBorder(free ? Palette.onLime : Palette.black, lineWidth: 1.5))
+      .shadow(color: free ? Palette.lime.opacity(0.6) : .black.opacity(focused ? 0.3 : 0.12),
+        radius: free ? 9 + 5 * sin(t * 3.9) : 3, y: free ? 0 : 1)
+      .overlay(alignment: .top) { if free && !reduceMotion { Embers(time: t) } }
+    }
+  }
+}
+
+// Three flame layers flickering at their own pace.
+private struct Flame: View {
+  let time: TimeInterval
+  var body: some View {
+    ZStack(alignment: .bottom) {
+      layer(Palette.onLime, scale: 1, speed: 18, size: 1)
+      layer(Color(red: 0.29, green: 0.35, blue: 0.06), scale: 0.66, speed: 23, size: 0.66)
+      layer(Color(red: 0.96, green: 1, blue: 0.82), scale: 0.42, speed: 29, size: 0.4)
+    }
+  }
+  private func layer(_ color: Color, scale: CGFloat, speed: Double, size: CGFloat) -> some View {
+    FlameShape().fill(color)
+      .scaleEffect(x: scale * (1 + 0.04 * sin(time * speed)), y: scale * (1 + 0.08 * sin(time * speed + 1)), anchor: .bottom)
+      .rotationEffect(.degrees(3 * sin(time * speed * 0.7)), anchor: .bottom)
+  }
+}
+
+struct FlameShape: Shape {
+  func path(in r: CGRect) -> Path {
+    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + x * r.width, y: r.minY + y * r.height) }
+    var path = Path()
+    path.move(to: p(0.54, 0.02))
+    path.addCurve(to: p(0.86, 0.6), control1: p(0.6, 0.24), control2: p(0.86, 0.36))
+    path.addCurve(to: p(0.5, 1), control1: p(0.86, 0.84), control2: p(0.69, 1))
+    path.addCurve(to: p(0.14, 0.62), control1: p(0.3, 1), control2: p(0.14, 0.82))
+    path.addCurve(to: p(0.34, 0.3), control1: p(0.14, 0.48), control2: p(0.24, 0.36))
+    path.addCurve(to: p(0.45, 0.5), control1: p(0.35, 0.4), control2: p(0.39, 0.47))
+    path.addCurve(to: p(0.54, 0.02), control1: p(0.42, 0.32), control2: p(0.47, 0.16))
+    path.closeSubpath()
+    return path
+  }
+}
+
+// Sparks rising off the burning knob.
+private struct Embers: View {
+  let time: TimeInterval
+  var body: some View {
+    ZStack {
+      ForEach(0..<3, id: \.self) { index in
+        let phase = (time / 1.8 + Double(index) / 3).truncatingRemainder(dividingBy: 1)
+        Circle().fill(Palette.lime).frame(width: 3.5, height: 3.5)
+          .shadow(color: Palette.lime, radius: 2)
+          .opacity(phase < 0.15 ? phase / 0.15 : 1 - phase)
+          .offset(x: CGFloat(index - 1) * 10 + CGFloat(phase) * 6, y: -CGFloat(phase) * 22)
+      }
+    }
+    .offset(x: -14)
+    .allowsHitTesting(false)
+  }
+}
+
 // An on/off switch in the canvas style: gray when off, black when on.
 struct SwitchStyle: ToggleStyle {
   @Environment(\.isEnabled) private var enabled
@@ -289,7 +417,8 @@ struct SwitchStyle: ToggleStyle {
       Capsule().fill(configuration.isOn ? Palette.black : Palette.branch)
         .frame(width: 28, height: 16)
         .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-          Circle().fill(Color.white).shadow(color: .black.opacity(0.2), radius: 1, y: 1)
+          // On, the track flips with the appearance, so the knob takes the sheet's tone.
+          Circle().fill(configuration.isOn ? Palette.sheet : Color.white).shadow(color: .black.opacity(0.2), radius: 1, y: 1)
             .frame(width: 12, height: 12).padding(2)
         }
         .animation(reduceMotion ? nil : Motion.spring, value: configuration.isOn)

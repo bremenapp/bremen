@@ -1,48 +1,31 @@
 import SwiftUI
 
-// First run (canvas board 18): one page with no stepper. Connect a provider,
-// see its limits, choose models for the default crew's roles, then start.
-// Shown only while no provider was connected when the app opened.
+// First run (canvas board 29): the settings screen's provider list under a
+// welcome, then the default crew's role models and Get started. Shown only
+// while no provider was connected when the app opened.
 struct OnboardingScreen: View {
   @ObservedObject var model: AppModel
   let done: () -> Void
 
-  private var limitProviders: [String] {
-    var order: [String] = []
-    for entry in model.home?.policy.windows ?? [] where !order.contains(entry.provider) {
-      order.append(entry.provider)
-    }
-    return order
-  }
   private var ready: Bool {
     !(model.home?.clients.isEmpty ?? true)
       && model.roleList.first { $0.reference.id == model.leadRoleReference?.id }?.definition.model != nil
   }
 
   var body: some View {
-    HStack(spacing: 0) {
-      brand.frame(width: 358)
-      Rectangle().fill(Palette.rule).frame(width: 1)
+    VStack(spacing: 0) {
+      ScreenBar()
       ScrollView {
-        VStack(alignment: .leading, spacing: 28) {
-          section("Connections") {
-            ConnectionsTab(model: model)
-          }
-          section("Usage limits", tip: "When any window reaches its cap, Sitta asks before starting new work") {
-            if limitProviders.isEmpty {
-              Text("Available after you connect").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-            } else {
-              ForEach(limitProviders, id: \.self) { provider in
-                ProviderLimits(model: model, provider: provider, first: provider == limitProviders.first)
-              }
+        VStack(alignment: .leading, spacing: 26) {
+          HStack(spacing: 14) {
+            Mascot(size: 48)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Set up Sitta").font(Typeface.text(26, .semibold)).kerning(-0.5).foregroundStyle(Palette.black)
+              Text("Uses the CLIs and logins already on this Mac.").font(Typeface.text(13)).foregroundStyle(Palette.fog)
             }
           }
-          section("Role models") {
-            RoleModels(model: model)
-          }
-          if let error = model.error {
-            Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          }
+          section("Providers") { ProvidersList(model: model) }
+          section("Role models") { RoleModels(model: model) }
           HStack {
             Spacer()
             Button(action: done) {
@@ -55,72 +38,21 @@ struct OnboardingScreen: View {
             .help(ready ? "" : "Connect a provider and choose the Lead's model to start")
           }
         }
-        .padding(EdgeInsets(top: 44, leading: 48, bottom: 28, trailing: 48))
-        .frame(maxWidth: 780, alignment: .leading)
+        .frame(maxWidth: 680, alignment: .leading)
+        .padding(EdgeInsets(top: 12, leading: 24, bottom: 32, trailing: 24))
+        .frame(maxWidth: .infinity)
       }
-      .frame(maxWidth: .infinity)
-      .background(Palette.sheet)
     }
-    .onAppear {
-      model.loadCrews()
-    }
+    .background(Palette.sheet)
+    .onAppear { model.loadCrews() }
     .onChange(of: model.home?.clients.count) { _, _ in model.loadCrews() }
   }
 
-  private var brand: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      Color.clear.frame(height: 40)
-      HStack(spacing: 8) {
-        Mascot(size: 40)
-        Text("sitta").font(Typeface.text(26, .heavy)).tracking(-1.2)
-          .foregroundStyle(Palette.black)
-      }
-      .padding(.top, 20)
-      Spacer()
-      ZStack(alignment: .bottom) {
-        Branch().stroke(Palette.lime, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-          .frame(height: 30)
-        Mascot(size: 88).offset(x: -40, y: -16)
-      }
-      .frame(height: 120).padding(.horizontal, -28)
-      Text("No Sitta account. Each CLI uses its own login.")
-        .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        .fixedSize(horizontal: false, vertical: true).padding(.top, 28)
-    }
-    .padding(.horizontal, 28).padding(.bottom, 28)
-    .frame(maxHeight: .infinity)
-    .background(Palette.paper)
-  }
-
-  private func section<Content: View>(
-    _ title: String, tip: String? = nil, @ViewBuilder content: () -> Content
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 5) {
-        Text(title).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
-        if let tip {
-          Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.faint).tip(tip)
-            .accessibilityLabel(tip)
-        }
-      }
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(title).font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
       content()
     }
-  }
-}
-
-// The lime branch the nuthatch sits on.
-private struct Branch: Shape {
-  func path(in rect: CGRect) -> Path {
-    var p = Path()
-    p.move(to: CGPoint(x: 0, y: rect.maxY - 6))
-    p.addQuadCurve(
-      to: CGPoint(x: rect.maxX, y: rect.maxY - 14),
-      control: CGPoint(x: rect.midX, y: rect.maxY + 2))
-    p.move(to: CGPoint(x: rect.maxX * 0.62, y: rect.maxY - 8))
-    p.addQuadCurve(
-      to: CGPoint(x: rect.maxX * 0.78, y: rect.minY + 4),
-      control: CGPoint(x: rect.maxX * 0.7, y: rect.minY + 10))
-    return p
   }
 }
 

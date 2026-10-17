@@ -7,6 +7,7 @@ struct WorkspaceView: View {
   @State private var newTask = false
   @State private var crewOpen = false
   @State private var showingTrash = false
+  @State private var settingsOpen = false
   // Owned by the app so quitting can ask over this window too.
   @ObservedObject var modal: ModalCenter
   // ⌘N and ⌘K come from the menu bar, so they work on every screen and with
@@ -47,6 +48,7 @@ struct WorkspaceView: View {
         newTask = false
         crewOpen = false
         showingTrash = false
+        settingsOpen = false
       }
     }
     .onChange(of: model.showDetail) { _, shown in
@@ -61,6 +63,7 @@ struct WorkspaceView: View {
       if model.opened && !model.closing && !onboarding { startNewTask() }
     }
     .onReceive(commands.search) { if !onboarding { searchTasks() } }
+    .onReceive(commands.openSettings) { if !onboarding { openSettings() } }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
       fullScreen = true
     }
@@ -69,7 +72,7 @@ struct WorkspaceView: View {
     }
     .onReceive(commands.toggleSidebar) { if !onboarding { toggleSidebar() } }
     .onReceive(commands.togglePane) {
-      guard !onboarding, !newTask, !crewOpen, !showingTrash, let id = model.selected else { return }
+      guard !onboarding, !newTask, !crewOpen, !showingTrash, !settingsOpen, let id = model.selected else { return }
       withAnimation(Motion.ease) { paneBinding(id).wrappedValue.toggle() }
     }
   }
@@ -89,7 +92,7 @@ struct WorkspaceView: View {
   private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth
   private var sidebarShown: Bool {
     guard !sidebarHidden else { return false }
-    guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash else {
+    guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash, !settingsOpen else {
       return true
     }
     return !paneBinding(id).wrappedValue
@@ -128,25 +131,36 @@ struct WorkspaceView: View {
     newTask = true
     crewOpen = false
     showingTrash = false
+    settingsOpen = false
+  }
+  private func openSettings() {
+    settingsOpen = true
+    newTask = false
+    crewOpen = false
+    showingTrash = false
   }
   private var sidebar: some View {
     Sidebar(
       model: model, crewOpen: crewOpen && !newTask, trashOpen: showingTrash && !newTask,
+      settingsOpen: settingsOpen && !newTask,
       searchRequested: $searchRequested, newTask: startNewTask,
       openCrew: {
         crewOpen = true
         newTask = false
         showingTrash = false
+        settingsOpen = false
       },
       openTrash: {
         showingTrash = true
         newTask = false
         crewOpen = false
-      }, openLimits: { SettingsWindowController.shared.show(model, tab: .limits) },
+        settingsOpen = false
+      }, openSettings: openSettings,
       opened: {
         newTask = false
         crewOpen = false
         showingTrash = false
+        settingsOpen = false
       }, compact: !sidebarShown, toggle: toggleSidebar,
       newTaskIn: { project in
         startNewTask()
@@ -159,12 +173,14 @@ struct WorkspaceView: View {
   }
 
   @ViewBuilder private var screen: some View {
-    if showingTrash && !newTask {
+    if settingsOpen && !newTask {
+      SettingsScreen(model: model)
+    } else if showingTrash && !newTask {
       TrashScreen(model: model)
     } else if crewOpen && !newTask {
       CrewScreen(model: model)
     } else if newTask || model.selected == nil {
-      NewTaskScreen(model: model) { newTask = false }
+      NewTaskScreen(model: model, connect: openSettings) { newTask = false }
     } else if let id = model.selected {
       HStack(spacing: 0) {
         VStack(spacing: 0) {
@@ -392,4 +408,5 @@ private struct UsageRow: View {
   let search = PassthroughSubject<Void, Never>()
   let toggleSidebar = PassthroughSubject<Void, Never>()
   let togglePane = PassthroughSubject<Void, Never>()
+  let openSettings = PassthroughSubject<Void, Never>()
 }

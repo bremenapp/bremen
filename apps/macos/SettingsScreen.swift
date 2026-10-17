@@ -1,112 +1,50 @@
 import AppKit
 import SwiftUI
 
-// The settings window from the canvas (board 16): a macOS window with two tabs,
-// connections and usage limits. Crew settings live on the crew screen.
-enum SettingsTab: Hashable { case connections, limits }
-
-@MainActor
-final class SettingsWindowController: NSObject, NSWindowDelegate {
-  static let shared = SettingsWindowController()
-  private var window: NSWindow?
-  private let selection = SettingsSelection()
-
-  func show(_ model: AppModel, tab: SettingsTab = .connections) {
-    selection.tab = tab
-    if let window {
-      window.makeKeyAndOrderFront(nil)
-      return
-    }
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
-      styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-    window.title = "Settings"
-    window.isReleasedWhenClosed = false
-    window.delegate = self
-    window.contentView = NSHostingView(rootView: SettingsView(model: model, selection: selection))
-    window.center()
-    window.makeKeyAndOrderFront(nil)
-    self.window = window
-  }
-  func windowWillClose(_ notification: Notification) { window = nil }
-}
-
-@MainActor
-final class SettingsSelection: ObservableObject {
-  @Published var tab: SettingsTab = .connections
-}
-
-private struct SettingsView: View {
+// Settings in the main window (canvas boards 26–29): one Providers page where
+// each account carries its connection, usage caps and the provider's extra
+// credits. First run shows the same list. Crews and roles live on the crew screen.
+struct SettingsScreen: View {
   @ObservedObject var model: AppModel
-  @ObservedObject var selection: SettingsSelection
-  @StateObject private var modal = ModalCenter()
-
   var body: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 4) {
-        tab(.connections, "Connections", "powerplug")
-        tab(.limits, "Usage limits", "gauge.with.dots.needle.33percent")
+      ScreenBar {
+        Text("Settings").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
       }
-      .padding(.vertical, 8)
-      Rectangle().fill(Palette.rule).frame(height: 1)
       ScrollView {
-        Group {
-          switch selection.tab {
-          case .connections: ConnectionsTab(model: model)
-          case .limits: LimitsTab(model: model)
-          }
+        VStack(alignment: .leading, spacing: 14) {
+          Text("Providers").font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
+          ProvidersList(model: model)
+          Text("At a cap, Sitta asks before starting new work. API billing is never used.")
+            .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
         }
-        .padding(EdgeInsets(top: 14, leading: 20, bottom: 18, trailing: 20))
+        .frame(maxWidth: 680, alignment: .leading)
+        .padding(EdgeInsets(top: 22, leading: 24, bottom: 32, trailing: 24))
+        .frame(maxWidth: .infinity)
       }
     }
-    .frame(width: 600, height: 560)
     .background(Palette.sheet)
-    .modalHost(modal)
-  }
-
-  private func tab(_ value: SettingsTab, _ title: String, _ symbol: String) -> some View {
-    let on = selection.tab == value
-    return Button {
-      selection.tab = value
-    } label: {
-      VStack(spacing: 3) {
-        Image(systemName: symbol).font(.system(size: 14, weight: .medium))
-        Text(title).font(Typeface.text(11.5, on ? .semibold : .regular))
-      }
-      .foregroundStyle(on ? Palette.black : Palette.fog)
-      .frame(width: 78, height: 46)
-      .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.soft : .clear))
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.tactile)
-    .accessibilityAddTraits(on ? .isSelected : [])
+    .onAppear { model.refreshHome() }
   }
 }
-
-// MARK: - Connections
 
 // Each provider's CLI, found on this Mac and signed in with the user's own
 // login. Codex and Claude can hold more accounts, each in its own CLI profile;
 // the first one is the CLI's own login. Sitta installs nothing.
-struct ConnectionsTab: View {
+struct ProvidersList: View {
   @ObservedObject var model: AppModel
   private let providers = ["codex", "claude", "gemini"]
-
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(providers, id: \.self) { provider in
-        if provider != providers.first { Rectangle().fill(Palette.rule).frame(height: 1).padding(.vertical, 6) }
-        ProviderAccounts(model: model, provider: provider)
-      }
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(providers, id: \.self) { provider in ProviderCard(model: model, provider: provider) }
       if let error = model.error, model.home?.connection?.error == nil {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          .padding(.top, 8)
       }
     }
   }
 }
 
-private struct ProviderAccounts: View {
+private struct ProviderCard: View {
   @ObservedObject var model: AppModel
   let provider: String
   @State private var adding = false
@@ -118,61 +56,72 @@ private struct ProviderAccounts: View {
     model.home?.connection.flatMap { $0.provider == provider ? $0 : nil }
   }
   // One connection runs at a time, across providers.
-  private var busyElsewhere: Bool {
-    guard let current = model.home?.connection else { return false }
-    return current.running
-  }
+  private var busyElsewhere: Bool { model.home?.connection?.running ?? false }
   // Google accounts can't be added yet; Antigravity keeps the CLI's own login.
   private var multiple: Bool { provider != "gemini" }
   private var usageProvider: String { ProviderID.usage(provider) }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 10) {
         if accounts.contains(where: { $0.account != nil }) {
-          ProviderMark(provider: usageProvider, size: 8)
+          ProviderMark(provider: usageProvider, size: 9)
         } else {
-          Circle().strokeBorder(Palette.provider(usageProvider), lineWidth: 1.5).frame(width: 8, height: 8)
+          Circle().strokeBorder(Palette.provider(usageProvider), lineWidth: 1.5).frame(width: 9, height: 9)
         }
-        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text(ProviderName.text(provider)).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         Spacer()
-        if accounts.isEmpty {
-          if let progress, progress.stage == .cancelled {
-            Text("Cancelled by you").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-          } else if let progress, progress.account == nil, progress.profile == nil {
-            ConnectionSteps(progress: progress)
-          } else {
-            Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+        if accounts.isEmpty { connect } else {
+          if accounts.contains(where: { $0.account != nil }) { CreditsSwitch(model: model, provider: usageProvider) }
+          if multiple {
+            Button {
+              label = ""
+              adding = true
+              focused = true
+            } label: {
+              Label("Add account", systemImage: "plus").font(Typeface.text(12.5))
+                .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+            .disabled(adding || busyElsewhere || model.busy)
           }
-          // A first connection can wait on the browser indefinitely; it must be stoppable here.
-          if let progress, progress.running {
-            SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
-          } else {
-            SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
-              .disabled(busyElsewhere || model.busy)
-          }
-        } else if multiple {
-          Button {
-            label = ""
-            adding = true
-            focused = true
-          } label: {
-            Label("Add account", systemImage: "plus").font(Typeface.text(12.5))
-              .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-          .disabled(adding || busyElsewhere || model.busy)
         }
       }
-      .frame(height: 36)
+      .padding(.horizontal, 10).frame(height: 44)
       if accounts.isEmpty, let progress, progress.stage == .failed, let error = progress.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true).padding(.leading, 18)
+          .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 29).padding(.bottom, 10)
       }
-      ForEach(accounts, id: \.self.key) { client in
+      ForEach(Array(accounts.enumerated()), id: \.element.key) { index, client in
+        if index > 0 { Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10) }
         AccountRow(model: model, client: client, progress: progress, busyElsewhere: busyElsewhere)
       }
       if adding { addRow }
+    }
+    .padding(6)
+    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.rule))
+  }
+
+  @ViewBuilder private var connect: some View {
+    if let progress, progress.stage == .cancelled {
+      Text("Cancelled by you").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    } else if let progress, progress.account == nil, progress.profile == nil {
+      ConnectionSteps(progress: progress)
+    } else {
+      Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    }
+    // A first connection can wait on the browser indefinitely; it must be stoppable here.
+    if let progress, progress.running {
+      SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+    } else {
+      // When the CLI isn't where Sitta looks, the user points at it.
+      if progress?.failed_stage == .findingExecutable {
+        SoftButton(title: "Choose CLI…") { chooseExecutable(provider) { model.beginConnection(provider, executable: $0) } }
+          .disabled(busyElsewhere || model.busy)
+      }
+      SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
+        .disabled(busyElsewhere || model.busy)
     }
   }
 
@@ -193,7 +142,7 @@ private struct ProviderAccounts: View {
       Text("Opens \(ProviderName.text(provider))'s sign-in page in your browser.")
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 10)
     }
-    .padding(.leading, 18).padding(.top, 4)
+    .padding(.horizontal, 4).padding(.top, 6)
   }
 
   private func signIn() {
@@ -204,11 +153,22 @@ private struct ProviderAccounts: View {
   }
 }
 
+// Picks a CLI executable for a provider; Sitta then checks it like a found one.
+@MainActor func chooseExecutable(_ provider: String, use: (String) -> Void) {
+  let panel = NSOpenPanel()
+  panel.canChooseFiles = true
+  panel.canChooseDirectories = false
+  panel.treatsFilePackagesAsDirectories = true
+  panel.message = "Choose the \(ProviderName.text(provider)) CLI"
+  panel.prompt = "Use this CLI"
+  if panel.runModal() == .OK, let path = panel.url?.path { use(path) }
+}
+
 private extension ClientConfiguration {
   var key: String { account ?? profile ?? executable }
 }
 
-// One account: its name, plan and busiest window, or its sign-in progress.
+// One account: its name, plan and CLI, then its caps or its sign-in progress.
 private struct AccountRow: View {
   @ObservedObject var model: AppModel
   let client: ClientConfiguration
@@ -216,7 +176,6 @@ private struct AccountRow: View {
   let busyElsewhere: Bool
   @EnvironmentObject private var modal: ModalCenter
   @State private var details = false
-  @State private var hover = false
   @State private var renaming = false
   @State private var draft = ""
   @FocusState private var nameFocused: Bool
@@ -272,11 +231,12 @@ private struct AccountRow: View {
           .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
       }
       if details { InheritanceList(model: model, provider: client.provider).padding(.leading, 34) }
+      // Caps belong to a signed-in account; a registration gets them once connected.
+      if let account = client.account, !running {
+        AccountCaps(model: model, provider: usageProvider, account: account).padding(.leading, 34)
+      }
     }
-    .padding(.horizontal, 8).padding(.vertical, 7)
-    .background(RoundedRectangle(cornerRadius: 9).fill(hover ? Palette.soft : .clear))
-    .onHover { hover = $0 }
-    .padding(.leading, 10)
+    .padding(.horizontal, 10).padding(.vertical, 10)
     .animation(Motion.ease, value: mine?.stage)
   }
 
@@ -311,14 +271,6 @@ private struct AccountRow: View {
       .disabled(busyElsewhere || model.busy)
       menu
     } else {
-      if let usage, let top = model.busiest(usage) {
-        HStack(spacing: 4) {
-          Text(UsageWindowLabel.text(top.window)).foregroundStyle(Palette.fog)
-          Text(top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-            .foregroundStyle(top.over ? Palette.red : Palette.ink)
-        }
-        .font(Typeface.text(12)).monospacedDigit()
-      }
       menu
     }
   }
@@ -336,6 +288,12 @@ private struct AccountRow: View {
       }
       Button("Show in Finder") {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])
+      }
+      if client.account != nil {
+        Button("Change CLI…") {
+          chooseExecutable(client.provider) { model.beginConnection(client.provider, account: client.account, executable: $0) }
+        }
+        .disabled(busyElsewhere)
       }
       Divider()
       Button("Remove…", role: .destructive) {
@@ -391,6 +349,65 @@ private struct AccountRow: View {
         .buttonStyle(DialogButton(kind: .destructive)).keyboardShortcut(.defaultAction)
       }
     }
+  }
+}
+
+
+// An account's caps, one booster gauge per window the provider reports.
+private struct AccountCaps: View {
+  @ObservedObject var model: AppModel
+  let provider: String
+  let account: String
+
+  private var usage: ProviderUsage? { model.activeUsage.first { $0.provider == provider && $0.account == account } }
+  private var windows: [PolicyReply.Window] {
+    (model.home?.policy.windows ?? []).filter {
+      $0.provider == provider && ($0.account == nil || $0.account == account)
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      ForEach(windows, id: \.window) { entry in
+        CapRow(
+          model: model, provider: provider, account: account, window: entry.window, saved: entry.percent,
+          durationMinutes: entry.duration_minutes, used: usage?.windows.first { $0.window == entry.window }?.used_percent)
+      }
+      if let seen = usage?.observedMS {
+        Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+      }
+    }
+    .padding(.top, 8)
+  }
+}
+
+private struct CapRow: View {
+  @ObservedObject var model: AppModel
+  let provider: String
+  let account: String
+  let window: String
+  let saved: Double
+  let durationMinutes: Int64?
+  let used: Double?
+  @State private var value: Double?
+
+  private var name: String { UsageWindowLabel.text(minutes: durationMinutes, fallback: window) }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      // A window without a known duration keeps its ID on one line.
+      Text(name).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).fixedSize()
+        .frame(minWidth: 24, alignment: .trailing)
+      CapSlider(
+        value: Binding(get: { value ?? saved }, set: { value = $0 }), now: used,
+        label: "\(ProviderName.text(provider)) \(name) usage cap", commit: save)
+    }
+    .onChange(of: saved) { _, _ in value = nil }
+  }
+
+  private func save() {
+    guard let value, value != saved else { return }
+    model.setLimits([(provider: provider, account: account, limits: [window: value])])
   }
 }
 
@@ -510,180 +527,6 @@ private enum InheritanceName {
     case "hooks": "hook"
     default: item
     }
-  }
-}
-
-// MARK: - Limits
-
-private struct LimitsTab: View {
-  @ObservedObject var model: AppModel
-
-  private var providers: [String] {
-    var order: [String] = []
-    for usage in model.activeUsage where !order.contains(usage.provider) { order.append(usage.provider) }
-    for entry in model.home?.policy.windows ?? [] where !order.contains(entry.provider) {
-      order.append(entry.provider)
-    }
-    return order
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if providers.isEmpty {
-        Text("Connected accounts haven't reported any limit windows.").font(Typeface.text(12.5))
-          .foregroundStyle(Palette.fog).padding(.vertical, 20)
-      }
-      ForEach(providers, id: \.self) { provider in
-        ProviderLimits(model: model, provider: provider, first: provider == providers.first, credits: true)
-      }
-      VStack(alignment: .leading, spacing: 4) {
-        Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 8)
-        Text("At a cap, Sitta asks before starting new work. API billing is never used.")
-        if let error = model.error {
-          Text(error).foregroundStyle(Palette.red).textSelection(.enabled)
-        }
-      }
-      .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-    }
-  }
-}
-
-// A provider's limits: one block per account, with extra credits on the
-// provider line because the core stores that permission per provider.
-struct ProviderLimits: View {
-  @ObservedObject var model: AppModel
-  let provider: String
-  var first = false
-  var credits = false
-
-  private var accounts: [String?] {
-    var order: [String?] = []
-    for usage in model.activeUsage where usage.provider == provider && !order.contains(usage.account) {
-      order.append(usage.account)
-    }
-    for entry in model.home?.policy.windows ?? [] where entry.provider == provider && !order.contains(entry.account) {
-      if entry.account == nil, !order.isEmpty { continue }
-      order.append(entry.account)
-    }
-    return order
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if !first { Rectangle().fill(Palette.rule).frame(height: 1).padding(.top, 4) }
-      HStack(spacing: 8) {
-        ProviderMark(provider: provider, size: 8)
-        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-        Spacer()
-        if credits { CreditsSwitch(model: model, provider: provider) }
-      }
-      .frame(height: 36)
-      ForEach(accounts, id: \.self) { account in
-        AccountLimits(model: model, provider: provider, account: account, named: accounts.count > 1)
-      }
-    }
-  }
-}
-
-private struct AccountLimits: View {
-  @ObservedObject var model: AppModel
-  let provider: String
-  let account: String?
-  let named: Bool
-
-  private var usage: ProviderUsage? {
-    model.activeUsage.first { $0.provider == provider && (account == nil || $0.account == account) }
-  }
-  private var windows: [PolicyReply.Window] {
-    (model.home?.policy.windows ?? []).filter {
-      $0.provider == provider && (account == nil || $0.account == nil || $0.account == account)
-    }
-  }
-
-  var body: some View {
-    HStack(alignment: .top, spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 7) {
-          if named, let account {
-            Text(model.accountLabel(provider: provider, account: account)).font(Typeface.text(13, .medium))
-              .foregroundStyle(Palette.black)
-          }
-          if let plan = usage?.plan { PlanBadge(plan: plan) }
-        }
-        if let seen = usage?.observedMS {
-          Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
-        }
-      }
-      .frame(width: 136, alignment: .leading)
-      VStack(alignment: .leading, spacing: 10) {
-        if windows.isEmpty {
-          Text("This account hasn't reported limit windows.").font(Typeface.text(11.5))
-            .foregroundStyle(Palette.fog)
-        }
-        ForEach(windows, id: \.window) { entry in
-          LimitSlider(
-            model: model, provider: provider, account: account ?? entry.account, window: entry.window,
-            saved: entry.percent, durationMinutes: entry.duration_minutes,
-            usage: usage?.windows.first { $0.window == entry.window })
-        }
-      }
-    }
-    .padding(.leading, 16).padding(.vertical, 10)
-  }
-}
-
-private struct LimitSlider: View {
-  @ObservedObject var model: AppModel
-  let provider: String
-  let account: String?
-  let window: String
-  let saved: Double
-  let durationMinutes: Int64?
-  let usage: ProviderUsage.Window?
-  @State private var value: Double?
-
-  private var shown: Double { value ?? saved }
-
-  var body: some View {
-    HStack(spacing: 10) {
-      // A window without a known duration keeps its ID on one line.
-      Text(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)).font(Typeface.text(11.5))
-        .foregroundStyle(Palette.fog).lineLimit(1).fixedSize().frame(minWidth: 26, alignment: .leading)
-      VStack(spacing: 2) {
-        CapSlider(
-          value: Binding(get: { shown }, set: { value = $0 }),
-          label: "\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) usage cap",
-          commit: save)
-        GeometryReader { geo in
-          if let used = usage?.used_percent {
-            Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
-              .position(x: geo.size.width * min(max(used, 0), 100) / 100, y: 3)
-              .help("Now \(Int(used.rounded()))%")
-          }
-        }.frame(height: 6)
-      }
-      // 100% leaves only the provider's own limit, so it reads as no cap.
-      HStack(spacing: 2) {
-        if shown >= 100 {
-          Text("No cap").font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(width: 46)
-        } else {
-          TextField("", value: Binding(get: { shown }, set: { value = min(max($0.rounded(), 1), 100) }),
-            format: .number)
-            .textFieldStyle(.plain).multilineTextAlignment(.trailing)
-            .font(Typeface.text(12)).monospacedDigit().frame(width: 34)
-            .onSubmit(save)
-          Text("%").font(Typeface.text(11)).foregroundStyle(Palette.fog)
-        }
-      }
-      .padding(.horizontal, 8).frame(width: 64, height: 28)
-      .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
-    }
-    .onChange(of: saved) { _, _ in value = nil }
-  }
-
-  private func save() {
-    guard let value, value != saved else { return }
-    model.setLimits([(provider: provider, account: account, limits: [window: value])])
   }
 }
 
