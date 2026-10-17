@@ -197,7 +197,7 @@ struct Sidebar: View {
               Text(top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
                 .rolling(top.window.used_percent)
             }
-            .font(Typeface.mono(11)).foregroundStyle(top.over ? Palette.red : Palette.fog)
+            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(top.over ? Palette.red : Palette.fog)
           }
         }
       }
@@ -465,7 +465,7 @@ private struct ProjectHeader: View {
             Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
               .foregroundStyle(Palette.faint).rotationEffect(.degrees(folded ? 0 : 90))
             Text(name).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog).lineLimit(1)
-            Text("\(count)").font(Typeface.mono(10.5)).foregroundStyle(Palette.faint)
+            Text("\(count)").font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.faint)
             Spacer(minLength: 0)
           }
           .frame(height: 26).contentShape(Rectangle())
@@ -751,7 +751,7 @@ private struct UsageMeters: View {
               Text(UsageWindowLabel.text(top))
               Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(top.used_percent)
             }
-            .font(Typeface.mono(11)).foregroundStyle(over ? Palette.red : Palette.fog)
+            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.fog)
             .frame(width: 54, alignment: .trailing)
           }
         }
@@ -810,15 +810,15 @@ private struct UsagePopover: View {
             let cap = model.cap(provider: usage.provider, window: window.window)
             let over = (window.used_percent ?? 0) >= (cap ?? 101)
             HStack(spacing: 10) {
-              Text(UsageWindowLabel.text(window)).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+              Text(UsageWindowLabel.text(window)).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
                 .frame(width: 22, alignment: .leading)
               Meter(value: window.used_percent, cap: cap, over: over).frame(height: 5)
               Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(Typeface.mono(11.5)).foregroundStyle(over ? Palette.red : Palette.black)
+                .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.black)
                 .rolling(window.used_percent).frame(width: 38, alignment: .trailing)
               Group {
                 if let reset = window.resets_ms {
-                  (Text(Stamp.time(reset)).font(Typeface.mono(11)) + Text(" 리셋"))
+                  (Text(Stamp.time(reset)).font(Typeface.text(11)).monospacedDigit() + Text(" 리셋"))
                 } else {
                   Text("")
                 }
@@ -962,7 +962,7 @@ struct TaskHeader: View {
           HStack(spacing: 5) {
             Image(systemName: "arrow.triangle.pull").font(.system(size: 11))
             Text(pullRequest.lastPathComponent.isEmpty ? "PR" : "#\(pullRequest.lastPathComponent)")
-              .font(Typeface.mono(11.5))
+              .font(Typeface.text(11.5)).monospacedDigit()
           }
           .foregroundStyle(Palette.black).padding(.horizontal, 9).frame(height: 28)
           .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
@@ -1011,7 +1011,7 @@ struct TaskHeader: View {
           Text("+\(total.added)").foregroundStyle(Palette.added)
           Text("−\(total.deleted)").foregroundStyle(Palette.red)
         }
-        .font(Typeface.mono(11.5)).lineLimit(1).fixedSize().padding(.horizontal, 9)
+        .font(Typeface.text(11.5)).monospacedDigit().lineLimit(1).fixedSize().padding(.horizontal, 9)
         .frame(height: 28)
         .background(
           RoundedRectangle(cornerRadius: 8).fill(paneOpen && paneTab == .changes ? Palette.selection : Palette.soft))
@@ -1195,7 +1195,7 @@ private struct StopCard: View {
           .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(.black))
         Text("이전 실행이 끝났는지 확인해 주세요").font(Typeface.text(13.5, .semibold))
       }
-      Text("Sitta가 아래 실행의 종료를 확인하지 못해 작업 폴더를 잠가 두었어요. 뒤에서 아직 파일을 쓰고 있으면 다음 작업과 섞일 수 있어요.")
+      Text("종료를 확인하지 못해 작업 폴더를 잠가 두었어요. 아직 파일을 쓰고 있다면 다음 작업과 섞일 수 있어요.")
         .font(Typeface.text(12.5)).foregroundStyle(Color(white: 0.79)).padding(.leading, 34)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
@@ -1293,7 +1293,7 @@ struct ChangesPane: View {
         if let changes {
           VStack(alignment: .leading, spacing: 2) {
             if !changes.baseline_available {
-              Text("이 작업은 시작 시점이 저장되지 않아 바뀐 파일을 비교할 수 없어요.")
+              Text("시작 시점이 저장되지 않아 비교할 수 없어요.")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
             ForEach(changes.files, id: \.display_path) { file in

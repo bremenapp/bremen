@@ -204,7 +204,7 @@ private struct LeadView: View {
           withAnimation(Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 10) {
-            Text(lead.kind == .plan ? "계획" : "최종 확인").font(Typeface.text(15, .bold))
+            Text(lead.kind == .plan ? "계획" : "최종 확인").font(Typeface.text(15, .semibold))
               .foregroundStyle(Palette.black)
             Text("Lead").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
             Spacer(minLength: 8)
@@ -445,7 +445,7 @@ private struct BlockList: View {
           HStack(spacing: 6) {
             Chevron(open: opened.contains(id) || (streaming && live))
             Text("생각")
-            if let seconds { Text("\(seconds)s").font(Typeface.mono(11.5)) }
+            if let seconds { Text("\(seconds)s").font(Typeface.text(11.5)).monospacedDigit() }
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
         }.buttonStyle(.tactile)
         if opened.contains(id) || (streaming && live) {
@@ -588,10 +588,10 @@ private struct NoteMark: View {
         Image(systemName: "checkmark").font(.system(size: 7, weight: .heavy)).foregroundStyle(Palette.ink)
       case .question:
         Circle().strokeBorder(Palette.ink, lineWidth: 2)
-        Text("?").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+        Text("?").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       case .concern:
         Circle().strokeBorder(Palette.faint, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
-        Text("!").font(Typeface.text(10, .bold)).foregroundStyle(Palette.ink)
+        Text("!").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       }
     }
     .frame(width: 16, height: 16)
@@ -622,7 +622,7 @@ private struct ToolChip: View {
   var body: some View {
     HStack(spacing: 5) {
       Image(systemName: symbol).font(.system(size: 10, weight: .medium))
-      Text("\(count)").font(Typeface.mono(12)).foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
+      Text("\(count)").font(Typeface.text(12)).monospacedDigit().foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
       Text(label).font(Typeface.text(12))
     }
     .foregroundStyle(tone == Palette.ink ? Palette.fog : tone)
@@ -807,10 +807,10 @@ struct UsageTotals: View {
         HStack(spacing: 5) {
           Circle().fill(Palette.provider(entry.provider)).frame(width: 6, height: 6)
           Text("입력").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.mono(11.5))
+          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.text(11.5)).monospacedDigit()
             .rolling(entry.tokens.input_tokens.map(Double.init))
           Text("출력").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.mono(11.5))
+          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.text(11.5)).monospacedDigit()
             .rolling(entry.tokens.output_tokens.map(Double.init))
           if entry.tokens.incomplete { CutTag(text: "일부 미보고") }
         }
@@ -848,7 +848,7 @@ private struct AuthorLine: View {
   var body: some View {
     HStack(spacing: 5) {
       Circle().fill(Palette.provider(author.provider)).frame(width: 6, height: 6)
-      Text(author.model).font(Typeface.mono(11)) + Text("가 씀").font(Typeface.text(11))
+      Text(author.model).font(Typeface.text(11)).monospacedDigit() + Text("가 씀").font(Typeface.text(11))
     }
     .foregroundStyle(Palette.fog)
     .accessibilityElement(children: .combine)
@@ -861,7 +861,7 @@ private struct CountChip: View {
   var body: some View {
     HStack(spacing: 4) {
       if question {
-        Text("?").font(Typeface.text(8, .bold)).frame(width: 12, height: 12)
+        Text("?").font(Typeface.text(8, .semibold)).frame(width: 12, height: 12)
           .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.4))
       }
       Text(text).font(Typeface.text(11))
@@ -877,7 +877,7 @@ private struct ModelPill: View {
   var body: some View {
     HStack(spacing: 5) {
       Circle().fill(Palette.provider(provider)).frame(width: 6, height: 6)
-      Text(model).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
+      Text(model).font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.ink)
     }
     .padding(.horizontal, 8).frame(height: 22)
     .background(Capsule().fill(Palette.paper))
@@ -900,7 +900,7 @@ private struct Elapsed: View {
     }
   }
   private func label(_ ms: Int64) -> some View {
-    Text(Clock.format(ms)).font(Typeface.mono(11, live ? .medium : .regular))
+    Text(Clock.format(ms)).font(Typeface.text(11, live ? .medium : .regular)).monospacedDigit()
       .foregroundStyle(live ? Palette.black : Palette.fog)
       .frame(minWidth: 32, alignment: .trailing)
   }

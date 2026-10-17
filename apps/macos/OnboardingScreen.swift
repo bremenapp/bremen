@@ -76,9 +76,6 @@ struct OnboardingScreen: View {
           .foregroundStyle(Palette.black)
       }
       .padding(.top, 20)
-      Text("연결된 AI를 확인하고, 어디까지 쓸지와 역할마다 쓸 모델을 정하면 바로 시작해요.")
-        .font(Typeface.text(13)).foregroundStyle(Palette.ink).lineSpacing(3)
-        .fixedSize(horizontal: false, vertical: true).padding(.top, 22)
       Spacer()
       ZStack(alignment: .bottom) {
         Branch().stroke(Palette.lime, style: StrokeStyle(lineWidth: 4, lineCap: .round))
@@ -86,7 +83,7 @@ struct OnboardingScreen: View {
         Mascot(size: 88).offset(x: -40, y: -16)
       }
       .frame(height: 120).padding(.horizontal, -28)
-      Text("구독 계정은 각 CLI의 공식 로그인을 그대로 써요. Sitta 계정은 없어요.")
+      Text("Sitta 계정 없이, 각 CLI의 로그인을 그대로 써요.")
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .fixedSize(horizontal: false, vertical: true).padding(.top, 28)
     }

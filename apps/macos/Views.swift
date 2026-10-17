@@ -281,7 +281,7 @@ struct TaskPane: View {
     } label: {
       HStack(spacing: 5) {
         Text(title).font(Typeface.text(12.5, tab == value ? .semibold : .regular))
-        if let count, count > 0 { Text("\(count)").font(Typeface.mono(11)).foregroundStyle(Palette.fog) }
+        if let count, count > 0 { Text("\(count)").font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog) }
       }
       .foregroundStyle(tab == value ? Palette.black : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
@@ -308,10 +308,10 @@ private struct TaskInfo: View {
               Spacer(minLength: 6)
               if let identity = member.model {
                 Circle().fill(Palette.provider(identity.provider)).frame(width: 6, height: 6)
-                Text(identity.model).font(Typeface.mono(11)).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(identity.model).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
               }
               if let effort = member.effort, case .level(let level) = effort {
-                Text(level).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+                Text(level).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
               }
             }
             .frame(height: 24)
@@ -387,7 +387,7 @@ private struct UsageRow: View {
         Circle().fill(Palette.provider(row.id.assigned.provider)).frame(width: 6, height: 6)
         Text(row.roleLabel == row.id.role ? roleName(row.id.role) : row.roleLabel)
           .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-        Text(row.modelLabel).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
+        Text(row.modelLabel).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.ink)
         if row.incomplete { CutTag(text: "미완료") }
         Spacer(minLength: 8)
         pair("호출", row.callsLabel)
@@ -421,7 +421,7 @@ private struct UsageRow: View {
   private func pair(_ label: String, _ value: String) -> some View {
     HStack(spacing: 4) {
       Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-      Text(value).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
+      Text(value).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.black)
     }
   }
 }

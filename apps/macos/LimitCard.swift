@@ -41,7 +41,7 @@ struct LimitCard: View {
           HStack(spacing: 6) {
             // The nuthatch swings on its branch while Sitta waits for the reset.
             if question.waiting { Mascot(size: 22, swinging: true).accessibilityHidden(true) }
-            Text(Stamp.time(question.resets_ms)).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+            Text(Stamp.time(question.resets_ms)).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
           }
         }
         if !others.isEmpty { otherModels }
@@ -67,7 +67,7 @@ struct LimitCard: View {
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
         Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
         Circle().fill(Palette.provider(question.model.provider)).frame(width: 6, height: 6)
-        Text(question.model.model).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+        Text(question.model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
         if let window = question.window, let cap = model.cap(provider: question.model.provider, window: window) {
           // Red only when this window passed the saved cap; a provider-side limit
@@ -153,7 +153,7 @@ struct LimitCard: View {
         } label: {
           HStack(spacing: 8) {
             Circle().fill(Palette.provider(capability.model.provider)).frame(width: 7, height: 7)
-            Text(capability.model.model).font(Typeface.mono(12))
+            Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
               .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
             Spacer()
             if let hot = hottest(capability.model) {
@@ -176,7 +176,7 @@ struct LimitCard: View {
             ForEach(values, id: \.self) { value in Button(value) { effort = .level(value) } }
           } label: {
             HStack(spacing: 6) {
-              Text(EffortText.text(effort) ?? "고르기").font(Typeface.mono(12))
+              Text(EffortText.text(effort) ?? "고르기").font(Typeface.text(12)).monospacedDigit()
                 .foregroundStyle(effort == nil ? Palette.faint : Palette.black)
               Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
