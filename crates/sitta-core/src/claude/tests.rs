@@ -56,6 +56,8 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: allow_credits,
             revision: "fixture".into(),
             models: vec![ModelPolicy {
@@ -645,6 +647,8 @@ fn live_subscription_edit_reuse_and_cancel() {
             })
             .collect();
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
@@ -1115,6 +1119,8 @@ fn live_subscription_quota_admission() {
         writes_workspace: true,
     };
     let p = Policy {
+        allow_codex_credits: false,
+        allow_gemini_credits: false,
         allow_claude_credits: Default::default(),
         revision: "metadata-fixture".into(),
         models: vec![ModelPolicy {
@@ -1910,4 +1916,25 @@ fn claude_fast_retry_notice_without_usage_does_not_claim_standard_execution() {
         .as_ref()
         .unwrap()
         .contains("credits exhausted"));
+}
+
+#[test]
+fn standard_claude_credits_require_permission_and_cli_confirmation() {
+    let p = Project::with_speed("low", true, Speed::Standard, true, "fast-enabled");
+    let at = now().unwrap();
+    for allowed in [false, true] {
+        for enabled in [None, Some(false), Some(true)] {
+            let mut policy = p.policy.clone();
+            policy.allow_claude_credits = allowed;
+            policy.allow_codex_credits = true;
+            policy.allow_gemini_credits = true;
+            let mut quota = p.discovery.quota.clone();
+            quota.credits_enabled = enabled;
+            quota.overage.as_mut().unwrap().disabled = false;
+            assert_eq!(
+                quota.authorize(&p.attempt.assignment, &policy, at).is_ok(),
+                allowed && enabled == Some(true)
+            );
+        }
+    }
 }

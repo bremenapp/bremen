@@ -21,6 +21,7 @@ pub(super) struct Profile {
     executable: PathBuf,
     sandbox: String,
     pub(super) native: bool,
+    pub(super) allow_credits: bool,
 }
 fn quoted(path: &Path) -> Result<String> {
     let value = path.to_str().context("Gemini 경로는 UTF-8이어야 합니다")?;
@@ -147,7 +148,7 @@ impl Profile {
         fs::write(
             self.root.join("antigravity-cli/settings.json"),
             serde_json::to_vec(&json!({
-                "useG1Credits":false,"toolPermission":"strict",
+                "useG1Credits":self.allow_credits,"toolPermission":"strict",
                 "permissions":{"deny":["read_url(*)","mcp(*)","execute_url(*)"]}
             }))?,
         )?;
@@ -187,7 +188,11 @@ impl Profile {
         );
         Ok(bridge)
     }
+    #[cfg(test)]
     pub fn new(executable: &Path) -> Result<Self> {
+        Self::with_credits(executable, false)
+    }
+    pub fn with_credits(executable: &Path, allow_credits: bool) -> Result<Self> {
         ensure!(
             executable.is_absolute(),
             "Gemini 실행 파일은 절대 경로여야 합니다"
@@ -207,7 +212,7 @@ impl Profile {
         fs::write(
             root.join("antigravity-cli/settings.json"),
             serde_json::to_vec(&json!({
-                "useG1Credits":false,"toolPermission":"strict",
+                "useG1Credits":allow_credits,"toolPermission":"strict",
                 "permissions":{"deny":["command(*)","unsandboxed(*)","write_file(*)","read_url(*)","mcp(*)","execute_url(*)"]}
             }))?,
         )?;
@@ -232,6 +237,7 @@ impl Profile {
             executable,
             sandbox,
             native: false,
+            allow_credits,
         })
     }
     pub fn command(&self, args: &[String]) -> ProcessCommand {
@@ -289,7 +295,7 @@ impl Profile {
         let (_, frames) = self.read(&["--version".into()], true, false)?;
         ensure!(
             frames == vec![Value::String(CLI_VERSION.into())],
-            "검증하지 않은 Gemini CLI 버전입니다"
+            "Antigravity CLI {:?}의 인증·과금·권한 프로토콜은 지원하지 않습니다. 지원 버전: {CLI_VERSION}", frames
         );
         Ok(())
     }

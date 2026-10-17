@@ -28,6 +28,8 @@ fn assignment() -> Assignment {
 }
 fn policy(a: &Assignment) -> Policy {
     Policy {
+        allow_codex_credits: false,
+        allow_gemini_credits: false,
         allow_claude_credits: Default::default(),
         revision: "fixture".into(),
         models: vec![ModelPolicy {
@@ -1068,7 +1070,7 @@ fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race()
         for observation in &mut s.state.quota.observations {
             observation.observed_ms = expired;
         }
-        s.state.quota.credits_disabled_ms = expired;
+        s.state.quota.credits_checked_ms = expired;
         p.store
             .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
                 Ok(s.state.quota.clone())
@@ -1138,7 +1140,7 @@ fn metadata_refresh_cannot_approve_parent_or_child_before_pending_account_events
         for observation in &mut s.state.quota.observations {
             observation.observed_ms = expired;
         }
-        s.state.quota.credits_disabled_ms = expired;
+        s.state.quota.credits_checked_ms = expired;
         p.store
             .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
                 Ok(s.state.quota.clone())
@@ -1233,7 +1235,8 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
             let mut before = GeminiQuota {
                 display_windows: None,
                 observations: Vec::new(),
-                credits_disabled_ms: -1,
+                credits_checked_ms: -1,
+                credits_enabled: false,
                 blocked_until_ms: None,
                 unsupported: None,
             };
@@ -1396,4 +1399,56 @@ fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() 
         assert_eq!(fs::read_to_string(source.join("file"))?, "source");
     }
     Ok(())
+}
+
+#[test]
+fn gemini_credits_require_own_permission_and_fresh_settings_evidence() {
+    let at = now().unwrap();
+    let a = assignment();
+    let mut p = policy(&a);
+    p.allow_codex_credits = true;
+    p.allow_claude_credits = true;
+    let mut quota = protocol::quota("fixture", &quota_value(0.9), at).unwrap();
+    quota.credits_enabled = true;
+    assert!(quota.authorize(&a, &p, at).is_err());
+    p.allow_gemini_credits = true;
+    quota.authorize(&a, &p, at).unwrap();
+    let mut api = a.clone();
+    api.billing = Billing::Api;
+    assert!(quota.authorize(&api, &p, at).is_err());
+    quota.credits_checked_ms = at - 60_001;
+    assert!(quota.authorize(&a, &p, at).is_err());
+    quota.credits_checked_ms = at;
+    quota.observations[0].used_percent = 100.;
+    assert!(quota.authorize(&a, &p, at).is_err());
+}
+
+#[test]
+fn gemini_connection_applies_credits_only_in_private_profile_and_checks_effective_value() {
+    let mut p = crate::test_support::Project::new().unwrap();
+    let client = p.fixture(crate::test_support::Provider::Gemini).unwrap();
+    for allow in [false, true] {
+        let mut stages = Vec::new();
+        let discovery = GeminiDiscovery::read_with_progress(
+            &mut p.store,
+            &client.executable,
+            allow,
+            &mut |stage| stages.push(stage),
+        )
+        .unwrap();
+        assert_eq!(discovery.quota.credits_enabled, allow);
+        assert_eq!(
+            stages,
+            vec![crate::providers::ConnectionStage::LoadingModels]
+        );
+    }
+    p.mode(crate::test_support::Provider::Gemini, "credits-mismatch")
+        .unwrap();
+    assert!(GeminiDiscovery::read_with_progress(
+        &mut p.store,
+        &client.executable,
+        true,
+        &mut |_| {}
+    )
+    .is_err());
 }

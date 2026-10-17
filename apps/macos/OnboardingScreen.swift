@@ -6,7 +6,6 @@ import SwiftUI
 struct OnboardingScreen: View {
   @ObservedObject var model: AppModel
   let done: () -> Void
-  @State private var firstLimit = 90.0
   @State private var moreRoles = false
   @State private var recommending = false
 
@@ -41,29 +40,7 @@ struct OnboardingScreen: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 28) {
           section("연결") {
-            if let state = model.cliUpdates {
-              ForEach(state.rows) { row in
-                ProviderConnection(
-                  model: model, row: row, state: state, firstLimit: $firstLimit,
-                  first: row.id == state.rows.first?.id,
-                  configure: { SettingsWindowController.shared.show(model) })
-              }
-              // Installing a CLI takes a while; show what is running and let it stop.
-              if let status = state.busy {
-                HStack(spacing: 6) {
-                  WorkingDot()
-                  Text(status).font(Typeface.text(12)).foregroundStyle(Palette.ink)
-                  if state.downloading {
-                    Button("취소") { model.cancelCLIUpdate() }.buttonStyle(.tactile(.ghost))
-                      .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
-                      .disabled(model.busy)
-                  }
-                }
-                .padding(.top, 4)
-              }
-            } else {
-              WorkingDot()
-            }
+            ConnectionsTab(model: model)
           }
           section("사용 한도") {
             if limitProviders.isEmpty {
@@ -136,7 +113,6 @@ struct OnboardingScreen: View {
     }
     .onAppear {
       model.loadCrews()
-      model.checkCLIUpdates(force: false)
     }
     .onChange(of: model.home?.clients.count) { _, _ in model.loadCrews() }
   }

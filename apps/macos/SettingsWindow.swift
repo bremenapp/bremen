@@ -13,7 +13,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
   func show(_ model: AppModel, tab: SettingsTab = .connections) {
     selection.tab = tab
-    model.checkCLIUpdates(force: false)
     if let window {
       window.makeKeyAndOrderFront(nil)
       return
@@ -96,268 +95,23 @@ private struct SettingsView: View {
 
 // MARK: - Connections
 
-private struct ConnectionsTab: View {
+// Saved connections remain visible while the new connection controls are wired.
+struct ConnectionsTab: View {
   @ObservedObject var model: AppModel
-  @State private var firstLimit = 90.0
-  @State private var configuring: CLIRelease?
-  @State private var configurePercent = 90.0
-
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if let state = model.cliUpdates {
-        ForEach(state.rows) { row in
-          ProviderConnection(
-            model: model, row: row, state: state, firstLimit: $firstLimit,
-            first: row.id == state.rows.first?.id, configure: { configuring = row })
-        }
-        footer(state)
-      } else {
-        HStack(spacing: 8) {
-          WorkingDot()
-          Text("연결 정보를 불러오는 중").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-        }.padding(.vertical, 20)
-      }
-    }
-    .sheet(item: $configuring) { row in configureSheet(row) }
-  }
-
-  private func footer(_ state: CLIUpdateSnapshot) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Rectangle().fill(Palette.rule).frame(height: 1)
-      HStack(alignment: .top, spacing: 12) {
-        Spacer(minLength: 8)
-        if let status = state.busy {
-          HStack(spacing: 6) {
-            WorkingDot()
-            Text(status).font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
-            if state.downloading {
-              SmallButton(title: "취소") { model.cancelCLIUpdate() }.disabled(model.busy)
-            }
-          }
-        } else {
-          SmallButton(title: "업데이트 확인") { model.checkCLIUpdates() }.disabled(model.busy)
+    VStack(alignment: .leading, spacing: 12) {
+      ForEach(model.home?.clients ?? [], id: \.provider) { client in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(["codex": "Codex", "claude": "Claude Code", "gemini": "Antigravity"][client.provider] ?? client.provider)
+            .font(Typeface.text(12.5, .bold)).foregroundStyle(Palette.black)
+          Text(client.executable).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
+            .textSelection(.enabled)
         }
       }
       if let error = model.error {
         Text(error).font(Typeface.text(11.5)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
     }
-    .padding(.top, 2)
-  }
-
-  private func configureSheet(_ row: CLIRelease) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("\(row.name) 계정과 모델 다시 불러오기").font(Typeface.text(14, .bold))
-        .foregroundStyle(Palette.black)
-      Text("지금 로그인된 계정과 쓸 수 있는 모델을 다시 불러와요. 이 제공사의 모든 사용률 상한을 아래 값으로 다시 정하고, 추가 크레딧 허용은 그대로 둬요.")
-        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
-      PercentField(label: "사용률 상한", value: $configurePercent)
-      HStack {
-        Spacer()
-        SmallButton(title: "취소") { configuring = nil }
-        SmallButton(title: "다시 불러오기", primary: true) {
-          model.configureCLIConnection(row, percent: configurePercent)
-          configuring = nil
-        }
-        .disabled(model.busy || model.cliUpdates?.active_work == true
-          || model.cliUpdates?.rows.first(where: { $0.provider == row.provider })?.prepared != nil
-          || !(1...100).contains(configurePercent))
-      }
-    }
-    .padding(22).frame(width: 420)
-  }
-}
-
-struct ProviderConnection: View {
-  @ObservedObject var model: AppModel
-  let row: CLIRelease
-  let state: CLIUpdateSnapshot
-  @Binding var firstLimit: Double
-  var first = false
-  let configure: () -> Void
-  @State private var details = false
-
-  private var connectionError: String? { model.cliConnectionErrors[row.provider] }
-  private var failure: String? { connectionError ?? row.install_error }
-  private var waiting: Bool { row.prepared?.auto_apply == true && row.prepared?.source != nil }
-  private var usageID: String { ProviderID.usage(row.provider) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if !first { Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 4) }
-      HStack(spacing: 10) {
-        Circle().fill(Palette.provider(row.provider)).frame(width: 8, height: 8)
-        Text(row.name).font(Typeface.text(12.5, .bold)).foregroundStyle(Palette.black)
-        Spacer()
-        status
-      }
-      Text(description).font(Typeface.text(12)).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true).padding(.leading, 18)
-        .textSelection(.enabled)
-      cliBar.padding(.leading, 18)
-      notes.padding(.leading, 18)
-    }
-    .padding(.bottom, 12)
-  }
-
-  @ViewBuilder private var status: some View {
-    if failure != nil {
-      Label("확인 필요", systemImage: "exclamationmark.triangle")
-        .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-    } else if waiting {
-      Text(state.active_work ? "작업이 끝나면 업데이트" : "업데이트 적용 중")
-        .font(Typeface.text(12)).foregroundStyle(Palette.ink)
-    } else if row.prepared != nil {
-      Text("연결 준비됨").font(Typeface.text(12)).foregroundStyle(Palette.ink)
-    } else if row.needsAttention {
-      Label("복구 필요", systemImage: "exclamationmark.triangle")
-        .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-    } else if row.executable == nil {
-      Text("연결 안 됨").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-    } else {
-      Label("연결됨", systemImage: "checkmark").font(Typeface.text(12)).foregroundStyle(Palette.ink)
-    }
-  }
-
-  private var description: String {
-    if let connectionError, !connectionError.isEmpty {
-      return "연결을 확인하지 못했어요. 로그인이 필요하면 로그인을 마친 뒤 다시 확인하세요."
-    }
-    if row.install_error != nil {
-      return row.executable == nil
-        ? "설치를 마치지 못했어요. 연결을 눌러 다시 시도하세요."
-        : "업데이트를 적용하지 못했어요. 기존 연결을 그대로 쓰고 있어요."
-    }
-    if row.executable == nil {
-      return "연결하면 Sitta가 지원 버전을 전용 폴더에 설치하고 로그인을 확인해요. 터미널에서 쓰는 CLI는 그대로 둬요."
-    }
-    if !row.managed {
-      return "터미널에 설치된 CLI로 연결돼 있어요. Sitta에서 관리하면 이후 설치와 버전을 Sitta가 맡아요."
-    }
-    let models = (model.home?.catalog ?? []).filter { $0["model"]["provider"].text == usageID }.count
-    let plan = model.activeUsage.first { $0.provider == usageID }?.plan
-    return [plan, models > 0 ? "모델 \(models)개" : nil].compactMap { $0 }.joined(separator: ", ")
-  }
-
-  @ViewBuilder private var cliBar: some View {
-    HStack(spacing: 8) {
-      if row.executable == nil && row.prepared == nil {
-        PercentField(label: "처음 사용률 상한", value: $firstLimit)
-        Spacer(minLength: 8)
-        SmallButton(title: row.actionTitle, primary: true) { model.connectCLI(row, percent: firstLimit) }
-          .disabled(model.busy || state.downloading || !(1...100).contains(firstLimit))
-      } else {
-        Text(row.managed ? "Sitta가 설치한 CLI" : "터미널의 CLI").font(Typeface.text(11.5))
-          .foregroundStyle(Palette.fog)
-        if let installed = row.installed {
-          Text(installed).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
-        }
-        Spacer(minLength: 8)
-        if let prepared = row.prepared {
-          Text("\(prepared.version) 준비됨").font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
-          if !waiting {
-            SmallButton(title: row.executable == nil ? "연결 확인" : "다시 적용", primary: true) {
-              model.connectCLI(row, percent: firstLimit)
-            }.disabled(model.busy || state.active_work || state.downloading)
-          }
-          SmallButton(title: "취소") { model.discardCLIUpdate(row.provider) }
-            .disabled(model.busy || state.downloading)
-        } else if row.offersUpdate || !row.managed {
-          if row.update_available {
-            Text("\(row.recommended) 있음").font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
-          }
-          SmallButton(title: row.actionTitle, primary: true) { model.connectCLI(row, percent: firstLimit) }
-            .disabled(model.busy || state.downloading)
-        } else if failure != nil && row.managed {
-          SmallButton(title: "로그인", primary: true) { model.openCLILogin(row.provider) }
-            .disabled(model.busy || state.active_work)
-        }
-      }
-    }
-    .padding(.leading, 10).padding(.trailing, 6).frame(height: 32)
-    .background(
-      RoundedRectangle(cornerRadius: 7).fill(
-        row.executable == nil && row.prepared == nil ? Color.clear : Palette.paper))
-  }
-
-  @ViewBuilder private var notes: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      if let latest = row.latest, !row.latest_supported {
-        Text("\(latest)도 나왔지만 아직 Sitta가 확인하지 않은 버전이에요.")
-          .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-      }
-      if model.cliLoginOpened.contains(row.provider) {
-        Text("열린 Terminal 창에서 로그인을 마치고 돌아와 연결을 다시 확인하세요.")
-          .font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
-      }
-      HStack(spacing: 12) {
-        if failure != nil {
-          if row.prepared != nil || row.managed {
-            LinkButton(title: "로그인 열기") { model.openCLILogin(row.provider) }
-              .disabled(model.busy || state.active_work)
-          }
-          if row.executable != nil && row.prepared == nil {
-            LinkButton(title: "연결 다시 확인") { model.verifyCLIConnection(row.provider) }
-              .disabled(model.busy || state.active_work)
-          }
-        }
-        if row.can_rollback {
-          LinkButton(title: "이전 연결로 되돌리기") { model.rollbackCLIUpdate(row.provider) }
-            .disabled(state.active_work || state.busy != nil || model.busy)
-        }
-        if row.executable != nil {
-          LinkButton(title: details ? "자세히 닫기" : "자세히", muted: true) {
-            withAnimation(Motion.ease) { details.toggle() }
-          }
-        }
-      }
-      if details { detailList }
-    }
-  }
-
-  private var detailList: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      line("쓰는 버전", row.installed ?? "확인 필요")
-      line("Sitta 권장", row.recommended)
-      if let latest = row.latest { line("최신 출시", latest + (row.latest_supported ? "" : ", 아직 지원 전")) }
-      if let at = row.checked_ms {
-        line("출시 확인", Stamp.time(Int64(at)))
-      }
-      if let error = row.check_error { problem("출시 정보를 확인하지 못했어요: \(error)") }
-      if let error = row.installed_error { problem(error) }
-      if let failure { problem(failure) }
-      HStack(spacing: 12) {
-        Link("출시 내역", destination: row.release_url).font(Typeface.text(11.5))
-          .foregroundStyle(Palette.black)
-        if row.prepared == nil && connectionError == nil {
-          LinkButton(title: "연결 다시 확인") { model.verifyCLIConnection(row.provider) }
-            .disabled(model.busy || state.active_work)
-          if row.managed {
-            LinkButton(title: "다시 로그인") { model.openCLILogin(row.provider) }
-              .disabled(model.busy || state.active_work)
-          }
-        }
-        if row.prepared == nil {
-          LinkButton(title: "계정과 모델 다시 불러오기", action: configure)
-            .disabled(model.busy || state.active_work)
-        }
-      }.padding(.top, 2)
-    }
-    .padding(10)
-    .background(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
-    .textSelection(.enabled)
-  }
-
-  private func line(_ label: String, _ value: String) -> some View {
-    HStack(spacing: 8) {
-      Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).frame(width: 64, alignment: .leading)
-      Text(value).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
-    }
-  }
-  private func problem(_ text: String) -> some View {
-    Text(text).font(Typeface.text(11.5)).foregroundStyle(Palette.red)
-      .fixedSize(horizontal: false, vertical: true)
   }
 }
 

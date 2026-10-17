@@ -373,7 +373,11 @@ pub fn discover(
     let mut models = Vec::new();
     let mut failures = Vec::new();
     for client in clients {
-        match client.discover_with_credits(store, &workspace, policy.allow_claude_credits) {
+        match client.discover_with_credits(
+            store,
+            &workspace,
+            policy.allows_credits(client.provider),
+        ) {
             Ok(discovery) => models.extend(discovery.capabilities()),
             Err(error) => failures.push(format!("{:?}: {error:#}", client.provider)),
         }
@@ -777,7 +781,7 @@ fn model_step(
             let discovery = client.discover_with_credits(
                 store,
                 &store.task(flow.task_id)?.workspace,
-                current_policy.allow_claude_credits,
+                current_policy.allows_credits(client.provider),
             )?;
             let assignment = store.resolve_team_assignment(
                 flow.task_id,

@@ -290,6 +290,8 @@ fn finish_fixture_model(
         flow.task_id,
         request.assignment(flow.team),
         &Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
@@ -1746,6 +1748,8 @@ fn assert_cancelled_legacy_publish_stays_completed(f: &mut CompletedCheck) -> Re
         &[],
         &[],
         &Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "cancelled-migration".into(),
             models: vec![],

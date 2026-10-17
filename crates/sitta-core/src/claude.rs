@@ -29,6 +29,13 @@ use std::{
 };
 use wire::{Wire, RPC_WAIT};
 pub(crate) const CLI_VERSION: &str = "2.1.286";
+fn validate_version(value: &Value) -> Result<()> {
+    let version = text(value, "version")?;
+    ensure!(version == CLI_VERSION,
+        "Claude Code {version}의 인증·과금·권한 프로토콜은 지원하지 않습니다. 지원 버전: {CLI_VERSION}");
+    Ok(())
+}
+
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -44,7 +51,7 @@ fn command(
         executable.is_absolute(),
         "Claude 실행 파일은 절대 경로여야 합니다"
     );
-    let mut s = ProcessCommand::new(executable);
+    let mut s = crate::providers::launcher::command(executable)?;
     s.args = [
         "-p",
         "--input-format",
@@ -381,13 +388,7 @@ fn probe_fast_model(
     configure_speed(&mut spec, true)?;
     let (_guard, mut wire) = metadata_wire(spec, workspace)?;
     let init = initialize(&mut wire)?;
-    ensure!(
-        text(
-            &wire.call("get_binary_version", json!({}), wire::metadata)?,
-            "version"
-        )? == CLI_VERSION,
-        "검증하지 않은 Claude CLI 버전입니다"
-    );
+    validate_version(&wire.call("get_binary_version", json!({}), wire::metadata)?)?;
     ensure!(
         protocol::account(&init)?.0 == account,
         "Claude Fast 조회 계정이 바뀌었습니다"
@@ -479,18 +480,22 @@ impl ClaudeDiscovery {
         workspace: &Path,
         allow_credits: bool,
     ) -> Result<Self> {
+        Self::read_with_progress(store, executable, workspace, allow_credits, &mut |_| {})
+    }
+    pub(crate) fn read_with_progress(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
         let mut spec = command(executable, None, None)?;
         configure_speed(&mut spec, allow_credits)?;
         let (_guard, mut wire) = metadata_wire(spec, workspace)?;
         let init = initialize(&mut wire)?;
-        ensure!(
-            text(
-                &wire.call("get_binary_version", json!({}), wire::metadata)?,
-                "version"
-            )? == CLI_VERSION,
-            "검증하지 않은 Claude CLI 버전입니다"
-        );
+        validate_version(&wire.call("get_binary_version", json!({}), wire::metadata)?)?;
         let (account, plan) = protocol::account(&init)?;
+        progress(crate::providers::ConnectionStage::LoadingModels);
         let models = protocol::models(&init)?;
         validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
         let settings = wire.call("get_settings", json!({}), wire::metadata)?;
@@ -757,13 +762,7 @@ impl ClaudeAttempt {
             protocol::account(&init)?.0 == self.state.account,
             "Claude 로그인 계정이 바뀌었습니다"
         );
-        ensure!(
-            text(
-                &self.rpc(store, "get_binary_version", json!({}))?,
-                "version"
-            )? == CLI_VERSION,
-            "Claude CLI 버전이 바뀌었습니다"
-        );
+        validate_version(&self.rpc(store, "get_binary_version", json!({}))?)?;
         if self
             .assignment
             .selection

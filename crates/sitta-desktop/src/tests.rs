@@ -863,6 +863,30 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     replies.insert("home".into(), host.home(None)?);
+    let (_connection_fixture, mut connection_host) = fixture()?;
+    connection_host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_connected".into(),
+        connection_result(&mut connection_host)?,
+    );
+    connection_host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: Some(PathBuf::from("/missing/sitta-cli")),
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_connection_failed".into(),
+        connection_result(&mut connection_host)?,
+    );
+
     replies.insert("view".into(), host.current(None)?);
     replies.insert("action".into(), action);
     replies.insert(
@@ -973,7 +997,26 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 71);
+    assert_eq!(requests.len(), 69);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::BeginConnection {
+        provider: Provider::Codex, executable: None, workspace: None, max_percent: 90.0, limits
+    } if limits.is_empty())));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ConnectionStatus {})));
+    for (provider, allowed) in [
+        (Provider::Codex, true),
+        (Provider::Claude, true),
+        (Provider::Gemini, false),
+    ] {
+        assert!(requests
+            .iter()
+            .any(|r| matches!(r, Request::SetProviderCredits {
+            provider: found, allowed: value
+        } if *found == provider && *value == allowed)));
+    }
     for name in [Some("계약 프로젝트"), Some(""), None] {
         assert!(requests.iter().any(|r| matches!(r,
             Request::RenameProject { project, name: value }
@@ -3007,7 +3050,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
 }
 
 #[test]
-fn cli_switch_and_rollback_preserve_limits_roles_and_saved_connection() -> Result<()> {
+fn reconnect_preserves_limits_roles_and_saved_connection() -> Result<()> {
     let (p, mut host) = fixture()?;
     let original = host.settings.runtime.clients[0].clone();
     let windows = host.settings.runtime.policy.models[0]
@@ -3018,49 +3061,25 @@ fn cli_switch_and_rollback_preserve_limits_roles_and_saved_connection() -> Resul
     host.set_limits(Provider::Codex, &windows)?;
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
     let team = serde_json::to_value(host.store.default_team()?)?;
-    let replacement = original.executable.with_file_name("updated-peer");
+    let replacement = original.executable.with_file_name("another-peer");
     fs::copy(&original.executable, &replacement)?;
-    host.switch_cli(
-        Client {
-            provider: Provider::Codex,
-            executable: replacement.clone(),
-        },
-        None,
-    )?;
+    host.switch_cli(Client {
+        provider: Provider::Codex,
+        executable: replacement.clone(),
+    })?;
     assert_eq!(host.settings.runtime.clients[0].executable, replacement);
-    assert_eq!(
-        host.settings.previous_clients[0].executable,
-        original.executable
-    );
-    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-    assert_eq!(serde_json::to_value(host.store.default_team()?)?, team);
     host.dispatch(Request::VerifyCliConnection {
         provider: Provider::Codex,
     })?;
-    assert_eq!(
-        host.settings.previous_clients[0].executable,
-        original.executable
-    );
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     assert_eq!(serde_json::to_value(host.store.default_team()?)?, team);
-    host.dispatch(Request::RollbackCliUpdate {
-        provider: Provider::Codex,
-    })?;
-    assert_eq!(
-        host.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.settings.runtime.clients[0].executable, replacement);
     assert_eq!(
-        reopened.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    assert_eq!(
-        reopened.settings.previous_clients[0].executable,
-        replacement
+        serde_json::to_value(&reopened.settings.runtime.policy)?,
+        policy
     );
     Ok(())
 }
@@ -3071,13 +3090,12 @@ fn cli_switch_failure_does_not_replace_connection_or_spending_policy() -> Result
     let original = host.settings.runtime.clients[0].clone();
     let before = fs::read(p.root.path().join("settings.json"))?;
     fs::write(original.executable.parent().unwrap().join("mode"), "apikey")?;
-    assert!(host.switch_cli(original.clone(), None).is_err());
+    assert!(host.switch_cli(original.clone()).is_err());
     assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
     assert_eq!(
         host.settings.runtime.clients[0].executable,
         original.executable
     );
-    assert!(host.settings.previous_clients.is_empty());
     Ok(())
 }
 
@@ -3087,10 +3105,7 @@ fn cli_switch_cannot_replace_a_running_runtime() -> Result<()> {
     let original = host.settings.runtime.clients[0].clone();
     run(&mut host)?;
     assert!(host.runtime.has_active_work());
-    let error = host
-        .switch_cli(original.clone(), None)
-        .unwrap_err()
-        .to_string();
+    let error = host.switch_cli(original.clone()).unwrap_err().to_string();
     assert!(error.contains("실행 중인 작업"), "{error}");
     assert_eq!(
         host.settings.runtime.clients[0].executable,
@@ -3671,5 +3686,376 @@ fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result
             .is_none());
         host.dispatch(Request::Shutdown {})?;
     }
+    Ok(())
+}
+
+fn connection_result(host: &mut AppHost) -> Result<Value> {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let home = host.dispatch(Request::ConnectionStatus {})?;
+        if matches!(
+            home["connection"]["stage"].as_str(),
+            Some("connected" | "failed")
+        ) {
+            return Ok(home);
+        }
+        ensure!(Instant::now() < until, "connection did not settle: {home}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn shutdown_stops_running_work_before_waiting_for_connection_metadata() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, mut host) = fixture()?;
+    let stalled = p.root.path().join("stalled-cli");
+    let release = p.root.path().join("release-metadata");
+    fs::write(
+        &stalled,
+        format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do /bin/sleep .05; done\n",
+            release.display()
+        ),
+    )?;
+    fs::set_permissions(&stalled, fs::Permissions::from_mode(0o700))?;
+    command(&p, &host, "import time; open('started','w').close(); time.sleep(1); open('late-write','w').close(); time.sleep(30)")?;
+    host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: Some(stalled),
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    run(&mut host)?;
+    let pending = wait(&host, |snapshot| snapshot.pending.is_some())?;
+    respond(&mut host, &pending)?;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !p.workspace.join("started").exists() {
+        ensure!(Instant::now() < until, "writer did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let unblock = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        fs::write(release, "")
+    });
+    let shutdown = host.dispatch(Request::Shutdown {});
+    unblock.join().unwrap()?;
+    shutdown?;
+    assert!(!host.runtime.has_active_work());
+    assert!(!p.workspace.join("late-write").exists());
+    Ok(())
+}
+
+#[test]
+fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let client = host.settings.runtime.clients[0].clone();
+    let root = client.executable.parent().unwrap();
+    let saved = fs::read(p.root.path().join("settings.json"))?;
+    fs::write(root.join("mode"), "pause-model-list")?;
+    let begin = host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    })?;
+    assert_eq!(begin["connection"]["stages"][0], "finding_executable");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !root.join("models-ready").exists() {
+        ensure!(Instant::now() < until, "model metadata did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let during = host.dispatch(Request::ConnectionStatus {})?;
+    assert_eq!(during["connection"]["stage"], "loading_models");
+    assert_eq!(
+        during["connection"]["stages"],
+        json!(["finding_executable", "checking_login", "loading_models"])
+    );
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    fs::write(root.join("models-release"), "")?;
+    let done = connection_result(&mut host)?;
+    assert_eq!(done["connection"]["stage"], "connected");
+    assert_eq!(done["connection"]["cli_version"], "0.159.2");
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    assert_eq!(
+        done["connections"][0]["inheritance"],
+        done["connection"]["inheritance"]
+    );
+    assert!(!root.join("turn-requests").exists());
+    Ok(())
+}
+
+#[test]
+fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let saved = fs::read(p.root.path().join("settings.json"))?;
+    let task = host.store.task(p.task.id)?;
+    host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: Some(p.root.path().join("missing")),
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    })?;
+    let failed = connection_result(&mut host)?;
+    assert_eq!(failed["connection"]["stage"], "failed");
+    assert_eq!(failed["connection"]["failed_stage"], "finding_executable");
+    assert!(failed["connection"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("실행"));
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    assert_eq!(host.store.task(p.task.id)?.workspace, task.workspace);
+    let client = host.settings.runtime.clients[0].clone();
+    fs::write(client.executable.parent().unwrap().join("mode"), "apikey")?;
+    host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    })?;
+    let failed = connection_result(&mut host)?;
+    assert_eq!(failed["connection"]["failed_stage"], "checking_login");
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    Ok(())
+}
+
+#[test]
+fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let original = host.settings.runtime.clients[0].clone();
+    let installed = p.root.path().join("cli/old/release/codex");
+    fs::create_dir_all(installed.parent().unwrap())?;
+    fs::copy(&original.executable, &installed)?;
+    let settings_path = p.root.path().join("settings.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
+    saved["runtime"]["clients"][0]["executable"] = json!(installed);
+    saved["previous_clients"] = json!([original]);
+    saved["runtime"]["policy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allow_codex_credits");
+    saved["runtime"]["policy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allow_gemini_credits");
+    fs::write(&settings_path, serde_json::to_vec(&saved)?)?;
+    fs::write(p.root.path().join("cli/releases.json"), "[]")?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.settings.runtime.clients[0].executable, installed);
+    assert!(installed.is_file());
+    assert_eq!(
+        reopened.store.task(p.task.id)?.workspace,
+        p.workspace.canonicalize()?
+    );
+    let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
+    assert!(migrated.get("previous_clients").is_none());
+    assert!(!reopened.settings.runtime.policy.allow_codex_credits);
+    assert!(!reopened.settings.runtime.policy.allow_gemini_credits);
+    assert!(!p.root.path().join("cli/releases.json").exists());
+    for op in [
+        "cli_updates",
+        "prepare_cli_login",
+        "check_cli_updates",
+        "install_cli_update",
+        "apply_cli_update",
+        "rollback_cli_update",
+        "cancel_cli_update",
+        "discard_cli_update",
+    ] {
+        assert!(serde_json::from_value::<Request>(json!({
+            "op":op, "provider":"codex", "version":"0.159.2", "force":true
+        }))
+        .is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for relocated in [false, true] {
+        let (p, mut host) = fixture()?;
+        let client = host.settings.runtime.clients[0].clone();
+        let task = serde_json::to_value(host.store.task(p.task.id)?)?;
+        host.dispatch(Request::Shutdown {})?;
+        drop(host);
+        let external = tempfile::tempdir()?;
+        let root = p.root.path().join("cli");
+        if relocated {
+            std::os::unix::fs::symlink(external.path(), &root)?;
+        } else {
+            fs::create_dir(&root)?;
+        }
+        let unused = root.join("codex-unused");
+        fs::create_dir(&unused)?;
+        fs::write(
+            unused.join(".sitta-cli-owned"),
+            b"Sitta CLI installation v1\n",
+        )?;
+        fs::write(unused.join("codex"), b"retired distribution")?;
+        fs::write(root.join("releases.json"), b"[]")?;
+        let settings_path = p.root.path().join("settings.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
+        saved["previous_clients"] = json!([client]);
+        fs::write(&settings_path, serde_json::to_vec(&saved)?)?;
+        if !relocated {
+            fs::set_permissions(&unused, fs::Permissions::from_mode(0o500))?;
+        }
+        let reopened = AppHost::open(p.root.path());
+        // Restore permissions before assertions so fixture cleanup always works.
+        fs::set_permissions(&unused, fs::Permissions::from_mode(0o700))?;
+        let reopened = reopened?;
+        assert_eq!(
+            reopened.settings.runtime.clients[0].executable,
+            client.executable
+        );
+        assert_eq!(serde_json::to_value(reopened.store.task(p.task.id)?)?, task);
+        assert!(unused.join("codex").is_file());
+        assert!(root.join("releases.json").is_file());
+        let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
+        assert!(migrated.get("previous_clients").is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Result<()> {
+    let p = Project::new()?;
+    let mut host = AppHost::open(p.root.path())?;
+    for provider in [Provider::Codex, Provider::Gemini, Provider::Claude] {
+        assert!(!host.settings.runtime.policy.allows_credits(provider));
+        host.dispatch(Request::SetProviderCredits {
+            provider,
+            allowed: true,
+        })?;
+        assert!(host.settings.runtime.policy.allows_credits(provider));
+    }
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    for provider in [Provider::Codex, Provider::Gemini, Provider::Claude] {
+        assert!(host.settings.runtime.policy.allows_credits(provider));
+        host.dispatch(Request::SetProviderCredits {
+            provider,
+            allowed: false,
+        })?;
+        assert!(!host.settings.runtime.policy.allows_credits(provider));
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    let account = host.settings.catalog[0].model.account.clone();
+    let original: String = db.query_row(
+        "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
+        [&account],
+        |row| row.get(0),
+    )?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
+    let team = host.store.default_team()?;
+    let role = team.config.roles[0].definition.unwrap().id;
+    let saved: ExecutionSnapshot =
+        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
+            expected: team.reference,
+            role,
+            speed: Some(Speed::Ultrafast),
+        })?)?;
+    let roles = serde_json::to_value(host.store.roles()?)?;
+    let task = serde_json::to_value(host.store.task(p.task.id)?)?;
+    host.settings.runtime.clients[0].executable = p.root.path().join("offline-codex");
+    for (plan, ordinary, available, expected) in [
+        (
+            Some("enterprise"),
+            Some(true),
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+            vec![Speed::Standard, Speed::Fast],
+        ),
+        (
+            Some("edu"),
+            Some(true),
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+            vec![Speed::Standard],
+        ),
+        (
+            Some("pro"),
+            Some(false),
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+            vec![Speed::Standard],
+        ),
+        (
+            Some("pro"),
+            Some(true),
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+        ),
+        (
+            Some("pro"),
+            Some(true),
+            vec![Speed::Standard],
+            vec![Speed::Standard],
+        ),
+        (
+            None,
+            Some(true),
+            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
+            vec![Speed::Standard],
+        ),
+    ] {
+        let mut snapshot: Value = serde_json::from_str(&original)?;
+        snapshot["plan"] = json!(plan);
+        snapshot["ordinary_usage_allowed"] = json!(ordinary);
+        db.execute(
+            "UPDATE provider_snapshots SET data=?1 WHERE provider='openai' AND account=?2",
+            rusqlite::params![serde_json::to_string(&snapshot)?, account],
+        )?;
+        host.settings.runtime.policy.allow_codex_credits = true;
+        host.settings.catalog[0].speeds = available.clone();
+        host.settings.catalog[0].unavailable_speeds.clear();
+        host.dispatch(Request::SetProviderCredits {
+            provider: Provider::Codex,
+            allowed: false,
+        })?;
+        assert_eq!(
+            host.settings.catalog[0].speeds, expected,
+            "{plan:?}/{ordinary:?}"
+        );
+        for speed in available
+            .into_iter()
+            .filter(|speed| !expected.contains(speed))
+        {
+            assert!(
+                host.settings.catalog[0]
+                    .unavailable_speeds
+                    .iter()
+                    .any(|s| s.value == speed
+                        && s.reason == SpeedUnavailableReason::CreditsNotAllowed)
+            );
+            assert!(host
+                .dispatch(Request::SetRoleSpeed {
+                    expected: saved.reference,
+                    role,
+                    speed: Some(speed)
+                })
+                .is_err());
+        }
+        assert_eq!(host.store.default_team()?, saved);
+        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
+        assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
+    }
+    db.execute("DELETE FROM provider_snapshots WHERE provider='openai'", [])?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    host.dispatch(Request::SetProviderCredits {
+        provider: Provider::Codex,
+        allowed: false,
+    })?;
+    assert_eq!(host.settings.catalog[0].speeds, vec![Speed::Standard]);
     Ok(())
 }

@@ -56,10 +56,14 @@ pub(super) fn same_account(account: &mut Option<String>, v: &Value) -> Result<()
     *account = Some(next.into());
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn settings(v: &Value, native: bool) -> Result<()> {
+    settings_with_credits(v, native, false)
+}
+pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool) -> Result<()> {
     let c = &v["config"];
     ensure!(
-        c["useG1Credits"] == false
+        c["useG1Credits"].as_bool() == Some(allow_credits)
             && c["toolPermission"] == "strict"
             && c["modelProvider"].as_str().is_some_and(str::is_empty)
             && c["gcp"].is_null()
@@ -149,7 +153,11 @@ pub struct GeminiQuota {
     #[serde(default)]
     pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
-    pub credits_disabled_ms: i64,
+    /// Verified effective useG1Credits value, bound to this account observation.
+    #[serde(default)]
+    pub credits_enabled: bool,
+    #[serde(alias = "credits_disabled_ms")]
+    pub credits_checked_ms: i64,
     pub blocked_until_ms: Option<i64>,
     #[serde(default)]
     pub unsupported: Option<GeminiQuotaRejection>,
@@ -169,6 +177,10 @@ impl GeminiQuota {
                 && self.observations.len() == 1,
             "Gemini 한도를 다시 확인해야 합니다"
         );
+        ensure!(
+            !self.credits_enabled || policy.allow_gemini_credits,
+            "Antigravity 추가 크레딧 사용이 허용되지 않았습니다"
+        );
         authorize(policy, assignment, &self.observations, at)?;
         let rule = policy
             .models
@@ -179,9 +191,9 @@ impl GeminiQuota {
             rule.limits.len() == 1
                 && rule.limits[0].window == "gemini-weekly"
                 && self.observations[0].bucket.window == "gemini-weekly"
-                && self.credits_disabled_ms >= 0
-                && self.credits_disabled_ms <= at
-                && at - self.credits_disabled_ms <= rule.limits[0].max_age_ms,
+                && self.credits_checked_ms >= 0
+                && self.credits_checked_ms <= at
+                && at - self.credits_checked_ms <= rule.limits[0].max_age_ms,
             "Gemini 실제 한도 구간·추가 과금 설정을 확인해야 합니다"
         );
         Ok(())
@@ -322,7 +334,8 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
     Ok(GeminiQuota {
         display_windows: Some(display_windows),
         observations: vec![observation.context("Gemini 주간 한도가 없습니다")?],
-        credits_disabled_ms: at,
+        credits_checked_ms: at,
+        credits_enabled: false,
         blocked_until_ms: None,
         unsupported: None,
     })

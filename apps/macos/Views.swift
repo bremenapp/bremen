@@ -206,14 +206,6 @@ struct WorkspaceView: View {
         Spacer()
         Button("제공사 연결") { SettingsWindowController.shared.show(model) }
       }.padding(10).background(Palette.sheet)
-    } else if model.cliUpdates?.rows.contains(where: { $0.offersUpdate }) == true {
-      HStack {
-        Text(model.cliUpdates?.rows.contains(where: \.needsAttention) == true
-          ? "제공사 연결을 복구해야 합니다."
-          : "제공사 업데이트가 준비됐어요.").font(.caption)
-        Spacer()
-        Button("업데이트 보기") { SettingsWindowController.shared.show(model) }
-      }.padding(10).background(Palette.sheet)
     }
   }
 

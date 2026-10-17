@@ -28,9 +28,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
     }
   }
-  func applicationDidBecomeActive(_ notification: Notification) {
-    model.checkCLIUpdates(force: false)
-  }
   @objc func showWindow() {
     if let window {
       window.makeKeyAndOrderFront(nil)

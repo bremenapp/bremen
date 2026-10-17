@@ -52,6 +52,9 @@ def metadata(method, i):
         bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
         if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
+        if mode() == 'credits-ready':
+            bucket['credits'] = {'hasCredits':True, 'unlimited':False, 'balance':'10'}
+            bucket['spendControlReached'] = False
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
@@ -184,6 +187,9 @@ for line in sys.stdin:
         reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})
     elif metadata(method, i): pass
     elif method == 'model/list':
+        if mode() == 'pause-model-list':
+            (root/'models-ready').touch()
+            while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
         if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
         if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):

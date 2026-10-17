@@ -14,7 +14,7 @@ mod test_support;
 mod storage;
 
 #[cfg(target_os = "macos")]
-mod cli_updates;
+mod connections;
 
 #[cfg(target_os = "macos")]
 mod task_creation;
