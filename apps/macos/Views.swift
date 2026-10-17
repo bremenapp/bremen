@@ -152,6 +152,10 @@ struct WorkspaceView: View {
       newTaskIn: { project in
         startNewTask()
         model.selectProject(project)
+      },
+      newChat: {
+        startNewTask()
+        model.selectNoFolder()
       }, fullScreen: fullScreen, search: searchTasks)
   }
 
@@ -171,7 +175,9 @@ struct WorkspaceView: View {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
               title: "Move the task to Trash?",
-              message: "A running task stops. History and Sitta's worktrees can be restored for 30 days; your project folder stays as it is.",
+              message: model.isChat(id)
+                ? "A running chat stops. It can be restored for 30 days."
+                : "A running task stops. History and Sitta's worktrees can be restored for 30 days; your project folder stays as it is.",
               action: "Move to Trash"
             ) { model.trashTask(task.id) }
           }
@@ -217,6 +223,7 @@ struct WorkspaceView: View {
     return TrunkView.column(for: width - side - pane - 48)
   }
   private func project(_ id: Int64) -> String {
+    if model.isChat(id) { return "" }
     let path = model.taskRows.first { $0.id == id }?.project ?? ""
     return model.projectName(path)
   }
@@ -274,7 +281,7 @@ struct TaskInfo: View {
           }
         }
       }
-      if let workspace = model.workspace {
+      if let workspace = model.workspace, !model.isChat(model.selected) {
         section("Location") {
           HStack(spacing: 8) {
             Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")

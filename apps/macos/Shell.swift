@@ -19,8 +19,9 @@ struct Sidebar: View {
   // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
   var compact = false
   var toggle: () -> Void = {}
-  // A new task that starts in the given project.
+  // A new task that starts in the given project, or without a folder.
   var newTaskIn: (String) -> Void = { _ in }
+  var newChat: () -> Void = {}
   // In full screen the traffic lights are gone; the toggle takes their place.
   var fullScreen = false
   // Search from the rail opens the full sidebar first.
@@ -114,6 +115,25 @@ struct Sidebar: View {
                 .disabled(model.busy || model.closing)
               }
             }
+            if !chats.isEmpty {
+              ProjectHeader(
+                path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
+                fold: { toggleFold(Self.chatsKey) }, newTask: newChat
+              )
+              .disabled(model.closing || model.busy)
+              ForEach(folded(Self.chatsKey) ? [] : chats) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil,
+                  now: context.date, selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
+              }
+            }
             hiddenRow
             if searching && !query.isEmpty && rows.isEmpty {
               Text("No tasks match ‘\(query)’")
@@ -165,6 +185,18 @@ struct Sidebar: View {
               }
               .disabled(model.busy || model.closing)
             }
+          }
+          if !chats.isEmpty { Color.clear.frame(height: 10) }
+          ForEach(chats) { task in
+            RailTask(
+              task: task, project: "Chats", selected: model.selected == task.id,
+              unread: unread(task), selection: selection
+            ) {
+              markSeen(task)
+              opened()
+              model.openTask(task.id, prepare: !task.prepared)
+            }
+            .disabled(model.busy || model.closing)
           }
         }
         .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
@@ -260,18 +292,24 @@ struct Sidebar: View {
   // Hidden projects leave the sidebar; their tasks and history stay.
   private var projects: [String] {
     var seen: [String] = []
-    for task in rows where !seen.contains(task.project) && !model.projectHidden(task.project) {
+    for task in rows
+    where !model.isChat(task.id) && !seen.contains(task.project) && !model.projectHidden(task.project) {
       seen.append(task.project)
     }
     return seen
   }
   private var hiddenProjects: [String] {
     var seen: [String] = []
-    for task in model.taskRows where !seen.contains(task.project) && model.projectHidden(task.project) {
+    for task in model.taskRows
+    where !model.isChat(task.id) && !seen.contains(task.project) && model.projectHidden(task.project) {
       seen.append(task.project)
     }
     return seen
   }
+  // Tasks started without a folder, after the projects.
+  private var chats: [TaskRow] { rows.filter { model.isChat($0.id) } }
+  // Folding shares the project set; no folder path can be this key.
+  private static let chatsKey = "chats"
   // One quiet row brings a hidden project back.
   @ViewBuilder private var hiddenRow: some View {
     if !hiddenProjects.isEmpty && !searching {
@@ -432,16 +470,17 @@ private struct RailTask: View {
 
 // A project in the sidebar: fold its tasks, start another task in it, rename
 // it in place, hide it or reveal its folder. The full path is the tooltip.
+// A project's header, or the Chats header when path is nil.
 private struct ProjectHeader: View {
-  let path: String
+  let path: String?
   let name: String
   let count: Int
   let folded: Bool
   let fold: () -> Void
   let newTask: () -> Void
   // nil clears the name back to the folder's.
-  let rename: (String?) -> Void
-  let hide: () -> Void
+  var rename: (String?) -> Void = { _ in }
+  var hide: () -> Void = {}
   @State private var hovering = false
   @State private var editing = false
   @State private var draft = ""
@@ -449,7 +488,7 @@ private struct ProjectHeader: View {
   var body: some View {
     HStack(spacing: 4) {
       if editing {
-        TextField((path as NSString).lastPathComponent, text: $draft)
+        TextField(folder, text: $draft)
           .textFieldStyle(.plain).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
           .focused($focused)
           .onSubmit(save)
@@ -471,13 +510,14 @@ private struct ProjectHeader: View {
           .frame(height: 26).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .tip(path)
+        .tip(path ?? "Tasks without a project folder")
         .accessibilityLabel("\(name), \(count) tasks, " + (folded ? "collapsed" : "expanded"))
         Group {
           Button(action: newTask) {
             Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
           }
-          .buttonStyle(.tactile(.ghost, radius: 6)).tip("New task in \(name)").accessibilityLabel("New task in \(name)")
+          .buttonStyle(.tactile(.ghost, radius: 6)).tip(newTaskLabel).accessibilityLabel(newTaskLabel)
+          if let path {
           Menu {
             Button("Rename…") {
               draft = name
@@ -494,6 +534,7 @@ private struct ProjectHeader: View {
           }
           .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
           .accessibilityLabel("\(name) menu")
+          }
         }
         .foregroundStyle(Palette.fog)
         .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
@@ -502,10 +543,11 @@ private struct ProjectHeader: View {
     .padding(.leading, 12).padding(.trailing, 14).padding(.top, 10)
     .onHover { hovering = $0 }
   }
+  private var folder: String { ((path ?? "") as NSString).lastPathComponent }
+  private var newTaskLabel: String { path == nil ? "New chat" : "New task in \(name)" }
   private func save() {
     editing = false
     let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let folder = (path as NSString).lastPathComponent
     guard trimmed != name else { return }
     rename(trimmed.isEmpty || trimmed == folder ? nil : trimmed)
   }
@@ -961,7 +1003,9 @@ struct TaskHeader: View {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
           titleText.fixedSize()
-          Text(project).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).lineLimit(1).fixedSize()
+          if !project.isEmpty {
+            Text(project).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).lineLimit(1).fixedSize()
+          }
         }
         titleText.truncationMode(.tail)
       }

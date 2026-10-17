@@ -72,15 +72,19 @@ final class AppModel: ObservableObject {
   private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
+  // Set once the user picks a folder or No folder; until then the first project is used.
+  private var projectChosen = false
   private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
   private var creationPolling = false
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
-  // A task still being created cannot be opened or trashed yet.
+  // Project tasks and chats. A task still being created cannot be opened or trashed yet.
   var taskRows: [TaskRow] {
     let reserved = creation?.active == true ? creation?.progress?.task_id : nil
-    return (home?.tasks ?? []).filter { $0.id != reserved }
+    return ((home?.tasks ?? []) + (home?.chats ?? [])).filter { $0.id != reserved }
   }
+  // Chats run in a workspace Sitta manages; their project path is internal.
+  func isChat(_ id: Int64?) -> Bool { home?.chats.contains { $0.id == id } ?? false }
   var teams: [TeamRow] { home?.teams ?? [] }
   var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
@@ -180,10 +184,11 @@ final class AppModel: ObservableObject {
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
-    if project.isEmpty, let first = value.projects.first { selectProject(first) }
+    if !projectChosen, project.isEmpty, let first = value.projects.first { selectProject(first) }
   }
   /// Read the project's branches; a new project starts from its default branch.
   func selectProject(_ path: String) {
+    projectChosen = true
     if project != path { base = "" }
     project = path
     projectInfo = nil
@@ -198,6 +203,8 @@ final class AppModel: ObservableObject {
       }
     }
   }
+  // A new task without a folder starts as a chat.
+  func selectNoFolder() { selectProject("") }
   func renameProject(_ path: String, to name: String?) {
     submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
   }
@@ -578,7 +585,9 @@ final class AppModel: ObservableObject {
       let crew = crew
         ?? teams.first(where: { $0.reference.id == selectedTeam }).map({ .team($0.reference) })
     else { return }
-    submit(NativeRequests.CreateCrewTask(project: project, base: base, crew: crew, request: request)) {
+    submit(NativeRequests.CreateCrewTask(
+        project: project.isEmpty ? nil : project, base: project.isEmpty ? "" : base, crew: crew,
+        request: request)) {
       self.creation = nil
       self.creationDone = (request, done)
       self.applyCreation($0)

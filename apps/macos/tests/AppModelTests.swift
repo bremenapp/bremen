@@ -589,6 +589,25 @@ private func checkCreateTaskDrafts() {
   precondition(model.creation?.state == "failed" && model.creation?.retained_task_id == 9)
   model.dismissCreation()
   precondition(model.creation == nil && model.newRequest == "again")
+
+  // No folder starts a chat: no project or base, and a later Home keeps the choice.
+  guard case .object(var chatHome) = home else { preconditionFailure() }
+  chatHome["projects"] = .array([.string("/dev/app")])
+  chatHome["chats"] = .array([
+    fixtureJSON(#"{"id":5,"request":"Quick question","state":"Ready","prepared":true,"workspace":"/data/chats/task-5","project":"/data/chats/task-5","status":null,"last_activity_ms":null}"#)
+  ])
+  model.selectNoFolder()
+  model.refreshHome()
+  native.reply("home", .object(chatHome))
+  precondition(model.project.isEmpty && model.isChat(5) && !model.isChat(1))
+  precondition(model.taskRows.contains { $0.id == 5 })
+  model.createTask {}
+  let chat = native.request("create_crew_task")
+  guard case .object(let chatFields) = chat, chatFields["project"] == nil, chat["base"].text.isEmpty
+  else { preconditionFailure("chat sent a project") }
+  native.reply("create_crew_task", creation("c5", "creating"))
+  model.cancelCreation()
+  native.reply("cancel_task_creation", creation("c5", "cancelled"))
   model.detached()
   native.reply("detach", .object(["detached": .bool(true)]))
 }
