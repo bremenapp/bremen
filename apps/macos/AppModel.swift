@@ -595,6 +595,27 @@ final class AppModel: ObservableObject {
       self.updateHome($0)
     }
   }
+  // A connected login is named by its account, a registration awaiting login by its profile.
+  func renameAccount(_ client: ClientConfiguration, to label: String) {
+    submit(NativeRequests.RenameAccount(
+      provider: client.provider, account: client.account,
+      profile: client.account == nil ? client.profile : nil, label: label)
+    ) { self.updateHome($0) }
+  }
+  // Without confirmed uses this only previews what removal would clear. The
+  // confirmation echoes that preview; a changed setting is refused and previewed again.
+  func removeAccount(
+    _ client: ClientConfiguration, confirmed: [AccountUse]? = nil,
+    preview: @escaping @MainActor @Sendable ([AccountUse]) -> Void = { _ in }
+  ) {
+    submit(NativeRequests.RemoveAccount(
+      provider: client.provider, account: client.account,
+      profile: client.account == nil ? client.profile : nil, confirmed_uses: confirmed)
+    ) { reply in
+      self.updateHome(reply.home)
+      if reply.removed { self.loadCrews() } else { preview(reply.uses) }
+    }
+  }
   func cancelConnection() {
     submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
   }

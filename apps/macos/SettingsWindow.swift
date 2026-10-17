@@ -51,6 +51,7 @@ enum ProviderID {
 private struct SettingsView: View {
   @ObservedObject var model: AppModel
   @ObservedObject var selection: SettingsSelection
+  @StateObject private var modal = ModalCenter()
 
   var body: some View {
     VStack(spacing: 0) {
@@ -72,6 +73,7 @@ private struct SettingsView: View {
     }
     .frame(width: 600, height: 560)
     .background(Palette.sheet)
+    .modalHost(modal)
   }
 
   private func tab(_ value: SettingsTab, _ title: String, _ symbol: String) -> some View {
@@ -217,8 +219,12 @@ private struct AccountRow: View {
   let client: ClientConfiguration
   let progress: CLIConnectionProgress?
   let busyElsewhere: Bool
+  @EnvironmentObject private var modal: ModalCenter
   @State private var details = false
   @State private var hover = false
+  @State private var renaming = false
+  @State private var draft = ""
+  @FocusState private var nameFocused: Bool
 
   private var usageProvider: String { ProviderID.usage(client.provider) }
   private var mine: CLIConnectionProgress? {
@@ -244,9 +250,22 @@ private struct AccountRow: View {
           .background(Circle().fill(Palette.provider(usageProvider)))
           .opacity(client.account == nil ? 0.45 : 1)
         VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 7) {
-            Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
-            if let plan = usage?.plan { PlanBadge(plan: plan) }
+          if renaming {
+            TextField(name, text: $draft)
+              .textFieldStyle(.plain).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+              .focused($nameFocused)
+              .onSubmit(saveName)
+              .onExitCommand { renaming = false }
+              .onChange(of: nameFocused) { _, focused in if !focused && renaming { saveName() } }
+              .padding(.horizontal, 6).frame(width: 200, height: 24)
+              .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
+              .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+              .accessibilityLabel("Account name")
+          } else {
+            HStack(spacing: 7) {
+              Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+              if let plan = usage?.plan { PlanBadge(plan: plan) }
+            }
           }
           subtitle
         }
@@ -293,6 +312,7 @@ private struct AccountRow: View {
         model.beginAccountLogin(client.provider, label: name, profile: client.profile)
       }
       .disabled(busyElsewhere || model.busy)
+      menu
     } else {
       if let usage, let top = model.busiest(usage) {
         HStack(spacing: 4) {
@@ -302,19 +322,98 @@ private struct AccountRow: View {
         }
         .font(Typeface.text(12)).monospacedDigit()
       }
-      Menu {
+      menu
+    }
+  }
+
+  private var menu: some View {
+    Menu {
+      if client.account != nil {
         Button("Check again") { model.beginConnection(client.provider, account: client.account) }
           .disabled(busyElsewhere)
-        Button("Show in Finder") {
-          NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])
-        }
-      } label: {
-        Image(systemName: "ellipsis").font(.system(size: 12)).frame(width: 28, height: 28).contentShape(Rectangle())
       }
-      .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
-      .foregroundStyle(Palette.fog).disabled(model.busy)
-      .accessibilityLabel("\(name) account menu")
+      Button("Rename…") {
+        draft = client.label ?? ""
+        renaming = true
+        nameFocused = true
+      }
+      Button("Show in Finder") {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])
+      }
+      Divider()
+      Button("Remove…", role: .destructive) {
+        model.removeAccount(client) { uses in confirmRemoval(uses) }
+      }
+    } label: {
+      Image(systemName: "ellipsis").font(.system(size: 12)).frame(width: 28, height: 28).contentShape(Rectangle())
     }
+    .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
+    .foregroundStyle(Palette.fog).disabled(model.busy)
+    .accessibilityLabel("\(name) account menu")
+  }
+
+  private func saveName() {
+    renaming = false
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed != client.label else { return }
+    model.renameAccount(client, to: trimmed)
+  }
+
+  // The preview names every saved setting that loses this account's models.
+  private func confirmRemoval(_ uses: [AccountUse]) {
+    let lines = AccountUseText.lines(uses)
+    let login = client.profile == nil
+      ? "Your CLI stays signed in." : "Sitta deletes this account's sign-in."
+    modal.present {
+      DialogCard(
+        title: "Remove \(name)?",
+        message: lines.isEmpty
+          ? "\(login) Task history stays."
+          : "These settings will need a new model. \(login) Task history stays.",
+        extra: {
+          if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+              ForEach(lines.prefix(6), id: \.self) { line in
+                Text(line).font(Typeface.text(12.5)).foregroundStyle(Palette.black).lineLimit(1)
+              }
+              if lines.count > 6 {
+                Text("\(lines.count - 6) more").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              }
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+          }
+        }
+      ) {
+        Button("Cancel") { modal.dismiss() }
+          .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
+        Button("Remove") {
+          modal.dismiss()
+          model.removeAccount(client, confirmed: uses)
+        }
+        .buttonStyle(DialogButton(kind: .destructive)).keyboardShortcut(.defaultAction)
+      }
+    }
+  }
+}
+
+// One line per saved setting, as the crew screen names it. A crew role that
+// inherits its role default is covered by that role's line.
+enum AccountUseText {
+  static func lines(_ uses: [AccountUse]) -> [String] {
+    var seen: [String] = []
+    for use in uses {
+      let line: String? = switch use {
+      case .roleModel(_, let name, _): "\(name) · role default"
+      case .roleConversation(_, let name, _): "\(name) · conversation"
+      case .crewModel(_, let name, _): "\(name) crew"
+      case .crewRoleModel(_, let crew, _, let role, let inherited, _): inherited ? nil : "\(crew) · \(role)"
+      case .crewConversation(_, let crew, _, let role, _): "\(crew) · \(role) conversation"
+      case .crewFunctionModel(_, let crew, _, let name, _): "\(crew) · \(name)"
+      }
+      if let line, !seen.contains(line) { seen.append(line) }
+    }
+    return seen
   }
 }
 
