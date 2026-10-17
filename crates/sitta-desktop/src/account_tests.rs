@@ -423,6 +423,7 @@ fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<(
         session: pending.session.clone(),
         cursor: None,
         state_only: Some(true),
+        report_revision: None,
     })?;
     apply(
         &mut host,
