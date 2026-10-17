@@ -63,10 +63,13 @@ private struct ModalHost: ViewModifier {
           Color.black.opacity(0.18).ignoresSafeArea()
             .onTapGesture { center.dismiss() }
             .transition(.opacity)
+          // The shadow belongs to the card's shape; on the whole card it would
+          // also fall from every field and fill inside it.
           card
-            .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+            .background(
+              RoundedRectangle(cornerRadius: 12).fill(Palette.sheet)
+                .shadow(color: .black.opacity(0.16), radius: 20, y: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
-            .shadow(color: .black.opacity(0.16), radius: 20, y: 12)
             .transition(.scale(scale: 0.96).combined(with: .opacity))
             .onExitCommand { center.dismiss() }
             .accessibilityAddTraits(.isModal)
