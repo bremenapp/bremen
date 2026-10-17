@@ -13,7 +13,9 @@ extern crate self as sitta_core;
 #[allow(dead_code, unused_imports)]
 mod test_support;
 
+mod accounts;
 mod agent_tools;
+pub use accounts::*;
 #[cfg(target_os = "macos")]
 pub mod changes;
 #[cfg(target_os = "macos")]

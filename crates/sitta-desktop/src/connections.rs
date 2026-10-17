@@ -84,6 +84,21 @@ impl Connection {
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    /// Completed connection progress must not advertise a removed registration.
+    pub fn account_changed(&mut self, client: &Client, removed: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(snapshot) = state.as_mut().filter(|s| {
+            // A new login's progress may still lack the discovered account ID.
+            // Profiles (including the one default login) identify this progress.
+            s.provider == client.provider && s.profile == client.profile
+        }) {
+            if removed {
+                *state = None;
+            } else {
+                snapshot.label = client.label.clone();
+            }
+        }
+    }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
             || self

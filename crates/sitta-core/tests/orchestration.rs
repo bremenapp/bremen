@@ -1225,7 +1225,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        33
+        34
     );
     Ok(())
 }
@@ -4363,6 +4363,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let team = p.store.create_role_team(
         "Inherited",
         &[RoleBinding {
+            model_unset: false,
             speed: Default::default(),
             effort: None,
             role: role.reference,
