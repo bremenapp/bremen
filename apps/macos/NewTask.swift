@@ -209,6 +209,8 @@ struct NewTaskScreen: View {
       picking.toggle()
     } label: {
       HStack(spacing: 6) {
+        Text(chosenName).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
+          .padding(.trailing, 2)
         ForEach(Array(chosenSymbols.prefix(5).enumerated()), id: \.offset) { _, symbol in
           RoleMark(symbol: symbol, size: 13)
         }
@@ -222,7 +224,7 @@ struct NewTaskScreen: View {
     }
     .buttonStyle(.tactile)
     .help("Choose who works on it")
-    .accessibilityLabel("Choose who works on it")
+    .accessibilityLabel("Crew, \(chosenName)")
     .popover(isPresented: $picking, arrowEdge: .top) {
       CrewPicker(model: model, choice: resolvedChoice) { model.newChoice = $0 }
     }
@@ -232,6 +234,20 @@ struct NewTaskScreen: View {
     if let choice = model.newChoice { return choice }
     guard let id = model.home?.default_team else { return nil }
     return .team(id)
+  }
+
+  // Which crew is picked, readable without opening the picker.
+  private var chosenName: String {
+    switch resolvedChoice {
+    case .team(let reference):
+      // Home names the crews before the crew list loads.
+      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name
+        ?? model.teams.first { $0.reference.id == reference.id }?.config["name"].text ?? "Crew"
+    case .roles(let ids):
+      return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom crew"
+    case nil:
+      return "Crew"
+    }
   }
 
   private var chosenSymbols: [RoleSymbol] {
