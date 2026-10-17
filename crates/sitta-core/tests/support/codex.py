@@ -253,6 +253,10 @@ for line in sys.stdin:
         version = mode()[8:] if mode().startswith('version-') else '0.159.2'
         reply(i, {'userAgent':'Codex Desktop/'+version+' (fixture)', 'codexHome':str(profile or root)})
     elif method == 'server/diagnostics':
+        if mode() == 'pause-runtime-check':
+            (root/'runtime-ready').touch()
+            while not (root/'runtime-release').exists(): time.sleep(.001)
+            sys.exit(1)
         # Report a real native process path, as app-server does behind a wrapper.
         runtime = subprocess.Popen([str(root/'native-runtime')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})

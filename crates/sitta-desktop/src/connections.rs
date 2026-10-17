@@ -205,6 +205,13 @@ impl Connection {
         if let Some(snapshot) = guard.as_mut() {
             snapshot.cli_version = version;
             match result {
+                // Cancellation owns the outcome even if the worker reports a
+                // process/pipe error. Cleanup ownership is tracked separately.
+                _ if self.cancelled() => {
+                    snapshot.stage = ConnectionStage::Cancelled;
+                    snapshot.failed_stage = None;
+                    snapshot.error = None;
+                }
                 Ok(()) => snapshot.stage = ConnectionStage::Connected,
                 Err(error) => {
                     snapshot.failed_stage = Some(snapshot.stage);
@@ -529,6 +536,20 @@ pub(super) fn retire_legacy_data(directory: &Path, clients: &[Client]) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn cancellation_wins_over_worker_success_or_error() {
+        for result in [Ok(()), Err(anyhow::anyhow!("provider event stream closed"))] {
+            let mut connection = Connection::default();
+            *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
+            connection.cancel();
+            connection.finish(&result, None);
+            let snapshot = connection.snapshot().unwrap();
+            assert_eq!(snapshot.stage, ConnectionStage::Cancelled);
+            assert!(snapshot.failed_stage.is_none());
+            assert!(snapshot.error.is_none());
+        }
+    }
+
+    #[test]
     fn uncertain_login_cleanup_keeps_ownership_and_blocks_reuse() -> Result<()> {
         // A child outside its promised group must not be mistaken for a stop.
         let child = Command::new("/bin/sleep").arg("30").spawn()?;
@@ -542,6 +563,17 @@ mod tests {
         assert!(connection.busy());
         assert!(connection.login_active());
         assert!(connection.stop().is_err());
+        *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
+        connection.finish(
+            &Err(anyhow::anyhow!("Could not stop the sign-in process")),
+            None,
+        );
+        let snapshot = connection.snapshot().unwrap();
+        assert_eq!(snapshot.stage, ConnectionStage::Cancelled);
+        assert!(snapshot.failed_stage.is_none());
+        assert!(snapshot.error.is_none());
+        assert!(connection.busy());
+        assert!(connection.login_active());
         let mut pending = connection.cleanup_pending.lock().unwrap();
         let mut child = pending.take().unwrap();
         let stopped = child.kill();
