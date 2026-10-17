@@ -62,14 +62,14 @@ struct ReviewLauncher: View {
       HStack(spacing: 6) {
         if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
         if !facts.files.isEmpty {
-          Text("+\(facts.added)").foregroundStyle(Color(red: 0.49, green: 0.89, blue: 0.66))
-          Text("−\(facts.deleted)").foregroundStyle(Color(red: 1, green: 0.56, blue: 0.5))
+          Text("+\(facts.added)").foregroundStyle(Palette.Solid.added)
+          Text("−\(facts.deleted)").foregroundStyle(Palette.Solid.deleted)
         }
-        Image(systemName: "sidebar.right").font(.system(size: 12)).foregroundStyle(.white)
+        Image(systemName: "sidebar.right").font(.system(size: 12)).foregroundStyle(Palette.Solid.text)
       }
       .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
       .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(Color.black))
+      .background(Capsule().fill(Palette.Solid.fill))
       .contentShape(Capsule())
     }
     .buttonStyle(.tactile(.solid, radius: 14))
@@ -94,7 +94,7 @@ struct TaskPane: View {
       HStack(spacing: 2) {
         slot(.changes, "Changes") {
           if !facts.files.isEmpty {
-            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Color(red: 0.49, green: 0.89, blue: 0.66) : Palette.added)
+            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Palette.Solid.added : Palette.added)
           }
         }
         slot(.checks, "Checks") {
@@ -154,9 +154,9 @@ struct TaskPane: View {
         Text(title).font(Typeface.text(12.5, on ? .medium : .regular))
         badge().font(Typeface.text(11.5)).monospacedDigit()
       }
-      .foregroundStyle(on ? Color.white : Palette.fog)
+      .foregroundStyle(on ? Palette.Solid.text : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(on ? Color.black : .clear))
+      .background(Capsule().fill(on ? Palette.Solid.fill : .clear))
       .contentShape(Capsule())
     }
     .buttonStyle(.tactile(.ghost, radius: 14))

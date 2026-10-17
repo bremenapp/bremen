@@ -621,7 +621,7 @@ struct StatusIcon: View {
   @ViewBuilder private var glyph: some View {
     switch status?.kind {
     case .running:
-      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
         .frame(width: 9, height: 9)
     case .stopping:
       Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
@@ -794,7 +794,7 @@ private struct Meter: View {
       ZStack(alignment: .leading) {
         Capsule().fill(Palette.soft)
         if let value {
-          Capsule().fill(over ? Palette.red : Color(white: 0.36))
+          Capsule().fill(over ? Palette.red : Palette.meter)
             .frame(width: geometry.size.width * min(1, max(0, value / 100)))
             .animation(reduceMotion ? nil : Motion.ease, value: value)
         }
@@ -1204,12 +1204,12 @@ private struct StopCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
-        Circle().fill(.white).frame(width: 24, height: 24)
-          .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(.black))
+        Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
+          .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
         Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold))
       }
       Text("Sitta couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
-        .font(Typeface.text(12.5)).foregroundStyle(Color(white: 0.79)).padding(.leading, 34)
+        .font(Typeface.text(12.5)).foregroundStyle(Palette.Solid.secondary).padding(.leading, 34)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.
@@ -1221,7 +1221,7 @@ private struct StopCard: View {
           }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.Solid.inset))
         .padding(.leading, 34)
       }
       HStack(spacing: 6) {
@@ -1230,18 +1230,18 @@ private struct StopCard: View {
         Spacer()
         if detail != nil {
           Button(showDetail ? "Hide record" : "Show command record") { showDetail.toggle() }
-            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Color(white: 0.64))
+            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.Solid.muted)
         }
       }
       .disabled(!enabled).padding(.leading, 34)
     }
-    .foregroundStyle(.white)
+    .foregroundStyle(Palette.Solid.text)
     .padding(14)
-    .background(RoundedRectangle(cornerRadius: 16).fill(Color.black))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.Solid.fill))
   }
   private func commands(_ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
+      Text(detail).font(Typeface.mono(11)).foregroundStyle(Palette.Solid.detail)
         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
         Button("Open command \(index + 1)") { inspect(reference) }
@@ -1259,8 +1259,8 @@ private struct ApprovalCard: View {
   let enabled: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
-      Circle().fill(.white).frame(width: 24, height: 24)
-        .overlay(Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.black))
+      Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
+        .overlay(Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Palette.Solid.fill))
       VStack(alignment: .leading, spacing: 4) {
         Text("Permission request").font(Typeface.text(13, .semibold))
         Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.lime).lineLimit(4)
@@ -1272,9 +1272,9 @@ private struct ApprovalCard: View {
         Button("Deny", action: decline).buttonStyle(CardButton(primary: false))
       }.disabled(!enabled)
     }
-    .foregroundStyle(.white)
+    .foregroundStyle(Palette.Solid.text)
     .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-    .background(RoundedRectangle(cornerRadius: 16).fill(Color.black))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.Solid.fill))
   }
 }
 
@@ -1283,11 +1283,11 @@ private struct CardButton: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(Typeface.text(12.5, .semibold))
-      .foregroundStyle(primary ? Color.black : Color.white)
+      .foregroundStyle(primary ? Palette.Solid.fill : Palette.Solid.text)
       .padding(.horizontal, 14).frame(height: 30)
-      .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Color.white : .clear))
+      .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Palette.Solid.text : .clear))
       .overlay(
-        RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Color(white: 0.4), lineWidth: 1.5)
+        RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Palette.Solid.edge, lineWidth: 1.5)
       )
       .opacity(configuration.isPressed ? 0.75 : 1)
   }

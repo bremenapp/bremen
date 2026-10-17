@@ -125,13 +125,21 @@ struct DialogButton: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(Typeface.text(12.5, .semibold))
-      .foregroundStyle(kind == .secondary ? Palette.black : Color.white)
+      .foregroundStyle(label)
       .padding(.horizontal, 12).frame(height: 30)
       .background(RoundedRectangle(cornerRadius: 7).fill(fill))
       .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(kind == .secondary ? Palette.rule : .clear))
       .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
       .animation(.easeOut(duration: Motion.quick), value: configuration.isPressed)
+  }
+  // The primary fill flips with the appearance, so its label follows the sheet.
+  private var label: Color {
+    switch kind {
+    case .primary: Palette.sheet
+    case .secondary: Palette.black
+    case .destructive: .white
+    }
   }
   private var fill: Color {
     switch kind {
@@ -298,7 +306,7 @@ struct WorkingDot: View {
   @State private var breathe = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+    Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
       .frame(width: 8, height: 8)
       .scaleEffect(breathe ? 1.3 : 1)
       .frame(width: 14, height: 14)
