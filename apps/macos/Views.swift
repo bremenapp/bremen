@@ -38,7 +38,6 @@ struct WorkspaceView: View {
         workspace
       }
     }
-    .safeAreaInset(edge: .bottom, spacing: 0) { if !onboarding { banner } }
     .background(Palette.sheet)
     .ignoresSafeArea(.container, edges: .top)
     .onAppear(perform: decideOnboarding)
@@ -205,16 +204,6 @@ struct WorkspaceView: View {
           .transition(.move(edge: .trailing))
         }
       }
-    }
-  }
-
-  @ViewBuilder private var banner: some View {
-    if model.home?.clients.isEmpty == true {
-      HStack {
-        Text("Connect a provider to start a task.").font(.caption)
-        Spacer()
-        Button("Connect a provider") { SettingsWindowController.shared.show(model) }
-      }.padding(10).background(Palette.sheet)
     }
   }
 
