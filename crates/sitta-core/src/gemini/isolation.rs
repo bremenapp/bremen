@@ -23,7 +23,7 @@ pub(super) struct Profile {
     pub(super) native: bool,
     pub(super) allow_credits: bool,
 }
-fn quoted(path: &Path) -> Result<String> {
+pub(super) fn quoted(path: &Path) -> Result<String> {
     let value = path.to_str().context("Gemini 경로는 UTF-8이어야 합니다")?;
     ensure!(
         !value.chars().any(char::is_control),
@@ -93,9 +93,8 @@ impl Profile {
             .push_str(&format!("(deny file-write* (subpath {}))\n", quoted(path)?));
         Ok(())
     }
-    /// Keep CLI discovery in its empty workspace. The assigned directory is
-    /// passed in the task and granted by the OS profile, so its customizations
-    /// cannot replace the immutable approval hook or enable plugins.
+    /// Native discovery uses explicit instruction and skill sources. Other
+    /// customizations stay disabled, and only the immutable Sitta gate runs.
     pub fn enable_native(
         &mut self,
         workspace: &Path,
@@ -134,26 +133,30 @@ impl Profile {
                 }
             }))?,
         )?;
+        let inherited = super::inheritance::settings(&workspace, &self.root, false)?;
         fs::write(self.root.join("config/agents/sitta.md"), concat!(
             "---\nname: sitta\ndescription: Sitta native development agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\n",
-            "tools: [view_file, list_dir, find_by_name, grep_search, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, invoke_subagent, finish]\n",
-            "skills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: auto\n---\n",
-            "Sitta coordinates the task, role, permissions, quota and verification. Use native tools in the assigned task workspace, which is specified in the user message and differs from your CLI working directory. Use absolute paths and the assigned workspace for command Cwd. ",
-            "Every tool is gated by Sitta. When useful, invoke one sitta-reader per tool call for read-only inspection within your current role. Use the inherited model and workspace; omit Model or set it to inherit. Wait for the automatic child result before finishing; do not poll or message other agents. Do not change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles must not write or execute commands. ",
+            "tools: [view_file, list_dir, find_by_name, grep_search, read_url_content, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, invoke_subagent, finish]\n",
+            "CUSTOMIZATIONScommandExecutionPolicy: auto\n---\n",
+            "Sitta coordinates the task, role, permissions, quota and verification. Use native tools in the assigned task workspace, which is specified in the user message. Use absolute paths and the assigned workspace for command Cwd. Read inherited skills and references at their original paths, including outside the workspace; Sitta authorizes each read. ",
+            "Every tool is gated by Sitta. When useful, invoke one sitta-reader per tool call for read-only inspection within your current role. Use the inherited model and workspace; omit Model or set it to inherit. Wait for the automatic child result before finishing; do not poll or message other agents. Do not change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles may run inspection commands; filesystem writes remain blocked. ",
             "Report actual tool results separately from your assessment. Call finish with the requested structured response, an empty actions array and the final response in summary.\n"
-        ))?;
+        ).replace("CUSTOMIZATIONS", &inherited))?;
+        let inherited = super::inheritance::settings(&workspace, &self.root, true)?;
         fs::write(self.root.join("config/agents/sitta-reader.md"), format!(
-            "---\nname: sitta-reader\ndescription: Read-only inspection within the parent's current Sitta role.\nmainAgent: false\nsubagent: true\nmodel: inherit\ntools: [view_file, list_dir, find_by_name, grep_search, finish]\nskills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: off\n---\n{child_instructions}\n"
+            "---\nname: sitta-reader\ndescription: Read-only inspection within the parent's current Sitta role.\nmainAgent: false\nsubagent: true\nmodel: inherit\ntools: [view_file, list_dir, find_by_name, grep_search, finish]\n{inherited}commandExecutionPolicy: off\n---\n{child_instructions}\n"
         ))?;
         fs::write(
             self.root.join("antigravity-cli/settings.json"),
             serde_json::to_vec(&json!({
                 "useG1Credits":self.allow_credits,"toolPermission":"strict",
-                "permissions":{"deny":["read_url(*)","mcp(*)","execute_url(*)"]}
+                "permissions":{"deny":["mcp(*)","execute_url(*)"]}
             }))?,
         )?;
         self.sandbox = native_sandbox(&self.root, &workspace, writes, git_metadata)?;
-        self.protect(&self.cwd.clone())?;
+        self.sandbox
+            .push_str(&super::inheritance::seal(&workspace)?);
+        self.cwd = workspace;
         fs::create_dir(self.root.join("tmp"))?;
         self.native = true;
         let (account, mut data) = self
@@ -251,6 +254,9 @@ impl Profile {
             "--log-file".into(),
             "/dev/stderr".into(),
         ];
+        if self.native && !args.iter().any(|arg| arg == "--agent") {
+            command.args.extend(["--agent".into(), "sitta".into()]);
+        }
         command.args.extend(args.iter().map(Into::into));
         command.working_directory = Some(self.cwd.clone());
         command.env_remove = std::env::vars_os()

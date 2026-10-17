@@ -2,6 +2,8 @@ use super::*;
 use sitta_core::interactive::TaskRuntime;
 
 mod crash;
+#[path = "../support/unclassified_process.rs"]
+mod unclassified_process;
 
 fn runtime(p: &Project, models: &Models) -> Result<TaskRuntime> {
     TaskRuntime::new(
@@ -127,7 +129,7 @@ fn dropping_runtime_stops_workers_even_when_views_remain() -> Result<()> {
 }
 
 #[test]
-fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<()> {
+fn shutdown_stops_multiple_tasks_and_keeps_uncertain_writers_blocked() -> Result<()> {
     let (mut p, models, first) = fixture()?;
     let other_workspace = p.root.path().join("other-workspace");
     fs::create_dir(&other_workspace)?;
@@ -167,6 +169,7 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
         ensure!(Instant::now() < end, "command never started");
         std::thread::sleep(Duration::from_millis(10));
     }
+    let unclassified = unclassified_process::UnclassifiedProcess::start()?;
     app.shutdown()?;
     assert!(!first_view.snapshot()?.running);
     assert!(!second_view.snapshot()?.running);
@@ -174,11 +177,24 @@ fn shutdown_stops_multiple_tasks_and_owned_writers_before_returning() -> Result<
     let commands = p.store.commands(other_task.id)?;
     assert_eq!(commands.len(), 1);
     let stop = commands[0].stop.as_ref().unwrap();
-    assert!(stop.owned_processes_stopped);
-    assert!(stop.confirmed());
-    assert!(second_view.snapshot()?.recovery.is_none());
+    assert!(stop.owned_processes_stopped, "{stop:?}");
+    assert!(stop.provider_finished, "{stop:?}");
+    assert!(!stop.external_writers_stopped, "{stop:?}");
+    assert!(commands[0].ended_ms.is_some());
+    assert_eq!(commands[0].outcome, Some(Outcome::Cancelled));
+    assert!(commands[0].final_revision.is_none());
+    assert_eq!(p.store.task(other_task.id)?.state, TaskState::Blocked);
+    assert!(second_view.snapshot()?.recovery.is_some());
+    let db = rusqlite::Connection::open(&p.db)?;
+    let retained: i64 = db.query_row(
+        "SELECT command_id FROM command_leases WHERE task_id=?1",
+        [other_task.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(retained, commands[0].id);
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!other_workspace.join("late-write").exists());
+    unclassified.finish()?;
     Ok(())
 }
 

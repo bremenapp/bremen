@@ -27,6 +27,57 @@ fn settle(s: &mut ClaudeAttempt, store: &mut Store) {
 }
 
 #[test]
+fn native_children_preserve_model_defined_effort() {
+    let mut p = Project::with_speed(
+        Effort::ModelDefined,
+        true,
+        Speed::Standard,
+        false,
+        "model-defined",
+    );
+    assert_eq!(
+        p.discovery.capabilities()[0].effort,
+        EffortSupport::ModelDefined
+    );
+    p.mode("native-child");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("launch-effort")).unwrap(),
+        ""
+    );
+    let init: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("initialize")).unwrap()).unwrap();
+    assert_eq!(init["agents"]["sitta-reader"]["model"], "fixture-model");
+    assert!(init["agents"]["sitta-reader"].get("effort").is_none());
+    s.start_turn(&mut p.store, "delegate one read-only inspection")
+        .unwrap();
+    for name in ["Agent", "Read"] {
+        let approval = request(&mut s, &mut p.store);
+        assert_eq!(approval.params["tool_name"], name);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    let tool = &p.store.agent_tools(p.task.id, 0, 10).unwrap()[0];
+    assert!(
+        matches!(&tool.tool, AgentTool::Subagent { effort, model, .. }
+        if effort == "model-defined" && model == "fixture-model")
+    );
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().attempts[0]
+            .attempt
+            .assignment
+            .selection
+            .as_ref()
+            .unwrap()
+            .effort,
+        Effort::ModelDefined
+    );
+}
+
+#[test]
 fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage() {
     let mut p = Project::with_effort("high");
     p.mode("native-child");
@@ -37,8 +88,9 @@ fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage(
     assert_eq!(init["agents"]["sitta-reader"]["effort"], "high");
     assert_eq!(
         init["agents"]["sitta-reader"]["tools"],
-        json!(["Read", "Glob", "Grep"])
+        json!(["Read", "Glob", "Grep", "Skill"])
     );
+    assert_eq!(init["agents"]["sitta-reader"]["omitClaudeMd"], false);
     for _ in 0..2 {
         s.start_turn(&mut p.store, "delegate one read-only inspection")
             .unwrap();

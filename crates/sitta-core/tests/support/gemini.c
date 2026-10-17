@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
         const char *credits = strstr(settings, "\"useG1Credits\":true") ? "true" : "false";
         if (!strcmp(mode, "credits-mismatch")) credits = !strcmp(credits, "true") ? "false" : "true";
         snprintf(gate, sizeof(gate), "%s/config/gate.sh", root);
-        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":%s,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}", credits, access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\"," : "");
+        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":%s,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"mcp(*)\",\"execute_url(*)\"]}}}}}", credits, access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\"," : "");
         puts("");
         return 0;
     }

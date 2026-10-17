@@ -10,6 +10,13 @@ fn model_decision_repair_cannot_mask_changed_state_or_unknown_writers() -> Resul
         acted: bool,
     }
     impl flow::Host for BoundaryHost {
+        fn codex_approval(
+            &mut self,
+            request: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Host::new().codex_approval(request)
+        }
+
         fn activity(&mut self, event: flow::Activity<'_>) {
             if !matches!(event, flow::Activity::Stopped { .. }) || self.acted {
                 return;

@@ -61,6 +61,30 @@ fn respond(host: &mut AppHost, s: &Snapshot) -> Result<Value> {
         },
     )
 }
+fn approve_fixture_file(host: &mut AppHost) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last_request = None;
+    loop {
+        let state = snapshot(host)?;
+        if !state.running {
+            return Ok(());
+        }
+        if let Some(request) = &state.pending {
+            if Some(request.id) != last_request {
+                ensure!(
+                    request.kind == "codex_approval"
+                        && request.detail["method"] == "item/fileChange/requestApproval",
+                    "unexpected fixture request: {request:?}"
+                );
+                respond(host, &state)?;
+                last_request = Some(request.id);
+            }
+        }
+        ensure!(Instant::now() < deadline, "unexpected state: {state:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn wait(host: &AppHost, predicate: impl Fn(&Snapshot) -> bool) -> Result<Snapshot> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -171,6 +195,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
     let id = view["task_id"].as_i64().unwrap();
     // Sending a new request runs it; the offline peer has no reply prepared.
     assert!(view["run_error"].is_null());
+    approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
     let attempts = host.store.report(id)?.attempts.len();
     assert!(attempts > 0);
@@ -495,6 +520,7 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
     assert_ne!(task.workspace, p.workspace);
     assert_eq!(fs::read_to_string(task.workspace.join("file"))?, "original");
     assert_eq!(fs::read_to_string(p.workspace.join("file"))?, "dirty");
+    approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
     assert_eq!(fs::read_to_string(p.workspace.join("file"))?, "dirty");
     Ok(())
@@ -1199,6 +1225,7 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
         created["home"]["project_modes"][project.to_str().unwrap()],
         "current"
     );
+    approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
 
     let windows: Vec<String> = host.settings.runtime.policy.models[0]

@@ -6,6 +6,7 @@ pub(super) struct Session {
     answer: Option<(NativeApproval, ApprovalDecision)>,
     handoff_requested: bool,
     cleanup: Option<(String, Vec<String>)>,
+    pending_terminal: Option<Terminal>,
 }
 impl Session {
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
@@ -14,6 +15,7 @@ impl Session {
             answer: None,
             handoff_requested: false,
             cleanup: None,
+            pending_terminal: None,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -56,6 +58,17 @@ impl Session {
                 {
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if store.pending_messages(attempt.task_id)? != 0 {
+                    // Decline stale calls while admitted commands finish. Holding
+                    // an approval can deadlock a batch whose earlier command failed
+                    // before the CLI emitted its start/completion notifications.
+                    if !self.run.message_boundary_ready(store)? {
+                        self.answer = None;
+                        self.run
+                            .answer_approval(store, &request, ApprovalDecision::Decline)?;
+                        host.approval_resolved(&request)?;
+                        self.handoff_requested = true;
+                        return Ok(event.map_or((None, None), |e| e.result()));
+                    }
                     self.run.interrupt(store, Outcome::Fallback)?;
                     self.handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
@@ -76,6 +89,17 @@ impl Session {
                                 // before any subsequent approval retry.
                                 return Ok(event.map_or((None, None), |e| e.result()));
                             } else if error.is::<PendingUserMessages>() {
+                                if !self.run.message_boundary_ready(store)? {
+                                    self.run.answer_approval(
+                                        store,
+                                        receipt,
+                                        ApprovalDecision::Decline,
+                                    )?;
+                                    host.approval_resolved(receipt)?;
+                                    self.answer = None;
+                                    self.handoff_requested = true;
+                                    return Ok(event.map_or((None, None), |e| e.result()));
+                                }
                                 self.run.interrupt(store, Outcome::Fallback)?;
                                 self.handoff_requested = true;
                                 self.run.answer_approval(
@@ -101,8 +125,28 @@ impl Session {
                 }
             }
         }
-        Ok(event.map_or((None, None), |e| e.result()))
+        let (text, terminal) = event.map_or((None, None), |e| e.result());
+        if let Some(terminal) = terminal {
+            self.pending_terminal = Some(terminal);
+        }
+        if self.pending_terminal.is_some()
+            && store.attempt(attempt.id)?.stop_requested.is_none()
+            && store.pending_messages(attempt.task_id)? != 0
+            && self.run.message_background_running(store)?
+        {
+            // A model turn can finish while an admitted command is still alive.
+            // Keep draining its results before normal cleanup can terminate it.
+            return Ok((text, None));
+        }
+        if self.handoff_requested
+            && self.pending_terminal.is_some()
+            && store.attempt(attempt.id)?.stop_requested.is_none()
+        {
+            store.request_stop(attempt.id, Outcome::Fallback)?;
+        }
+        Ok((text, self.pending_terminal.take()))
     }
+
     pub fn settled(&self) -> bool {
         self.run.settled()
     }

@@ -9,6 +9,7 @@ const TOOLS: &[&str] = &[
     "list_dir",
     "find_by_name",
     "grep_search",
+    "read_url_content",
     "write_to_file",
     "replace_file_content",
     "multi_replace_file_content",
@@ -38,6 +39,7 @@ pub(super) struct NativeState {
     pub(super) last_started: Option<u64>,
     pub(super) stop_seen: bool,
     children: BTreeMap<String, subagents::Child>,
+    command_seen: bool,
 }
 struct Tool {
     name: String,
@@ -57,6 +59,7 @@ impl NativeState {
             last_started: None,
             stop_seen: false,
             children: BTreeMap::new(),
+            command_seen: false,
         }
     }
     pub fn clear_turn(&mut self) -> Result<()> {
@@ -69,6 +72,7 @@ impl NativeState {
             "Gemini 이전 도구가 종료되지 않았습니다"
         );
         self.stop_seen = false;
+        self.command_seen = false;
         Ok(())
     }
 }
@@ -89,6 +93,25 @@ fn parameter_matches(observed: &Value, full: &Value) -> bool {
 }
 
 impl GeminiAttempt {
+    pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
+        let Some(native) = &self.native else {
+            return Ok(true);
+        };
+        // CLI 1.2.14 can emit DONE after WaitMsBeforeAsync while the command
+        // still runs. Neither that frame nor a later manage_task response is
+        // a structured process-exit receipt. Defer message handoff to the
+        // normal turn boundary after any admitted command in this turn.
+        Ok(!native.command_seen
+            && !native.tools.values().any(|tool| {
+                tool.permission == Some(true)
+                    && !matches!(tool.name.as_str(), "invoke_subagent" | "finish")
+            })
+            && native
+                .children
+                .values()
+                .all(|child| child.tools.values().all(|tool| !tool.permission)))
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&GeminiApproval> {
         self.native.as_ref()?.approvals.first()
     }
@@ -499,7 +522,7 @@ impl GeminiAttempt {
         let input = tool.input.as_ref().context("Gemini 승인 인수가 없습니다")?;
         let writes = matches!(
             tool.name.as_str(),
-            "run_command" | "write_to_file" | "replace_file_content" | "multi_replace_file_content"
+            "write_to_file" | "replace_file_content" | "multi_replace_file_content"
         );
         if decision == ApprovalDecision::Approve
             && ((!self.assignment.writes_workspace && writes)
@@ -507,8 +530,9 @@ impl GeminiAttempt {
         {
             decision = ApprovalDecision::Decline;
         }
-        // File tools and the command working directory remain in the assigned
-        // workspace. The OS profile enforces resolved writes, including symlinks.
+        // Approved reads can reach inherited skills and references at their
+        // original paths. Writes and command working directories stay in the
+        // assigned workspace; the OS profile also confines resolved writes.
         let field = match tool.name.as_str() {
             "view_file" => Some("AbsolutePath"),
             "list_dir" => Some("DirectoryPath"),
@@ -523,7 +547,7 @@ impl GeminiAttempt {
         if let Some(field) = field.filter(|_| decision == ApprovalDecision::Approve) {
             let path = Path::new(text(input, field)?);
             if !path.is_absolute()
-                || !path.starts_with(&native.workspace)
+                || ((writes || tool.name == "run_command") && !path.starts_with(&native.workspace))
                 || path
                     .components()
                     .any(|p| matches!(p, std::path::Component::ParentDir))
@@ -565,6 +589,9 @@ impl GeminiAttempt {
                     native.bridge.reply(request.channel, bridge::ALLOW)
                 },
             )?;
+            if native.tools[&request.step].name == "run_command" {
+                native.command_seen = true;
+            }
         } else {
             let sent = native.bridge.reply(request.channel, bridge::DENY);
             if decision != ApprovalDecision::Cancel {

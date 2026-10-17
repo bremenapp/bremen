@@ -4,6 +4,7 @@
 //! uses native file/search/command tools and resumes a work role's saved thread.
 //! The legacy file-tool entry point remains available for existing callers.
 use crate::file_tools as files;
+mod isolation;
 mod native;
 mod protocol;
 mod runtime;
@@ -229,6 +230,7 @@ fn update_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Res
 pub struct CodexDiscovery {
     pub(crate) cli_version: String,
     executable: PathBuf,
+    codex_home: runtime::Home,
     mcp_names: Vec<String>,
     pub account: String,
     pub plan: String,
@@ -466,6 +468,7 @@ impl CodexDiscovery {
             allow_credits,
             cli_version,
             executable: executable.into(),
+            codex_home: runtime::home(&initialized)?,
             mcp_names,
             account,
             plan,
@@ -482,10 +485,13 @@ pub struct CodexAttempt {
     assignment: Assignment,
     policy: Policy,
     effort: String,
+    native_policy: Option<isolation::NativePolicy>,
     events: VecDeque<CodexEvent>,
     interrupt_id: Option<u64>,
     turn_started: bool,
     approvals: Vec<CodexApproval>,
+    native_inflight: HashSet<String>,
+    message_background_items: HashSet<String>,
     commentary_items: HashSet<String>,
 }
 
@@ -539,11 +545,20 @@ impl CodexAttempt {
         discovery
             .quota
             .authorize(&attempt.assignment, &policy, now()?)?;
-        let mut running = RunningProcess::spawn(
-            store,
-            id,
-            command(&discovery.executable, &discovery.mcp_names, native)?,
-        )?;
+        let workspace = store.task(attempt.task_id)?.workspace;
+        let mut spec = command(&discovery.executable, &discovery.mcp_names, native)?;
+        let native_policy = native
+            .then(|| {
+                isolation::NativePolicy::apply(
+                    &mut spec,
+                    store,
+                    &workspace,
+                    &discovery.codex_home.logical,
+                    attempt.assignment.writes_workspace,
+                )
+            })
+            .transpose()?;
+        let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
             running.take_stdin().context("missing Codex input")?,
             running.take_stdout().context("missing Codex events")?,
@@ -580,14 +595,21 @@ impl CodexAttempt {
             assignment: attempt.assignment,
             policy,
             effort,
+            native_policy,
             events: VecDeque::new(),
             interrupt_id: None,
             turn_started: false,
             approvals: Vec::new(),
+            native_inflight: HashSet::new(),
+            message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
         };
         store.save_provider_state(id, &this.state)?;
         let initialized = initialize(&mut this.wire)?;
+        ensure!(
+            runtime::home(&initialized)? == discovery.codex_home,
+            "Codex home changed after discovery"
+        );
         let workspace = store.task(attempt.task_id)?.workspace;
         runtime::check(&mut this.wire, &initialized, &workspace)?;
         this.refresh_quota(store)?;
@@ -631,6 +653,9 @@ impl CodexAttempt {
                 "Codex MCP servers are still enabled"
             );
         }
+        if let Some(policy) = &this.native_policy {
+            policy.verify(config)?;
+        }
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace, "ephemeral":true, "approvalPolicy":"never",
@@ -640,13 +665,15 @@ impl CodexAttempt {
             "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."});
         if native {
             params["ephemeral"] = json!(false);
-            params["approvalPolicy"] = json!("on-request");
+            params["approvalPolicy"] = json!("untrusted");
             params["approvalsReviewer"] = json!("user");
-            params["sandbox"] = json!(if this.assignment.writes_workspace {
-                "workspace-write"
-            } else {
-                "read-only"
-            });
+            params.as_object_mut().unwrap().remove("sandbox");
+            params["permissions"] = json!(
+                this.native_policy
+                    .as_ref()
+                    .context("missing native Codex policy")?
+                    .name
+            );
             params.as_object_mut().unwrap().remove("dynamicTools");
             params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review or read-only role must remain read-only.");
         }
@@ -659,6 +686,9 @@ impl CodexAttempt {
             "thread/start"
         };
         let response = this.rpc(store, method, params)?;
+        if let Some(policy) = &this.native_policy {
+            policy.verify_bindings()?;
+        }
         ensure!(
             text(&response, "model")? == this.assignment.model.model
                 && text(&response, "modelProvider")? == "openai",
@@ -681,6 +711,17 @@ impl CodexAttempt {
             "Codex workspace permissions changed"
         );
         if native {
+            ensure!(
+                response.get("approvalPolicy").and_then(Value::as_str) == Some("untrusted")
+                    && response
+                        .pointer("/activePermissionProfile/id")
+                        .and_then(Value::as_str)
+                        == this
+                            .native_policy
+                            .as_ref()
+                            .map(|policy| policy.name.as_str()),
+                "Codex native approval policy changed"
+            );
             ensure!(
                 sandbox.get("networkAccess").and_then(Value::as_bool) == Some(false),
                 "Codex network permission changed"
@@ -792,7 +833,9 @@ impl CodexAttempt {
     pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<String> {
         ensure!(!input.trim().is_empty(), "Codex input is empty");
         ensure!(
-            !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
+            !self.state.protocol_failed
+                && self.state.turn_status != Some(TurnStatus::Running)
+                && self.native_inflight.is_empty(),
             "Codex turn cannot start"
         );
         ensure!(
@@ -829,14 +872,14 @@ impl CodexAttempt {
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
         if self.state.native_tools {
-            let workspace = store.task(attempt.task_id)?.workspace;
-            params["approvalPolicy"] = json!("on-request");
+            params["approvalPolicy"] = json!("untrusted");
             params["approvalsReviewer"] = json!("user");
-            params["sandboxPolicy"] = if self.assignment.writes_workspace {
-                json!({"type":"workspaceWrite", "writableRoots":[workspace], "networkAccess":false})
-            } else {
-                json!({"type":"readOnly", "networkAccess":false})
-            };
+            params["permissions"] = json!(
+                self.native_policy
+                    .as_ref()
+                    .context("missing native Codex policy")?
+                    .name
+            );
         }
         let mut sent = false;
         let submitted = store.activate_provider_action(
@@ -1343,6 +1386,9 @@ impl CodexAttempt {
                             }
                             store.flush_timeline()?;
                             let run = store.record_agent_tool(run)?;
+                            if method == "item/completed" {
+                                self.native_inflight.remove(id);
+                            }
                             self.emit(CodexEvent::Tool(run))?;
                             if text(item, "type")? == "commandExecution" {
                                 self.emit(CodexEvent::Content(crate::content::ContentEvent::new(

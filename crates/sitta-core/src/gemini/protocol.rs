@@ -78,7 +78,7 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
         .and_then(Value::as_array)
         .context("Gemini 권한 제한이 없습니다")?;
     let required = if native {
-        &["read_url(*)", "mcp(*)", "execute_url(*)"][..]
+        &["mcp(*)", "execute_url(*)"][..]
     } else {
         &[
             "command(*)",
@@ -432,6 +432,8 @@ pub struct GeminiState {
     pub deferred_turns: Vec<String>,
     #[serde(default)]
     pub session_digest: Option<String>,
+    #[serde(default)]
+    pub session_workspace: Option<std::path::PathBuf>,
     #[serde(default)]
     pub conversation_usage: Option<Usage>,
     #[serde(default)]

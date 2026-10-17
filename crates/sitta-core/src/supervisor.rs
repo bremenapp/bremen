@@ -224,6 +224,10 @@ fn list_pids(kind: u32, value: u32) -> Result<Vec<i32>> {
 // Endpoint snapshots detect surviving local escapes, including orphaned double
 // forks. They cannot observe work sent to an existing daemon or remote machine.
 fn user_processes() -> Result<Vec<Observed>> {
+    #[cfg(test)]
+    if tests::writer_observation_result().is_some() {
+        return Ok(Vec::new());
+    }
     let mut observed = Vec::new();
     for pid in list_pids(4, unsafe { libc::getuid() })? {
         if let Some(process) = observe(pid)? {
@@ -323,6 +327,10 @@ impl WriterObservation {
 }
 
 fn writers_stopped(baseline: &[Observed]) -> Result<bool> {
+    #[cfg(test)]
+    if let Some(stopped) = tests::writer_observation_result() {
+        return Ok(stopped);
+    }
     let current = user_processes()?;
     if unexplained_processes(baseline, &current)? {
         return Ok(false);
@@ -1285,3 +1293,5 @@ pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<Sto
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::WriterObservationFixture;

@@ -1,7 +1,8 @@
 //! Pinned Antigravity CLI subscription transport with host-gated native tools.
 //! The CLI keeps its Keychain login, but receives a private immutable configuration
-//! and a macOS write/exec sandbox. It never runs in the task workspace.
+//! and a macOS write/exec sandbox. Native runs resolve the assigned workspace.
 mod bridge;
+mod inheritance;
 mod isolation;
 mod native;
 mod protocol;
@@ -205,7 +206,6 @@ pub struct GeminiAttempt {
     running: Option<RunningProcess>,
     wire: JsonLines,
     profile: Profile,
-    workspace: Option<session::Workspace>,
     assignment: Assignment,
     policy: Policy,
     state: GeminiState,
@@ -255,13 +255,6 @@ impl GeminiAttempt {
         let mut profile =
             Profile::with_credits(&discovery.executable, policy.allow_gemini_credits)?;
         profile.verify_version()?;
-        let workspace = if native_tools && assignment.writes_workspace {
-            let workspace = session::workspace(store, attempt.task_id)?;
-            profile.cwd = workspace.path.clone();
-            Some(workspace)
-        } else {
-            None
-        };
         if let Some(state) = &previous {
             session::restore(store, &profile, state)?;
         }
@@ -330,7 +323,6 @@ impl GeminiAttempt {
             running: Some(running),
             wire,
             profile,
-            workspace,
             assignment,
             policy,
             state: GeminiState {
@@ -352,6 +344,9 @@ impl GeminiAttempt {
                 settled_turn: None,
                 deferred_turns: Vec::new(),
                 session_digest: None,
+                session_workspace: native_tools
+                    .then(|| store.task(attempt.task_id).map(|t| t.workspace))
+                    .transpose()?,
                 conversation_usage: None,
                 transcript_step: None,
                 last_tool_step: None,
@@ -958,9 +953,6 @@ impl GeminiAttempt {
                         Some(session::save(store, &self.profile, &self.state)?);
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
                 }
-                if evidence.owned_processes_stopped {
-                    self.workspace.take();
-                }
                 Ok(())
             })
     }
@@ -972,9 +964,6 @@ impl GeminiAttempt {
             .as_mut()
             .context("Gemini 프로세스가 없습니다")?
             .stop(store, outcome, ProviderStop::default())?;
-        if evidence.owned_processes_stopped {
-            self.workspace.take();
-        }
         Ok(evidence)
     }
 }
@@ -983,5 +972,5 @@ mod tests;
 
 /// Instructions for the native tools enabled by this adapter.
 pub(crate) fn tool_instructions() -> &'static str {
-    "Use Antigravity's native file and search tools and run_command within your role and assigned workspace. Use absolute paths and that workspace for command Cwd; it differs from the CLI working directory. Sitta authorizes each development tool call. Read-only and review calls cannot execute commands or write files. Keep commands in the foreground and use manage_task to wait for an admitted command's result. When useful, invoke sitta-reader for read-only inspection within your current role, using the inherited model and workspace. Wait for its automatic result; do not poll or message other agents. The helper's findings do not count as another team role's contribution. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. External integrations and persistent/background services are not connected."
+    "Use Antigravity's native file and search tools and run_command within your role and assigned workspace. Use absolute paths and that workspace for command Cwd. Read inherited skills and references at their original paths, including outside the workspace. Sitta authorizes each development tool call. Read-only and review calls may run inspection commands; filesystem writes remain blocked. Keep commands in the foreground and use manage_task to wait for an admitted command's result. When useful, invoke sitta-reader for read-only inspection within your current role, using the inherited model and workspace. Wait for its automatic result; do not poll or message other agents. The helper's findings do not count as another team role's contribution. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. External integrations and persistent/background services are not connected."
 }

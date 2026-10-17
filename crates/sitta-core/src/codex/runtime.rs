@@ -6,6 +6,21 @@ use std::{
     os::{fd::AsRawFd, unix::ffi::OsStringExt},
 };
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Home {
+    pub logical: PathBuf,
+    resolved: PathBuf,
+}
+
+pub(super) fn home(initialized: &Value) -> Result<Home> {
+    let home = Path::new(text(initialized, "codexHome")?);
+    ensure!(home.is_absolute(), "Codex home must be absolute");
+    Ok(Home {
+        logical: home.to_owned(),
+        resolved: home.canonicalize().context("cannot resolve Codex home")?,
+    })
+}
+
 pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<String> {
     let version = initialized
         .get("userAgent")

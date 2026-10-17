@@ -27,36 +27,6 @@ fn private_directory(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) struct Workspace {
-    pub path: PathBuf,
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        // Never remove unexpected content. Release this empty directory before
-        // the attempt releases its workspace lease after physical cleanup.
-        let _ = fs::remove_dir(&self.path);
-    }
-}
-
-pub(super) fn workspace(store: &Store, task: i64) -> Result<Workspace> {
-    let directory = directory(store);
-    private_directory(&directory)?;
-    // A database may live under a project whose ancestor hooks the CLI loads.
-    // Use the disposable profiles' temporary parent and a stable per-task name.
-    let mut hash = Sha256::new();
-    hash.update(store.path.as_os_str().as_encoded_bytes());
-    hash.update(task.to_le_bytes());
-    let cwd = std::env::temp_dir()
-        .canonicalize()?
-        .join(format!("sitta-gemini-cwd-{:x}", hash.finalize()));
-    private_directory(&cwd)?;
-    ensure!(
-        fs::read_dir(&cwd)?.next().is_none(),
-        "Gemini 전용 실행 경로가 비어 있지 않습니다"
-    );
-    Ok(Workspace { path: cwd })
-}
-
 fn filename(session: &str) -> Result<String> {
     ensure!(
         !session.is_empty()
@@ -120,6 +90,7 @@ pub(super) fn restore(store: &Store, profile: &Profile, state: &GeminiState) -> 
 
 pub(super) fn save(store: &Store, profile: &Profile, state: &GeminiState) -> Result<String> {
     let name = filename(&state.session_id)?;
+    private_directory(&directory(store))?;
     let source = profile
         .root
         .join("antigravity-cli/conversations")
@@ -136,6 +107,7 @@ pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<GeminiSt
     if !owner.assignment.writes_workspace {
         return Ok(None);
     }
+    let workspace = store.task(owner.task_id)?.workspace;
     let mut query = store
         .db
         .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
@@ -156,6 +128,7 @@ pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<GeminiSt
         return Ok(state.filter(|s| {
             s.native_tools
                 && s.session_digest.is_some()
+                && s.session_workspace.as_ref() == Some(&workspace)
                 && s.cli_version == CLI_VERSION
                 && s.account == owner.assignment.model.account
                 && s.isolation_verified

@@ -51,6 +51,7 @@ def record(index, source, kind, thinking=None):
         f.write(json.dumps({'step_index': index, 'source': source, 'type': kind, 'status': 'DONE', 'thinking': thinking}) + '\n')
 
 workspace = None
+async_commands = []
 
 def common(identity=None):
     identity = identity or session
@@ -96,11 +97,18 @@ def tool(name, args):
         try:
             if name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
             elif name == 'view_file': output = Path(args['AbsolutePath']).read_text()
+            elif name == 'read_url_content':
+                import urllib.request
+                with urllib.request.urlopen(args['Url'], timeout=5) as response: output = response.read().decode()
             elif name == 'run_command':
                 child = subprocess.Popen(['/bin/sh', '-c', args['CommandLine']], cwd=args['Cwd'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                while child.poll() is None and not interrupted: time.sleep(.01)
-                if child.poll() is None: child.kill()
-                output = child.communicate()[0].decode()
+                if mode() == 'native-command-async':
+                    async_commands.append(child)
+                    output = 'Command is running asynchronously.'
+                else:
+                    while child.poll() is None and not interrupted: time.sleep(.01)
+                    if child.poll() is None: child.kill()
+                    output = child.communicate()[0].decode()
             elif name != 'finish': error = 'unsupported fixture tool'
         except Exception as e: error = str(e)
     else: error = 'tool call denied by pre-tool hook'
@@ -110,6 +118,7 @@ def tool(name, args):
     if mode() == 'native-result-args': frame['tool_info']['parameters'] = {'TargetFile': str(workspace / 'different.txt')}
     emit({'event': 'step_update', 'step_update': frame})
     record(index, 'MODEL', 'GENERIC')
+    return error or output
 
 def subagent(m):
     global step_index
@@ -131,7 +140,7 @@ def subagent(m):
     hook({'executionNum': 0, 'fullyIdle': False, 'terminationReason': 'NO_TOOL_CALL', 'error': ''})
     name = {'native-child-write': 'write_to_file', 'native-child-command': 'run_command', 'native-child-nested': 'invoke_subagent'}.get(m, 'view_file')
     path = workspace / 'fixture.txt'
-    if m == 'native-child-outside': path = base / 'mode'
+    if m == 'native-child-outside': path = base / 'skills/example/references/guide.md'
     call = {'stepIdx': 2, 'toolCall': {'name': name, 'args': {'AbsolutePath': str(path)}}}
     if m == 'native-child-model': call['modelName'] = 'other-model'
     actual_id = 'foreign-child' if m == 'native-child-foreign' else child
@@ -192,13 +201,24 @@ for line in sys.stdin:
             elif action['name'] == 'sitta_read_file': tool('view_file', {'AbsolutePath': target})
     elif m.startswith('native-child'):
         subagent(m)
-    elif m == 'native-command':
+    elif m in ('native-path', 'native-read-path'):
+        call = json.loads((base / 'native-tool.json').read_text())
+        path_result = tool(call['name'], call['args'])
+    elif m in ('native-command', 'native-command-async'):
         command = (base / 'native-command').read_text()
         tool('run_command', {'CommandLine': command, 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
+        if m == 'native-command-async':
+            tool('write_to_file', {'TargetFile': str(workspace / 'stale-next.txt'), 'CodeContent': 'stale', 'Overwrite': True})
+            for child in async_commands:
+                while child.poll() is None and not interrupted: time.sleep(.01)
+                if child.poll() is None: child.kill()
+                child.communicate()
+            async_commands.clear()
     else:
         tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': ((workspace / 'result.txt').read_text() if (workspace / 'result.txt').exists() else '') + '|gemini' if m == 'handoff' else '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
+    if m in ('native-path', 'native-read-path'): summary = path_result
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.

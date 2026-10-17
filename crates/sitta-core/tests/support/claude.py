@@ -3,27 +3,32 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
 quota_epoch_path=root/'quota-epoch'
-if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
+if not quota_epoch_path.exists():
+ try:quota_epoch_path.write_text(str(int(time.time())))
+ except PermissionError:
+  quota_epoch_path=state/'quota-epoch'
+  if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch=int(quota_epoch_path.read_text())
 resumed='--resume' in sys.argv
 session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
 persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
-saved=root/('session-'+session)
+saved=state/('session-'+session)
 if resumed and not saved.exists():sys.exit(1)
 if session!='metadata':
- with (root/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
+ with (state/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
-if session!='metadata':(root/'launch-effort').write_text(effort)
+if session!='metadata':(state/'launch-effort').write_text(effort or '')
 native='--permission-prompt-tool' in sys.argv
-native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent']
+native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
 model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
 settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
 settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
-if session!='metadata':(root/'launch-settings').write_text(json.dumps(settings))
+if session!='metadata':(state/'launch-settings').write_text(json.dumps(settings))
 def mode():return (root/'mode').read_text()
 if mode() in ['fast-model-specific','fast-model-probe-fails']:model=sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else 'sonnet-model'
 def send(v):print(json.dumps(v),flush=True)
@@ -40,6 +45,7 @@ def quota():
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
  return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
 def models():
+ if (root/'model-defined').exists():return [{'value':'haiku','resolvedModel':model}]
  if mode() in ['fast-model-specific','fast-model-probe-fails']:
   return [{'value':alias,'resolvedModel':name,'supportsFastMode':fast,'supportedEffortLevels':['low','high']} for alias,name,fast in [('sonnet','sonnet-model',False),('opus','opus-fast',True),('opus-alias','opus-fast',True),('blocked','opus-blocked',True)]]
  rows=[{'supportsFastMode':mode().startswith('fast-'),'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
@@ -73,8 +79,8 @@ def native_tool(name,args):
   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
  elif plan.get('approval_event')=='terminal':complete()
  elif plan.get('approval_event')=='disconnect':
-  os.close(sys.stdout.fileno());(root/'approval-event-ready').touch();sys.exit(0)
- if plan.get('approval_event'):(root/'approval-event-ready').touch()
+  os.close(sys.stdout.fileno());(state/'approval-event-ready').touch();sys.exit(0)
+ if plan.get('approval_event'):(state/'approval-event-ready').touch()
 def native_result(allowed):
  import subprocess
  failed=not allowed;output='denied';structured={}
@@ -85,10 +91,11 @@ def native_result(allowed):
    result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
    failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
+  elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
  complete()
 def child_start():
- (root/'child-started').touch()
+ (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
  send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'sitta-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
@@ -115,28 +122,30 @@ for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
   if m['response']['request_id'].startswith('native-request-'):
-   (root/'native-reply.pending').write_text(json.dumps(m))
-   (root/'native-reply.pending').replace(root/'native-reply')
+   (state/'native-reply.pending').write_text(json.dumps(m))
+   (state/'native-reply.pending').replace(state/'native-reply')
    allowed=m['response'].get('response',{}).get('behavior')=='allow'
    if native_name=='Agent' and allowed:child_start()
    else:native_result(allowed)
   if m['response']['request_id'].startswith('child-request-'):child_done(m['response'].get('response',{}).get('behavior')=='allow')
   if m['response']['request_id'].startswith('tool-request-'):
-   (root/'tool-reply').write_text(json.dumps(m))
+   (state/'tool-reply').write_text(json.dumps(m))
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
-  turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(root/'submitted').write_text(json.dumps(m));init()
+  turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)
    sys.exit(0)
-  with (root/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
+  with (state/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
   if mode().startswith('native-child'):
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'sitta-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
    native_tool('Agent',args);continue
+  if mode()=='native-skill':native_tool('Skill',{'skill':'sitta-fixture-skill'});continue
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='workflow':
    plan=workflow();final_answer=plan['text']
+   for fragment in plan.get('expected_input_fragments',[]):assert fragment in json.dumps(m), 'missing expected input: '+fragment
    if plan.get('progress'):
     mid='thinking-'+str(turn)
     def stream(event):send({'type':'stream_event','session_id':session,'user_message_uuid':turn_id,'event':event})
@@ -168,12 +177,13 @@ for line in sys.stdin:
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
-  (root/'initialize').write_text(json.dumps(r))
+  (state/'initialize').write_text(json.dumps(r))
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
-   with (root/'metadata-models').open('a') as log:log.write(model+'\n')
+   with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
   reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'default' if native else 'dontAsk','account':{'email':'test@example.invalid','organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
+ elif name=='get_skills_dialog':reply(i,{'skills':[{'name':'sitta-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':
   advisor=None if os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL')=='1' else settings.get('advisorModel')
@@ -183,25 +193,25 @@ for line in sys.stdin:
   reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
  elif name=='get_usage':
   usage_reads+=1
-  count=root/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
   if active and mode()=='native-refresh-cancel':
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
   if active and mode()=='native-refresh-rate':
    send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
   if mode()=='cancel-race':
-   (root/'quota-ready').touch()
+   (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':reply(i,{'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':[] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
-  (root/'child-stop-request').write_text(json.dumps(r));reply(i,{})
+  (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if active and mode()!='native-child-stop-ack':
    if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
    child_done(False,read=False)
  elif name=='interrupt':
   if active:
-   db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(root/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
+   db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
   reply(i,{'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
   if mode()=='queued-cancel':active=False
   if active:

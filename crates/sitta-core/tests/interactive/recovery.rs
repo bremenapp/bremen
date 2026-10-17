@@ -29,6 +29,7 @@ fn native_cleanup() -> Result<(Project, Models, TaskController, Snapshot)> {
     fs::write(path, serde_json::to_vec(&payload)?)?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
+    approve_codex_commands(&mut c, &mut p, 1)?;
     let prompt = wait(&c, &p, |s| {
         s.pending
             .as_ref()

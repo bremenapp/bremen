@@ -308,9 +308,9 @@ pub trait Host {
             NativeApproval::Gemini(r) => self.gemini_approval_resolved(r),
         }
     }
-    /// Native permission requests retain their provider context. Ordinary tools
-    /// inside the admitted workspace sandbox do not call this hook. Return promptly
-    /// with None while input is pending so the core can still enforce cancellation.
+    /// Native permission requests retain their provider context, including
+    /// ordinary commands and file changes. Return promptly with None while input
+    /// is pending so the core can still enforce cancellation and new instructions.
     fn codex_approval(
         &mut self,
         _request: &crate::codex::CodexApproval,

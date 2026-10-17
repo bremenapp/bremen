@@ -57,23 +57,51 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
     items
         .iter()
         .map(|m| {
+            let supports_effort = m
+                .get("supportsEffort")
+                .map(|value| value.as_bool().context("Claude 추론 강도가 잘못됐습니다"))
+                .transpose()?;
+            let efforts = m
+                .get("supportedEffortLevels")
+                .map(|value| {
+                    value
+                        .as_array()
+                        .context("Claude 추론 강도가 잘못됐습니다")?
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_str()
+                                .filter(|level| !level.trim().is_empty())
+                                .map(String::from)
+                                .context("Claude 추론 강도가 잘못됐습니다")
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            // 2.1.286 omits both fields for Haiku. A model that advertises
+            // effort must supply usable levels; malformed metadata must not
+            // silently become model-defined effort.
+            ensure!(
+                if efforts.is_empty() {
+                    supports_effort != Some(true)
+                        && (m.get("supportedEffortLevels").is_none()
+                            || supports_effort == Some(false))
+                } else {
+                    supports_effort != Some(false)
+                        && efforts
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == efforts.len()
+                },
+                "Claude 추론 강도가 잘못됐습니다"
+            );
             Ok(ClaudeModel {
                 supports_fast: m.get("supportsFastMode").and_then(Value::as_bool) == Some(true),
                 alias: text(m, "value")?.into(),
                 model: text(m, "resolvedModel")?.into(),
-                efforts: m
-                    .get("supportedEffortLevels")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .map(|v| {
-                                v.as_str()
-                                    .map(String::from)
-                                    .context("Claude 추론 강도가 잘못됐습니다")
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_else(|| Ok(Vec::new()))?,
+                efforts,
             })
         })
         .collect()

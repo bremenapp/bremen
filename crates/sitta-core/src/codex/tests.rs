@@ -226,6 +226,15 @@ fn completed(session: &mut CodexAttempt, store: &mut Store) {
         session
             .next_event(store, Duration::from_millis(100))
             .unwrap();
+        if let Some(request) = session.pending_approval().cloned() {
+            if let Err(error) = session.answer_approval(store, &request, ApprovalDecision::Approve)
+            {
+                assert!(
+                    error.is::<crate::providers::ApprovalPendingInput>(),
+                    "{error:#}"
+                );
+            }
+        }
     }
 }
 
@@ -1418,7 +1427,7 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
 
 #[test]
 fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
-    for mode in ["allow", "decline", "cancel", "review"] {
+    for mode in ["allow", "decline", "cancel", "review", "turn-grant"] {
         let mut p = Project::new("workflow");
         if mode == "review" {
             p.store
@@ -1448,7 +1457,9 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 .unwrap();
         }
         fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
-            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "text":"done", "approval":if mode == "turn-grant" {
+                json!({"method":"item/permissions/requestApproval","params":{"permissions":{"fileSystem":{"write":[p.task.workspace]}}}})
+            } else { json!({"method":"item/commandExecution/requestApproval"}) },
             "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('native-effect.txt').write_text('done'); print('한' * 6000)"]]
         })).unwrap()).unwrap();
         let mut session =
@@ -1499,7 +1510,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
         assert_eq!(
             resolved,
             vec![match mode {
-                "allow" => ApprovalDecision::Approve,
+                "allow" | "review" => ApprovalDecision::Approve,
                 "cancel" => ApprovalDecision::Cancel,
                 _ => ApprovalDecision::Decline,
             }]
@@ -1515,6 +1526,11 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(0), output:Some(output), output_truncated:true, .. } if output.len() <= 16 * 1024)
             );
             assert_eq!(tools[0].status, AgentToolStatus::Completed);
+        } else if mode == "review" {
+            assert_eq!(tools[0].status, AgentToolStatus::Failed);
+            assert!(
+                matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(code), .. } if *code != 0)
+            );
         } else {
             assert_eq!(tools[0].status, AgentToolStatus::Declined);
         }

@@ -22,19 +22,16 @@ impl Provider {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
             .map(|item| {
+                let inherited = matches!(item, "user_instructions" | "project_instructions" | "skills");
                 let reason = match (self, item) {
-                    (Self::Codex, "user_instructions" | "project_instructions" | "skills") => None,
-                    (Self::Codex, "hooks") => Some("권한 hook이 Sitta의 승인 응답보다 먼저 허용하거나 추적할 수 없는 프로세스를 실행할 수 있어 비활성화합니다."),
-                    (Self::Codex, _) => Some("외부 도구의 과금·권한·종료 확인을 집행할 수 없어 플러그인과 MCP를 비활성화합니다."),
-                    (Self::Claude, "user_instructions" | "project_instructions") => Some("지원 CLI의 지침 자동 탐색은 일반 설정 출처와 함께 켜집니다. 이 경로가 인증·환경 설정과 플러그인도 불러오므로 격리합니다."),
-                    (Self::Claude, "skills") => Some("스킬의 모델·effort 변경과 별도 에이전트 실행을 현재 Sitta 승인 경로에서 중개하지 못해 격리합니다."),
-                    (Self::Claude, "hooks") => Some("권한 hook이 Sitta의 승인 응답보다 먼저 허용하거나 별도 프로세스를 실행할 수 있어 비활성화합니다."),
-                    (Self::Claude, _) => Some("외부 도구의 과금·권한·종료 확인을 집행할 수 없어 플러그인과 MCP를 비활성화합니다."),
-                    (Self::Gemini, _) => Some("사용자·프로젝트 설정이 과금 경로와 승인 hook의 인수·순서를 바꿀 수 있어 별도 설정 디렉터리와 Sitta gate를 사용합니다."),
+                    (Self::Claude, "skills") => Some("연결할 때 확인한 사용자·작업 경로의 지침형 스킬을 상속합니다. 중첩 경로의 자동 탐색과 모델·effort·권한 변경, 별도 실행, hook·명령 치환은 허용하지 않습니다."),
+                    (_, "user_instructions" | "project_instructions" | "skills") => None,
+                    (_, "hooks") => Some("사용자 hook이 Sitta의 승인보다 먼저 실행을 허용하거나 추적할 수 없는 프로세스를 만들 수 있어 비활성화합니다."),
+                    (_, _) => Some("외부 도구의 과금·권한·종료 확인을 집행할 수 없어 플러그인과 MCP를 비활성화합니다."),
                 };
                 InheritanceItem {
                     item: item.into(),
-                    state: if reason.is_some() { InheritanceState::Isolated } else { InheritanceState::Inherited },
+                    state: if inherited { InheritanceState::Inherited } else { InheritanceState::Isolated },
                     reason: reason.map(str::to_owned),
                 }
             }).collect()
@@ -50,9 +47,15 @@ mod tests {
             let items = provider.inheritance();
             assert_eq!(items.len(), 6);
             for item in items {
+                if item.state == InheritanceState::Isolated {
+                    assert!(item.reason.is_some());
+                }
                 assert_eq!(
-                    item.reason.is_some(),
-                    item.state == InheritanceState::Isolated
+                    item.state == InheritanceState::Inherited,
+                    matches!(
+                        item.item.as_str(),
+                        "user_instructions" | "project_instructions" | "skills"
+                    )
                 );
             }
         }

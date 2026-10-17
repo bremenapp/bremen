@@ -515,7 +515,8 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
 
 #[test]
 fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
-    for legacy in [false, true] {
+    for (legacy, external_stopped) in [(false, true), (false, false), (true, true), (true, false)] {
+        let _observation = supervisor::WriterObservationFixture::install(external_stopped);
         let mut p = Project::new();
         if legacy {
             p.store
@@ -534,7 +535,7 @@ fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
         });
         let stopped = running.settle(&mut p.store).unwrap();
         let observed = running.observed_stop(&mut p.store, &stopped).unwrap();
-        assert_eq!(observed.is_some(), !legacy);
+        assert_eq!(observed.is_some(), !legacy && external_stopped);
         if let Some(receipt) = observed {
             assert!(running
                 .finish(&mut p.store, receipt)
@@ -554,6 +555,7 @@ fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
 
 #[test]
 fn observed_cleanup_stops_owned_children_before_allowing_later_writes() {
+    let _observation = supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     let mut running = p.start(
         r#"
@@ -700,6 +702,7 @@ fn execution_hints_distinguish_invocations_from_literal_arguments() {
 
 #[test]
 fn observed_cleanup_accepts_git_paths_and_literal_execution_names() {
+    let _observation = supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     p.run("import subprocess\nfrom pathlib import Path\nsubprocess.run(['/usr/bin/git', 'init', '-q'], check=True)\nPath('docs').mkdir()\nPath('docs/screen.md').write_text('screen')\nPath('docs/ssh.md').write_text('ssh')");
     for (program, args) in [

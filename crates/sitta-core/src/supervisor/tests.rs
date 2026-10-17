@@ -9,7 +9,27 @@ thread_local! {
     static DENIED_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     static SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+    static WRITER_OBSERVATION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
+
+// Policy tests supply external-process evidence independently of other apps.
+// Owned process groups still use real libproc observations; the supervisor and
+// shutdown tests exercise external snapshots without this fixture.
+pub(crate) struct WriterObservationFixture(Option<bool>);
+impl WriterObservationFixture {
+    pub(crate) fn install(stopped: bool) -> Self {
+        Self(WRITER_OBSERVATION.replace(Some(stopped)))
+    }
+}
+impl Drop for WriterObservationFixture {
+    fn drop(&mut self) {
+        WRITER_OBSERVATION.set(self.0);
+    }
+}
+pub(super) fn writer_observation_result() -> Option<bool> {
+    WRITER_OBSERVATION.get()
+}
+
 pub(super) fn check_observation(pid: i32) -> Result<()> {
     if DENIED_PID.get() == Some(pid) {
         return Err(io::Error::from_raw_os_error(libc::EPERM)).context("process inspection denied");

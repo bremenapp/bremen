@@ -225,8 +225,7 @@ fn all_applicable_quota_windows_and_credits_must_be_known() {
     for native in [false, true] {
         let mut config = config.clone();
         if native {
-            config["config"]["permissions"]["deny"] =
-                json!(["read_url(*)", "mcp(*)", "execute_url(*)"]);
+            config["config"]["permissions"]["deny"] = json!(["mcp(*)", "execute_url(*)"]);
         }
         protocol::settings(&config, native).unwrap();
         assert!(protocol::settings(&config, !native).is_err());
@@ -509,6 +508,7 @@ impl SessionFixture {
             settled_turn: None,
             deferred_turns: Vec::new(),
             session_digest: None,
+            session_workspace: None,
             conversation_usage: None,
             transcript_step: None,
             last_tool_step: None,
@@ -520,7 +520,6 @@ impl SessionFixture {
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
-            workspace: None,
             assignment: a,
             policy: p,
             state,
@@ -1016,6 +1015,90 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
 }
 
 use crate::test_support as provider_fixture;
+
+#[test]
+fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
+    use crate::providers::ApprovalDecision;
+    use provider_fixture::{Discovery, Project, Provider};
+    let mut p = Project::new()?;
+    let client = p.fixture(Provider::Gemini)?;
+    p.mode(Provider::Gemini, "native-command-async")?;
+    fs::write(
+        p.root.path().join("gemini/native-command"),
+        "touch current-started; while [ ! -f finish-current ]; do sleep 0.01; done; touch current-finished",
+    )?;
+    let discovery = client.discover(&mut p.store, &p.workspace)?;
+    let assignment = discovery.assignment(&client);
+    let attempt = p.store.start_attempt(
+        p.task.id,
+        assignment.clone(),
+        &policy(&assignment),
+        discovery.observations(),
+        "async command boundary",
+    )?;
+    let Discovery::Gemini(d) = discovery else {
+        unreachable!()
+    };
+    let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
+    s.start_turn(&mut p.store, "run the command before the next write")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_done = false;
+    let next = loop {
+        ensure!(Instant::now() < deadline, "next approval did not arrive");
+        match s.next_event(&mut p.store, Duration::from_millis(20))? {
+            Some(GeminiEvent::Approval(request)) => {
+                if request.params["tool_name"] == "run_command" {
+                    assert!(s.message_boundary_ready(&p.store)?);
+                    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+                } else {
+                    break request;
+                }
+            }
+            Some(GeminiEvent::Tool(run)) if run.status == AgentToolStatus::Completed => {
+                saw_done = true;
+            }
+            _ => {}
+        }
+    };
+    assert!(
+        saw_done,
+        "fixture must report DONE before the next approval"
+    );
+    assert!(!p.workspace.join("current-finished").exists());
+    assert!(!s.message_boundary_ready(&p.store)?);
+    // The pending-message path declines the next call, then lets this turn
+    // finish naturally. It must not turn the message into cancellation.
+    s.answer_approval(&mut p.store, &next, ApprovalDecision::Decline)?;
+    assert!(p.store.attempt(attempt.id)?.stop_requested.is_none());
+    fs::write(p.workspace.join("finish-current"), "release")?;
+    loop {
+        ensure!(Instant::now() < deadline, "terminal result did not arrive");
+        if matches!(
+            s.next_event(&mut p.store, Duration::from_millis(20))?,
+            Some(GeminiEvent::Turn { .. })
+        ) {
+            break;
+        }
+    }
+    assert!(p.workspace.join("current-finished").exists());
+    assert!(!p.workspace.join("stale-next.txt").exists());
+    assert!(p.store.attempt(attempt.id)?.stop_requested.is_none());
+    assert!(!s.message_boundary_ready(&p.store)?);
+    s.confirm_native_stop(
+        &mut p.store,
+        &AgentStop {
+            attempt_id: attempt.id,
+            turn_id: s.state.turn_id.clone().unwrap(),
+            external_writers_stopped: true,
+            detail: "fixture waited for its only foreground child and starts no external writers"
+                .into(),
+        },
+    )?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    s.native.as_mut().unwrap().clear_turn()?;
+    assert!(s.message_boundary_ready(&p.store)?);
+    Ok(())
+}
 
 #[test]
 fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race() -> Result<()> {

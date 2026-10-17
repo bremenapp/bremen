@@ -227,8 +227,67 @@ pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool
 }
 
 impl CodexAttempt {
-    /// The orchestration loop keeps pumping events while this request awaits
-    /// host input. Pending requests remain owned by this connection.
+    /// The supported CLI lists only processes that have not exited. A model
+    /// turn may complete while a yielded command remains in this list, so a
+    /// pending user message must wait before cleanup can terminate terminals.
+    pub(crate) fn message_background_running(&mut self, store: &mut Store) -> Result<bool> {
+        ensure!(self.state.native_tools, "Codex native tools are disabled");
+        let thread = self
+            .state
+            .thread_id
+            .clone()
+            .context("missing Codex thread")?;
+        let response = self.rpc(
+            store,
+            "thread/backgroundTerminals/list",
+            // Omitting the limit returns every live terminal in the supported
+            // CLI. Remember all of them, including parallel commands.
+            json!({"threadId":thread}),
+        )?;
+        let terminals = response
+            .get("data")
+            .and_then(Value::as_array)
+            .context("invalid Codex background terminal list")?;
+        for terminal in terminals {
+            self.message_background_items
+                .insert(text(terminal, "itemId")?.to_owned());
+        }
+        // Process exit removes the live entry before its output/completion
+        // watcher necessarily finishes. Wait for each observed command's own
+        // completion; never-observed launch failures still reach blocked cleanup.
+        self.message_background_items
+            .retain(|id| self.native_inflight.contains(id));
+        // One live entry is sufficient; a further page also prevents cleanup.
+        // The RPC can queue completion events. Let the host observe those
+        // before releasing the buffered turn completion.
+        Ok(!terminals.is_empty()
+            || response.get("nextCursor").is_some_and(|v| !v.is_null())
+            || !self.message_background_items.is_empty()
+            || !self.events.is_empty())
+    }
+
+    /// Approval-waiting items have started records but have not executed.
+    /// Let other running tools finish before interrupting for pending input.
+    pub(crate) fn message_boundary_ready(&self, store: &Store) -> Result<bool> {
+        if !self.native_inflight.is_empty() {
+            return Ok(false);
+        }
+        let Some(turn) = self.state.turn_id.as_deref() else {
+            return Ok(false);
+        };
+        let pending: HashSet<_> = self
+            .approvals
+            .iter()
+            .filter_map(|approval| approval.params.get("itemId").and_then(Value::as_str))
+            .collect();
+        Ok(store
+            .agent_turn_tools(self.state.attempt_id, turn)?
+            .iter()
+            .all(|tool| {
+                tool.status != AgentToolStatus::Running || pending.contains(tool.item_id.as_str())
+            }))
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&CodexApproval> {
         self.approvals.first()
     }
@@ -291,9 +350,23 @@ impl CodexAttempt {
         } else if decision == ApprovalDecision::Cancel {
             self.interrupt(store, Outcome::Cancelled)?;
         }
-        // An out-of-sandbox command could write even when its role is read-only.
-        // Native reads inside that sandbox need no exception approval.
-        if !self.assignment.writes_workspace && decision == ApprovalDecision::Approve {
+        // A turn-wide grant can preapprove later patches and skip their host
+        // boundary. Keep grants scoped to the current command instead.
+        if request.method == "item/permissions/requestApproval"
+            && decision == ApprovalDecision::Approve
+        {
+            decision = ApprovalDecision::Decline;
+        }
+        // Native commands retain the named read-only profile, including after
+        // sandbox failure. Patch and additional grants cannot broaden a review.
+        if !self.assignment.writes_workspace
+            && decision == ApprovalDecision::Approve
+            && (request.method != "item/commandExecution/requestApproval"
+                || request
+                    .params
+                    .get("additionalPermissions")
+                    .is_some_and(|v| !v.is_null()))
+        {
             decision = ApprovalDecision::Decline;
         }
         if decision == ApprovalDecision::Approve {
@@ -355,6 +428,13 @@ impl CodexAttempt {
                 &state.quota.observations,
                 || {
                     self.wire.ensure_approval_idle()?;
+                    if matches!(
+                        request.method.as_str(),
+                        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                    ) {
+                        self.native_inflight
+                            .insert(text(&request.params, "itemId")?.to_owned());
+                    }
                     self.wire.send(&response)
                 },
             )?;
@@ -431,6 +511,12 @@ impl CodexAttempt {
             tools.iter().all(|r| r.status != AgentToolStatus::Running),
             "native Codex tool has no terminal result"
         );
+        // Clear admission markers only after authoritative cleanup. Codex can
+        // emit a synthetic start for approval, then omit completion after a
+        // sandbox launch failure. Such a recorded running item must retain the
+        // lease: an idle thread does not prove that tool's terminal result.
+        self.native_inflight.clear();
+        self.message_background_items.clear();
         self.state.background_cleaned = true;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         Ok(tools)
@@ -445,6 +531,7 @@ impl CodexAttempt {
             && !self.state.protocol_failed
             && !self.state.external_writers_possible
             && self.approvals.is_empty()
+            && self.native_inflight.is_empty()
     }
 
     /// After `settle_native`, lets the same attempt start another turn. The

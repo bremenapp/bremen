@@ -13,7 +13,7 @@ pub(super) struct Child {
 pub(super) struct ChildTool {
     name: String,
     input: Value,
-    permission: bool,
+    pub(super) permission: bool,
 }
 
 pub(in crate::gemini) fn child_instructions(
@@ -23,7 +23,7 @@ pub(in crate::gemini) fn child_instructions(
 ) -> Result<String> {
     let mut instructions = String::from("You are a read-only helper for the parent's current Sitta role. Inspect the assigned workspace using view_file, list_dir, find_by_name and grep_search. Return concise findings with file references and limitations, then finish. Your final response automatically returns to the parent. Do not write, execute commands, spawn agents, change models, or claim to complete another role. Do not send messages to other agents. Return a report, not a Sitta Decision object.");
     instructions.push_str(&format!(
-        "\nAssigned task workspace: {}\nYour CLI working directory is an isolated configuration directory, not the task workspace. Resolve relative task paths against the assigned task workspace and use absolute paths for reads.",
+        "\nAssigned task workspace: {}\nYour CLI working directory is the assigned task workspace. Use absolute paths for reads, including inherited skills and their references outside the workspace. Each read requires Sitta's approval.",
         serde_json::to_string(workspace)?
     ));
     if let Some(execution) = &assignment.team {
@@ -414,7 +414,6 @@ impl GeminiAttempt {
         if decision == ApprovalDecision::Approve {
             let path = Path::new(text(&tool.input, field)?);
             if !path.is_absolute()
-                || !path.starts_with(&native.workspace)
                 || path
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))

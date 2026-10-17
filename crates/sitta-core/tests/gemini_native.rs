@@ -15,7 +15,10 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
     p.mode(Provider::Gemini, mode)?;
     let discovery = client.discover(&mut p.store, &p.workspace)?;
     let mut assignment = discovery.assignment(&client);
-    assignment.writes_workspace = !matches!(mode, "native-readonly" | "native-child-readonly");
+    assignment.writes_workspace = !matches!(
+        mode,
+        "native-readonly" | "native-read-path" | "native-child-readonly"
+    );
     let policy = Policy {
         allow_codex_credits: false,
         allow_gemini_credits: false,
@@ -207,7 +210,7 @@ fn native_continuation_and_reopen_preserve_context_without_replaying_usage_or_pe
         serde_json::from_slice(&fs::read(saved.join(format!("{session}.db")))?)?;
     assert_eq!(snapshot["history"][0]["cwd"], snapshot["history"][2]["cwd"]);
     let cwd = std::path::Path::new(snapshot["history"][0]["cwd"].as_str().unwrap());
-    assert!(!cwd.starts_with(p.db.parent().unwrap()) && !cwd.exists());
+    assert_eq!(cwd, p.workspace.canonicalize()?.as_path());
     assert_ne!(
         snapshot["history"][0]["root"],
         snapshot["history"][2]["root"]
@@ -481,6 +484,210 @@ fn native_readonly_and_cancelled_approval_never_write() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn approved_external_skill_reads_preserve_write_and_command_boundaries() -> Result<()> {
+    for case in ["read", "decline", "write", "command", "relative", "parent"] {
+        let mut p = Project::new()?;
+        let mode = if matches!(case, "write" | "command") {
+            "native-path"
+        } else {
+            "native-read-path"
+        };
+        let mut s = connect(&mut p, mode)?;
+        let external = p.root.path().join("gemini/skills/example/references");
+        fs::create_dir_all(&external)?;
+        let reference = external.join("guide.md");
+        fs::write(&reference, "original skill reference")?;
+        let call = match case {
+            "write" => serde_json::json!({"name":"write_to_file", "args":{
+                "TargetFile":reference, "CodeContent":"changed", "Overwrite":true
+            }}),
+            "command" => serde_json::json!({"name":"run_command", "args":{
+                "CommandLine":"printf should-not-run", "Cwd":external, "WaitMsBeforeAsync":5000
+            }}),
+            _ => serde_json::json!({"name":"view_file", "args":{
+                "AbsolutePath":match case {
+                    "relative" => PathBuf::from("guide.md"),
+                    "parent" => external.join("../references/guide.md"),
+                    _ => reference.clone(),
+                }
+            }}),
+        };
+        fs::write(
+            p.root.path().join("gemini/native-tool.json"),
+            serde_json::to_vec(&call)?,
+        )?;
+        s.start_turn(&mut p.store, "read the original skill reference")?;
+        let request = approval(&mut s, &mut p.store)?;
+        s.answer_approval(
+            &mut p.store,
+            &request,
+            if case == "decline" {
+                ApprovalDecision::Decline
+            } else {
+                ApprovalDecision::Approve
+            },
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut resolved = None;
+        loop {
+            ensure!(Instant::now() < deadline, "no terminal result: {case}");
+            match s.next_event(&mut p.store, Duration::from_millis(20))? {
+                Some(GeminiEvent::ApprovalResolved { decision, .. }) => resolved = decision,
+                Some(GeminiEvent::Turn {
+                    summary, status, ..
+                }) => {
+                    assert_eq!(status, TurnStatus::Completed);
+                    let allowed = case == "read";
+                    assert_eq!(
+                        resolved,
+                        Some(if allowed {
+                            ApprovalDecision::Approve
+                        } else {
+                            ApprovalDecision::Decline
+                        }),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        summary,
+                        if allowed {
+                            "original skill reference"
+                        } else {
+                            "tool call denied by pre-tool hook"
+                        },
+                        "{case}"
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(fs::read_to_string(&reference)?, "original skill reference");
+        settle(&mut s, &mut p.store)?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
+#[test]
+fn readonly_commands_can_inspect_but_cannot_write_inside_or_outside_workspace() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = connect(&mut p, "native-read-path")?;
+    let external = p.root.path().join("external.txt");
+    fs::write(&external, "external original")?;
+    fs::write(p.workspace.join("input.txt"), "workspace original")?;
+    let command = format!(
+        "cat input.txt; printf changed > input.txt; printf changed > '{}'; printf new > created.txt; cat input.txt; cat '{}'",
+        external.display(), external.display()
+    );
+    fs::write(
+        p.root.path().join("gemini/native-tool.json"),
+        serde_json::to_vec(&serde_json::json!({"name":"run_command", "args":{
+            "CommandLine":command, "Cwd":p.workspace.canonicalize()?, "WaitMsBeforeAsync":5000
+        }}))?,
+    )?;
+    s.start_turn(&mut p.store, "inspect without writing")?;
+    let request = approval(&mut s, &mut p.store)?;
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+    completed(&mut s, &mut p.store)?;
+    let runs = settle(&mut s, &mut p.store)?;
+    assert_eq!(runs[0].status, AgentToolStatus::Completed);
+    let AgentTool::Command {
+        output: Some(output),
+        ..
+    } = &runs[0].tool
+    else {
+        panic!("missing command output");
+    };
+    assert!(output.contains("workspace original"));
+    assert!(output.contains("external original"));
+    assert!(output.contains("Operation not permitted"));
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("input.txt"))?,
+        "workspace original"
+    );
+    assert_eq!(fs::read_to_string(external)?, "external original");
+    assert!(!p.workspace.join("created.txt").exists());
+    assert!(s.close(&mut p.store)?.confirmed());
+    Ok(())
+}
+
+#[test]
+fn native_url_reads_require_the_current_host_approval() -> Result<()> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    for allow in [false, true] {
+        let mut p = Project::new()?;
+        let mut s = connect(&mut p, "native-read-path")?;
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        server.set_nonblocking(true)?;
+        let url = format!("http://{}/reference", server.local_addr()?);
+        fs::write(
+            p.root.path().join("gemini/native-tool.json"),
+            serde_json::to_vec(
+                &serde_json::json!({"name":"read_url_content", "args":{"Url":url}}),
+            )?,
+        )?;
+        s.start_turn(&mut p.store, "read the reference URL")?;
+        let request = approval(&mut s, &mut p.store)?;
+        assert!(matches!(server.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        s.answer_approval(
+            &mut p.store,
+            &request,
+            if allow {
+                ApprovalDecision::Approve
+            } else {
+                ApprovalDecision::Decline
+            },
+        )?;
+        if allow {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut stream, _) = loop {
+                match server.accept() {
+                    Ok(connection) => break connection,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        ensure!(Instant::now() < deadline, "URL request did not arrive");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut request = [0; 1024];
+            let count = stream.read(&mut request)?;
+            assert!(std::str::from_utf8(&request[..count])?.starts_with("GET /reference "));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nfixture reference")?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            ensure!(Instant::now() < deadline, "URL tool did not finish");
+            if let Some(GeminiEvent::Turn {
+                summary, status, ..
+            }) = s.next_event(&mut p.store, Duration::from_millis(20))?
+            {
+                assert_eq!(status, TurnStatus::Completed);
+                assert_eq!(
+                    summary,
+                    if allow {
+                        "fixture reference"
+                    } else {
+                        "tool call denied by pre-tool hook"
+                    }
+                );
+                break;
+            }
+        }
+        if !allow {
+            assert!(
+                matches!(server.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        }
+        settle(&mut s, &mut p.store)?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
 #[test]
 fn native_pending_message_cannot_be_overtaken_by_an_approval() -> Result<()> {
     let mut p = Project::new()?;

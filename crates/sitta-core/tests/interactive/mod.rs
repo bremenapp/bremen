@@ -144,6 +144,25 @@ fn respond(c: &mut TaskController, _p: &mut Project, s: &Snapshot, accept: bool)
     })
 }
 
+fn approve_codex_commands(c: &mut TaskController, p: &mut Project, count: usize) -> Result<()> {
+    let mut previous = None;
+    for _ in 0..count {
+        let approval = wait(c, p, |s| {
+            s.pending.as_ref().is_some_and(|request| {
+                request.kind == "codex_approval" && Some(request.id) != previous
+            })
+        })?;
+        let request = approval.pending.as_ref().unwrap();
+        assert_eq!(
+            request.detail["method"],
+            "item/commandExecution/requestApproval"
+        );
+        previous = Some(request.id);
+        respond(c, p, &approval, true)?;
+    }
+    Ok(())
+}
+
 fn delegated_fixture(
     provider: Provider,
     purpose: flow::Purpose,
@@ -192,7 +211,7 @@ fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
 }
 
 #[test]
-fn delegated_native_tools_auto_confirm_new_tasks_and_preserve_legacy_cleanup() -> Result<()> {
+fn delegated_native_tools_preserve_approval_and_cleanup_boundaries() -> Result<()> {
     for provider in PROVIDERS {
         for (observed, confirm_cleanup) in [(true, true), (false, false), (false, true)] {
             let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::Work)?;
@@ -205,9 +224,10 @@ fn delegated_native_tools_auto_confirm_new_tasks_and_preserve_legacy_cleanup() -
             // Stop at the first input boundary: a native approval prompt fails
             // this assertion instead of being answered by the fixture.
             let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+            let automatic = observed && cleanup.pending.is_none();
             assert_eq!(
                 cleanup.pending.as_ref().map(|r| r.kind),
-                if observed {
+                if automatic {
                     None
                 } else {
                     Some("agent_cleanup")
@@ -221,28 +241,52 @@ fn delegated_native_tools_auto_confirm_new_tasks_and_preserve_legacy_cleanup() -
                 .any(|tool| tool.status == AgentToolStatus::Completed
                     && matches!(tool.tool, AgentTool::Command { .. })));
             assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-            if observed {
+            if automatic {
                 assert!(!cleanup.running);
             } else {
-                respond(&mut c, &mut p, &cleanup, confirm_cleanup)?;
+                // Live user-process observations can be uncertain. New tasks
+                // must retain the same cleanup boundary instead of inventing
+                // proof; decline it so the persisted lease remains testable.
+                if observed {
+                    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+                }
+                respond(&mut c, &mut p, &cleanup, !observed && confirm_cleanup)?;
             }
             let stopped = wait(&c, &p, |s| !s.running)?;
             assert!(stopped.pending.is_none());
             let report = p.store.report(p.task.id)?;
             assert_eq!(report.attempts.len(), 1);
+            let confirmed = automatic || !observed && confirm_cleanup;
+            let attempt = &report.attempts[0].attempt;
+            if let Some(stop) = &attempt.stop {
+                assert!(stop.owned_processes_stopped, "{stop:?}");
+            } else {
+                // Rejecting the observed-cleanup receipt can leave the attempt
+                // open for recovery. Physical cleanup is recorded separately;
+                // never require or fabricate a completed provider receipt.
+                assert!(observed && !automatic, "{attempt:?}");
+                assert!(attempt.ended_ms.is_none(), "{attempt:?}");
+            }
             assert_eq!(
-                report.attempts[0]
-                    .attempt
-                    .stop
-                    .as_ref()
-                    .unwrap()
-                    .confirmed(),
-                confirm_cleanup
+                attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
+                confirmed
             );
-            if confirm_cleanup {
+            assert_eq!(
+                p.store.process(attempt.id)?.unwrap().phase,
+                ProcessPhase::GroupStopped
+            );
+            let db = rusqlite::Connection::open(&p.db)?;
+            let retained: i64 = db.query_row(
+                "SELECT COUNT(*) FROM leases WHERE task_id=?1 AND attempt_id=?2",
+                rusqlite::params![p.task.id, attempt.id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(retained, i64::from(!confirmed));
+            if confirmed {
                 assert_eq!(stopped.question.as_deref(), Some("Next?"));
             } else {
                 assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+                assert!(stopped.recovery.is_some());
             }
         }
     }
@@ -250,35 +294,60 @@ fn delegated_native_tools_auto_confirm_new_tasks_and_preserve_legacy_cleanup() -
 }
 
 #[test]
-fn delegated_native_approval_cannot_elevate_read_only_calls() -> Result<()> {
+fn delegated_native_approval_cannot_authorize_read_only_writes() -> Result<()> {
     for provider in PROVIDERS {
         let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::ReadOnly)?;
+        // This case tests the native write guard. Give cleanup its own explicit
+        // receipt instead of requiring a stable machine-wide process snapshot.
+        p.use_legacy_cleanup()?;
         delegated_native_command(&p, provider)?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        let stopped = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-        assert!(
-            !stopped.running && stopped.pending.is_none(),
-            "{provider:?}: {stopped:?}"
+        let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
+        assert_eq!(
+            cleanup.pending.as_ref().map(|request| request.kind),
+            Some("agent_cleanup"),
+            "{provider:?}: {cleanup:?}"
         );
         assert!(!p.workspace.join("delegated-marker").exists());
         let tools = p.store.agent_tools(p.task.id, 0, 10)?;
-        assert!(tools
+        let command = tools
             .iter()
-            .any(|tool| tool.status == AgentToolStatus::Declined
-                && matches!(tool.tool, AgentTool::Command { .. })));
+            .find(|tool| matches!(tool.tool, AgentTool::Command { .. }))
+            .expect("missing native command");
+        assert_eq!(
+            command.status,
+            if provider == Provider::Gemini {
+                // AGY reports tool return separately from process exit status.
+                AgentToolStatus::Completed
+            } else {
+                AgentToolStatus::Failed
+            },
+            "{provider:?}: {command:?}"
+        );
+        assert!(
+            matches!(
+                &command.tool,
+                AgentTool::Command { output: Some(output), .. }
+                    if output.contains("Operation not permitted")
+            ),
+            "{provider:?}: {command:?}"
+        );
         assert!(p
             .store
             .report(p.task.id)?
             .attempts
             .iter()
             .all(|run| !run.attempt.assignment.writes_workspace));
+        respond(&mut c, &mut p, &cleanup, true)?;
+        wait(&c, &p, |s| !s.running)?;
+        assert!(!p.workspace.join("delegated-marker").exists());
     }
     Ok(())
 }
 
 #[test]
-fn delegated_check_auto_confirms_observed_process_and_output() -> Result<()> {
+fn delegated_check_uses_observation_or_requests_cleanup() -> Result<()> {
     let (mut p, models, first) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
     response(
         &p,
@@ -296,12 +365,36 @@ fn delegated_check_auto_confirms_observed_process_and_output() -> Result<()> {
     let mut c = controller_with_saved_contract(&p, &models)?;
     run(&mut c, &mut p)?;
     let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-    assert!(cleanup.pending.is_none() && !cleanup.running, "{cleanup:?}");
+    let automatic = cleanup.pending.is_none();
+    if automatic {
+        assert!(!cleanup.running, "{cleanup:?}");
+    } else {
+        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "command_cleanup");
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+        respond(&mut c, &mut p, &cleanup, false)?;
+        wait(&c, &p, |s| !s.running)?;
+    }
     assert_eq!(p.store.commands(p.task.id)?.len(), 1);
     let command = &p.store.commands(p.task.id)?[0];
     assert_eq!(command.outcome, Some(Outcome::Succeeded));
-    assert!(command.stop.as_ref().unwrap().confirmed());
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    let stop = command.stop.as_ref().unwrap();
+    assert!(stop.owned_processes_stopped && stop.provider_finished);
+    assert_eq!(stop.confirmed(), automatic);
+    let db = rusqlite::Connection::open(&p.db)?;
+    let retained: i64 = db.query_row(
+        "SELECT COUNT(*) FROM command_leases WHERE task_id=?1 AND command_id=?2",
+        rusqlite::params![p.task.id, command.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(retained, i64::from(!automatic));
+    assert_eq!(
+        p.store.task(p.task.id)?.state,
+        if automatic {
+            TaskState::Completed
+        } else {
+            TaskState::Blocked
+        }
+    );
     Ok(())
 }
 
@@ -819,6 +912,7 @@ fn cancel_during_native_cleanup_stops_owned_children_without_another_answer() ->
         fs::write(path, serde_json::to_vec(&payload)?)?;
         let mut c = controller(&p, &models)?;
         run(&mut c, &mut p)?;
+        approve_codex_commands(&mut c, &mut p, 1)?;
         let cleanup = wait(&c, &p, |s| {
             s.pending
                 .as_ref()
@@ -1670,6 +1764,7 @@ fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() ->
     fs::write(plan, serde_json::to_vec(&payload)?)?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
+    approve_codex_commands(&mut c, &mut p, 17)?;
     let cleanup = wait(&c, &p, |s| {
         !s.running
             || s.pending
