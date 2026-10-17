@@ -210,10 +210,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   }
   private func installMenus() {
     let bar = NSMenu()
+    // The standard macOS app menu: About, Settings, Services, Hide and Quit.
     let appMenu = NSMenu()
+    appMenu.addItem(
+      withTitle: "About Sitta", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    appMenu.addItem(.separator())
     let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
     settings.target = self
     appMenu.addItem(settings)
+    appMenu.addItem(.separator())
+    let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+    services.submenu = NSMenu(title: "Services")
+    NSApp.servicesMenu = services.submenu
+    appMenu.addItem(services)
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "Hide Sitta", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    let others = appMenu.addItem(
+      withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    others.keyEquivalentModifierMask = [.command, .option]
+    appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
     appMenu.addItem(.separator())
     appMenu.addItem(
       withTitle: "Quit Sitta", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -248,9 +263,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
     viewItem.submenu = view
     let edit = NSMenu(title: "Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+    redo.keyEquivalentModifierMask = [.command, .shift]
+    edit.addItem(.separator())
     for (title, selector, key) in [
-      ("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
-      ("Select All", "selectAll:", "a"),
+      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"),
     ] {
       edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
     }
@@ -258,7 +276,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     editItem.submenu = edit
     bar.addItem(editItem)
     bar.addItem(viewItem)
+    // macOS lists open windows here and keeps Minimize and Zoom on their usual keys.
+    let windows = NSMenu(title: "Window")
+    windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    windows.addItem(.separator())
+    windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+    let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+    windowItem.submenu = windows
+    bar.addItem(windowItem)
     NSApp.mainMenu = bar
+    NSApp.windowsMenu = windows
   }
 }
 
