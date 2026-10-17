@@ -125,9 +125,6 @@ private struct ConnectionsTab: View {
     VStack(alignment: .leading, spacing: 10) {
       Rectangle().fill(Palette.rule).frame(height: 1)
       HStack(alignment: .top, spacing: 12) {
-        Text("모델, effort, speed, 과금, 권한 요청은 Sitta가 정해요. 각 CLI에 설정한 스킬, 플러그인, MCP, hook은 아직 불러오지 않아요. 연결 확인과 새 버전 확인은 모델을 호출하지 않아요.")
-          .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-          .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 8)
         if let status = state.busy {
           HStack(spacing: 6) {

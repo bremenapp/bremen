@@ -15,6 +15,7 @@ struct WorkspaceView: View {
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
+  @State private var paneTab: PaneTab = .changes
   // First run is shown while no provider was connected and the user has not
   // started yet; existing setups skip it.
   @AppStorage("onboarded") private var onboarded = false
@@ -159,7 +160,9 @@ struct WorkspaceView: View {
     } else if let id = model.selected {
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          TaskHeader(model: model, paneOpen: paneBinding(id), title: title(id), project: project(id)) {
+          TaskHeader(
+            model: model, paneOpen: paneBinding(id), paneTab: $paneTab, title: title(id), project: project(id)
+          ) {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
               title: "작업을 휴지통으로 이동할까요?",
@@ -170,11 +173,6 @@ struct WorkspaceView: View {
           TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report, column: column(id))
             .id(id)
           VStack(alignment: .leading, spacing: 10) {
-            if let report = model.report, !report.tokens.isEmpty,
-              !model.trunk.contains(where: \.isFinalLead)
-            {
-              TaskUsageView(report: report) { model.roleLabel($0).name }.id(id)
-            }
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
             if let notice = model.startNotices[id] {
               ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
@@ -194,7 +192,7 @@ struct WorkspaceView: View {
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .background(Palette.sheet)
         if paneBinding(id).wrappedValue {
-          ChangesPane(changes: model.changes, openAll: model.diff)
+          TaskPane(model: model, tab: $paneTab)
           .transition(.move(edge: .trailing))
         }
       }
@@ -258,7 +256,108 @@ private struct ErrorLine: View {
   }
 }
 
-// Usage while a task runs, in the result card's line; the detail opens below it.
+// The right pane: what changed, and what the task runs with.
+struct TaskPane: View {
+  @ObservedObject var model: AppModel
+  @Binding var tab: PaneTab
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 2) {
+        tabButton(.changes, "변경", count: model.changes?.files.count)
+        tabButton(.task, "작업", count: nil)
+        Spacer()
+        if tab == .changes, model.changes?.files.isEmpty == false {
+          Button("전체 diff", action: model.diff).buttonStyle(.tactile(.ghost))
+            .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
+            .help("모든 변경을 한 번에 보기")
+        }
+      }
+      .padding(.horizontal, 12).frame(height: Toolbar.height)
+      switch tab {
+      case .changes: ChangesPane(changes: model.changes)
+      case .task: ScrollView { TaskInfo(model: model).padding(16) }
+      }
+    }
+    .frame(width: 296)
+    .frame(maxHeight: .infinity, alignment: .top)
+    .background(Palette.sheet)
+    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
+  }
+  private func tabButton(_ value: PaneTab, _ title: String, count: Int?) -> some View {
+    Button {
+      tab = value
+    } label: {
+      HStack(spacing: 5) {
+        Text(title).font(Typeface.text(12.5, tab == value ? .semibold : .regular))
+        if let count, count > 0 { Text("\(count)").font(Typeface.mono(11)).foregroundStyle(Palette.fog) }
+      }
+      .foregroundStyle(tab == value ? Palette.black : Palette.fog)
+      .padding(.horizontal, 10).frame(height: 28)
+      .background(RoundedRectangle(cornerRadius: 8).fill(tab == value ? Palette.selection : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 8))
+    .accessibilityAddTraits(tab == value ? .isSelected : [])
+  }
+}
+
+// Who works on the task with which model, where, and what it has used so far.
+private struct TaskInfo: View {
+  @ObservedObject var model: AppModel
+  var body: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      if let crew = model.taskCrew {
+        section(crew.name ?? "직접 고른 담당") {
+          ForEach(Array(crew.members.enumerated()), id: \.offset) { _, member in
+            HStack(spacing: 8) {
+              RoleMark(symbol: member.symbol, size: 13, color: member.lead ? Palette.black : Palette.ink)
+              Text(member.name).font(Typeface.text(12.5, member.lead ? .semibold : .regular))
+                .foregroundStyle(Palette.black).lineLimit(1)
+              Spacer(minLength: 6)
+              if let identity = member.model {
+                Circle().fill(Palette.provider(identity.provider)).frame(width: 6, height: 6)
+                Text(identity.model).font(Typeface.mono(11)).foregroundStyle(Palette.ink).lineLimit(1)
+              }
+              if let effort = member.effort, case .level(let level) = effort {
+                Text(level).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+              }
+            }
+            .frame(height: 24)
+          }
+        }
+      }
+      if let workspace = model.workspace {
+        section("작업 위치") {
+          HStack(spacing: 8) {
+            Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
+              .font(.system(size: 11)).foregroundStyle(Palette.fog)
+            Text(workspace.mode == .gitWorktree ? (workspace.branch ?? workspace.path) : "프로젝트 폴더")
+              .font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 6)
+            if workspace.mode == .gitWorktree, let base = workspace.base_branch {
+              Text("← \(base)").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+            }
+          }
+          .tip(workspace.path)
+        }
+      }
+      if let report = model.report, !report.tokens.isEmpty {
+        section("사용량") {
+          TaskUsageView(report: report) { model.roleLabel($0).name }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
+      content()
+    }
+  }
+}
+
+// Usage of the task so far; the detail opens below it.
 private struct TaskUsageView: View {
   let report: TaskUsageReport
   let roleName: (String) -> String
@@ -278,9 +377,6 @@ private struct TaskUsageView: View {
       if expanded {
         VStack(alignment: .leading, spacing: 12) {
           ForEach(report.rows) { row in UsageRow(row: row, roleName: roleName) }
-          Text("호출은 배정 모델에 보낸 턴 요청 수로, 재시도와 연속 요청을 포함해요. 캐시와 추론 토큰은 입력과 출력에 들어 있는 값이고, 비용은 보고된 것만 표시해요.")
-            .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.leading, 20).textSelection(.enabled)
       }

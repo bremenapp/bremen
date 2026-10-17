@@ -348,7 +348,12 @@ final class AppModel: ObservableObject {
       let lead = snapshot.config.roles.first { $0.id == snapshot.config.orchestrator }
       self.taskCrew = TaskCrew(
         name: snapshot.config.composition == .savedTeam ? snapshot.config.name : nil,
-        lead: lead.flatMap { snapshot.config.model(for: $0) })
+        lead: lead.flatMap { snapshot.config.model(for: $0) },
+        members: snapshot.config.roles.map { role in
+          TaskCrew.Member(
+            symbol: role.symbol, name: role.name, model: snapshot.config.model(for: role),
+            effort: snapshot.config.effort(for: role), lead: role.id == snapshot.config.orchestrator)
+        })
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
         uniquingKeysWith: { first, _ in first })
@@ -1079,6 +1084,14 @@ struct NewTaskDraft: Equatable {
 
 // A saved crew has a name; an ad hoc pick does not.
 struct TaskCrew: Equatable {
+  struct Member: Equatable {
+    let symbol: RoleSymbol
+    let name: String
+    let model: ModelIdentity?
+    let effort: Effort?
+    let lead: Bool
+  }
   let name: String?
   let lead: ModelIdentity?
+  var members: [Member] = []
 }

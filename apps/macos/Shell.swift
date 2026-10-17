@@ -923,9 +923,12 @@ struct SidebarToggle: View {
   }
 }
 
+enum PaneTab { case changes, task }
+
 struct TaskHeader: View {
   @ObservedObject var model: AppModel
   @Binding var paneOpen: Bool
+  @Binding var paneTab: PaneTab
   let title: String
   let project: String
   let moveToTrash: () -> Void
@@ -954,7 +957,30 @@ struct TaskHeader: View {
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .foregroundStyle(Palette.fog).help("작업 메뉴").accessibilityLabel("작업 메뉴")
       Spacer(minLength: 8)
+      if let pullRequest {
+        Link(destination: pullRequest) {
+          HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.pull").font(.system(size: 11))
+            Text(pullRequest.lastPathComponent.isEmpty ? "PR" : "#\(pullRequest.lastPathComponent)")
+              .font(Typeface.mono(11.5))
+          }
+          .foregroundStyle(Palette.black).padding(.horizontal, 9).frame(height: 28)
+          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+        }
+        .help("GitHub에서 PR 열기")
+      }
       paneButton
+      Button {
+        show(.task)
+      } label: {
+        Image(systemName: "sidebar.right").font(.system(size: 13)).frame(width: 28, height: 28)
+          .background(
+            RoundedRectangle(cornerRadius: 8).fill(paneOpen && paneTab == .task ? Palette.selection : .clear))
+      }
+      .buttonStyle(.tactile(.ghost, radius: 8))
+      .foregroundStyle(paneOpen && paneTab == .task ? Palette.black : Palette.fog)
+      .keyboardShortcut("0", modifiers: [.command, .option])
+      .help("작업 정보, ⌥⌘0").accessibilityLabel("작업 정보")
       if model.control?.can_cancel == true {
         Button {
           model.action(.cancel)
@@ -975,33 +1001,39 @@ struct TaskHeader: View {
   private var titleText: some View {
     Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
   }
-  // The change count is the way into the changes pane; without changes, a plain toggle.
-  private var paneButton: some View {
-    Button {
-      withAnimation(Motion.ease) { paneOpen.toggle() }
-    } label: {
-      Group {
-        if let total {
-          HStack(spacing: 6) {
-            Image(systemName: "doc.on.doc").font(.system(size: 11))
-            Text("+\(total.added)").foregroundStyle(Palette.added)
-            Text("−\(total.deleted)").foregroundStyle(Palette.red)
-          }
-          .font(Typeface.mono(11.5)).lineLimit(1).fixedSize().padding(.horizontal, 9)
-        } else {
-          Image(systemName: "sidebar.right").font(.system(size: 13)).frame(width: 28)
+  // The change count opens the changes tab; a second press closes the pane.
+  @ViewBuilder private var paneButton: some View {
+    if let total {
+      Button {
+        show(.changes)
+      } label: {
+        HStack(spacing: 6) {
+          Text("+\(total.added)").foregroundStyle(Palette.added)
+          Text("−\(total.deleted)").foregroundStyle(Palette.red)
         }
+        .font(Typeface.mono(11.5)).lineLimit(1).fixedSize().padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(
+          RoundedRectangle(cornerRadius: 8).fill(paneOpen && paneTab == .changes ? Palette.selection : Palette.soft))
+        .contentShape(Rectangle())
       }
-      .frame(height: 28)
-      .background(RoundedRectangle(cornerRadius: 8).fill(paneOpen ? Palette.selection : Color.clear))
-      .contentShape(Rectangle())
+      .buttonStyle(.tactile(.ghost, radius: 8))
+      .help("바뀐 파일 \(total.files)개")
+      .accessibilityLabel("바뀐 파일 \(total.files)개, \(total.added)줄 추가, \(total.deleted)줄 삭제")
     }
-    .buttonStyle(.tactile(.ghost, radius: 8)).foregroundStyle(paneOpen ? Palette.black : Palette.fog)
-    .keyboardShortcut("0", modifiers: [.command, .option])
-    .help(paneOpen ? "변경 패널 접기, ⌥⌘0" : "변경 패널 열기, ⌥⌘0")
-    .accessibilityLabel(
-      (paneOpen ? "변경 패널 접기" : "변경 패널 열기")
-        + (total.map { ", \($0.files)개 파일, \($0.added)줄 추가, \($0.deleted)줄 삭제" } ?? ""))
+  }
+  private func show(_ tab: PaneTab) {
+    withAnimation(Motion.ease) {
+      if paneOpen && paneTab == tab {
+        paneOpen = false
+      } else {
+        paneTab = tab
+        paneOpen = true
+      }
+    }
+  }
+  private var pullRequest: URL? {
+    model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
   }
   private var total: (files: Int, added: UInt64, deleted: UInt64)? {
     guard let files = model.changes?.files, !files.isEmpty else { return nil }
@@ -1014,76 +1046,61 @@ struct TaskHeader: View {
 
 // MARK: Composer and cards
 
+// Only the message: who works on the task and where lives in the task pane.
 struct Composer: View {
   @ObservedObject var model: AppModel
   @FocusState private var focused: Bool
   var body: some View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
     let replying = !(question ?? "").isEmpty
-    VStack(alignment: .leading, spacing: 7) {
-      VStack(alignment: .leading, spacing: 0) {
-        if replying, let question {
-          HStack(spacing: 8) {
-            Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11))
-            Text("리드에게 답장").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-            Text(question).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
-            Spacer(minLength: 0)
-          }
-          .foregroundStyle(Palette.ink)
-          .padding(.horizontal, 16).padding(.top, 11).padding(.bottom, 2)
-        }
-        ZStack(alignment: .topLeading) {
-          if let suggestion {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-              Text(suggestion).lineLimit(1).truncationMode(.tail)
-              Spacer(minLength: 4)
-              if acceptable {
-                Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
-                  .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
-              }
+    HStack(alignment: .bottom, spacing: 6) {
+      ZStack(alignment: .topLeading) {
+        if let suggestion {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(suggestion).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            if acceptable {
+              Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
             }
-            .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
+          }
+          .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
+          .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
+        } else if model.draft.isEmpty {
+          Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
             .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
-          } else if model.draft.isEmpty {
-            Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
-              .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
-          }
-          TextEditor(text: $model.draft)
-            .font(Typeface.text(13.5)).scrollContentBackground(.hidden).scrollIndicators(.never)
-            .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
-            .focused($focused)
-            .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
-            .acceptsSuggestion(acceptable ? suggestion : nil, into: $model.draft)
-            .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
-            .accessibilityHint(
-              suggestion.map { acceptable ? "제안: \($0). Tab을 누르면 입력창에 채워요" : "제안: \($0)" } ?? "")
         }
-        .padding(.horizontal, 16).padding(.top, 12)
-        HStack(spacing: 6) {
-          crewChip
-          Spacer(minLength: 6)
-          // A saved task that is not running starts again only on an explicit run.
-          if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
-            Button("실행") { model.action(.run) }
-              .buttonStyle(.tactile(.ghost, radius: 9)).font(Typeface.text(12.5, .semibold))
-              .foregroundStyle(Palette.black)
-              .padding(.horizontal, 12).frame(height: 30)
-              .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.rule))
-              .disabled(!model.canAct).help("저장된 작업을 지금 실행")
-          }
-          Button(action: model.sendMessage) {
-            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-              .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
-              .background(Circle().fill(sendable ? Palette.black : Palette.soft))
-          }
-          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-          .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
-        }
-        .padding(.leading, 12).padding(.trailing, 9).padding(.top, 6).padding(.bottom, 9)
+        TextEditor(text: $model.draft)
+          .font(Typeface.text(13.5)).scrollContentBackground(.hidden).scrollIndicators(.never)
+          .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+          .focused($focused)
+          .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
+          .acceptsSuggestion(acceptable ? suggestion : nil, into: $model.draft)
+          .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
+          .accessibilityHint(
+            suggestion.map { acceptable ? "제안: \($0). Tab을 누르면 입력창에 채워요" : "제안: \($0)" } ?? "")
       }
-      .inputCard(emphasis: replying)
-      place
+      .padding(.vertical, 5)
+      // A saved task that is not running starts again only on an explicit run.
+      if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
+        Button("실행") { model.action(.run) }
+          .buttonStyle(.tactile(.ghost, radius: 9)).font(Typeface.text(12.5, .semibold))
+          .foregroundStyle(Palette.black)
+          .padding(.horizontal, 12).frame(height: 30)
+          .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.rule))
+          .disabled(!model.canAct).help("저장된 작업을 지금 실행")
+      }
+      Button(action: model.sendMessage) {
+        Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+          .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
+          .background(Circle().fill(sendable ? Palette.black : Palette.soft))
+      }
+      .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
+      .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
     }
+    .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 9)
+    // A question waiting for an answer: the dark edge says so; the question itself is in the thread.
+    .inputCard(emphasis: replying)
     // Opening a task puts the cursor in the message box, not on a sidebar button.
     .defaultFocus($focused, true)
     .task(id: model.selected) {
@@ -1091,55 +1108,6 @@ struct Composer: View {
       await Task.yield()
       focused = true
     }
-  }
-  // Who works on this task: the saved crew or an ad hoc pick, and the Lead model.
-  @ViewBuilder private var crewChip: some View {
-    if let crew = model.taskCrew {
-      HStack(spacing: 6) {
-        Image(systemName: "person.2").font(.system(size: 11))
-        Text(crew.name ?? "직접 고른 담당").font(Typeface.text(12)).foregroundStyle(Palette.ink)
-        if let lead = crew.lead {
-          Text(lead.model).font(Typeface.mono(11)).foregroundStyle(Palette.fog)
-        }
-      }
-      .foregroundStyle(Palette.fog).lineLimit(1)
-      .padding(.horizontal, 8).frame(height: 26)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
-      .help(crew.lead.map { "리드 모델 \($0.model)" } ?? "리드 모델을 아직 몰라요")
-    }
-  }
-  // Where the work happens: the task's worktree branch, or the project folder itself.
-  @ViewBuilder private var place: some View {
-    if let workspace = model.workspace {
-      HStack(spacing: 6) {
-        Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
-          .font(.system(size: 10.5))
-        if workspace.mode == .gitWorktree, let branch = workspace.branch {
-          Text(branch).font(Typeface.mono(11))
-          if let base = workspace.base_branch {
-            Text("\(base)에서 시작").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
-          }
-        } else {
-          Text("프로젝트 폴더에서 바로 작업").font(Typeface.text(11.5))
-        }
-        if let pullRequest {
-          Link(destination: pullRequest) {
-            HStack(spacing: 4) {
-              Image(systemName: "arrow.triangle.pull").font(.system(size: 10.5))
-              Text(pullRequest.lastPathComponent.isEmpty ? "PR" : "PR #\(pullRequest.lastPathComponent)")
-                .font(Typeface.text(11.5, .semibold))
-            }
-            .foregroundStyle(Palette.black)
-          }
-          .padding(.leading, 8).help("GitHub에서 PR 열기")
-        }
-      }
-      .foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
-      .padding(.horizontal, 14).help(workspace.path)
-    }
-  }
-  private var pullRequest: URL? {
-    model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
   }
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1317,7 +1285,6 @@ private struct CardButton: ButtonStyle {
 // Only what changed: where the work happens sits under the message box.
 struct ChangesPane: View {
   let changes: WorkspaceChanges?
-  let openAll: () -> Void
   @State private var open: Set<String> = []
 
   var body: some View {
@@ -1325,14 +1292,6 @@ struct ChangesPane: View {
       VStack(alignment: .leading, spacing: 14) {
         if let changes {
           VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-              Text("변경").foregroundStyle(Palette.fog)
-              Text("\(changes.files.count)").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
-              Spacer()
-              Button("전체 diff", action: openAll).buttonStyle(.tactile(.ghost))
-                .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black).underline()
-            }
-            .font(Typeface.text(12, .semibold)).padding(.bottom, 4)
             if !changes.baseline_available {
               Text("이 작업은 시작 시점이 저장되지 않아 바뀐 파일을 비교할 수 없어요.")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -1349,11 +1308,8 @@ struct ChangesPane: View {
           }
         }
       }
-      .padding(16)
+      .padding(.horizontal, 16).padding(.bottom, 16)
     }
-    .frame(width: 296)
-    .background(Palette.sheet)
-    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
   }
 }
 
