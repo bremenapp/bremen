@@ -396,7 +396,7 @@ private struct MemberLine: View {
       }
       .buttonStyle(.plain).disabled(role == nil).accessibilityHint("Edit role")
       ModelCells(
-        capabilities: model.crews?.models ?? [], value: value, base: base, speed: speed,
+        capabilities: model.crews?.models ?? [], role: member.name, value: value, base: base, speed: speed,
         disabled: model.busy || role == nil, commit: commit)
       RowMenu(visible: hover, label: member.name) { items }.padding(.leading, 8)
     }
@@ -405,6 +405,8 @@ private struct MemberLine: View {
     .onHover { hover = $0 }
     .contextMenu { items }
     .accessibilityElement(children: .contain)
+    // The row menu shows on hover; VoiceOver reaches the same actions here.
+    .accessibilityActions { items }
   }
 
   @ViewBuilder private var items: some View {
@@ -478,8 +480,8 @@ private struct RoleLine: View {
         }
       }
       ModelCells(
-        capabilities: model.crews?.models ?? [], value: ModelSetting(role.definition), speed: speed,
-        disabled: model.busy, commit: save)
+        capabilities: model.crews?.models ?? [], role: role.definition.name, value: ModelSetting(role.definition),
+        speed: speed, disabled: model.busy, commit: save)
       if edit != nil {
         RowMenu(visible: hover, label: role.definition.name) { items }.padding(.leading, 8)
       }
@@ -489,6 +491,7 @@ private struct RoleLine: View {
     .onHover { hover = $0 }
     .contextMenu { if edit != nil { items } }
     .accessibilityElement(children: .contain)
+    .accessibilityActions { if edit != nil { items } }
   }
 
   private var name: some View {
@@ -571,6 +574,8 @@ struct ModelCells: View {
   static let speedWidth: CGFloat = 104
 
   let capabilities: [ModelCapability]
+  // The row's role, so VoiceOver can say whose model or effort a cell sets.
+  var role = ""
   let value: ModelSetting
   var base: ModelSetting? = nil
   var speed = true
@@ -624,6 +629,8 @@ struct ModelCells: View {
     }
     .cellMenu()
     .tip(own(\.model) ? "Set for this crew only" : "")
+    .accessibilityLabel("\(role) model")
+    .accessibilityValue(shown.model.map { $0.model } ?? "Not chosen")
   }
 
   @ViewBuilder private var effortCell: some View {
@@ -653,6 +660,8 @@ struct ModelCells: View {
       }
       .cellMenu()
       .tip(own(\.effort) ? "Set for this crew only" : "")
+      .accessibilityLabel("\(role) effort")
+      .accessibilityValue(EffortText.text(shown.effort) ?? "Not chosen")
     case .modelDefined:
       Text("Set by model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
     case nil:
@@ -687,6 +696,8 @@ struct ModelCells: View {
       }
       .cellMenu()
       .tip(own(\.speed) ? "Set for this crew only" : "")
+      .accessibilityLabel("\(role) speed")
+      .accessibilityValue(shown.speed?.label ?? "Not chosen")
     } else {
       Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.leading, 8)
     }
