@@ -18,33 +18,15 @@ enum ReviewPane {
 @MainActor struct ReviewFacts {
   let files: [FileChange]
   let checks: [TimelineCheck]
-  // The mark of the role whose finished attempt last touched a changed file.
-  let authors: [String: RoleSymbol]
 
   init(_ model: AppModel) {
     files = model.changes?.files ?? []
     var checks: [TimelineCheck] = []
-    var touches: [(path: String, symbol: RoleSymbol)] = []
     for item in model.trunk {
       guard case .branch(let branch) = item else { continue }
-      for block in branch.blocks {
-        switch block {
-        case .check(let check): checks.append(check)
-        case .files(_, let files): touches += files.map { ($0.path, branch.symbol) }
-        default: break
-        }
-      }
+      for block in branch.blocks { if case .check(let check) = block { checks.append(check) } }
     }
     self.checks = checks
-    var authors: [String: RoleSymbol] = [:]
-    // Tool paths and diff paths may be absolute or relative; match on the shared suffix.
-    for file in files {
-      let path = file.display_path
-      if let touch = touches.last(where: { $0.path == path || $0.path.hasSuffix("/" + path) }) {
-        authors[path] = touch.symbol
-      }
-    }
-    self.authors = authors
   }
 
   var added: UInt64 { files.reduce(0) { $0 + ($1.additions ?? 0) } }
@@ -113,7 +95,7 @@ struct TaskPane: View {
       }
       .padding(.horizontal, 10).frame(height: Toolbar.height)
       switch tab {
-      case .changes: ChangesPane(changes: model.changes, authors: facts.authors)
+      case .changes: ChangesPane(changes: model.changes)
       case .checks: ChecksPane(checks: facts.checks)
       case .task: ScrollView { TaskInfo(model: model).padding(16) }
       }
@@ -168,7 +150,6 @@ struct TaskPane: View {
 
 struct ChangesPane: View {
   let changes: WorkspaceChanges?
-  let authors: [String: RoleSymbol]
   @State private var open: Set<String> = []
 
   var body: some View {
@@ -194,7 +175,7 @@ struct ChangesPane: View {
             Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.top, 8)
           }
           ForEach(changes.files, id: \.display_path) { file in
-            FileRow(file: file, author: authors[file.display_path], open: open.contains(file.display_path)) {
+            FileRow(file: file, open: open.contains(file.display_path)) {
               withAnimation(Motion.ease) {
                 if open.contains(file.display_path) {
                   open.remove(file.display_path)
@@ -211,11 +192,22 @@ struct ChangesPane: View {
   }
 }
 
+// The mark is the role whose finished attempt the core proved wrote the file
+// as it is now. Outside edits, deletions and older records have none.
 private struct FileRow: View {
   let file: FileChange
-  let author: RoleSymbol?
   let open: Bool
   let toggle: () -> Void
+  private var authorTip: String {
+    let name = file.last_role.map { $0.name ?? $0.id }
+    let count = file.modifying_attempt_ids.count
+    switch (name, count) {
+    case (let name?, ...1): return "Last changed by \(name)"
+    case (let name?, _): return "Last changed by \(name), changed in \(count) attempts"
+    case (nil, 0): return ""
+    case (nil, _): return "Author unknown"
+    }
+  }
   private var folder: String {
     let dir = (file.display_path as NSString).deletingLastPathComponent
     return dir.isEmpty ? "" : dir + "/"
@@ -225,13 +217,14 @@ private struct FileRow: View {
       Button(action: toggle) {
         HStack(spacing: 8) {
           Group {
-            if let author {
-              RoleMark(symbol: author, size: 12, color: Palette.ink)
+            if let symbol = file.last_role?.symbol {
+              RoleMark(symbol: symbol, size: 12, color: Palette.ink)
             } else {
               Circle().fill(Palette.faint).frame(width: 3, height: 3)
             }
           }
           .frame(width: 16)
+          .tip(authorTip)
           (Text(folder).foregroundColor(Palette.faint)
             + Text((file.display_path as NSString).lastPathComponent)
             .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))
