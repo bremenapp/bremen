@@ -970,14 +970,20 @@ struct TrashReply: Decodable, Sendable {
   let tasks: [Row]
 }
 struct TaskViewReply: Decodable, Sendable {
-  let report: TaskUsageReport
+  // Null only when the poll's report_revision still matches. The client keeps
+  // its displayed report; opening a task always receives the complete report.
+  @RequiredNullable var report: TaskUsageReport?
+  let report_revision: Int64?
   let workspace: WorkspaceLocation
   let control: ControlSnapshot
   let timeline: TimelinePage
   let storage: StorageStatus
 }
 struct StateReply: Decodable, Sendable {
-  let report: TaskUsageReport
+  // Null only when the poll's report_revision still matches. The client keeps
+  // its displayed report; opening a task always receives the complete report.
+  @RequiredNullable var report: TaskUsageReport?
+  let report_revision: Int64?
   let control: ControlSnapshot
   let storage: StorageStatus
 }

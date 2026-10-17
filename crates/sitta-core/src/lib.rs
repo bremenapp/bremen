@@ -58,6 +58,7 @@ mod provider_io;
 pub mod providers;
 #[cfg(target_os = "macos")]
 pub mod publication;
+mod report;
 mod roles;
 mod selection;
 mod store;
@@ -68,6 +69,8 @@ mod teams;
 pub mod timeline;
 pub mod trash;
 mod workspace;
+#[cfg(target_os = "macos")]
+mod workspace_observation;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
 pub use crews::*;

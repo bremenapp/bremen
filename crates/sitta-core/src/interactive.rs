@@ -232,6 +232,10 @@ impl TaskController {
         controller._owned_runtime = Some(runtime);
         Ok(controller)
     }
+    /// Immutable identity of this view, separate from mutable execution state.
+    pub fn session(&self) -> &str {
+        &self.session
+    }
     pub fn snapshot(&self) -> Result<Snapshot> {
         let store = &self.store;
         let state = self.execution.shared.state.lock().unwrap();

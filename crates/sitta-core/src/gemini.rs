@@ -611,6 +611,7 @@ impl GeminiAttempt {
             "sitta_account" => {
                 let mut account = Some(self.state.account.clone());
                 protocol::same_account(&mut account, &v)?;
+                return Ok(());
             }
             "step_update" => {
                 let step = &v["step_update"];
@@ -669,6 +670,8 @@ impl GeminiAttempt {
                 {
                     self.emit(GeminiEvent::Text(delta.into()))?;
                 }
+                // Text and informational steps do not change durable state.
+                return Ok(());
             }
             "result" => self.result(store, &v["result"])?,
             _ => anyhow::bail!("Unverified Gemini event"),
