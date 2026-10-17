@@ -242,8 +242,8 @@ private struct HandoffTarget: View {
         .foregroundStyle(Palette.faint)
       if let symbol {
         Circle().fill(live ? Palette.lime : Palette.sheet)
-          .overlay(Circle().strokeBorder(live ? Color.black : Palette.ink, lineWidth: 1.8))
-          .overlay(RoleMark(symbol: symbol, size: 10, color: live ? .black : Palette.ink))
+          .overlay(Circle().strokeBorder(live ? Palette.onLime : Palette.ink, lineWidth: 1.8))
+          .overlay(RoleMark(symbol: symbol, size: 10, color: live ? Palette.onLime : Palette.ink))
           .frame(width: 18, height: 18)
       }
       Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -342,8 +342,8 @@ private struct BranchView: View {
 
   private var mark: some View {
     Circle().fill(now ? Palette.lime : Palette.sheet)
-      .overlay(Circle().strokeBorder(now ? Color.black : Palette.ink, lineWidth: 2.5))
-      .overlay(RoleMark(symbol: branch.symbol, size: 13, color: now ? .black : Palette.ink))
+      .overlay(Circle().strokeBorder(now ? Palette.onLime : Palette.ink, lineWidth: 2.5))
+      .overlay(RoleMark(symbol: branch.symbol, size: 13, color: now ? Palette.onLime : Palette.ink))
       .overlay(alignment: .bottomTrailing) {
         if branch.state == .done && branch.endReason == .completed {
           DoneBadge().offset(x: 5, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
@@ -413,7 +413,7 @@ private struct BlockList: View {
     switch spine {
     case .none: EmptyView()
     case .now:
-      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.5))
+      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.5))
         .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
     case .done:
       Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.5))
@@ -724,7 +724,7 @@ private struct CheckBlock: View {
 
   @ViewBuilder private var icon: some View {
     switch check.state {
-    case .running: Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2)).frame(width: 7, height: 7)
+    case .running: Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2)).frame(width: 7, height: 7)
     case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.checkText)
     case .failed: Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Palette.checkFailure)
     case .cancelled: Image(systemName: "pause").font(.system(size: 10)).foregroundStyle(Palette.checkMuted)
@@ -929,7 +929,7 @@ private struct LiveLine: View {
     // The pulsing node sits on the branch spine; the text aligns with the blocks.
     Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       .overlay(alignment: .leading) {
-        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
           .frame(width: 8, height: 8)
           .scaleEffect(pulse ? 1.3 : 1)
           .offset(x: Geometry.branchX - Geometry.branchInset - 4)
