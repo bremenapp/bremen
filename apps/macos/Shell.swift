@@ -949,12 +949,9 @@ struct SidebarToggle: View {
   }
 }
 
-enum PaneTab { case changes, task }
-
 struct TaskHeader: View {
   @ObservedObject var model: AppModel
   @Binding var paneOpen: Bool
-  @Binding var paneTab: PaneTab
   let title: String
   let project: String
   let moveToTrash: () -> Void
@@ -995,65 +992,22 @@ struct TaskHeader: View {
         }
         .help("Open PR on GitHub")
       }
-      paneButton
-      Button {
-        show(.task)
-      } label: {
-        Image(systemName: "sidebar.right").font(.system(size: 13)).frame(width: 28, height: 28)
-          .background(
-            RoundedRectangle(cornerRadius: 8).fill(paneOpen && paneTab == .task ? Palette.selection : .clear))
+      if !paneOpen {
+        ReviewLauncher(facts: ReviewFacts(model)) {
+          withAnimation(Motion.ease) { paneOpen = true }
+        }
+        .transition(.scale(scale: 0.6, anchor: .trailing).combined(with: .opacity))
       }
-      .buttonStyle(.tactile(.ghost, radius: 8))
-      .foregroundStyle(paneOpen && paneTab == .task ? Palette.black : Palette.fog)
-      .keyboardShortcut("0", modifiers: [.command, .option])
-      .help("Task details, ⌥⌘0").accessibilityLabel("Task details")
     }
   }
 
   private var titleText: some View {
     Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
   }
-  // The change count opens the changes tab; a second press closes the pane.
-  @ViewBuilder private var paneButton: some View {
-    if let total {
-      Button {
-        show(.changes)
-      } label: {
-        HStack(spacing: 6) {
-          Text("+\(total.added)").foregroundStyle(Palette.added)
-          Text("−\(total.deleted)").foregroundStyle(Palette.red)
-        }
-        .font(Typeface.text(11.5)).monospacedDigit().lineLimit(1).fixedSize().padding(.horizontal, 9)
-        .frame(height: 28)
-        .background(
-          RoundedRectangle(cornerRadius: 8).fill(paneOpen && paneTab == .changes ? Palette.selection : Palette.soft))
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.ghost, radius: 8))
-      .help("\(total.files) changed files")
-      .accessibilityLabel("\(total.files) changed files, \(total.added) lines added, \(total.deleted) lines removed")
-    }
-  }
-  private func show(_ tab: PaneTab) {
-    withAnimation(Motion.ease) {
-      if paneOpen && paneTab == tab {
-        paneOpen = false
-      } else {
-        paneTab = tab
-        paneOpen = true
-      }
-    }
-  }
   private var pullRequest: URL? {
     model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
   }
-  private var total: (files: Int, added: UInt64, deleted: UInt64)? {
-    guard let files = model.changes?.files, !files.isEmpty else { return nil }
-    return (
-      files.count, files.reduce(0) { $0 + ($1.additions ?? 0) },
-      files.reduce(0) { $0 + ($1.deletions ?? 0) }
-    )
-  }
+
 }
 
 // MARK: Composer and cards
@@ -1336,103 +1290,6 @@ private struct CardButton: ButtonStyle {
         RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Color(white: 0.4), lineWidth: 1.5)
       )
       .opacity(configuration.isPressed ? 0.75 : 1)
-  }
-}
-
-// MARK: Changes pane
-
-// Only what changed: where the work happens sits under the message box.
-struct ChangesPane: View {
-  let changes: WorkspaceChanges?
-  @State private var open: Set<String> = []
-
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
-        if let changes {
-          VStack(alignment: .leading, spacing: 2) {
-            if !changes.baseline_available {
-              Text("No saved starting point to compare against.")
-                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            }
-            ForEach(changes.files, id: \.display_path) { file in
-              FileRow(file: file, open: open.contains(file.display_path)) {
-                if open.contains(file.display_path) {
-                  open.remove(file.display_path)
-                } else {
-                  open.insert(file.display_path)
-                }
-              }
-            }
-          }
-        }
-      }
-      .padding(.horizontal, 16).padding(.bottom, 16)
-    }
-  }
-}
-
-private struct FileRow: View {
-  let file: FileChange
-  let open: Bool
-  let toggle: () -> Void
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Button(action: toggle) {
-        HStack(spacing: 6) {
-          Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(Palette.faint).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12)
-          Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.ink).frame(width: 14)
-          Text((file.display_path as NSString).lastPathComponent).font(Typeface.mono(11.5))
-            .foregroundStyle(file.status == .deleted ? Palette.fog : Palette.black)
-            .strikethrough(file.status == .deleted)
-            .lineLimit(1).truncationMode(.middle)
-          Spacer(minLength: 4)
-          trailing
-        }
-        .padding(.horizontal, 4).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 7).fill(open ? Palette.paper : .clear))
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile).help(file.display_path)
-      if open {
-        Group {
-          if let patch = file.patch, !file.patch_omitted {
-            ScrollView(.horizontal) {
-              PatchText(patch: patch)
-            }
-          } else {
-            Text("No preview. The file is binary or too large.").font(Typeface.text(11.5))
-              .foregroundStyle(Palette.fog)
-          }
-        }
-        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
-        .padding(.leading, 20)
-      }
-    }
-  }
-  private var symbol: String {
-    switch file.status {
-    case .added: "plus"
-    case .modified: "pencil"
-    case .deleted: "minus"
-    case .typeChanged: "link"
-    case .modeChanged: "key"
-    }
-  }
-  @ViewBuilder private var trailing: some View {
-    switch file.status {
-    case .typeChanged: Text("type changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
-    case .modeChanged: Text("mode changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
-    default:
-      if file.additions != nil || file.deletions != nil {
-        HStack(spacing: 4) {
-          if let add = file.additions, add > 0 { Text("+\(add)").foregroundStyle(Palette.added) }
-          if let del = file.deletions, del > 0 { Text("−\(del)").foregroundStyle(Palette.red) }
-        }.font(Typeface.mono(11))
-      }
-    }
   }
 }
 

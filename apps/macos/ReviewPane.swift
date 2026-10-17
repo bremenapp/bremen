@@ -1,0 +1,442 @@
+import AppKit
+import SwiftUI
+
+// The review panel on the right: what changed, what the checks said, and what
+// the task runs with. A black pill on the toolbar opens it; once open, the same
+// slots are the panel's tabs, so there is one control for both.
+
+enum PaneTab: String { case changes, checks, task }
+
+enum ReviewPane {
+  static let minWidth: CGFloat = 280
+  static let maxWidth: CGFloat = 640
+  static let defaultWidth: CGFloat = 320
+  static func clamp(_ width: Double) -> CGFloat { min(max(CGFloat(width), minWidth), maxWidth) }
+}
+
+// Facts the pill and the panel both read from the task.
+@MainActor struct ReviewFacts {
+  let files: [FileChange]
+  let checks: [TimelineCheck]
+  // The mark of the role whose finished attempt last touched a changed file.
+  let authors: [String: RoleSymbol]
+
+  init(_ model: AppModel) {
+    files = model.changes?.files ?? []
+    var checks: [TimelineCheck] = []
+    var touches: [(path: String, symbol: RoleSymbol)] = []
+    for item in model.trunk {
+      guard case .branch(let branch) = item else { continue }
+      for block in branch.blocks {
+        switch block {
+        case .check(let check): checks.append(check)
+        case .files(_, let files): touches += files.map { ($0.path, branch.symbol) }
+        default: break
+        }
+      }
+    }
+    self.checks = checks
+    var authors: [String: RoleSymbol] = [:]
+    // Tool paths and diff paths may be absolute or relative; match on the shared suffix.
+    for file in files {
+      let path = file.display_path
+      if let touch = touches.last(where: { $0.path == path || $0.path.hasSuffix("/" + path) }) {
+        authors[path] = touch.symbol
+      }
+    }
+    self.authors = authors
+  }
+
+  var added: UInt64 { files.reduce(0) { $0 + ($1.additions ?? 0) } }
+  var deleted: UInt64 { files.reduce(0) { $0 + ($1.deletions ?? 0) } }
+  var failed: Int { checks.filter { $0.state == .failed }.count }
+}
+
+// The toolbar's way into the panel while it is closed: the diff total and a
+// red dot for a failed check, on the same black as Sitta's send button.
+struct ReviewLauncher: View {
+  let facts: ReviewFacts
+  let open: () -> Void
+  var body: some View {
+    Button(action: open) {
+      HStack(spacing: 6) {
+        if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
+        if !facts.files.isEmpty {
+          Text("+\(facts.added)").foregroundStyle(Color(red: 0.49, green: 0.89, blue: 0.66))
+          Text("−\(facts.deleted)").foregroundStyle(Color(red: 1, green: 0.56, blue: 0.5))
+        }
+        Image(systemName: "sidebar.right").font(.system(size: 12)).foregroundStyle(.white)
+      }
+      .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
+      .padding(.horizontal, 10).frame(height: 28)
+      .background(Capsule().fill(Color.black))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.tactile(.solid, radius: 14))
+    .help("Review panel, ⌥⌘0")
+    .accessibilityLabel(
+      facts.files.isEmpty
+        ? "Open review panel"
+        : "Open review panel, \(facts.files.count) changed files, \(facts.added) lines added, \(facts.deleted) removed")
+  }
+}
+
+struct TaskPane: View {
+  @ObservedObject var model: AppModel
+  @Binding var tab: PaneTab
+  @Binding var width: Double
+  let close: () -> Void
+  @State private var dragStart: Double?
+
+  var body: some View {
+    let facts = ReviewFacts(model)
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 2) {
+        slot(.changes, "Changes") {
+          if !facts.files.isEmpty {
+            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Color(red: 0.49, green: 0.89, blue: 0.66) : Palette.added)
+          }
+        }
+        slot(.checks, "Checks") {
+          if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
+        }
+        slot(.task, "Task") { EmptyView() }
+        Spacer(minLength: 4)
+        if tab == .changes, !facts.files.isEmpty {
+          Button(action: model.diff) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 11))
+              .frame(width: 26, height: 26).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+          .help("Full diff").accessibilityLabel("Full diff")
+        }
+      }
+      .padding(.horizontal, 10).frame(height: Toolbar.height)
+      switch tab {
+      case .changes: ChangesPane(changes: model.changes, authors: facts.authors)
+      case .checks: ChecksPane(checks: facts.checks)
+      case .task: ScrollView { TaskInfo(model: model).padding(16) }
+      }
+    }
+    .frame(width: ReviewPane.clamp(width))
+    .frame(maxHeight: .infinity, alignment: .top)
+    .background(Palette.sheet)
+    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
+    .overlay(alignment: .leading) { grip }
+  }
+
+  // Dragging the left edge widens the panel; the width is remembered.
+  private var grip: some View {
+    Color.clear.frame(width: 8).contentShape(Rectangle())
+      .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+      .gesture(
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+          .onChanged { value in
+            let start = dragStart ?? width
+            dragStart = start
+            width = Double(ReviewPane.clamp(start - value.translation.width))
+          }
+          .onEnded { _ in dragStart = nil }
+      )
+      .offset(x: -4)
+      .accessibilityHidden(true)
+  }
+
+  // The tab that is showing closes the panel when pressed again.
+  private func slot<Badge: View>(
+    _ value: PaneTab, _ title: String, @ViewBuilder badge: () -> Badge
+  ) -> some View {
+    let on = tab == value
+    return Button {
+      if on { close() } else { tab = value }
+    } label: {
+      HStack(spacing: 5) {
+        Text(title).font(Typeface.text(12.5, on ? .medium : .regular))
+        badge().font(Typeface.text(11.5)).monospacedDigit()
+      }
+      .foregroundStyle(on ? Color.white : Palette.fog)
+      .padding(.horizontal, 10).frame(height: 28)
+      .background(Capsule().fill(on ? Color.black : .clear))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 14))
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
+// MARK: Changes
+
+struct ChangesPane: View {
+  let changes: WorkspaceChanges?
+  let authors: [String: RoleSymbol]
+  @State private var open: Set<String> = []
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 2) {
+        if let changes {
+          if let branch = changes.location.branch {
+            HStack(spacing: 6) {
+              Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+              Text(branch + (changes.location.base_branch.map { " → \($0)" } ?? ""))
+                .lineLimit(1).truncationMode(.middle)
+            }
+            .font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+            .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
+            .padding(.bottom, 6)
+          }
+          if !changes.baseline_available {
+            Text("No saved starting point to compare against.")
+              .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.bottom, 6)
+          }
+          if changes.files.isEmpty {
+            Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.top, 8)
+          }
+          ForEach(changes.files, id: \.display_path) { file in
+            FileRow(file: file, author: authors[file.display_path], open: open.contains(file.display_path)) {
+              withAnimation(Motion.ease) {
+                if open.contains(file.display_path) {
+                  open.remove(file.display_path)
+                } else {
+                  open.insert(file.display_path)
+                }
+              }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 10).padding(.bottom, 16)
+    }
+  }
+}
+
+private struct FileRow: View {
+  let file: FileChange
+  let author: RoleSymbol?
+  let open: Bool
+  let toggle: () -> Void
+  private var folder: String {
+    let dir = (file.display_path as NSString).deletingLastPathComponent
+    return dir.isEmpty ? "" : dir + "/"
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button(action: toggle) {
+        HStack(spacing: 8) {
+          Group {
+            if let author {
+              RoleMark(symbol: author, size: 12, color: Palette.ink)
+            } else {
+              Circle().fill(Palette.faint).frame(width: 3, height: 3)
+            }
+          }
+          .frame(width: 16)
+          (Text(folder).foregroundColor(Palette.faint)
+            + Text((file.display_path as NSString).lastPathComponent)
+            .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))
+            .font(Typeface.text(12.5)).strikethrough(file.status == .deleted)
+            .lineLimit(1).truncationMode(.head)
+          Spacer(minLength: 4)
+          trailing
+        }
+        .padding(.horizontal, 6).frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 8).fill(open ? Palette.selection : .clear))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.row, radius: 8)).help(file.display_path)
+      if open {
+        Group {
+          if let patch = file.patch, !file.patch_omitted {
+            DiffView(patch: patch)
+          } else {
+            Text("No preview. The file is binary or too large.").font(Typeface.text(11.5))
+              .foregroundStyle(Palette.fog).padding(10)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.top, 2).padding(.bottom, 6)
+      }
+    }
+  }
+  @ViewBuilder private var trailing: some View {
+    switch file.status {
+    case .typeChanged: Text("type changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    case .modeChanged: Text("mode changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    default:
+      HStack(spacing: 4) {
+        if let add = file.additions, add > 0 { Text("+\(add)").foregroundStyle(Palette.added) }
+        if let del = file.deletions, del > 0 { Text("−\(del)").foregroundStyle(Palette.red) }
+      }
+      .font(Typeface.text(11.5)).monospacedDigit()
+    }
+  }
+}
+
+// A unified diff with old and new line numbers. Hunk headers become quiet
+// separators; file headers are dropped because the row already names the file.
+struct DiffView: View {
+  let patch: String
+
+  private struct Line: Identifiable {
+    enum Kind { case context, added, removed, hunk }
+    let id: Int
+    let kind: Kind
+    let old: Int?
+    let new: Int?
+    let text: String
+  }
+
+  private var lines: [Line] {
+    var out: [Line] = []
+    var old = 0
+    var new = 0
+    let all = patch.split(separator: "\n", omittingEmptySubsequences: false)
+    let last = all.count - 1
+    for (index, raw) in all.enumerated() {
+      let line = String(raw)
+      if line.hasPrefix("@@") {
+        let numbers = line.split(separator: " ").dropFirst().prefix(2).map {
+          Int($0.dropFirst().split(separator: ",").first ?? "") ?? 0
+        }
+        old = numbers.first ?? 0
+        new = numbers.dropFirst().first ?? 0
+        let context = line.components(separatedBy: "@@").last?.trimmingCharacters(in: .whitespaces) ?? ""
+        out.append(Line(id: index, kind: .hunk, old: nil, new: nil, text: context))
+      } else if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ")
+        || line.hasPrefix("index ") || line.hasPrefix("\\") || line.hasPrefix("new file")
+        || line.hasPrefix("deleted file") || line.hasPrefix("similarity") || line.hasPrefix("rename")
+      {
+        continue
+      } else if line.hasPrefix("+") {
+        out.append(Line(id: index, kind: .added, old: nil, new: new, text: String(line.dropFirst())))
+        new += 1
+      } else if line.hasPrefix("-") {
+        out.append(Line(id: index, kind: .removed, old: old, new: nil, text: String(line.dropFirst())))
+        old += 1
+      } else {
+        // Context lines start after the first hunk; a trailing newline adds none.
+        guard old > 0 || new > 0, !(line.isEmpty && index == last) else { continue }
+        out.append(Line(id: index, kind: .context, old: old, new: new, text: String(line.dropFirst())))
+        old += 1
+        new += 1
+      }
+    }
+    return out
+  }
+
+  var body: some View {
+    // Rows are at least as wide as the pane so added and removed tints reach the edge.
+    GeometryReader { geo in
+      ScrollView(.horizontal) {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(lines) { line in row(line) }
+        }
+        .frame(minWidth: geo.size.width, alignment: .leading)
+        .padding(.vertical, 4)
+      }
+    }
+    .frame(height: CGFloat(lines.count) * 18 + 8 + CGFloat(lines.filter { $0.kind == .hunk }.count) * 4)
+    .font(Typeface.mono(11))
+    .textSelection(.enabled)
+  }
+
+  @ViewBuilder private func row(_ line: Line) -> some View {
+    if line.kind == .hunk {
+      HStack(spacing: 6) {
+        Image(systemName: "ellipsis").font(.system(size: 9))
+        Text(line.text).lineLimit(1)
+      }
+      .foregroundStyle(Palette.faint)
+      .padding(.leading, 12).frame(height: 22)
+    } else {
+      HStack(spacing: 0) {
+        Text(line.old.map(String.init) ?? "").frame(width: 30, alignment: .trailing)
+        Text(line.new.map(String.init) ?? "").frame(width: 30, alignment: .trailing)
+        Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : "").frame(width: 16)
+          .foregroundStyle(line.kind == .added ? Palette.added : Palette.red)
+        Text(line.text.isEmpty ? " " : line.text).foregroundStyle(Palette.ink).fixedSize()
+          .padding(.trailing, 12)
+      }
+      .foregroundStyle(Palette.faint)
+      .frame(height: 18)
+      .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+      .background(
+        line.kind == .added ? Palette.added.opacity(0.12)
+          : line.kind == .removed ? Palette.red.opacity(0.10) : Color.clear)
+    }
+  }
+}
+
+// MARK: Checks
+
+// What the checks ran, newest first. A failure shows its output tail; the full
+// record stays in the thread.
+private struct ChecksPane: View {
+  let checks: [TimelineCheck]
+  @State private var open: Set<Int64> = []
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 2) {
+        if checks.isEmpty {
+          Text("No checks yet").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.top, 8)
+        }
+        ForEach(checks.reversed(), id: \.command_id) { check in
+          CheckRow(check: check, open: open.contains(check.command_id) || (check.state == .failed && open.isEmpty)) {
+            withAnimation(Motion.ease) {
+              if open.contains(check.command_id) { open.remove(check.command_id) } else { open.insert(check.command_id) }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 10).padding(.bottom, 16)
+    }
+  }
+}
+
+private struct CheckRow: View {
+  let check: TimelineCheck
+  let open: Bool
+  let toggle: () -> Void
+  private var command: String { ([check.command.program] + check.command.args).joined(separator: " ") }
+  private var tail: String {
+    let text = check.stderr.text.isEmpty ? check.stdout.text : check.stderr.text
+    return text.split(separator: "\n").suffix(8).joined(separator: "\n")
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Button(action: toggle) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          mark.frame(width: 16)
+          Text(command).font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1)
+            .truncationMode(.middle)
+          Spacer(minLength: 4)
+          if let ms = check.duration_ms {
+            Text(ms < 10_000 ? String(format: "%.1fs", Double(ms) / 1000) : Clock.format(ms))
+              .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+          }
+        }
+        .padding(.horizontal, 6).frame(minHeight: 30)
+        .background(RoundedRectangle(cornerRadius: 8).fill(open ? Palette.selection : .clear))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.row, radius: 8))
+      if open, !tail.isEmpty {
+        Text(tail).font(Typeface.mono(10.5)).foregroundStyle(Palette.checkFailure).lineSpacing(3)
+          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+          .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
+          .padding(.leading, 24)
+      }
+    }
+  }
+  @ViewBuilder private var mark: some View {
+    switch check.state {
+    case .passed: Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.added)
+    case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.red)
+    case .running: WorkingDot()
+    case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Palette.faint)
+    }
+  }
+}

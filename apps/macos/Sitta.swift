@@ -81,6 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     showWindow()
     commands.toggleSidebar.send()
   }
+  @objc func togglePane() {
+    showWindow()
+    commands.togglePane.send()
+  }
   @objc func showSettings() { SettingsWindowController.shared.show(model) }
   // The first close says once that work keeps going without the window.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -204,6 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let sidebar = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
     sidebar.target = self
     view.addItem(sidebar)
+    let pane = NSMenuItem(title: "Review Panel", action: #selector(togglePane), keyEquivalent: "0")
+    pane.keyEquivalentModifierMask = [.command, .option]
+    pane.target = self
+    view.addItem(pane)
     let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
     viewItem.submenu = view
     let edit = NSMenu(title: "Edit")
