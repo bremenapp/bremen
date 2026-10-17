@@ -89,12 +89,9 @@ pub(super) enum Request {
         provider: Provider,
         account: Option<String>,
     },
-    SetProviderCredits {
+    SetAccountCredits {
         provider: Provider,
-        allowed: bool,
-    },
-    // Existing clients may keep using the Claude-only setting during migration.
-    SetClaudeCredits {
+        account: String,
         allowed: bool,
     },
     SetLimits {
@@ -274,9 +271,7 @@ impl Default for Settings {
             runtime: RuntimeConfig {
                 clients: vec![],
                 policy: Policy {
-                    allow_codex_credits: false,
-                    allow_gemini_credits: false,
-                    allow_claude_credits: Default::default(),
+                    account_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
                 },
@@ -356,6 +351,7 @@ impl AppHost {
             "Another Sitta instance is already using this store"
         );
         let config_path = directory.join("settings.json");
+        let mut legacy_credits = Vec::new();
         let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {
             ensure!(
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
@@ -368,15 +364,28 @@ impl AppHost {
                 .context("Invalid app settings format")?
                 .remove("previous_clients")
                 .is_some();
-            let new_credit_fields = value
-                .pointer("/runtime/policy/allow_codex_credits")
-                .is_some()
-                && value
-                    .pointer("/runtime/policy/allow_gemini_credits")
-                    .is_some();
+            let policy = value
+                .pointer_mut("/runtime/policy")
+                .and_then(Value::as_object_mut)
+                .context("Invalid credit settings")?;
+            let has_account_credits = policy.contains_key("account_credits");
+            let mut removed_legacy = false;
+            for (provider, field) in [
+                (Provider::Codex, "allow_codex_credits"),
+                (Provider::Claude, "allow_claude_credits"),
+                (Provider::Gemini, "allow_gemini_credits"),
+            ] {
+                if let Some(value) = policy.remove(field) {
+                    removed_legacy = true;
+                    let allowed: bool = serde_json::from_value(value)?;
+                    if !has_account_credits {
+                        legacy_credits.push((provider, allowed));
+                    }
+                }
+            }
             (
                 serde_json::from_value(value)?,
-                legacy_clients || !new_credit_fields,
+                legacy_clients || removed_legacy || !has_account_credits,
             )
         } else {
             (Settings::default(), false)
@@ -404,6 +413,22 @@ impl AppHost {
                     client.label = Some("Existing account".into());
                     migrated = true;
                 }
+            }
+        }
+        // Only verified, registered accounts inherit the old provider choice.
+        // Pending logins and accounts connected later remain disabled.
+        for (provider, allowed) in legacy_credits {
+            for account in settings
+                .runtime
+                .clients
+                .iter()
+                .filter(|c| c.provider == provider)
+                .filter_map(|c| c.account.as_deref())
+            {
+                settings
+                    .runtime
+                    .policy
+                    .set_credits(provider, account, allowed);
             }
         }
         let database = directory.join("tasks.sqlite");
@@ -587,7 +612,7 @@ impl AppHost {
 
     fn connect(
         &mut self,
-        client: Client,
+        mut client: Client,
         workspace: Option<&Path>,
         max_percent: f64,
         overrides: &BTreeMap<String, f64>,
@@ -618,10 +643,24 @@ impl AppHost {
             }
         };
         ensure!(workspace.is_dir(), "Select a project folder");
+        // Legacy Connect requests omit account. Bind an existing profile before
+        // reading its permission; discovery still verifies the actual login.
+        if client.account.is_none() {
+            client.account = self
+                .settings
+                .runtime
+                .clients
+                .iter()
+                .find(|saved| saved.provider == client.provider && saved.profile == client.profile)
+                .and_then(|saved| saved.account.clone());
+        }
         let discovery = client.discover_with_credits(
             &mut self.store,
             &workspace,
-            self.settings.runtime.policy.allows_credits(client.provider),
+            self.settings
+                .runtime
+                .policy
+                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.accept_connection(client, &discovery, max_percent, overrides)
     }
@@ -759,7 +798,10 @@ impl AppHost {
         let discovery = client.discover_with_credits(
             &mut self.store,
             &workspace,
-            self.settings.runtime.policy.allows_credits(client.provider),
+            self.settings
+                .runtime
+                .policy
+                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.accept_reconnection(client, &discovery)
     }
@@ -873,7 +915,10 @@ impl AppHost {
                 preserve_policy: saved.is_some(),
             },
             self.directory.join("tasks.sqlite"),
-            self.settings.runtime.policy.allows_credits(provider),
+            self.settings.runtime.policy.allows_credits(
+                provider,
+                saved.and_then(|c| c.account.as_deref()).unwrap_or(""),
+            ),
         )?;
         self.home(None)
     }
@@ -1008,7 +1053,10 @@ impl AppHost {
                 preserve_policy: client.account.is_some(),
             },
             self.directory.join("tasks.sqlite"),
-            self.settings.runtime.policy.allows_credits(provider),
+            self.settings
+                .runtime
+                .policy
+                .allows_credits(provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.home(None)
     }
@@ -1040,21 +1088,42 @@ impl AppHost {
         self.connection.finish(&result, version);
     }
 
-    fn set_provider_credits(&mut self, provider: Provider, allowed: bool) -> Result<Value> {
+    fn set_account_credits(
+        &mut self,
+        provider: Provider,
+        account: &str,
+        allowed: bool,
+    ) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing additional-credit settings"
         );
+        let mut clients = self
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .filter(|c| c.provider == provider && c.account.as_deref() == Some(account));
+        let client = clients
+            .next()
+            .filter(|_| !account.is_empty())
+            .context("The registered account was not found")?
+            .clone();
+        ensure!(
+            clients.next().is_none(),
+            "The account has duplicate connections"
+        );
         let mut next = self.settings.clone();
         if !allowed && provider == Provider::Codex {
-            self.store.revoke_codex_credit_speeds(&mut next.catalog)?;
+            self.store
+                .revoke_codex_credit_speeds(&mut next.catalog, account)?;
         } else if !allowed && provider == Provider::Claude {
             // Revoking spending permission must work while the CLI is offline.
             // Retain advertised support, but make every Fast choice unavailable.
             for capability in next
                 .catalog
                 .iter_mut()
-                .filter(|c| c.model.provider == "anthropic")
+                .filter(|c| c.model.provider == "anthropic" && c.model.account == account)
             {
                 let advertised = capability.speeds.contains(&Speed::Fast)
                     || capability
@@ -1080,21 +1149,13 @@ impl AppHost {
             );
             let workspace = self.directory.join("discovery");
             fs::create_dir_all(&workspace)?;
-            for client in
-                next.runtime.clients.iter().filter(|c| {
-                    c.provider == provider && (c.account.is_some() || c.profile.is_none())
-                })
-            {
-                let discovery =
-                    client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-                next.catalog.retain(|c| {
-                    c.model.provider != provider.identity().0
-                        || c.model.account != discovery.account()
-                });
-                next.catalog.extend(discovery.capabilities());
-            }
+            let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
+            next.catalog.retain(|c| {
+                c.model.provider != provider.identity().0 || c.model.account != account
+            });
+            next.catalog.extend(discovery.capabilities());
         }
-        next.runtime.policy.set_credits(provider, allowed);
+        next.runtime.policy.set_credits(provider, account, allowed);
         next.runtime.policy.revision = format!(
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1618,12 +1679,11 @@ impl AppHost {
                 self.switch_cli(client)?;
                 self.home(None)
             }
-            Request::SetProviderCredits { provider, allowed } => {
-                self.set_provider_credits(provider, allowed)
-            }
-            Request::SetClaudeCredits { allowed } => {
-                self.set_provider_credits(Provider::Claude, allowed)
-            }
+            Request::SetAccountCredits {
+                provider,
+                account,
+                allowed,
+            } => self.set_account_credits(provider, &account, allowed),
             Request::SetLimits {
                 provider,
                 account,

@@ -337,8 +337,18 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(cancelledHome.connection?.stages == [.findingExecutable, .checkingLogin, .cancelled])
     precondition(cancelledHome.connection?.failed_stage == nil)
     precondition(cancelledHome.connection?.error == nil)
-    precondition(failedHome.policy.allow_codex_credits == false)
-    precondition(failedHome.policy.allow_gemini_credits == false)
+    precondition(!failedHome.policy.allowsCredits(provider: "codex", account: "unknown"))
+    precondition(!failedHome.policy.allowsCredits(provider: "gemini", account: "unknown"))
+    let creditHome = try decode(HomeReply.self, "account_credits")
+    let accounts = creditHome.policy.account_credits!["codex"]!
+    precondition(accounts.count == 2 && accounts.values.filter { $0 }.count == 1)
+    for (account, allowed) in accounts {
+      precondition(creditHome.policy.allowsCredits(provider: "codex", account: account) == allowed)
+      precondition(!creditHome.policy.allowsCredits(provider: "claude", account: account))
+    }
+    let legacyPolicy = try JSONDecoder().decode(PolicyReply.self,
+      from: Data(#"{"revision":"old","models":[],"windows":[]}"#.utf8))
+    precondition(!legacyPolicy.allowsCredits(provider: "codex", account: "first"))
     precondition(home.connections?.count == 3)
     precondition(home.connections?.first?.inheritance.count == 6)
     precondition(home.connections!.flatMap(\.inheritance).filter { $0.state == .isolated }.allSatisfy { $0.reason != nil })
@@ -565,7 +575,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.CreateCrewTask(project: nil, base: "", crew: .team(home.default_team), request: "Chat")),
       requestJSON(NativeRequests.Action(task_id: id, action: .editPendingMessage(session: snapshot.session, id: 7, expectedText: "Original", text: "Edited"))),
       requestJSON(NativeRequests.Action(task_id: id, action: .deletePendingMessage(session: snapshot.session, id: 7, expectedText: "Edited"))),
-      requestJSON(NativeRequests.SetClaudeCredits(allowed: true)),
+      requestJSON(NativeRequests.SetAccountCredits(provider: "claude", account: "first", allowed: true)),
       requestJSON(NativeRequests.ProjectInfo(project: "/tmp")),
       requestJSON(
         NativeRequests.ConfigureTeam(
@@ -617,9 +627,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.BeginConnection(provider: "codex", account: "second", max_percent: 90)),
       requestJSON(NativeRequests.SetLimits(provider: "codex", account: "second", limits: ["300m": 70])),
       requestJSON(NativeRequests.VerifyCLIConnection(provider: "codex")),
-      requestJSON(NativeRequests.SetProviderCredits(provider: "codex", allowed: true)),
-      requestJSON(NativeRequests.SetProviderCredits(provider: "claude", allowed: true)),
-      requestJSON(NativeRequests.SetProviderCredits(provider: "gemini", allowed: false)),
+      requestJSON(NativeRequests.SetAccountCredits(provider: "codex", account: "second", allowed: true)),
+      requestJSON(NativeRequests.SetAccountCredits(provider: "claude", account: "second", allowed: true)),
+      requestJSON(NativeRequests.SetAccountCredits(provider: "gemini", account: "second", allowed: false)),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.CheckShutdown()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

@@ -59,9 +59,11 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: allow_credits,
+            account_credits: [(
+                crate::providers::Provider::Claude,
+                [(model.account.clone(), allow_credits)].into(),
+            )]
+            .into(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -705,9 +707,7 @@ fn live_subscription_edit_reuse_and_cancel() {
             })
             .collect();
         let policy = Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: Default::default(),
+            account_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -1177,9 +1177,7 @@ fn live_subscription_quota_admission() {
         writes_workspace: true,
     };
     let p = Policy {
-        allow_codex_credits: false,
-        allow_gemini_credits: false,
-        allow_claude_credits: Default::default(),
+        account_credits: Default::default(),
         revision: "metadata-fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -1788,7 +1786,12 @@ fn claude_fast_requires_permission_and_confirmed_metadata() {
     for allow in [false, true] {
         for enabled in [None, Some(false), Some(true)] {
             let mut policy = p.policy.clone();
-            policy.allow_claude_credits = allow;
+            policy.set_credits(crate::providers::Provider::Claude, "other-account", true);
+            policy.set_credits(
+                crate::providers::Provider::Claude,
+                &p.attempt.assignment.model.account,
+                allow,
+            );
             let mut quota = p.discovery.quota.clone();
             quota.credits_enabled = enabled;
             assert_eq!(
@@ -1983,9 +1986,22 @@ fn standard_claude_credits_require_permission_and_cli_confirmation() {
     for allowed in [false, true] {
         for enabled in [None, Some(false), Some(true)] {
             let mut policy = p.policy.clone();
-            policy.allow_claude_credits = allowed;
-            policy.allow_codex_credits = true;
-            policy.allow_gemini_credits = true;
+            policy.set_credits(crate::providers::Provider::Claude, "other-account", true);
+            policy.set_credits(
+                crate::providers::Provider::Claude,
+                &p.attempt.assignment.model.account,
+                allowed,
+            );
+            policy.set_credits(
+                crate::providers::Provider::Codex,
+                &p.attempt.assignment.model.account,
+                true,
+            );
+            policy.set_credits(
+                crate::providers::Provider::Gemini,
+                &p.attempt.assignment.model.account,
+                true,
+            );
             let mut quota = p.discovery.quota.clone();
             quota.credits_enabled = enabled;
             quota.overage.as_mut().unwrap().disabled = false;

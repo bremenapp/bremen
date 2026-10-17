@@ -222,9 +222,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
         clients,
         catalog,
         policy: Policy {
-            allow_codex_credits: false,
-            allow_gemini_credits: false,
-            allow_claude_credits: Default::default(),
+            account_credits: Default::default(),
             revision: "fixture".into(),
             models: policies,
         },
@@ -1309,9 +1307,7 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         .find(|c| c.model.model == live.model)
         .ok_or_else(|| anyhow::anyhow!("explicit live model is not discovered"))?;
     let policy = Policy {
-        allow_codex_credits: false,
-        allow_gemini_credits: false,
-        allow_claude_credits: Default::default(),
+        account_credits: Default::default(),
         revision: "orchestration-live-fixture".into(),
         models: vec![ModelPolicy {
             model: selected.model.clone(),

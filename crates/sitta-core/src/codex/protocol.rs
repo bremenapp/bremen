@@ -48,7 +48,8 @@ impl CodexQuota {
     /// Refresh expired evidence only when it carries no known denial.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
         if (self.ordinary_usage_allowed != Some(true)
-            && !(p.allow_codex_credits && self.credits_ready()))
+            && !(p.allows_credits(crate::providers::Provider::Codex, &a.model.account)
+                && self.credits_ready()))
             || !self.blocked_products.is_empty()
         {
             return false;
@@ -56,7 +57,7 @@ impl CodexQuota {
         let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
             return false;
         };
-        let mut stale = p.allow_codex_credits
+        let mut stale = p.allows_credits(crate::providers::Provider::Codex, &a.model.account)
             && self.credits_ready()
             && self.credits_observed_ms.is_some_and(|at| {
                 at >= 0 && at <= now && rule.limits.iter().any(|limit| now - at > limit.max_age_ms)
@@ -88,7 +89,9 @@ impl CodexQuota {
 
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
-        self.check_usage(policy.allow_codex_credits)?;
+        self.check_usage(
+            policy.allows_credits(crate::providers::Provider::Codex, &assignment.model.account),
+        )?;
         ensure!(
             assignment.model.product == "codex"
                 && self
@@ -123,7 +126,7 @@ impl CodexQuota {
             })
         {
             ensure!(
-                policy.allow_codex_credits
+                policy.allows_credits(crate::providers::Provider::Codex, &assignment.model.account)
                     && self.credits_ready()
                     && self.credits_observed_ms.is_some_and(|at| at >= 0
                         && at <= now

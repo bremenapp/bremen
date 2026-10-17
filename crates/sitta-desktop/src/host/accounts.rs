@@ -183,6 +183,7 @@ impl AppHost {
                 && c.profile == client.profile)
         });
         if let Some(account) = &client.account {
+            next.runtime.policy.remove_credits(client.provider, account);
             next.catalog
                 .retain(|m| m.model.provider != provider || &m.model.account != account);
             next.runtime

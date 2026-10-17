@@ -385,7 +385,7 @@ pub fn discover(
         match client.discover_with_credits(
             store,
             &workspace,
-            policy.allows_credits(client.provider),
+            policy.allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         ) {
             Ok(discovery) => models.extend(discovery.capabilities()),
             Err(error) => failures.push(format!("{:?}: {error:#}", client.provider)),
@@ -790,7 +790,7 @@ fn model_step(
             let discovery = client.discover_with_credits(
                 store,
                 &store.task(flow.task_id)?.workspace,
-                current_policy.allows_credits(client.provider),
+                current_policy.allows_credits(client.provider, &candidate.model.account),
             )?;
             let assignment = store.resolve_team_assignment(
                 flow.task_id,

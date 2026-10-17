@@ -178,7 +178,11 @@ impl GeminiQuota {
             "Refresh the Gemini usage limits"
         );
         ensure!(
-            !self.credits_enabled || policy.allow_gemini_credits,
+            !self.credits_enabled
+                || policy.allows_credits(
+                    crate::providers::Provider::Gemini,
+                    &assignment.model.account
+                ),
             "Additional Antigravity credit use is not authorized"
         );
         authorize(policy, assignment, &self.observations, at)?;
