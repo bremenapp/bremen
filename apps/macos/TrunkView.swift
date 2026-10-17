@@ -13,6 +13,8 @@ struct TrunkView: View {
   let items: [TrunkItem]
   let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
+  // The saved account name for an attempt, when the provider has several.
+  var account: (Int64) -> String? = { _ in nil }
   // The trunk and the message box share one centred column that fills the
   // centre less its margins, up to 1100pt.
   var column: CGFloat = 720
@@ -105,7 +107,7 @@ struct TrunkView: View {
     case .branch(let branch):
       BranchView(
         branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault),
-        arrived: arrived(item.id))
+        arrived: arrived(item.id), account: account(branch.attemptID))
     }
   }
 
@@ -257,6 +259,7 @@ private struct BranchView: View {
   @Binding var expanded: Bool
   // Started while the user was watching: the branch grows out of the trunk.
   var arrived = false
+  var account: String? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var grown: CGFloat = 1
   @State private var returned: CGFloat = 1
@@ -335,7 +338,7 @@ private struct BranchView: View {
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
       }
       Spacer(minLength: 10)
-      if now { ModelPill(model: branch.model, provider: branch.provider) }
+      if now { ModelPill(model: branch.model, provider: branch.provider, account: account) }
       Elapsed(start: branch.startedMs, end: branch.endedMs, live: now)
     }.frame(minHeight: 26)
   }
@@ -874,10 +877,12 @@ private struct CountChip: View {
 private struct ModelPill: View {
   let model: String
   let provider: String
+  var account: String? = nil
   var body: some View {
     HStack(spacing: 5) {
       ProviderMark(provider: provider, size: 6)
       Text(model).font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.ink)
+      if let account { Text("· \(account)").font(Typeface.text(10.5)).foregroundStyle(Palette.fog) }
     }
     .padding(.horizontal, 8).frame(height: 22)
     .background(Capsule().fill(Palette.paper))

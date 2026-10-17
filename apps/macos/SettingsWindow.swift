@@ -36,18 +36,6 @@ final class SettingsSelection: ObservableObject {
   @Published var tab: SettingsTab = .connections
 }
 
-// CLI rows use the adapter IDs; usage, plans and limits use model provider IDs.
-enum ProviderID {
-  static func usage(_ cli: String) -> String {
-    switch cli {
-    case "codex": "openai"
-    case "claude": "anthropic"
-    case "gemini": "google"
-    default: cli
-    }
-  }
-}
-
 private struct SettingsView: View {
   @ObservedObject var model: AppModel
   @ObservedObject var selection: SettingsSelection
