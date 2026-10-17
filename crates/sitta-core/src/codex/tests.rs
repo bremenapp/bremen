@@ -140,7 +140,10 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         if mode == "legacy" {
             let mut saved = serde_json::to_value(&session.state)?;
             saved.as_object_mut().unwrap().remove("hidden_thread");
-            p.store.save_provider_state(p.attempt.id, &saved)?;
+            p.store.db.execute(
+                "UPDATE provider_states SET data=?1 WHERE attempt_id=?2",
+                rusqlite::params![serde_json::to_string(&saved)?, p.attempt.id],
+            )?;
             fs::write(p.root.path().join("native-thread-sources.json"), "{}")?;
         }
         p.store = Store::open(&p.root.path().join("tasks.sqlite"))?;
