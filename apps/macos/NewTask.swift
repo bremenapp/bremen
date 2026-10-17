@@ -117,14 +117,15 @@ struct NewTaskScreen: View {
   private var projectChip: some View {
     Menu {
       ForEach(model.home?.projects ?? [], id: \.self) { path in
-        Button(model.projectName(path)) { model.selectProject(path) }
+        Button(mark(model.projectName(path), model.project == path)) { model.selectProject(path) }
       }
       Divider()
+      Button(mark("No folder", model.project.isEmpty)) { model.selectNoFolder() }
       Button("Open folder…") { model.pickFolder() }.keyboardShortcut("o")
     } label: {
       Label(
-        model.project.isEmpty ? "Choose a project" : model.projectName(model.project),
-        systemImage: "folder")
+        model.project.isEmpty ? "No folder" : model.projectName(model.project),
+        systemImage: model.project.isEmpty ? "bubble.left" : "folder")
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -133,7 +134,7 @@ struct NewTaskScreen: View {
       Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
         .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
-    .help(model.project.isEmpty ? "Project folder" : abbreviated(model.project))
+    .help(model.project.isEmpty ? "Chat without a project folder" : abbreviated(model.project))
   }
 
   private var composer: some View {
@@ -259,7 +260,7 @@ struct NewTaskScreen: View {
   }
 
   private var sendable: Bool {
-    model.opened && !model.busy && !model.project.isEmpty && model.creation == nil
+    model.opened && !model.busy && model.creation == nil
       && selection != nil
       && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -300,8 +301,10 @@ private struct CreationThread: View {
       VStack(spacing: 0) {
         ScreenBar {
           Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
-          Text(model.projectName(model.project)).font(Typeface.text(12.5))
-            .foregroundStyle(Palette.fog).lineLimit(1)
+          if !chat {
+            Text(model.projectName(model.project)).font(Typeface.text(12.5))
+              .foregroundStyle(Palette.fog).lineLimit(1)
+          }
         }
         VStack(alignment: .leading, spacing: 16) {
           Spacer(minLength: 0)
@@ -323,7 +326,13 @@ private struct CreationThread: View {
       }
     }
     .accessibilityElement(children: .contain)
-    .accessibilityLabel(branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree")
+    .accessibilityLabel(activity)
+  }
+
+  // A chat has no worktree: one line while Sitta makes its space.
+  private var chat: Bool { model.project.isEmpty }
+  private var activity: String {
+    chat ? "Starting" : branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree"
   }
 
   private var title: String {
@@ -333,9 +342,9 @@ private struct CreationThread: View {
   private var progress: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Palette.fog)
-        Text(branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree")
-          .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        Image(systemName: chat ? "bubble.left" : "arrow.triangle.branch").font(.system(size: 11))
+          .foregroundStyle(Palette.fog)
+        Text(activity).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         if stopping {
           HStack(spacing: 6) {
@@ -344,26 +353,30 @@ private struct CreationThread: View {
             Text("Stopping").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         } else {
+          if !chat {
           Button("Work in this folder", action: model.continueWithoutWorktree)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
             .help("This task works directly in the project folder. Edits can mix with other tasks touching the same files")
+          }
           Button("Cancel", action: model.cancelCreation)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
       }
       .disabled(model.busy)
-      VStack(alignment: .leading, spacing: 6) {
-        step("Preparing worktree", done: phase != .preparing, now: phase == .preparing)
-        step("Checking out files", done: phase == .ready, now: phase == .checking_out)
+      if !chat {
+        VStack(alignment: .leading, spacing: 6) {
+          step("Preparing worktree", done: phase != .preparing, now: phase == .preparing)
+          step("Checking out files", done: phase == .ready, now: phase == .checking_out)
+        }
+        .padding(.leading, 20)
       }
-      .padding(.leading, 20)
     }
   }
 
   // The message box stays where the task will use it; it opens once the task does.
   private var waitingBox: some View {
     HStack(spacing: 6) {
-      Text("You can reply once the worktree is ready").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
+      Text(chat ? "You can reply once it starts" : "You can reply once the worktree is ready").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
       Spacer()
       Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.faint)
         .frame(width: 30, height: 30).background(Circle().fill(Palette.soft))

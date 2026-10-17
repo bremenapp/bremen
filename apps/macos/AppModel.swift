@@ -62,7 +62,13 @@ final class AppModel: ObservableObject {
   @Published var startNotices: [Int64: String] = [:]
   @Published var projectInfo: ProjectInfoReply?
   // Follow-ups sent while work runs, oldest first, until the core delivers them.
-  @Published private(set) var queued: [(id: String, text: String)] = []
+  @Published private(set) var queued: [QueuedMessage] = []
+  struct QueuedMessage: Equatable, Identifiable {
+    let id: Int64
+    let text: String
+    // The core decides; a message about to be delivered can refuse changes.
+    let editable: Bool
+  }
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
   private var cursor: TimelineCursor?
@@ -72,15 +78,19 @@ final class AppModel: ObservableObject {
   private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
+  // Set once the user picks a folder or No folder; until then the first project is used.
+  private var projectChosen = false
   private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
   private var creationPolling = false
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
-  // A task still being created cannot be opened or trashed yet.
+  // Project tasks and chats. A task still being created cannot be opened or trashed yet.
   var taskRows: [TaskRow] {
     let reserved = creation?.active == true ? creation?.progress?.task_id : nil
-    return (home?.tasks ?? []).filter { $0.id != reserved }
+    return ((home?.tasks ?? []) + (home?.chats ?? [])).filter { $0.id != reserved }
   }
+  // Chats run in a workspace Sitta manages; their project path is internal.
+  func isChat(_ id: Int64?) -> Bool { home?.chats.contains { $0.id == id } ?? false }
   var teams: [TeamRow] { home?.teams ?? [] }
   var catalog: [JSON] { home?.catalog ?? [] }
   var canAct: Bool { connected && !busy && !closing }
@@ -180,10 +190,11 @@ final class AppModel: ObservableObject {
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
-    if project.isEmpty, let first = value.projects.first { selectProject(first) }
+    if !projectChosen, project.isEmpty, let first = value.projects.first { selectProject(first) }
   }
   /// Read the project's branches; a new project starts from its default branch.
   func selectProject(_ path: String) {
+    projectChosen = true
     if project != path { base = "" }
     project = path
     projectInfo = nil
@@ -198,6 +209,8 @@ final class AppModel: ObservableObject {
       }
     }
   }
+  // A new task without a folder starts as a chat.
+  func selectNoFolder() { selectProject("") }
   func renameProject(_ path: String, to name: String?) {
     submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
   }
@@ -296,13 +309,13 @@ final class AppModel: ObservableObject {
       if !queued.isEmpty { queued = [] }
       return
     }
-    let waiting = timeline.rows.compactMap { row -> (id: String, text: String)? in
+    let waiting = timeline.rows.compactMap { row -> QueuedMessage? in
       guard row.kind == "task", let reference = row.reference, reference.kind == .message,
-        timeline.messages[reference.id]?.state == .pending
+        let message = timeline.messages[reference.id], message.state == .pending, !message.deleted
       else { return nil }
-      return (row.id, timeline.messages[reference.id]?.text ?? row.detail)
+      return QueuedMessage(id: reference.id, text: message.text ?? row.detail, editable: message.editable)
     }
-    if !waiting.elementsEqual(queued, by: { $0.id == $1.id && $0.text == $1.text }) { queued = waiting }
+    if waiting != queued { queued = waiting }
     let rows = timeline.rows
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
@@ -463,6 +476,27 @@ final class AppModel: ObservableObject {
       self.refreshHome()
     }
   }
+  // expected_text makes the core refuse a change to text that moved on meanwhile.
+  func editQueued(_ message: QueuedMessage, to text: String) {
+    guard let selected, let control, message.editable, text != message.text,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return }
+    submit(NativeRequests.Action(task_id: selected, action: .editPendingMessage(
+      session: control.session, id: message.id, expectedText: message.text, text: text))
+    ) {
+      self.control = $0.control
+      self.poll()
+    }
+  }
+  func deleteQueued(_ message: QueuedMessage) {
+    guard let selected, let control, message.editable else { return }
+    submit(NativeRequests.Action(task_id: selected, action: .deletePendingMessage(
+      session: control.session, id: message.id, expectedText: message.text))
+    ) {
+      self.control = $0.control
+      self.poll()
+    }
+  }
   func sendMessage() {
     guard canAct, let selected, let control,
       !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -578,7 +612,9 @@ final class AppModel: ObservableObject {
       let crew = crew
         ?? teams.first(where: { $0.reference.id == selectedTeam }).map({ .team($0.reference) })
     else { return }
-    submit(NativeRequests.CreateCrewTask(project: project, base: base, crew: crew, request: request)) {
+    submit(NativeRequests.CreateCrewTask(
+        project: project.isEmpty ? nil : project, base: project.isEmpty ? "" : base, crew: crew,
+        request: request)) {
       self.creation = nil
       self.creationDone = (request, done)
       self.applyCreation($0)
