@@ -98,6 +98,7 @@ final class FakeNative: NativeCalling {
     checkAccountRenameAndRemoval()
     checkTaskAccountLabels()
     checkOlderTaskPages()
+    checkQuestionOptionAnswer()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -254,6 +255,31 @@ private func checkNewDraft() {
 
 // Deleting the default with several crews left sends the user's replacement;
 // the reply alone updates the crew list and the default.
+@MainActor
+private func checkQuestionOptionAnswer() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var fields) = view("one"), case .object(var control) = fields["control"]!
+  else { preconditionFailure() }
+  control["question"] = .string("Keep the old label?")
+  control["workflow_revision"] = .integer(7)
+  control["question_options"] = fixtureJSON(#"[{"label":"Change it","description":"Matches the copy.","recommended":true},{"label":"Keep it","description":"No change.","recommended":false}]"#)
+  fields["control"] = .object(control)
+  native.reply("open_task", .object(fields))
+  // A choice answers with its label as a reply to the shown question; the draft is untouched.
+  model.draft = "half-typed"
+  guard let option = model.control?.question_options?.first else { preconditionFailure("no options") }
+  model.answer(option)
+  let action = native.request("action")["action"]
+  precondition(action["text"].text == "Change it" && action["reply_to"] == .integer(7))
+  native.reply("action", .object(fields))
+  precondition(model.draft == "half-typed")
+}
+
 @MainActor
 private func checkOlderTaskPages() {
   let native = FakeNative()
