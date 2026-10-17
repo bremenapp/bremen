@@ -1210,6 +1210,10 @@ private struct QueueTray: View {
             text = item.text
             editing = item.id
             focused = true
+            // Focus selects the whole text; an edit usually adds to it, so start at the end.
+            DispatchQueue.main.async {
+              NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: nil, from: nil)
+            }
           } label: {
             Image(systemName: "pencil").font(.system(size: 11)).frame(width: 22, height: 18)
           }
