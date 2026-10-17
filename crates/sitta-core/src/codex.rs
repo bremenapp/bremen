@@ -29,6 +29,9 @@ use std::{
 use wire::{Wire, RPC_WAIT};
 
 pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
+// The desktop catalog excludes this source while retaining durable history.
+// It is a desktop compatibility marker, not a permission or retention policy.
+const HIDDEN_THREAD_SOURCE: &str = "chatgpt_hidden";
 const DISABLED: &[&str] = &[
     "apps",
     "plugins",
@@ -587,6 +590,7 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
+                hidden_thread: native && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
                 cli_version: String::new(),
                 account: discovery.account.clone(),
@@ -690,6 +694,9 @@ impl CodexAttempt {
             params.as_object_mut().unwrap().remove("ephemeral");
             "thread/resume"
         } else {
+            if native {
+                params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+            }
             "thread/start"
         };
         let response = this.rpc(store, method, params)?;
@@ -733,6 +740,13 @@ impl CodexAttempt {
         let thread = response
             .get("thread")
             .context("Codex thread is unavailable")?;
+        if this.state.hidden_thread {
+            ensure!(
+                thread.get("threadSource").and_then(Value::as_str) == Some(HIDDEN_THREAD_SOURCE)
+                    && thread.get("ephemeral").and_then(Value::as_bool) == Some(false),
+                "Codex did not preserve a durable hidden execution thread"
+            );
+        }
         let cli_version = text(thread, "cliVersion")?;
         ensure!(
             CLI_VERSIONS.contains(&cli_version),
