@@ -1421,7 +1421,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        33
+        34
     );
     assert!(p
         .store

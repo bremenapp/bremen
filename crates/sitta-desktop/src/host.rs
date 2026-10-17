@@ -19,6 +19,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod accounts;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
@@ -67,6 +69,19 @@ pub(super) enum Request {
         executable: Option<PathBuf>,
         /// Only a previously registered profile may be used for another login.
         profile: Option<PathBuf>,
+    },
+    RenameAccount {
+        provider: Provider,
+        account: Option<String>,
+        profile: Option<PathBuf>,
+        label: String,
+    },
+    RemoveAccount {
+        provider: Provider,
+        account: Option<String>,
+        profile: Option<PathBuf>,
+        /// Omitted for preview; echo the complete preview list to confirm.
+        confirmed_uses: Option<Vec<AccountUse>>,
     },
     CancelConnection {},
     ConnectionStatus {},
@@ -404,7 +419,7 @@ impl AppHost {
             directory.clone(),
             crate::bridge::changed,
         )?);
-        let host = Self {
+        let mut host = Self {
             connection: Default::default(),
             _changes: changes,
             maintenance,
@@ -421,6 +436,8 @@ impl AppHost {
         if migrated {
             host.save_settings(&host.settings)?;
         }
+        host.sync_account_labels(&host.settings)?;
+        host.finish_account_removal()?;
         let releases = host.directory.join("cli/releases.json");
         if migrated || releases.try_exists().unwrap_or(true) {
             // Retired cache cleanup must not make saved connections or tasks
@@ -436,16 +453,21 @@ impl AppHost {
     }
 
     fn save_settings(&self, settings: &Settings) -> Result<()> {
+        Self::write_settings(&self.directory, settings)?;
+        self.sync_account_labels(settings)
+    }
+
+    fn write_settings(directory: &Path, settings: &Settings) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(settings)?;
         ensure!(
             bytes.len() <= 1024 * 1024,
             "The app settings file is too large"
         );
-        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
-        file.persist(self.directory.join("settings.json"))?;
-        File::open(&self.directory)?.sync_all()?;
+        file.persist(directory.join("settings.json"))?;
+        File::open(directory)?.sync_all()?;
         Ok(())
     }
 
@@ -1455,6 +1477,7 @@ impl AppHost {
             self.connection.cancel();
         }
         self.finish_connection();
+        self.finish_account_removal()?;
         if matches!(
             request,
             Request::CreateTask { .. }
@@ -1527,6 +1550,23 @@ impl AppHost {
                 executable,
                 profile,
             } => self.begin_account_login(provider, label, executable, profile),
+            Request::RenameAccount {
+                provider,
+                account,
+                profile,
+                label,
+            } => self.rename_account(provider, account.as_deref(), profile.as_deref(), &label),
+            Request::RemoveAccount {
+                provider,
+                account,
+                profile,
+                confirmed_uses,
+            } => self.remove_account(
+                provider,
+                account.as_deref(),
+                profile.as_deref(),
+                confirmed_uses.as_deref(),
+            ),
             Request::CancelConnection {} => self.home(None),
             Request::ConnectionStatus {} => self.home(None),
             Request::VerifyCliConnection { provider, account } => {

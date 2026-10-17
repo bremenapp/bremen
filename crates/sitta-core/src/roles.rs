@@ -223,7 +223,10 @@ impl<'de> Deserialize<'de> for RoleRevision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleBinding {
     pub role: RoleRef,
-    /// None inherits the role model; Some is an explicit team override.
+    /// Preserve an explicitly empty crew choice instead of inheriting a model.
+    #[serde(default)]
+    pub model_unset: bool,
+    /// None inherits unless model_unset is true; Some is an explicit override.
     #[serde(default)]
     pub model: Option<ModelId>,
     /// None inherits effort independently of the model override.
@@ -658,13 +661,29 @@ fn compose(
         );
         let binding = models.and_then(|values| values.iter().find(|v| v.role == *reference));
         let execution = if let Some(binding) = binding {
-            binding_execution(
-                &role,
-                binding.model.as_ref(),
-                binding.effort.as_ref(),
-                binding.speed,
-                catalog,
-            )?
+            if binding.model_unset {
+                ensure!(
+                    binding.model.is_none(),
+                    "An empty model choice cannot also select a model."
+                );
+                let mut choices = role.execution();
+                choices.model = Preference::Sitta;
+                if let Some(effort) = &binding.effort {
+                    choices.effort = Preference::Fixed(effort.clone());
+                }
+                if let Some(speed) = binding.speed {
+                    choices.speed = speed;
+                }
+                choices
+            } else {
+                binding_execution(
+                    &role,
+                    binding.model.as_ref(),
+                    binding.effort.as_ref(),
+                    binding.speed,
+                    catalog,
+                )?
+            }
         } else {
             role.execution()
         };
@@ -697,7 +716,7 @@ fn compose(
             definition: Some(*reference),
             inherits_role_model: models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
-                .is_none_or(|binding| binding.model.is_none()),
+                .is_none_or(|binding| binding.model.is_none() && !binding.model_unset),
             inherits_role_effort: binding.is_none_or(|binding| binding.effort.is_none()),
             inherits_role_speed: binding.is_none_or(|binding| binding.speed.is_none()),
             effort_requires_selection: false,

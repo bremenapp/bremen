@@ -37,6 +37,7 @@ fn configured(enabled: bool) -> Result<(Project, Models)> {
     let team = p.store.create_role_team(
         "Lead only",
         &[RoleBinding {
+            model_unset: false,
             role: lead.reference,
             model: None,
             effort: None,
