@@ -16,6 +16,43 @@ struct Input {
     catalog: Vec<ModelCapabilities>,
 }
 
+/// Project the saved recommendation snapshot without encoding its JSON inside
+/// another instruction string. Keep identity, constraints and capability data.
+pub(crate) fn prompt_input<'a>(
+    task: &Task,
+    team: &'a ExecutionSnapshot,
+) -> Result<Option<(&'a str, serde_json::Value)>> {
+    if !task.request.starts_with(PREFIX)
+        || team.config.name != TITLE
+        || team.config.composition != CompositionKind::AdHoc
+    {
+        return Ok(None);
+    }
+    let Some((instructions, input)) = team.config.instructions.split_once(INPUT_MARKER) else {
+        // A user-created team may share the display name and request prefix.
+        return Ok(None);
+    };
+    // Keep the snapshot's tool availability verbatim. Serializing RoleRevision
+    // would recompute it using today's adapter capabilities.
+    let mut input: serde_json::Value = serde_json::from_str(input)?;
+    ensure!(input["catalog"].is_array(), "추천 모델 목록이 없습니다");
+    let roles = input
+        .get_mut("roles")
+        .and_then(serde_json::Value::as_array_mut)
+        .context("추천 역할 목록이 없습니다")?;
+    for role in roles {
+        // Presentation and the optional prose writer do not select the role's
+        // execution model. All model/effort/speed and tool constraints remain.
+        let definition = role
+            .get_mut("definition")
+            .and_then(serde_json::Value::as_object_mut)
+            .context("추천 역할 정의가 없습니다")?;
+        definition.remove("symbol");
+        definition.remove("conversation");
+    }
+    Ok(Some((instructions, input)))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleModelRecommendation {

@@ -2098,6 +2098,10 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[1]["method"], "thread/resume");
     assert_eq!(starts[0]["thread"], starts[1]["thread"]);
+    assert_eq!(starts[0]["ephemeral"], false);
+    for start in &starts {
+        assert_eq!(start["threadSource"], "chatgpt_hidden");
+    }
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));

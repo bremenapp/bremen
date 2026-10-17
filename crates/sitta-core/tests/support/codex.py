@@ -231,16 +231,21 @@ for line in sys.stdin:
         if native:
             ledger = root/'native-threads.json'
             threads = json.loads(ledger.read_text()) if ledger.exists() else {}
+            sources_file = root/'native-thread-sources.json'
+            sources = json.loads(sources_file.read_text()) if sources_file.exists() else {}
             if method == 'thread/resume':
                 thread_id = p['threadId']; count = threads[thread_id]
             else:
                 thread_id = 'fixture-native-'+str(len(threads)+1); threads[thread_id] = 0
                 ledger.write_text(json.dumps(threads))
+                sources[thread_id] = p.get('threadSource')
+                sources_file.write_text(json.dumps(sources))
             with (root/'thread-requests').open('a') as log:
-                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid()})+'\n')
+                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral')})+'\n')
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.0')
-        t = {'id':thread_id,'cliVersion':version}
+        t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
+        if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})
         reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
           'sandbox':{'type':'workspaceWrite' if p['sandbox']=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})

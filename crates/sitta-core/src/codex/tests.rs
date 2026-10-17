@@ -86,6 +86,33 @@ fn subagent_isolation_is_required_before_starting_a_thread() {
 }
 
 #[test]
+fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Result<()> {
+    for mode in ["normal", "missing-thread-source", "ephemeral-native"] {
+        let mut p = Project::new(mode);
+        let connected = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery);
+        let params: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
+        assert_eq!(params["ephemeral"], false);
+        assert_eq!(params["threadSource"], HIDDEN_THREAD_SOURCE);
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert!(!p.root.path().join("turn-requests").exists());
+        if mode == "normal" {
+            let mut session = connected?;
+            assert!(session.state.hidden_thread);
+            session.abort(&mut p.store, Outcome::Cancelled)?;
+        } else {
+            assert!(connected
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("durable hidden execution thread"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
     for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
         let mut p = Project::new("normal");
