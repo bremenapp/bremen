@@ -49,6 +49,7 @@ enum EffortText {
 
 struct NewTaskScreen: View {
   @ObservedObject var model: AppModel
+  var connect: () -> Void = {}
   let created: () -> Void
   @State private var picking = false
   @FocusState private var focused: Bool
@@ -97,7 +98,7 @@ struct NewTaskScreen: View {
         if unconnected {
           HStack(spacing: 8) {
             Text("No provider connected").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            Button("Connect…") { SettingsWindowController.shared.show(model) }
+            Button("Connect…", action: connect)
               .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
           }
           .padding(.horizontal, 8)

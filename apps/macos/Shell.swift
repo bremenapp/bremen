@@ -9,12 +9,13 @@ struct Sidebar: View {
   @ObservedObject var model: AppModel
   var crewOpen = false
   var trashOpen = false
+  var settingsOpen = false
   // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
   @Binding var searchRequested: Bool
   let newTask: () -> Void
   let openCrew: () -> Void
   let openTrash: () -> Void
-  let openLimits: () -> Void
+  let openSettings: () -> Void
   var opened: () -> Void = {}
   // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
   var compact = false
@@ -84,7 +85,7 @@ struct Sidebar: View {
         .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
           UsagePopover(model: model) {
             usageOpen = false
-            openLimits()
+            openSettings()
           }
         }
         .padding(.horizontal, 8).padding(.top, 4)
@@ -148,9 +149,8 @@ struct Sidebar: View {
         .padding(.bottom, 8)
       }
       HStack(spacing: 2) {
-        FootButton(symbol: "gearshape", label: "Settings", help: "Settings") {
-          SettingsWindowController.shared.show(model)
-        }
+        FootButton(
+          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
         FootButton(
           symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
           alert: model.storage?.error != nil, action: openTrash)
@@ -174,9 +174,8 @@ struct Sidebar: View {
       // Status marks alone can't tell tasks apart; the full sidebar and ⌘K do that.
       Spacer(minLength: 0)
       VStack(spacing: 2) {
-        FootButton(symbol: "gearshape", label: "Settings", help: "Settings") {
-          SettingsWindowController.shared.show(model)
-        }
+        FootButton(
+          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
         FootButton(
           symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
           alert: model.storage?.error != nil, action: openTrash)
@@ -211,7 +210,7 @@ struct Sidebar: View {
     .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
       UsagePopover(model: model) {
         usageOpen = false
-        openLimits()
+        openSettings()
       }
     }
   }

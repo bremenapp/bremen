@@ -86,7 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     showWindow()
     commands.togglePane.send()
   }
-  @objc func showSettings() { SettingsWindowController.shared.show(model) }
+  @objc func showSettings() {
+    showWindow()
+    commands.openSettings.send()
+  }
   // The first close says once that work keeps going without the window.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard !closeNoticeShown else { return true }

@@ -741,8 +741,10 @@ final class AppModel: ObservableObject {
   }
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
-  func beginConnection(_ provider: String, account: String? = nil) {
-    submit(NativeRequests.BeginConnection(provider: provider, account: account, max_percent: 90)) {
+  // A chosen executable replaces the search for this connection.
+  func beginConnection(_ provider: String, account: String? = nil, executable: String? = nil) {
+    submit(NativeRequests.BeginConnection(
+      provider: provider, account: account, executable: executable, max_percent: 90)) {
       self.updateHome($0)
     }
   }
