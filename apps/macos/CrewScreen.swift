@@ -612,11 +612,9 @@ struct ModelCells: View {
         Button { choose(model) } label: { Checked(on: !own(\.model), title: "역할 기본값 (\(model.model))") }
         Divider()
       }
-      ForEach(capabilities, id: \.model) { capability in
-        Button { choose(capability.model) } label: {
-          Checked(on: shown.model == capability.model && (base == nil || own(\.model)), title: capability.model.model)
-        }
-      }
+      ModelMenuItems(
+        capabilities: capabilities, checked: base == nil || own(\.model) ? shown.model : nil
+      ) { choose($0.model) }
     } label: {
       Cell {
         if let model = shown.model {
@@ -985,8 +983,7 @@ struct ExecutionFields: View {
       HStack(alignment: .top, spacing: 8) {
         Field(label: "모델") {
           Menu {
-            ForEach(capabilities, id: \.model) { capability in
-              Button(capability.model.model) {
+            ModelMenuItems(capabilities: capabilities, checked: model) { capability in
                 model = capability.model
                 if case .levels(let values) = capability.effort,
                   case .level(let current) = effort, values.contains(current)
@@ -997,7 +994,6 @@ struct ExecutionFields: View {
                   effort = nil
                 }
                 if !capability.speeds.contains(speed) { speed = .standard }
-              }
             }
           } label: {
             HStack(spacing: 8) {
@@ -1084,15 +1080,13 @@ private struct ConversationField: View {
       Menu {
         Button("판단 모델과 같음") { value = nil }
         Divider()
-        ForEach(capabilities, id: \.model) { capability in
-          Button(capability.model.model) {
+        ModelMenuItems(capabilities: capabilities, checked: value?.model) { capability in
             let effort: Effort =
               switch capability.effort {
               case .modelDefined: .modelDefined
               case .levels(let values): .level(values.contains("medium") ? "medium" : values.first ?? "medium")
               }
             value = ConversationModel(model: capability.model, effort: effort)
-          }
         }
       } label: {
         HStack(spacing: 8) {
