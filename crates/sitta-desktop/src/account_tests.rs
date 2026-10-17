@@ -404,6 +404,44 @@ fn account_removal_rejects_running_use_and_keeps_unrelated_workers() -> Result<(
 }
 
 #[test]
+fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let second = register_second(&mut host, &first.executable, Provider::Codex)?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "print('must not run')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let settings = p.root.path().join("settings.json");
+    let backup = p.root.path().join("settings.saved");
+    fs::rename(&settings, &backup)?;
+    fs::create_dir(&settings)?;
+    assert!(remove(&mut host, &second, Some(vec![])).is_err());
+    assert!(host.dispatch(Request::Home { before: None }).is_err());
+    host.dispatch(Request::Poll {
+        task_id: p.task.id,
+        session: pending.session.clone(),
+        cursor: None,
+        state_only: Some(true),
+    })?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: pending.session,
+            revision: pending.revision,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    assert!(p.root.path().join("account-removal.json").exists());
+    fs::remove_dir(&settings)?;
+    fs::rename(backup, settings)?;
+    host.dispatch(Request::Home { before: None })?;
+    assert!(!second.profile.unwrap().exists());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();

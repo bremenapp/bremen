@@ -1477,7 +1477,23 @@ impl AppHost {
             self.connection.cancel();
         }
         self.finish_connection();
-        self.finish_account_removal()?;
+        // A failed account cleanup must not prevent observing or stopping an
+        // existing worker. These requests cannot start a new task execution;
+        // responses only control work that was already admitted.
+        if !matches!(
+            request,
+            Request::OpenTask { .. }
+                | Request::Poll { .. }
+                | Request::Detach {}
+                | Request::Action {
+                    action: interactive::Action::Cancel { .. }
+                        | interactive::Action::Recover { .. }
+                        | interactive::Action::Respond { .. },
+                    ..
+                }
+        ) {
+            self.finish_account_removal()?;
+        }
         if matches!(
             request,
             Request::CreateTask { .. }

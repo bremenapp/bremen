@@ -1053,7 +1053,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 78);
+    assert_eq!(requests.len(), 82);
     assert!(requests.iter().any(
         |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
     ));

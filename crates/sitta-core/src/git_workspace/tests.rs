@@ -39,6 +39,40 @@ struct Project {
     source: PathBuf,
     store: Store,
 }
+
+#[test]
+fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<()> {
+    let mut p = Project::new();
+    let model = ModelId {
+        provider: "openai".into(),
+        account: "personal".into(),
+        product: "codex".into(),
+        model: "fixture".into(),
+    };
+    let label = AccountLabel {
+        provider: model.provider.clone(),
+        account: model.account.clone(),
+        product: model.product.clone(),
+        label: "Personal".into(),
+    };
+    p.store.set_account_labels(std::slice::from_ref(&label))?;
+    let mut team = p.store.default_team()?;
+    team.config.roles[0].execution.model = Some(Preference::Fixed(model.clone()));
+    p.store.update_team(team.reference, team.config)?;
+    let task = p.create();
+    let snapshot = p.store.task_execution_snapshot(task.id)?;
+    assert_eq!(p.store.report(task.id)?.account_labels, vec![label.clone()]);
+    p.store.set_account_labels(&[AccountLabel {
+        label: "Renamed".into(),
+        ..label.clone()
+    }])?;
+    let uses = p.store.account_uses(&model.provider, &model.account)?;
+    p.store
+        .remove_account_models(&model.provider, &model.account, Some(&uses), || Ok(()))?;
+    assert_eq!(p.store.report(task.id)?.account_labels, vec![label]);
+    assert_eq!(p.store.task_execution_snapshot(task.id)?, snapshot);
+    Ok(())
+}
 impl Project {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
