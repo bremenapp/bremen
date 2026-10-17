@@ -13,10 +13,10 @@ struct TrunkView: View {
   let items: [TrunkItem]
   let inspect: (TimelineReference) -> Void
   var usage: TaskUsageReport?
-  // The trunk and the message box share one centred column that widens with
-  // the window: about 72% of the centre, between 720 and 1040pt.
+  // The trunk and the message box share one centred column that fills the
+  // centre less its margins, up to 1100pt.
   var column: CGFloat = 720
-  static func column(for width: CGFloat) -> CGFloat { min(1040, max(720, width * 0.72)) }
+  static func column(for width: CGFloat) -> CGFloat { min(1100, max(480, width - 64)) }
   @State private var toggled: Set<String> = []
   // Items already shown when the task opened, including history pages that
   // arrive just after it. Only items added later animate in.
@@ -433,7 +433,7 @@ private struct BlockList: View {
         // The caret follows the last streamed character.
         (Text(text) + Text(streaming && live ? " ▍" : "").foregroundColor(Palette.black))
           .font(Typeface.text(14)).lineSpacing(5).foregroundStyle(Palette.ink)
-          .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         if let author { AuthorLine(author: author) }
         if interrupted { CutTag(text: "중간에 끊김") }
       }
@@ -450,7 +450,7 @@ private struct BlockList: View {
         }.buttonStyle(.tactile)
         if opened.contains(id) || (streaming && live) {
           Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
-            .textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
       }
     case .tools(_, let tally):
@@ -484,7 +484,7 @@ private struct BlockList: View {
             Text(text.trimmingCharacters(in: .newlines)).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
               .textSelection(.enabled).fixedSize()
           }
-          .padding(9).frame(maxWidth: 560, alignment: .leading)
+          .padding(9).frame(maxWidth: .infinity, alignment: .leading)
           .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
         }
       }
@@ -536,7 +536,7 @@ private struct NoteBlock: View {
       Text(line.text)
         .font(Typeface.text(12.5, line.kind == .question ? .medium : .regular))
         .foregroundStyle(line.kind == .question ? Palette.black : Palette.ink)
-        .lineSpacing(2).textSelection(.enabled).frame(maxWidth: 560, alignment: .leading)
+        .lineSpacing(2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       if !line.references.isEmpty || line.target != nil { chips(line) }
     }
   }
