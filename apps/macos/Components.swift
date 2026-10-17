@@ -386,26 +386,42 @@ extension View {
   }
 }
 
-// Models grouped under their provider, each marked with the provider's color,
-// so a long list reads as Claude, Codex and Antigravity at a glance.
+// Models grouped by provider and account, each marked with the provider's
+// color. A provider with several accounts gets one section per account, so a
+// choice names both the model and the account it runs on.
 struct ModelMenuItems: View {
   let capabilities: [ModelCapability]
   var checked: ModelIdentity? = nil
   let choose: (ModelCapability) -> Void
 
-  private var groups: [(provider: String, items: [ModelCapability])] {
-    var order: [String] = []
-    for capability in capabilities where !order.contains(capability.model.provider) {
-      order.append(capability.model.provider)
+  private struct Group: Identifiable {
+    let provider: String
+    let account: String
+    let title: String
+    let items: [ModelCapability]
+    var id: String { provider + "/" + account }
+  }
+
+  private var groups: [Group] {
+    var keys: [(String, String)] = []
+    for capability in capabilities
+    where !keys.contains(where: { $0 == (capability.model.provider, capability.model.account) }) {
+      keys.append((capability.model.provider, capability.model.account))
     }
     let rank = ["anthropic": 0, "openai": 1, "google": 2]
-    order.sort { (rank[$0] ?? 9) < (rank[$1] ?? 9) }
-    return order.map { provider in (provider, capabilities.filter { $0.model.provider == provider }) }
+    keys.sort { (rank[$0.0] ?? 9, $0.1) < (rank[$1.0] ?? 9, $1.1) }
+    return keys.map { provider, account in
+      let items = capabilities.filter { $0.model.provider == provider && $0.model.account == account }
+      let several = keys.filter { $0.0 == provider }.count > 1
+      let label = items.first?.account_label ?? "Default"
+      let name = ProviderName.text(provider)
+      return Group(provider: provider, account: account, title: several ? "\(name) · \(label)" : name, items: items)
+    }
   }
 
   var body: some View {
-    ForEach(groups, id: \.provider) { group in
-      Section(ProviderName.text(group.provider)) {
+    ForEach(groups) { group in
+      Section(group.title) {
         ForEach(group.items, id: \.model) { capability in
           Toggle(
             isOn: Binding(get: { checked == capability.model }, set: { _ in choose(capability) })
@@ -415,6 +431,13 @@ struct ModelMenuItems: View {
         }
       }
     }
+  }
+
+  // The account a model runs on, when its provider has more than one.
+  static func accountLabel(_ model: ModelIdentity, in capabilities: [ModelCapability]) -> String? {
+    let accounts = Set(capabilities.filter { $0.model.provider == model.provider }.map(\.model.account))
+    guard accounts.count > 1 else { return nil }
+    return capabilities.first { $0.model == model }?.account_label ?? "Default"
   }
 }
 

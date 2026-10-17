@@ -190,7 +190,7 @@ struct Sidebar: View {
       usageOpen.toggle()
     } label: {
       VStack(spacing: 4) {
-        ForEach(model.activeUsage, id: \.provider) { usage in
+        ForEach(model.activeUsage, id: \.key) { usage in
           if let top = model.busiest(usage) {
             HStack(spacing: 4) {
               ProviderMark(provider: usage.provider, size: 6)
@@ -216,7 +216,7 @@ struct Sidebar: View {
   private var usageSummary: String {
     model.activeUsage.compactMap { usage in
       model.busiest(usage).map { top in
-        "\(ProviderName.text(usage.provider)) \(UsageWindowLabel.text(top.window)) "
+        "\(model.usageName(usage)) \(UsageWindowLabel.text(top.window)) "
           + (top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "Unknown")
           + (top.over ? " over cap" : "")
       }
@@ -696,6 +696,10 @@ enum ProviderName {
   }
 }
 
+extension ProviderUsage {
+  var key: String { provider + "/" + account }
+}
+
 // Formatters are built once; rows and cards call these on every redraw.
 @MainActor enum Stamp {
   private static let today = formatter("HH:mm")
@@ -721,15 +725,33 @@ extension AppModel {
   }
   func projectHidden(_ path: String) -> Bool { home?.project_preferences[path]?.hidden ?? false }
   // The saved ceiling for a provider window, from the policy snapshot.
-  func cap(provider: String, window: String) -> Double? {
-    home?.policy.windows.first { $0.provider == provider && $0.window == window }?.percent
+  // A window's saved cap; ceilings are kept per account, and older ones carry none.
+  func cap(provider: String, account: String? = nil, window: String) -> Double? {
+    home?.policy.windows.first {
+      $0.provider == provider && $0.window == window
+        && (account == nil || $0.account == nil || $0.account == account)
+    }?.percent
+  }
+  // Connected accounts of a usage provider (openai, anthropic, google).
+  func accounts(of provider: String) -> [ClientConfiguration] {
+    (home?.clients ?? []).filter { ProviderID.usage($0.provider) == provider && $0.account != nil }
+  }
+  // The name a user gave an account; the CLI's own login has none.
+  func accountLabel(provider: String, account: String) -> String {
+    home?.clients.first { ProviderID.usage($0.provider) == provider && $0.account == account }?.label
+      ?? "Default"
+  }
+  // With one account, a provider's name is enough; with more, the account name says which.
+  func usageName(_ usage: ProviderUsage) -> String {
+    accounts(of: usage.provider).count > 1
+      ? accountLabel(provider: usage.provider, account: usage.account) : ProviderName.text(usage.provider)
   }
   // The window closest to its limit, shown where there is room for one per provider.
   func busiest(_ usage: ProviderUsage) -> (window: ProviderUsage.Window, over: Bool)? {
     guard let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) })
     else { return nil }
     let over = top.used_percent.flatMap { used in
-      cap(provider: usage.provider, window: top.window).map { used >= $0 }
+      cap(provider: usage.provider, account: usage.account, window: top.window).map { used >= $0 }
     } ?? false
     return (top, over)
   }
@@ -740,13 +762,13 @@ private struct UsageMeters: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text("Usage").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-      ForEach(model.activeUsage, id: \.provider) { usage in
+      ForEach(model.activeUsage, id: \.key) { usage in
         if let (top, over) = model.busiest(usage) {
           HStack(spacing: 8) {
             ProviderMark(provider: usage.provider, size: 7)
-            Text(ProviderName.text(usage.provider)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+            Text(model.usageName(usage)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
               .frame(width: 70, alignment: .leading).lineLimit(1)
-            Meter(value: top.used_percent, cap: model.cap(provider: usage.provider, window: top.window), over: over)
+            Meter(value: top.used_percent, cap: model.cap(provider: usage.provider, account: usage.account, window: top.window), over: over)
               .frame(height: 4)
             HStack(spacing: 3) {
               Text(UsageWindowLabel.text(top))
@@ -791,11 +813,15 @@ private struct UsagePopover: View {
   let openLimits: () -> Void
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      ForEach(model.activeUsage, id: \.provider) { usage in
+      ForEach(model.activeUsage, id: \.key) { usage in
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 7) {
             ProviderMark(provider: usage.provider, size: 7)
-            Text(ProviderName.text(usage.provider)).font(Typeface.text(12.5, .semibold))
+            (Text(ProviderName.text(usage.provider))
+              + Text(model.accounts(of: usage.provider).count > 1
+                ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
+                .foregroundColor(Palette.fog).fontWeight(.regular))
+              .font(Typeface.text(12.5, .semibold))
               .foregroundStyle(Palette.black)
             if let plan = usage.plan {
               Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
@@ -808,7 +834,7 @@ private struct UsagePopover: View {
             }
           }
           ForEach(usage.windows, id: \.window) { window in
-            let cap = model.cap(provider: usage.provider, window: window.window)
+            let cap = model.cap(provider: usage.provider, account: usage.account, window: window.window)
             let over = (window.used_percent ?? 0) >= (cap ?? 101)
             HStack(spacing: 10) {
               Text(UsageWindowLabel.text(window)).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)

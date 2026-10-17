@@ -28,7 +28,7 @@ extension AppModel {
       return nil
     }
     for window in usage.windows {
-      if let used = window.used_percent, let cap = cap(provider: usage.provider, window: window.window),
+      if let used = window.used_percent, let cap = cap(provider: usage.provider, account: usage.account, window: window.window),
         used >= cap
       {
         return "\(UsageWindowLabel.text(window)) \(Int(used.rounded()))%"
