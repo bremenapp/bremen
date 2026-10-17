@@ -36,22 +36,54 @@ fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<Gemini
         .metadata("config")
         .context("Gemini 구독 설정 조회에 실패했습니다")?;
     ensure!(observed == account, "Gemini 설정 조회 계정이 바뀌었습니다");
-    protocol::settings(&settings, profile.native)?;
+    protocol::settings_with_credits(&settings, profile.native, profile.allow_credits)?;
+    read_usage(store, profile, account, now()?)
+}
+fn read_usage(
+    store: &mut Store,
+    profile: &Profile,
+    account: &str,
+    settings_at: i64,
+) -> Result<GeminiQuota> {
     let (observed, value) = profile
         .metadata("usage")
         .context("Gemini 한도 조회에 실패했습니다")?;
     ensure!(observed == account, "Gemini 한도 조회 계정이 바뀌었습니다");
-    observe_quota(store, account, &value, now()?)
+    observe_quota_with_credits(
+        store,
+        account,
+        &value,
+        now()?,
+        profile.allow_credits,
+        settings_at,
+    )
 }
+
+#[cfg(test)]
 fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Result<GeminiQuota> {
+    observe_quota_with_credits(store, account, value, at, false, at)
+}
+fn observe_quota_with_credits(
+    store: &mut Store,
+    account: &str,
+    value: &Value,
+    at: i64,
+    allow_credits: bool,
+    settings_at: i64,
+) -> Result<GeminiQuota> {
     let quota = match protocol::quota(account, value, at) {
-        Ok(quota) => quota,
+        Ok(mut quota) => {
+            quota.credits_enabled = allow_credits;
+            quota.credits_checked_ms = settings_at;
+            quota
+        }
         Err(error) => {
             if let Some(rejection) = error.downcast_ref::<GeminiQuotaRejection>() {
                 let rejected = GeminiQuota {
                     display_windows: Some(protocol::display_windows(value, at)),
                     observations: Vec::new(),
-                    credits_disabled_ms: at,
+                    credits_checked_ms: at,
+                    credits_enabled: false,
                     blocked_until_ms: None,
                     unsupported: Some(rejection.clone()),
                 };
@@ -68,7 +100,8 @@ fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Re
                             let mut snapshot = old.unwrap_or(GeminiQuota {
                                 display_windows: None,
                                 observations: Vec::new(),
-                                credits_disabled_ms: -1,
+                                credits_checked_ms: -1,
+                                credits_enabled: false,
                                 blocked_until_ms: None,
                                 unsupported: None,
                             });
@@ -140,10 +173,26 @@ impl GeminiDiscovery {
     }
     /// Metadata only. Credentials stay in the official CLI and OS Keychain.
     pub fn read(store: &mut Store, executable: &Path) -> Result<Self> {
-        let profile = Profile::new(executable)?;
+        Self::read_with_progress(store, executable, false, &mut |_| {})
+    }
+    pub(crate) fn read_with_progress(
+        store: &mut Store,
+        executable: &Path,
+        allow_credits: bool,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
+        let profile = Profile::with_credits(executable, allow_credits)?;
         profile.verify_version()?;
-        let (account, models) = profile.models()?;
-        let quota = refresh(store, &profile, &account)?;
+        let (account, settings) = profile.metadata("config")?;
+        protocol::settings_with_credits(&settings, false, allow_credits)?;
+        let settings_at = now()?;
+        progress(crate::providers::ConnectionStage::LoadingModels);
+        let (model_account, models) = profile.models()?;
+        ensure!(
+            model_account == account,
+            "Antigravity 모델 조회 계정이 바뀌었습니다"
+        );
+        let quota = read_usage(store, &profile, &account, settings_at)?;
         Ok(Self {
             executable: executable.canonicalize()?,
             account,
@@ -203,7 +252,8 @@ impl GeminiAttempt {
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
-        let mut profile = Profile::new(&discovery.executable)?;
+        let mut profile =
+            Profile::with_credits(&discovery.executable, policy.allow_gemini_credits)?;
         profile.verify_version()?;
         let workspace = if native_tools && assignment.writes_workspace {
             let workspace = session::workspace(store, attempt.task_id)?;

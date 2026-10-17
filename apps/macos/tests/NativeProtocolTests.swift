@@ -249,9 +249,19 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(HomeReply.self, changing(fixtures["home"]!, "project_preferences", to: nil))
     try rejects(HomeReply.self, changing(fixtures["home"]!, "project_preferences",
       to: .object([project: fixtureJSON(#"{"display_name":null,"hidden":"false"}"#)])))
-    precondition(home.cli_updates?.rows.count == 3)
-    precondition(home.cli_updates!.rows.allSatisfy { $0.supported.contains($0.recommended) })
-    precondition(home.cli_updates?.rows.first?.latest == nil)
+    let connectedHome = try decode(HomeReply.self, "home_connected")
+    precondition(connectedHome.connection?.stage == .connected)
+    precondition(connectedHome.connection?.stages == [.findingExecutable, .checkingLogin, .loadingModels, .connected])
+    precondition(connectedHome.connection?.error == nil)
+    let failedHome = try decode(HomeReply.self, "home_connection_failed")
+    precondition(failedHome.connection?.stage == .failed)
+    precondition(failedHome.connection?.failed_stage == .findingExecutable)
+    precondition(failedHome.connection?.error != nil)
+    precondition(failedHome.policy.allow_codex_credits == false)
+    precondition(failedHome.policy.allow_gemini_credits == false)
+    precondition(home.connections?.count == 3)
+    precondition(home.connections?.first?.inheritance.count == 6)
+    precondition(home.connections!.flatMap(\.inheritance).filter { $0.state == .isolated }.allSatisfy { $0.reason != nil })
     let view = try decode(TaskViewReply.self, "view")
     precondition(view.timeline.task.initial_delivery?.state == .delivered)
     precondition(view.timeline.task.initial_delivery?.delivered_ms != nil)
@@ -484,15 +494,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .stop))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .switchModel(updatedRole.definition.model!, effort: .level("low"))))),
       requestJSON(NativeRequests.CurrentFolderChanges(task_id: id, session: snapshot.session)),
-      requestJSON(NativeRequests.CLIUpdates()),
-      requestJSON(NativeRequests.PrepareCLILogin(provider: "codex")),
+      requestJSON(NativeRequests.BeginConnection(provider: "codex", max_percent: 90)),
+      requestJSON(NativeRequests.BeginConnection(provider: "claude", executable: "/tmp/claude", max_percent: 85)),
+      requestJSON(NativeRequests.ConnectionStatus()),
       requestJSON(NativeRequests.VerifyCLIConnection(provider: "codex")),
-      requestJSON(NativeRequests.CheckCLIUpdates(force: true)),
-      requestJSON(NativeRequests.InstallCLIUpdate(provider: "codex", version: "0.159.2")),
-      requestJSON(NativeRequests.ApplyCLIUpdate(provider: "codex")),
-      requestJSON(NativeRequests.RollbackCLIUpdate(provider: "codex")),
-      requestJSON(NativeRequests.DiscardCLIUpdate(provider: "codex")),
-      requestJSON(NativeRequests.CancelCLIUpdate()),
+      requestJSON(NativeRequests.SetProviderCredits(provider: "codex", allowed: true)),
+      requestJSON(NativeRequests.SetProviderCredits(provider: "claude", allowed: true)),
+      requestJSON(NativeRequests.SetProviderCredits(provider: "gemini", allowed: false)),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

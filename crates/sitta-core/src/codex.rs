@@ -70,7 +70,7 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
         executable.is_absolute(),
         "Codex executable must be an absolute path"
     );
-    let mut spec = ProcessCommand::new(executable);
+    let mut spec = crate::providers::launcher::command(executable)?;
     spec.args = ["app-server", "--listen", "stdio://"]
         .map(Into::into)
         .to_vec();
@@ -234,6 +234,7 @@ pub struct CodexDiscovery {
     pub plan: String,
     pub models: Vec<CodexModel>,
     pub quota: CodexQuota,
+    pub allow_credits: bool,
 }
 fn included_speed(speed: Speed, plan: &str, ordinary_usage_allowed: Option<bool>) -> bool {
     speed == Speed::Standard
@@ -242,6 +243,72 @@ fn included_speed(speed: Speed, plan: &str, ordinary_usage_allowed: Option<bool>
                 || (speed == Speed::Fast
                     && matches!(plan, "plus" | "team" | "business" | "enterprise"))))
 }
+fn credit_plan(plan: &str) -> bool {
+    matches!(
+        plan,
+        "free"
+            | "go"
+            | "plus"
+            | "pro"
+            | "prolite"
+            | "promax"
+            | "team"
+            | "business"
+            | "enterprise"
+            | "edu"
+            | "edu_plus"
+            | "edu_pro"
+    )
+}
+fn credit_speed(speed: Speed, plan: &str) -> bool {
+    credit_plan(plan)
+        && (included_speed(speed, plan, Some(true))
+            || (speed == Speed::Ultrafast && plan == "enterprise")
+            || matches!(plan, "edu" | "edu_plus" | "edu_pro"))
+}
+
+impl Store {
+    /// Revoke credit-dependent choices offline, without granting new speeds or
+    /// changing saved roles and task selections. Execution still refreshes usage.
+    pub fn revoke_codex_credit_speeds(&self, catalog: &mut [ModelCapabilities]) -> Result<()> {
+        let mut query = self
+            .db
+            .prepare("SELECT account,data FROM provider_snapshots WHERE provider='openai'")?;
+        let snapshots = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        let snapshots: std::collections::HashMap<_, _> = snapshots
+            .into_iter()
+            .map(|(account, raw)| (account, serde_json::from_str::<CodexQuota>(&raw).ok()))
+            .collect();
+        for capability in catalog.iter_mut().filter(|c| c.model.provider == "openai") {
+            let quota = snapshots
+                .get(&capability.model.account)
+                .and_then(Option::as_ref);
+            let plan = quota.and_then(|q| q.plan.as_deref()).unwrap_or("");
+            let ordinary_usage_allowed = quota.and_then(|q| q.ordinary_usage_allowed);
+            let revoked: Vec<_> = capability
+                .speeds
+                .iter()
+                .copied()
+                .filter(|speed| !included_speed(*speed, plan, ordinary_usage_allowed))
+                .collect();
+            capability.speeds.retain(|speed| !revoked.contains(speed));
+            for speed in revoked {
+                capability.unavailable_speeds.retain(|s| s.value != speed);
+                capability.unavailable_speeds.push(UnavailableSpeed {
+                    value: speed,
+                    reason: SpeedUnavailableReason::CreditsNotAllowed,
+                    provider_reason: None,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 impl CodexDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
@@ -256,7 +323,11 @@ impl CodexDiscovery {
                 let included = included_speed(speed, &self.plan, self.quota.ordinary_usage_allowed);
                 // Ultrafast on Enterprise/Edu is explicitly credit/usage based;
                 // an unknown plan is not proof of a subscription billing path.
-                if included {
+                if included
+                    || (credit_speed(speed, &self.plan)
+                        && self.allow_credits
+                        && self.quota.credits_ready())
+                {
                     if !speeds.contains(&speed) {
                         speeds.push(speed);
                     }
@@ -315,9 +386,19 @@ impl CodexDiscovery {
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
+        Self::read_with_progress(store, executable, workspace, false, &mut |_| {})
+    }
+    pub(crate) fn read_with_progress(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
         let spec = command(executable, &[], false)?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
+            .envs(spec.env)
             .current_dir(workspace)
             .process_group(0)
             .stdin(Stdio::piped())
@@ -348,7 +429,8 @@ impl CodexDiscovery {
             &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
             Some(&plan),
         )?;
-        quota.check_included_usage()?;
+        quota.check_usage(allow_credits)?;
+        progress(crate::providers::ConnectionStage::LoadingModels);
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursors = std::collections::HashSet::new();
@@ -381,6 +463,7 @@ impl CodexDiscovery {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         Ok(Self {
+            allow_credits,
             cli_version,
             executable: executable.into(),
             mcp_names,
@@ -688,8 +771,17 @@ impl CodexAttempt {
                     .speed,
                 &plan,
                 self.state.quota.ordinary_usage_allowed,
-            ),
-            "Codex speed의 구독 포함 과금을 현재 요금제에서 확인할 수 없습니다"
+            ) || (credit_speed(
+                self.assignment
+                    .selection
+                    .as_ref()
+                    .context("missing speed selection")?
+                    .preferences
+                    .speed,
+                &plan,
+            ) && self.policy.allow_codex_credits
+                && self.state.quota.credits_ready()),
+            "Codex speed의 구독 포함 사용량 또는 허용된 추가 크레딧 경로를 확인할 수 없습니다"
         );
         self.state
             .quota

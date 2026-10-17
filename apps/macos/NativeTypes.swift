@@ -719,55 +719,42 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   let provider: String
   let executable: String
 }
-// Release availability is independent of the core's validated version allowlist.
-// checked_ms dates the last successful remote check; errors retain that older
-// observation. checking distinguishes optional release lookup from an install so
-// a connection click can preempt the lookup. managed identifies Sitta's private executable, not a global CLI.
-struct CLIUpdateSnapshot: Decodable, Sendable {
-  let rows: [CLIRelease]
-  let busy: String?
-  let active_work: Bool
-  let checking: Bool?
-  var downloading: Bool { busy != nil && checking != true }
+// Adapter behavior for each source (user_instructions, project_instructions,
+// skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
+// not prove that a particular file was read. isolated always includes a reason.
+struct CLIInheritance: Decodable, Sendable {
+  enum State: String, Decodable, Sendable { case inherited, isolated }
+  let item: String
+  let state: State
+  let reason: String?
 }
-struct CLILoginLauncher: Decodable, Sendable { let path: String }
-struct CLIRelease: Decodable, Sendable, Identifiable {
+struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
   var id: String { provider }
-  var needsSupportedVersion: Bool { installed.map { !supported.contains($0) } ?? false }
-  var needsAttention: Bool { executable != nil && (needsSupportedVersion || installed_error != nil) }
-  var offersUpdate: Bool { executable != nil && prepared == nil && (update_available || needsAttention) }
-  var actionTitle: String {
-    if executable == nil { return "연결" }
-    if needsAttention { return "연결 복구" }
-    return managed ? "업데이트" : "Sitta에서 관리"
+  let provider: String
+  let executable: String?
+  let inheritance: [CLIInheritance]
+}
+// BeginConnection returns Home immediately. Read ConnectionStatus or Home on
+// native change notifications until connected/failed. No stage calls a model.
+// stages retains transitions that a fast CLI completed between refreshes.
+// failed_stage and error explain the failure; saved clients remain unchanged.
+// An existing provider reconnects to the same account and preserves its caps
+// and model permissions. Use Connect to explicitly reconfigure account/models.
+struct CLIConnectionProgress: Decodable, Sendable {
+  enum Stage: String, Decodable, Sendable {
+    case findingExecutable = "finding_executable"
+    case checkingLogin = "checking_login"
+    case loadingModels = "loading_models"
+    case connected, failed
   }
   let provider: String
-  let name: String
-  let supported: [String]
-  let recommended: String
+  let stage: Stage
+  let stages: [Stage]
+  let failed_stage: Stage?
   let executable: String?
-  let installed: String?
-  let installed_error: String?
-  let managed: Bool
-  let latest: String?
-  let latest_supported: Bool
-  let update_available: Bool
-  let new_release_available: Bool
-  let checked_ms: UInt64?
-  let check_error: String?
-  let prepared: PreparedCLI?
-  let install_error: String?
-  let can_rollback: Bool
-  let release_url: URL
-}
-// source is the connection selected when the download began; the host rejects
-// applying over a connection changed in the meantime. auto_apply retains the
-// user's install intent until idle, and is revoked by cancellation, failure or app restart.
-struct PreparedCLI: Decodable, Sendable {
-  let version: String
-  let executable: String
-  let source: String?
-  let auto_apply: Bool
+  let cli_version: String?
+  let error: String?
+  let inheritance: [CLIInheritance]
 }
 // Keyed by the exact saved project folder path, never a task's worktree path.
 // A missing entry means display_name = nil and hidden = false. Use the folder
@@ -779,7 +766,8 @@ struct ProjectPreferences: Decodable, Sendable {
   let hidden: Bool
 }
 struct HomeReply: Decodable, Sendable {
-  let cli_updates: CLIUpdateSnapshot?
+  let connections: [ProviderConnectionInfo]?
+  let connection: CLIConnectionProgress?
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
   let usage: [ProviderUsage]
@@ -796,6 +784,10 @@ struct HomeReply: Decodable, Sendable {
   let storage: StorageStatus
 }
 struct PolicyReply: Decodable, Sendable {
+  // Independent opt-ins; missing values in older snapshots mean false. They
+  // never permit API-key billing or bypass quota/spending checks.
+  let allow_codex_credits: Bool?
+  let allow_gemini_credits: Bool?
   let allow_claude_credits: Bool?
   struct Limit: Decodable, Sendable {
     let window: String

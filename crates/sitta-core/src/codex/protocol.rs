@@ -31,6 +31,11 @@ pub struct CodexQuota {
     /// Account-wide permission; bucket events cannot grant or restore it.
     #[serde(default)]
     pub ordinary_usage_allowed: Option<bool>,
+    /// Explicit account-scoped credits and spend-control evidence from the CLI.
+    #[serde(default)]
+    pub credits_available: Option<bool>,
+    #[serde(default)]
+    pub credits_observed_ms: Option<i64>,
     pub blocked_products: Vec<String>,
     /// Only ordinary quota exhaustion; absent in historical rejection records.
     #[serde(default)]
@@ -42,13 +47,20 @@ pub struct CodexQuota {
 impl CodexQuota {
     /// Refresh expired evidence only when it carries no known denial.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
-        if self.ordinary_usage_allowed != Some(true) || !self.blocked_products.is_empty() {
+        if (self.ordinary_usage_allowed != Some(true)
+            && !(p.allow_codex_credits && self.credits_ready()))
+            || !self.blocked_products.is_empty()
+        {
             return false;
         }
         let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
             return false;
         };
-        let mut stale = false;
+        let mut stale = p.allow_codex_credits
+            && self.credits_ready()
+            && self.credits_observed_ms.is_some_and(|at| {
+                at >= 0 && at <= now && rule.limits.iter().any(|limit| now - at > limit.max_age_ms)
+            });
         for limit in &rule.limits {
             let Some(observation) = self.observations.iter().find(|o| {
                 o.bucket.provider == a.model.provider
@@ -76,7 +88,7 @@ impl CodexQuota {
 
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
-        self.check_included_usage()?;
+        self.check_usage(policy.allow_codex_credits)?;
         ensure!(
             assignment.model.product == "codex"
                 && self
@@ -101,6 +113,24 @@ impl CodexQuota {
                     .any(|limit| limit.window == o.bucket.window)),
             "a reported Codex quota window has no configured cap"
         );
+        if self.ordinary_usage_allowed != Some(true)
+            || assignment.selection.as_ref().is_some_and(|selection| {
+                !super::included_speed(
+                    selection.preferences.speed,
+                    self.plan.as_deref().unwrap_or(""),
+                    self.ordinary_usage_allowed,
+                )
+            })
+        {
+            ensure!(
+                policy.allow_codex_credits
+                    && self.credits_ready()
+                    && self.credits_observed_ms.is_some_and(|at| at >= 0
+                        && at <= now
+                        && rule.limits.iter().all(|limit| now - at <= limit.max_age_ms)),
+                "Codex 추가 크레딧 사용 허용 또는 CLI의 과금 상태를 확인해야 합니다"
+            );
+        }
         let blocked = self.blocked_products.contains(&assignment.model.product);
         ensure!(
             !blocked || self.exhausted_products.contains(&assignment.model.product),
@@ -127,10 +157,14 @@ impl CodexQuota {
         Ok(())
     }
 
-    pub(super) fn check_included_usage(&self) -> Result<()> {
+    pub(super) fn credits_ready(&self) -> bool {
+        self.credits_available == Some(true) && self.plan.as_deref().is_some_and(super::credit_plan)
+    }
+
+    pub(super) fn check_usage(&self, allow_credits: bool) -> Result<()> {
         ensure!(
-            self.ordinary_usage_allowed == Some(true),
-            "Codex included usage is unavailable or disallowed"
+            self.ordinary_usage_allowed == Some(true) || (allow_credits && self.credits_ready()),
+            "Codex 구독 포함 사용량 또는 허용된 추가 크레딧 경로를 확인할 수 없습니다"
         );
         Ok(())
     }
@@ -258,6 +292,14 @@ impl CodexQuota {
             display_windows: Some(display_bucket(value, now)),
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
+            // Only the Codex bucket can revoke its credits. No bucket event can
+            // grant credits or renew account evidence.
+            credits_available: if product != "codex" || credits(value) == Some(true) {
+                self.credits_available
+            } else {
+                credits(value)
+            },
+            credits_observed_ms: self.credits_observed_ms,
             blocked_products: Vec::new(),
             exhausted_products: Vec::new(),
             rejection_expires_ms: None,
@@ -273,6 +315,16 @@ impl CodexQuota {
         *self = next.merge(Some(self.clone()), now);
         Ok(())
     }
+}
+
+fn credits(bucket: &Value) -> Option<bool> {
+    let credit = bucket.get("credits")?;
+    let available = credit.get("hasCredits")?.as_bool()?;
+    let unlimited = credit.get("unlimited")?.as_bool()?;
+    let spending_blocked = bucket.get("spendControlReached")?.as_bool()?;
+    // An unlimited/usage-based billing path is not evidence of purchased
+    // subscription credits. Keep it blocked even when this opt-in is enabled.
+    Some(available && !unlimited && !spending_blocked)
 }
 
 fn rejection_expiry(observations: &[QuotaObservation], exhausted: bool) -> Option<i64> {
@@ -379,6 +431,12 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         display_windows: None,
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
+        credits_available: credits(
+            value
+                .pointer("/rateLimitsByLimitId/codex")
+                .unwrap_or(&value["rateLimits"]),
+        ),
+        credits_observed_ms: Some(now),
         blocked_products: Vec::new(),
         exhausted_products: Vec::new(),
         rejection_expires_ms: None,

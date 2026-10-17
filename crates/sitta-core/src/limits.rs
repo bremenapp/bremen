@@ -505,6 +505,8 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "initial".into(),
             models: ["m", "other"]

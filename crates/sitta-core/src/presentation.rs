@@ -340,6 +340,8 @@ mod tests {
     #[test]
     fn policy_windows_include_known_durations_and_preserve_unknowns() {
         let mut policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: false,
             revision: "test".into(),
             models: vec![ModelPolicy {

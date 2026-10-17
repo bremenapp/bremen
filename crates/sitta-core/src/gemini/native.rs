@@ -121,7 +121,7 @@ impl GeminiAttempt {
             .observations
             .iter()
             .any(|o| at - o.observed_ms > age || o.resets_ms <= at)
-            || at - self.state.quota.credits_disabled_ms > age;
+            || at - self.state.quota.credits_checked_ms > age;
         if stale {
             self.state.quota = refresh(store, &self.profile, &self.state.account)?;
             store.save_provider_state(self.state.attempt_id, &self.state)?;

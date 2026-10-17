@@ -1,6 +1,9 @@
 //! The supported CLI adapters and their shared application boundary.
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
+mod inheritance;
+pub(crate) mod launcher;
 mod state;
+pub use inheritance::{InheritanceItem, InheritanceState};
 pub(crate) use state::{saved_usage, State};
 
 use crate::{claude::*, codex::*, gemini::*, *};
@@ -19,16 +22,6 @@ pub enum Provider {
     Gemini,
 }
 impl Provider {
-    /// The adapter and update UI share this exact allowlist. A release feed
-    /// announces availability; it never grants protocol or billing authority.
-    pub fn supported_cli_versions(self) -> &'static [&'static str] {
-        match self {
-            Self::Codex => crate::codex::CLI_VERSIONS,
-            Self::Claude => &[crate::claude::CLI_VERSION],
-            Self::Gemini => &[crate::gemini::CLI_VERSION],
-        }
-    }
-
     pub fn identity(self) -> (&'static str, &'static str) {
         match self {
             Self::Codex => ("openai", "codex"),
@@ -59,6 +52,17 @@ pub struct Client {
     pub provider: Provider,
     pub executable: PathBuf,
 }
+
+/// Metadata-only connection progress. No stage starts a model turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStage {
+    FindingExecutable,
+    CheckingLogin,
+    LoadingModels,
+    Connected,
+    Failed,
+}
 impl Client {
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
         self.discover_with_credits(store, workspace, false)
@@ -69,20 +73,41 @@ impl Client {
         workspace: &Path,
         allow_credits: bool,
     ) -> Result<Discovery> {
+        self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
+    }
+
+    pub fn discover_with_progress(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        allow_credits: bool,
+        progress: &mut dyn FnMut(ConnectionStage),
+    ) -> Result<Discovery> {
+        progress(ConnectionStage::CheckingLogin);
         match self.provider {
-            Provider::Codex => {
-                CodexDiscovery::read(store, &self.executable, workspace).map(Discovery::Codex)
-            }
-            Provider::Claude => ClaudeDiscovery::read_with_credits(
+            Provider::Codex => CodexDiscovery::read_with_progress(
                 store,
                 &self.executable,
                 workspace,
                 allow_credits,
+                progress,
+            )
+            .map(Discovery::Codex),
+            Provider::Claude => ClaudeDiscovery::read_with_progress(
+                store,
+                &self.executable,
+                workspace,
+                allow_credits,
+                progress,
             )
             .map(Discovery::Claude),
-            Provider::Gemini => {
-                GeminiDiscovery::read(store, &self.executable).map(Discovery::Gemini)
-            }
+            Provider::Gemini => GeminiDiscovery::read_with_progress(
+                store,
+                &self.executable,
+                allow_credits,
+                progress,
+            )
+            .map(Discovery::Gemini),
         }
     }
 }

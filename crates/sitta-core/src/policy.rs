@@ -39,11 +39,33 @@ pub struct ModelPolicy {
 /// Trusted settings for one assignment; model output must not construct this policy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
-    /// Applies only to Claude subscription usage credits, never API billing.
+    /// Provider subscription credits require both this opt-in and CLI evidence.
+    /// None of these permissions authorize API-key billing.
+    #[serde(default)]
+    pub allow_codex_credits: bool,
+    #[serde(default)]
+    pub allow_gemini_credits: bool,
     #[serde(default)]
     pub allow_claude_credits: bool,
     pub revision: String,
     pub models: Vec<ModelPolicy>,
+}
+
+impl Policy {
+    pub fn allows_credits(&self, provider: crate::providers::Provider) -> bool {
+        match provider {
+            crate::providers::Provider::Codex => self.allow_codex_credits,
+            crate::providers::Provider::Claude => self.allow_claude_credits,
+            crate::providers::Provider::Gemini => self.allow_gemini_credits,
+        }
+    }
+    pub fn set_credits(&mut self, provider: crate::providers::Provider, allowed: bool) {
+        match provider {
+            crate::providers::Provider::Codex => self.allow_codex_credits = allowed,
+            crate::providers::Provider::Claude => self.allow_claude_credits = allowed,
+            crate::providers::Provider::Gemini => self.allow_gemini_credits = allowed,
+        }
+    }
 }
 
 /// Admission stopped because a window reached its configured ceiling. The reset
@@ -212,6 +234,8 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "r".into(),
             models: vec![ModelPolicy {

@@ -52,31 +52,23 @@ pub(super) enum Request {
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
-    CliUpdates {},
-    PrepareCliLogin {
+    BeginConnection {
         provider: Provider,
+        executable: Option<PathBuf>,
+        workspace: Option<PathBuf>,
+        max_percent: f64,
+        #[serde(default)]
+        limits: BTreeMap<String, f64>,
     },
+    ConnectionStatus {},
     VerifyCliConnection {
         provider: Provider,
     },
-    CancelCliUpdate {},
-    DiscardCliUpdate {
+    SetProviderCredits {
         provider: Provider,
+        allowed: bool,
     },
-    CheckCliUpdates {
-        #[serde(default)]
-        force: bool,
-    },
-    InstallCliUpdate {
-        provider: Provider,
-        version: String,
-    },
-    ApplyCliUpdate {
-        provider: Provider,
-    },
-    RollbackCliUpdate {
-        provider: Provider,
-    },
+    // Existing clients may keep using the Claude-only setting during migration.
     SetClaudeCredits {
         allowed: bool,
     },
@@ -258,8 +250,6 @@ struct Settings {
     /// Legacy settings remain readable; new task placement ignores them.
     #[serde(default)]
     project_modes: BTreeMap<PathBuf, WorkspaceMode>,
-    #[serde(default)]
-    previous_clients: Vec<Client>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -268,6 +258,8 @@ impl Default for Settings {
             runtime: RuntimeConfig {
                 clients: vec![],
                 policy: Policy {
+                    allow_codex_credits: false,
+                    allow_gemini_credits: false,
                     allow_claude_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
@@ -277,7 +269,6 @@ impl Default for Settings {
             projects: vec![],
             project_preferences: BTreeMap::new(),
             project_modes: BTreeMap::new(),
-            previous_clients: vec![],
         }
     }
 }
@@ -300,7 +291,7 @@ pub(super) struct AppHost {
     view: Option<(i64, TaskController)>,
     closing: bool,
     creation: Option<crate::task_creation::Creation>,
-    cli_updates: crate::cli_updates::Manager,
+    connection: crate::connections::Connection,
     maintenance: Option<crate::storage::Maintenance>,
     _changes: sitta_core::changes::ChangeSubscription,
 }
@@ -315,8 +306,8 @@ impl Drop for AppHost {
         if let Some(creation) = &mut self.creation {
             let _ = creation.stop();
         }
-        self.cli_updates.stop();
         let _ = self.runtime.shutdown();
+        self.connection.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
         // Release the claim explicitly after our workers have joined.
@@ -349,14 +340,30 @@ impl AppHost {
             "이 저장소를 사용하는 Sitta 앱이 이미 실행 중입니다"
         );
         let config_path = directory.join("settings.json");
-        let settings: Settings = if config_path.try_exists()? {
+        let (settings, migrated): (Settings, bool) = if config_path.try_exists()? {
             ensure!(
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
                 "앱 설정 파일이 너무 큽니다"
             );
-            serde_json::from_slice(&fs::read(config_path)?)?
+            let mut value: Value = serde_json::from_slice(&fs::read(config_path)?)?;
+            // Retire rollback metadata without rewriting saved clients or tasks.
+            let legacy_clients = value
+                .as_object_mut()
+                .context("앱 설정 형식이 잘못됐습니다")?
+                .remove("previous_clients")
+                .is_some();
+            let new_credit_fields = value
+                .pointer("/runtime/policy/allow_codex_credits")
+                .is_some()
+                && value
+                    .pointer("/runtime/policy/allow_gemini_credits")
+                    .is_some();
+            (
+                serde_json::from_value(value)?,
+                legacy_clients || !new_credit_fields,
+            )
         } else {
-            Settings::default()
+            (Settings::default(), false)
         };
         ensure!(
             settings.version == 1,
@@ -377,12 +384,8 @@ impl AppHost {
             directory.clone(),
             crate::bridge::changed,
         )?);
-        let mut cli_updates = crate::cli_updates::Manager::new(&directory);
-        if !cfg!(test) {
-            cli_updates.check(settings.runtime.clients.clone(), false)?;
-        }
-        Ok(Self {
-            cli_updates,
+        let host = Self {
+            connection: Default::default(),
             _changes: changes,
             maintenance,
             directory,
@@ -394,7 +397,22 @@ impl AppHost {
             view: None,
             closing: false,
             creation: None,
-        })
+        };
+        if migrated {
+            host.save_settings(&host.settings)?;
+        }
+        let releases = host.directory.join("cli/releases.json");
+        if migrated || releases.try_exists().unwrap_or(true) {
+            // Retired cache cleanup must not make saved connections or tasks
+            // inaccessible when a volume is unavailable or files are protected.
+            if let Err(error) = crate::connections::retire_legacy_data(
+                &host.directory,
+                &host.settings.runtime.clients,
+            ) {
+                eprintln!("이전 CLI 저장 데이터를 정리하지 못했습니다: {error:#}");
+            }
+        }
+        Ok(host)
     }
 
     fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -421,7 +439,12 @@ impl AppHost {
             "project_preferences": self.settings.project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "cli_updates": self.cli_updates.snapshot(&self.settings.runtime.clients, &self.settings.previous_clients, self.runtime.has_active_work()), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
+            "connections": ([Provider::Codex, Provider::Claude, Provider::Gemini].map(|provider| json!({
+                "provider": provider,
+                "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
+                "inheritance": provider.inheritance(),
+            }))),
+            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
         )
     }
 
@@ -470,13 +493,14 @@ impl AppHost {
         overrides: &BTreeMap<String, f64>,
     ) -> Result<Value> {
         ensure!(
+            !self.connection.busy(),
+            "CLI 연결 확인이 끝난 뒤 설정을 바꾸세요"
+        );
+        ensure!(
             !self.runtime.has_active_work(),
             "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
         );
-        ensure!(
-            client.executable.is_absolute() && client.executable.is_file(),
-            "CLI 실행 파일을 선택하세요"
-        );
+        crate::connections::find_executable(client.provider, Some(&client.executable))?;
         for value in std::iter::once(&max_percent).chain(overrides.values()) {
             ensure_percent(*value)?;
         }
@@ -497,8 +521,22 @@ impl AppHost {
         let discovery = client.discover_with_credits(
             &mut self.store,
             &workspace,
-            self.settings.runtime.policy.allow_claude_credits,
+            self.settings.runtime.policy.allows_credits(client.provider),
         )?;
+        self.accept_connection(client, &discovery, max_percent, overrides)
+    }
+
+    fn accept_connection(
+        &mut self,
+        client: Client,
+        discovery: &sitta_core::providers::Discovery,
+        max_percent: f64,
+        overrides: &BTreeMap<String, f64>,
+    ) -> Result<Value> {
+        ensure!(
+            !self.runtime.has_active_work(),
+            "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+        );
         let catalog = discovery.capabilities();
         let observations = discovery.observations();
         ensure!(
@@ -557,49 +595,36 @@ impl AppHost {
         self.view = None;
         self.runtime = replacement;
         self.settings = next;
-        self.cli_updates.observed(&client, discovery.cli_version());
-        if self
-            .cli_updates
-            .prepared(client.provider)
-            .is_ok_and(|p| p.executable == client.executable)
-        {
-            self.cli_updates.applied(client.provider, &Ok(()));
-        }
-        self.cli_updates.prune(
-            &self.settings.runtime.clients,
-            &self.settings.previous_clients,
-        );
-        if !cfg!(test) {
-            self.cli_updates
-                .check(self.settings.runtime.clients.clone(), false)?;
-        }
         Ok(json!({ "home": self.home(None)?, "observations": observations }))
     }
 
-    fn switch_cli(&mut self, client: Client, expected_version: Option<&str>) -> Result<()> {
+    fn switch_cli(&mut self, client: Client) -> Result<()> {
+        ensure!(
+            !self.connection.busy(),
+            "CLI 연결 확인이 끝난 뒤 다시 확인하세요"
+        );
         ensure!(
             !self.runtime.has_active_work(),
             "실행 중인 작업을 마친 뒤 CLI를 적용하세요"
         );
-        let old = self
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.provider == client.provider)
-            .cloned()
-            .context("먼저 제공사 연결을 저장하세요")?;
         let workspace = self.directory.join("discovery");
         fs::create_dir_all(&workspace)?;
         let discovery = client.discover_with_credits(
             &mut self.store,
             &workspace,
-            self.settings.runtime.policy.allow_claude_credits,
+            self.settings.runtime.policy.allows_credits(client.provider),
         )?;
-        let version = discovery.cli_version().to_owned();
+        self.accept_reconnection(client, &discovery)
+    }
+
+    fn accept_reconnection(
+        &mut self,
+        client: Client,
+        discovery: &sitta_core::providers::Discovery,
+    ) -> Result<()> {
         ensure!(
-            expected_version.is_none_or(|expected| expected == version),
-            "다운로드 이후 CLI 버전이 바뀌었습니다. 다시 다운로드하세요"
+            !self.runtime.has_active_work(),
+            "실행 중인 작업을 마친 뒤 CLI를 연결하세요"
         );
         let catalog = discovery.capabilities();
         let provider = client.provider.identity().0;
@@ -621,11 +646,6 @@ impl AppHost {
             .clients
             .retain(|c| c.provider != client.provider);
         next.runtime.clients.push(client.clone());
-        if old.executable != client.executable {
-            next.previous_clients
-                .retain(|c| c.provider != client.provider);
-            next.previous_clients.push(old);
-        }
         // Updating a runtime does not grant new spending or quota permissions.
         // Keep policies intact; expose only models that already have a policy.
         next.catalog.retain(|m| m.model.provider != provider);
@@ -646,60 +666,91 @@ impl AppHost {
         self.view = None;
         self.runtime = replacement;
         self.settings = next;
-        self.cli_updates.observed(&client, &version);
         Ok(())
     }
 
-    fn cli_status(&self) -> Result<Value> {
-        Ok(serde_json::to_value(self.cli_updates.snapshot(
-            &self.settings.runtime.clients,
-            &self.settings.previous_clients,
-            self.runtime.has_active_work(),
-        ))?)
-    }
-
-    fn apply_cli_update(&mut self, provider: Provider) -> Result<Value> {
-        // A task may start after the UI observed idle. Leave the authorized
-        // download queued instead of turning that race into an update failure.
-        if self.runtime.has_active_work() {
-            return self.home(None);
-        }
-        let result = (|| {
-            let prepared = self.cli_updates.prepared(provider)?;
-            let current = self
-                .settings
-                .runtime
-                .clients
-                .iter()
-                .find(|c| c.provider == provider);
-            ensure!(
-                prepared.source.as_ref() == current.map(|c| &c.executable),
-                "다운로드 중 연결이 바뀌었습니다. 다시 다운로드하세요"
-            );
-            self.switch_cli(
-                Client {
-                    provider,
-                    executable: prepared.executable,
-                },
-                Some(&prepared.version),
-            )
-        })();
-        self.cli_updates.applied(provider, &result);
-        self.cli_updates.prune(
-            &self.settings.runtime.clients,
-            &self.settings.previous_clients,
+    fn begin_connection(
+        &mut self,
+        provider: Provider,
+        executable: Option<PathBuf>,
+        workspace: Option<PathBuf>,
+        max_percent: f64,
+        limits: BTreeMap<String, f64>,
+    ) -> Result<Value> {
+        ensure!(
+            !self.runtime.has_active_work(),
+            "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
         );
-        result?;
+        for percent in std::iter::once(&max_percent).chain(limits.values()) {
+            ensure_percent(*percent)?;
+        }
+        let workspace = match workspace {
+            Some(workspace) => workspace,
+            None => {
+                let path = self.directory.join("discovery");
+                fs::create_dir_all(&path)?;
+                path
+            }
+        };
+        let workspace = workspace.canonicalize()?;
+        ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
+        let saved = self
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .find(|c| c.provider == provider);
+        self.connection.start(
+            crate::connections::Pending {
+                provider,
+                executable: executable.or_else(|| saved.map(|c| c.executable.clone())),
+                workspace,
+                max_percent,
+                limits,
+                policy_revision: self.settings.runtime.policy.revision.clone(),
+                preserve_policy: saved.is_some(),
+            },
+            self.directory.join("tasks.sqlite"),
+            self.settings.runtime.policy.allows_credits(provider),
+        )?;
         self.home(None)
     }
 
-    fn set_claude_credits(&mut self, allowed: bool) -> Result<Value> {
+    fn finish_connection(&mut self) {
+        let Some(result) = self.connection.take_finished() else {
+            return;
+        };
+        let mut version = None;
+        let result = result.and_then(|connected| {
+            version = Some(connected.discovery.cli_version().to_owned());
+            ensure!(
+                connected.pending.policy_revision == self.settings.runtime.policy.revision,
+                "확인 중 사용량·과금 설정이 바뀌었습니다. 다시 연결하세요"
+            );
+            if connected.pending.preserve_policy {
+                self.accept_reconnection(connected.client, &connected.discovery)
+            } else {
+                self.accept_connection(
+                    connected.client,
+                    &connected.discovery,
+                    connected.pending.max_percent,
+                    &connected.pending.limits,
+                )
+                .map(drop)
+            }
+        });
+        self.connection.finish(&result, version);
+    }
+
+    fn set_provider_credits(&mut self, provider: Provider, allowed: bool) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
             "추가 크레딧 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
         );
         let mut next = self.settings.clone();
-        if !allowed {
+        if !allowed && provider == Provider::Codex {
+            self.store.revoke_codex_credit_speeds(&mut next.catalog)?;
+        } else if !allowed && provider == Provider::Claude {
             // Revoking spending permission must work while the CLI is offline.
             // Retain advertised support, but make every Fast choice unavailable.
             for capability in next
@@ -728,15 +779,16 @@ impl AppHost {
             .runtime
             .clients
             .iter()
-            .find(|c| c.provider == Provider::Claude)
+            .find(|c| c.provider == provider && allowed)
         {
             let workspace = self.directory.join("discovery");
             fs::create_dir_all(&workspace)?;
             let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-            next.catalog.retain(|c| c.model.provider != "anthropic");
+            next.catalog
+                .retain(|c| c.model.provider != provider.identity().0);
             next.catalog.extend(discovery.capabilities());
         }
-        next.runtime.policy.allow_claude_credits = allowed;
+        next.runtime.policy.set_credits(provider, allowed);
         next.runtime.policy.revision = format!(
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1066,11 +1118,11 @@ impl AppHost {
                 Some(creation) => creation.stop(),
                 None => Ok(None),
             };
-            self.cli_updates.stop();
             // Stop existing executions even if creation termination is uncertain.
             // A current-folder creation may share their workspace, so defer its
             // trash transition until cancellation has been durably saved.
             let runtime_stopped = self.runtime.shutdown();
+            self.connection.stop();
             let task_id = creation_task?;
             runtime_stopped?;
             if let Some(task_id) = task_id {
@@ -1085,6 +1137,7 @@ impl AppHost {
             !self.closing,
             "앱 종료가 진행 중입니다. 종료를 다시 시도하세요"
         );
+        self.finish_connection();
         match request {
             Request::Open { .. } | Request::Shutdown {} => bail!("앱이 이미 열려 있습니다"),
             Request::Home { before } => self.home(before),
@@ -1124,7 +1177,14 @@ impl AppHost {
                 max_percent,
                 limits,
             } => self.connect(client, workspace.as_deref(), max_percent, &limits),
-            Request::CliUpdates {} => self.cli_status(),
+            Request::BeginConnection {
+                provider,
+                executable,
+                workspace,
+                max_percent,
+                limits,
+            } => self.begin_connection(provider, executable, workspace, max_percent, limits),
+            Request::ConnectionStatus {} => self.home(None),
             Request::VerifyCliConnection { provider } => {
                 let client = self
                     .settings
@@ -1134,69 +1194,15 @@ impl AppHost {
                     .find(|c| c.provider == provider)
                     .cloned()
                     .context("먼저 제공사를 연결하세요")?;
-                self.switch_cli(client, None)?;
+                self.switch_cli(client)?;
                 self.home(None)
             }
-            Request::PrepareCliLogin { provider } => {
-                ensure!(
-                    !self.runtime.has_active_work(),
-                    "실행 중인 작업이 끝난 뒤 로그인하세요"
-                );
-                let current = self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| c.provider == provider);
-                let launcher = self.cli_updates.login_launcher(provider, current)?;
-                Ok(json!({ "path": launcher }))
+            Request::SetProviderCredits { provider, allowed } => {
+                self.set_provider_credits(provider, allowed)
             }
-            Request::DiscardCliUpdate { provider } => {
-                self.cli_updates.discard(provider)?;
-                self.cli_updates.prune(
-                    &self.settings.runtime.clients,
-                    &self.settings.previous_clients,
-                );
-                self.cli_status()
+            Request::SetClaudeCredits { allowed } => {
+                self.set_provider_credits(Provider::Claude, allowed)
             }
-            Request::CancelCliUpdate {} => {
-                self.cli_updates.cancel();
-                self.cli_status()
-            }
-            Request::CheckCliUpdates { force } => {
-                self.cli_updates
-                    .check(self.settings.runtime.clients.clone(), force)?;
-                self.cli_status()
-            }
-            Request::InstallCliUpdate { provider, version } => {
-                let source = self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| c.provider == provider)
-                    .map(|c| c.executable.clone());
-                self.cli_updates.install(provider, &version, source)?;
-                self.cli_status()
-            }
-            Request::ApplyCliUpdate { provider } => self.apply_cli_update(provider),
-            Request::RollbackCliUpdate { provider } => {
-                let previous = self
-                    .settings
-                    .previous_clients
-                    .iter()
-                    .find(|c| c.provider == provider)
-                    .cloned()
-                    .context("이전 CLI 연결이 없습니다")?;
-                self.cli_updates.discard(provider)?;
-                self.switch_cli(previous, None)?;
-                self.cli_updates.prune(
-                    &self.settings.runtime.clients,
-                    &self.settings.previous_clients,
-                );
-                self.home(None)
-            }
-            Request::SetClaudeCredits { allowed } => self.set_claude_credits(allowed),
             Request::SetLimits { provider, limits } => self.set_limits(provider, &limits),
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,

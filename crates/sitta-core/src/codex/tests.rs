@@ -10,6 +10,49 @@ const SERVER: &str = include_str!("../../tests/support/codex.py");
 use crate::test_support::codex_runtime as runtime_fixture;
 
 #[test]
+fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
+    const CHILD: &str = "SITTA_TEST_GUI_LAUNCHER";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "codex::tests::node_launcher_connects_and_executes_with_gui_path",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .status()?;
+        ensure!(status.success(), "GUI launcher subprocess failed");
+        return Ok(());
+    }
+    let mut project = Project::new("normal");
+    let bin = project.root.path().join("nvm/versions/node/v24/bin");
+    fs::create_dir_all(&bin)?;
+    let launcher = bin.join("codex");
+    fs::write(&launcher, "#!/usr/bin/env node\n")?;
+    // This interpreter fixture forwards to the existing protocol peer. It
+    // exercises env's interpreter lookup without requiring a Node installation.
+    fs::write(
+        bin.join("node"),
+        format!(
+            "#!/bin/sh\nshift\nexec '{}' \"$@\"\n",
+            project.discovery.executable.display()
+        ),
+    )?;
+    for path in [&launcher, &bin.join("node")] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    let discovery = CodexDiscovery::read(&mut project.store, &launcher, &project.task.workspace)?;
+    assert_eq!(discovery.account, project.discovery.account);
+    let alias = project.root.path().join("codex-alias");
+    std::os::unix::fs::symlink(&launcher, &alias)?;
+    let discovery = CodexDiscovery::read(&mut project.store, &alias, &project.task.workspace)?;
+    let mut attempt = CodexAttempt::connect(&mut project.store, project.attempt.id, &discovery)?;
+    attempt.abort(&mut project.store, Outcome::Cancelled)?;
+    Ok(())
+}
+
+#[test]
 fn subagent_isolation_is_required_before_starting_a_thread() {
     for native in [false, true] {
         for mode in [
@@ -113,6 +156,8 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
@@ -664,6 +709,8 @@ fn live_edit_reuse_and_cancel(native: bool) {
             })
             .collect();
         let policy = Policy {
+            allow_codex_credits: false,
+            allow_gemini_credits: false,
             allow_claude_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
@@ -1644,7 +1691,8 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     assert!(!p.root.path().join("thread-requests").exists());
     p.mode("version-0.159.3");
     let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
-    assert!(error.to_string().contains("validated CLI release"));
+    assert!(error.to_string().contains("0.159.3"));
+    assert!(error.to_string().contains("지원 버전: 0.159.0, 0.159.2"));
 }
 
 #[test]
@@ -1895,7 +1943,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 assert!(primary.observed_ms > 0);
                 let saved = saved_screen_quota(&store);
                 assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-                assert!(saved.check_included_usage().is_err());
+                assert!(saved.check_usage(false).is_err());
             }
         }
     }
@@ -1911,7 +1959,7 @@ fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
     for (plan, expected) in [("plus", Some("plus")), ("unknown", None)] {
         assert!(read_quota_snapshot(&mut store, "display", &raw, Some(plan)).is_err());
         assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
-        assert!(saved_screen_quota(&store).check_included_usage().is_err());
+        assert!(saved_screen_quota(&store).check_usage(false).is_err());
     }
 }
 
@@ -1940,7 +1988,7 @@ fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     assert_eq!(usage[0].windows[1], old_secondary);
     let saved = saved_screen_quota(&store);
     assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-    assert!(saved.check_included_usage().is_err());
+    assert!(saved.check_usage(false).is_err());
 }
 
 #[test]
@@ -1986,7 +2034,7 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
     assert_eq!(usage[0].windows[0].duration_minutes, Some(300));
     assert_eq!(usage[0].windows[1].window, "10080m");
     assert_eq!(usage[0].windows[1].observed_ms, 100);
-    assert!(saved_screen_quota(&store).check_included_usage().is_err());
+    assert!(saved_screen_quota(&store).check_usage(false).is_err());
 }
 
 #[test]
@@ -2270,4 +2318,85 @@ fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn()
         CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
     assert_eq!(fresh.plan, "plus");
     assert_eq!(fresh.quota.plan.as_deref(), Some("plus"));
+}
+
+#[test]
+fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits() {
+    let p = Project::new("");
+    let at = now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    let mut policy = p.policy.clone();
+    policy.allow_claude_credits = true;
+    policy.allow_gemini_credits = true;
+    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
+    policy.allow_codex_credits = true;
+    quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
+    let mut api = p.attempt.assignment.clone();
+    api.billing = Billing::Api;
+    assert!(quota.authorize(&api, &policy, at).is_err());
+    for (field, value) in [
+        ("/rateLimits/credits", Value::Null),
+        ("/rateLimits/credits/hasCredits", json!(false)),
+        ("/rateLimits/credits/unlimited", json!(true)),
+        ("/rateLimits/planType", json!("enterprise_cbp_usage_based")),
+        ("/rateLimits/spendControlReached", Value::Null),
+        ("/rateLimits/spendControlReached", json!(true)),
+        ("/rateLimits/primary/usedPercent", json!(100)),
+    ] {
+        let mut changed = raw.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        let changed = protocol::quota(&p.discovery.account, &changed, at).unwrap();
+        assert!(
+            changed
+                .authorize(&p.attempt.assignment, &policy, at)
+                .is_err(),
+            "{field}"
+        );
+    }
+    let mut stale = quota.clone();
+    stale.credits_observed_ms = Some(at - 60_001);
+    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
+    // A bucket notification cannot extend the lifetime of account credit proof.
+    stale
+        .update_bucket(&p.discovery.account, &raw["rateLimits"], at)
+        .unwrap();
+    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
+    let mut unrelated = quota.clone();
+    let mut other = raw["rateLimits"].clone();
+    other["limitId"] = "codex-spark".into();
+    other["credits"] = Value::Null;
+    unrelated
+        .update_bucket(&p.discovery.account, &other, at)
+        .unwrap();
+    assert_eq!(unrelated.credits_available, quota.credits_available);
+    assert_eq!(unrelated.credits_observed_ms, quota.credits_observed_ms);
+    let mut revoked = quota.clone();
+    let mut event = raw["rateLimits"].clone();
+    event["credits"] = Value::Null;
+    revoked
+        .update_bucket(&p.discovery.account, &event, at)
+        .unwrap();
+    assert!(revoked
+        .authorize(&p.attempt.assignment, &policy, at)
+        .is_err());
+    let mut discovery = p.discovery.clone();
+    discovery.plan = "enterprise".into();
+    discovery.quota = quota;
+    discovery.models[0].service_tiers = vec!["ultrafast".into()];
+    assert!(!discovery.capabilities()[0]
+        .speeds
+        .contains(&Speed::Ultrafast));
+    discovery.allow_credits = true;
+    assert!(discovery.capabilities()[0]
+        .speeds
+        .contains(&Speed::Ultrafast));
+    discovery.quota.credits_available = None;
+    assert!(!discovery.capabilities()[0]
+        .speeds
+        .contains(&Speed::Ultrafast));
 }

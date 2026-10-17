@@ -117,12 +117,7 @@ impl ClaudeQuota {
         };
         if self.blocked
             || !self.unsupported.is_empty()
-            || (!extra.disabled
-                && !(p.allow_claude_credits
-                    && self.credits_enabled == Some(true)
-                    && a.selection
-                        .as_ref()
-                        .is_some_and(|s| s.preferences.speed == Speed::Fast)))
+            || (!extra.disabled && !(p.allow_claude_credits && self.credits_enabled == Some(true)))
         {
             return false;
         }
@@ -199,12 +194,7 @@ impl ClaudeQuota {
             .as_ref()
             .context("Claude 추가 과금 상태를 확인할 수 없습니다")?;
         ensure!(
-            (extra.disabled
-                || (p.allow_claude_credits
-                    && self.credits_enabled == Some(true)
-                    && a.selection
-                        .as_ref()
-                        .is_some_and(|s| s.preferences.speed == Speed::Fast)))
+            (extra.disabled || (p.allow_claude_credits && self.credits_enabled == Some(true)))
                 && extra.observed_ms <= now
                 && extra.observed_ms >= 0
                 && rule

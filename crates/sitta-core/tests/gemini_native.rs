@@ -17,6 +17,8 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
     let mut assignment = discovery.assignment(&client);
     assignment.writes_workspace = !matches!(mode, "native-readonly" | "native-child-readonly");
     let policy = Policy {
+        allow_codex_credits: false,
+        allow_gemini_credits: false,
         allow_claude_credits: Default::default(),
         revision: "native-boundary-fixture".into(),
         models: vec![ModelPolicy {
@@ -550,6 +552,8 @@ fn live_connect(p: &mut Project) -> Result<GeminiAttempt> {
         writes_workspace: true,
     };
     let policy = Policy {
+        allow_codex_credits: false,
+        allow_gemini_credits: false,
         allow_claude_credits: Default::default(),
         revision: "live-native-fixture".into(),
         models: vec![ModelPolicy {

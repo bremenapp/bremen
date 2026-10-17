@@ -96,9 +96,16 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (prompt && !strcmp(prompt, "/config")) {
-        char gate[PATH_MAX];
+        char gate[PATH_MAX], settings_path[PATH_MAX], settings[4096] = {0};
+        snprintf(settings_path, sizeof(settings_path), "%s/antigravity-cli/settings.json", root);
+        FILE *settings_file = fopen(settings_path, "r");
+        if (!settings_file) return 2;
+        fread(settings, 1, sizeof(settings)-1, settings_file);
+        fclose(settings_file);
+        const char *credits = strstr(settings, "\"useG1Credits\":true") ? "true" : "false";
+        if (!strcmp(mode, "credits-mismatch")) credits = !strcmp(credits, "true") ? "false" : "true";
         snprintf(gate, sizeof(gate), "%s/config/gate.sh", root);
-        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":false,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}", access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\"," : "");
+        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":%s,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"read_url(*)\",\"mcp(*)\",\"execute_url(*)\"]}}}}}", credits, access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\"," : "");
         puts("");
         return 0;
     }

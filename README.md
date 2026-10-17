@@ -11,7 +11,7 @@ Use macOS 14 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-to
 open target/macos/debug/Sitta.app
 ```
 
-Omit `--debug` for a release build at `target/macos/release/Sitta.app`. The bundle has a local ad hoc signature. In Settings, choose a provider and click Connect. Sitta installs its supported CLI and checks the existing sign-in; if needed, Open Login launches the provider's official login in Terminal. Finish signing in, close that window, and check the connection in Sitta. Choose each role's model and effort after connecting. Update downloads run alongside work and apply when work is idle. Version information and recovery actions are under Details. Sitta keeps its CLI in its own folder and preserves your terminal installation.
+Omit `--debug` for a release build at `target/macos/release/Sitta.app`. The bundle has a local ad hoc signature. Sitta connects to an existing, signed-in Codex, Claude Code, or Antigravity CLI. It searches PATH and known installation locations or accepts an explicit executable path. Connection checks read login and model metadata without model calls. Unsupported versions report their compatibility error; Sitta does not install or update CLIs. Existing connections, task history and quota settings are preserved. The native connection progress, inheritance information and per-provider credit policy are ready for Swift screen integration.
 
 App data lives in `~/Library/Application Support/Sitta`. To run with separate test data:
 
@@ -27,19 +27,7 @@ SITTA_APP_DATA=/absolute/test/directory target/macos/debug/Sitta.app/Contents/Ma
 
 Run on macOS. The script checks Rust formatting, Clippy, Rust tests, the timeline viewer's Node tests, and Swift/native protocol tests. Real-subscription tests are ignored by default; their annotations list the required environment variables. Run them with `--ignored` only when subscription use is authorized.
 
-To check upstream releases against the adapter allowlists without installing or calling a model:
-
-```sh
-python3 scripts/check-cli-releases.py
-```
-
-Exit status 1 means a newer release needs compatibility work; 2 means a feed could not be checked. The `CLI release compatibility` workflow runs this check daily and on demand, with results in its job summary. It never expands the allowlists. Before supporting a new version, verify authentication, model metadata, tool permissions, billing limits, cancellation, shutdown and session resume, then update the adapter and run the full checks. GitHub's billing and Actions availability determine whether scheduled checks can run.
-
-The optional installation check downloads the currently supported official macOS packages into a temporary directory, verifies their hashes and versions, and makes no model calls:
-
-```sh
-cargo test -p sitta-desktop official_supported_packages_install_without_changing_global_clients -- --ignored --nocapture
-```
+The adapters validate CLI versions at connection and execution time. Before supporting another version, verify authentication, model metadata, tool permissions, billing limits, cancellation, shutdown and session resume, then update the adapter and run the full checks.
 
 ## Code and documents
 

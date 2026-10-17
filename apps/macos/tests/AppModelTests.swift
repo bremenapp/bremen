@@ -98,8 +98,6 @@ final class FakeNative: NativeCalling {
     checkAnswerReceiptAfterQuestionChanges()
     checkUnboundReceiptWhenQuestionAppears()
     checkExistingConnectionRecovery()
-    try await checkManagedFirstConnection()
-    try await checkCLIUpdateWaitsForIdle()
     try await checkChangeRefresh()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -752,114 +750,6 @@ private func checkTrashWhileDetached() {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-
-@MainActor
-private func checkCLIUpdateWaitsForIdle() async throws {
-  func updateHome(active: Bool, prepared: Bool) -> JSON {
-    guard case .object(var home) = fixtureHome() else { preconditionFailure() }
-    let pending = prepared
-      ? #"{"version":"0.159.2","executable":"/private/cli/codex","source":"/old/codex","auto_apply":true}"#
-      : "null"
-    home["cli_updates"] = fixtureJSON("""
-      {"rows":[{"provider":"codex","name":"Codex","supported":["0.159.2"],"recommended":"0.159.2",
-      "executable":"/old/codex","installed":"0.159.0","installed_error":null,"managed":false,
-      "latest":"0.162.1","latest_supported":false,"update_available":true,"new_release_available":true,
-      "checked_ms":100,"check_error":null,"prepared":\(pending),"install_error":null,
-      "can_rollback":false,"release_url":"https://github.com/openai/codex/releases"}],
-      "busy":null,"active_work":\(active)}
-      """)
-    return .object(home)
-  }
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", updateHome(active: true, prepared: true))
-  precondition(model.cliUpdates?.rows.first?.needsSupportedVersion == true)
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!native.pending.contains { $0.request["op"].text == "apply_cli_update" })
-  model.refreshHome()
-  native.reply("home", updateHome(active: false, prepared: true))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(native.request("apply_cli_update")["provider"].text == "codex")
-  // A new task can win the race after the UI saw idle. The host leaves the
-  // download queued; it must be applied after that task ends, without a retry click.
-  native.reply("apply_cli_update", updateHome(active: true, prepared: true))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!native.pending.contains { $0.request["op"].text == "apply_cli_update" })
-  model.refreshHome()
-  native.reply("home", updateHome(active: false, prepared: true))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(native.request("apply_cli_update")["provider"].text == "codex")
-  native.reply("apply_cli_update", updateHome(active: false, prepared: false))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!native.pending.contains { $0.request["op"].text == "apply_cli_update" })
-  precondition(model.cliUpdates?.rows.first?.prepared == nil)
-}
-
-@MainActor
-private func checkManagedFirstConnection() async throws {
-  func home(prepared: Bool = false, active: Bool = false, checking: Bool = false, connected: Bool = false) -> JSON {
-    guard case .object(var value) = fixtureHome() else { preconditionFailure() }
-    value["cli_updates"] = fixtureJSON("""
-      {"rows":[{"provider":"codex","name":"Codex","supported":["0.159.2"],"recommended":"0.159.2",
-      "executable":\(connected ? #""/private/cli/codex""# : "null"),"installed":null,"installed_error":null,"managed":\(connected),
-      "latest":"0.162.1","latest_supported":false,"update_available":false,"new_release_available":false,
-      "checked_ms":100,"check_error":null,"prepared":\(prepared ? #"{"version":"0.159.2","executable":"/private/cli/codex","source":null,"auto_apply":true}"# : "null"),
-      "install_error":null,"can_rollback":false,"release_url":"https://github.com/openai/codex/releases"}],
-      "busy":\(checking ? #""새 버전 확인 중""# : "null"),"checking":\(checking),"active_work":\(active)}
-      """)
-    return .object(value)
-  }
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", home(checking: true))
-  precondition(model.cliUpdates?.downloading == false)
-  precondition(model.cliUpdates?.rows.first?.offersUpdate == false)
-  model.project = "/unrelated-project"
-  model.connectCLI(model.cliUpdates!.rows[0], percent: 73)
-  precondition(native.request("install_cli_update")["version"].text == "0.159.2")
-  native.reply("install_cli_update", home()["cli_updates"])
-  model.refreshHome()
-  native.reply("home", home(prepared: true, active: true))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!native.pending.contains { $0.request["op"].text == "connect" })
-  model.refreshHome()
-  native.reply("home", home(prepared: true))
-  try await Task.sleep(for: .milliseconds(30))
-  let request = native.request("connect")
-  precondition(request["client"]["executable"].text == "/private/cli/codex")
-  precondition(request["max_percent"].int == 73)
-  precondition(request["workspace"] == .null)
-  native.reply("connect", error: "Not signed in")
-  precondition(model.cliConnectionErrors["codex"] == "Not signed in")
-  // A failed check leaves a manual login/retry choice, never a request loop.
-  model.refreshHome()
-  native.reply("home", home(prepared: true))
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!native.pending.contains { $0.request["op"].text == "connect" })
-  model.connectCLI(model.cliUpdates!.rows[0], percent: 73)
-  try await Task.sleep(for: .milliseconds(30))
-  native.reply("connect", .object(["home": home(connected: true)]))
-  precondition(model.cliConnectionErrors["codex"] == nil)
-  model.configureCLIConnection(model.cliUpdates!.rows[0], percent: 65)
-  precondition(native.request("connect")["max_percent"].int == 65)
-  native.reply("connect", .object(["home": home(connected: true)]))
-
-  let cancelled = FakeNative()
-  let cancelledModel = AppModel(native: cancelled)
-  cancelledModel.shown()
-  cancelledModel.open()
-  cancelled.reply("open", home())
-  cancelledModel.connectCLI(cancelledModel.cliUpdates!.rows[0], percent: 80)
-  cancelled.reply("install_cli_update", home()["cli_updates"])
-  cancelledModel.cancelCLIUpdate()
-  cancelled.reply("cancel_cli_update", home(prepared: true)["cli_updates"])
-  try await Task.sleep(for: .milliseconds(30))
-  precondition(!cancelled.pending.contains { $0.request["op"].text == "connect" })
-}
 
 @MainActor
 private func checkExistingConnectionRecovery() {

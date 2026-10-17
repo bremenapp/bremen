@@ -38,6 +38,8 @@ fn assignment(name: &str) -> Assignment {
 }
 fn policy() -> Policy {
     Policy {
+        allow_codex_credits: false,
+        allow_gemini_credits: false,
         allow_claude_credits: Default::default(),
         revision: "settings-1".into(),
         models: ["primary", "fallback"]

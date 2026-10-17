@@ -83,6 +83,8 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                 writes_workspace: true,
             },
             &Policy {
+                allow_codex_credits: false,
+                allow_gemini_credits: false,
                 allow_claude_credits: Default::default(),
                 revision: "test".into(),
                 models: vec![ModelPolicy {
