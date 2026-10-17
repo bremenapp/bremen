@@ -113,6 +113,79 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
 }
 
 #[test]
+fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> Result<()> {
+    for mode in [
+        "normal",
+        "legacy",
+        "missing-thread-source",
+        "ephemeral-native",
+    ] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"), r#"{"text":"done"}"#)?;
+        let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        session.start_turn(&mut p.store, "No tools are needed.")?;
+        completed(&mut session, &mut p.store);
+        assert!(session.settle_native(&mut p.store)?.is_empty());
+        session.confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                attempt_id: p.attempt.id,
+                turn_id: session.state.turn_id.clone().unwrap(),
+                external_writers_stopped: true,
+                detail: "The fixture returned text without starting tools.".into(),
+            },
+        )?;
+        assert!(session.close(&mut p.store)?.confirmed());
+        let thread = session.state.thread_id.clone();
+        if mode == "legacy" {
+            let mut saved = serde_json::to_value(&session.state)?;
+            saved.as_object_mut().unwrap().remove("hidden_thread");
+            p.store.save_provider_state(p.attempt.id, &saved)?;
+            fs::write(p.root.path().join("native-thread-sources.json"), "{}")?;
+        }
+        p.store = Store::open(&p.root.path().join("tasks.sqlite"))?;
+        p.mode(mode);
+        let attempt = p.store.start_attempt(
+            p.task.id,
+            p.attempt.assignment.clone(),
+            &p.policy,
+            &p.discovery.quota.observations,
+            "resume the saved conversation",
+        )?;
+        let connected = CodexAttempt::connect_native(&mut p.store, attempt.id, &p.discovery);
+        let requests = fs::read_to_string(p.root.path().join("thread-requests"))?;
+        let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;
+        assert_eq!(last["method"], "thread/resume");
+        assert_eq!(last["thread"], serde_json::to_value(&thread)?);
+        assert_eq!(
+            fs::read_to_string(p.root.path().join("native-turns"))?
+                .lines()
+                .count(),
+            1
+        );
+        if matches!(mode, "normal" | "legacy") {
+            let mut session = connected?;
+            assert_eq!(session.state.thread_id, thread);
+            assert!(session.state.resumed);
+            assert_eq!(session.state.hidden_thread, mode == "normal");
+            session.abort(&mut p.store, Outcome::Cancelled)?;
+        } else {
+            assert!(connected
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("durable hidden execution thread"));
+            assert!(
+                !CodexAttempt::saved(&p.store, attempt.id)?
+                    .unwrap()
+                    .isolation_verified
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
     for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
         let mut p = Project::new("normal");
