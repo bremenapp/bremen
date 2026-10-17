@@ -31,13 +31,13 @@ struct LimitCard: View {
       header.padding(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
       VStack(spacing: 0) {
         if question.can_continue {
-          option(.continueTo100, "이 작업만 100%까지 계속") {
+          option(.continueTo100, "Continue to 100% for this task") {
             if let used = hit?.used_percent {
               Text("\(Int(used.rounded())) → 100%").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
             }
           }
         }
-        option(.wait, question.waiting ? "리셋까지 기다리는 중" : "리셋까지 기다리기") {
+        option(.wait, question.waiting ? "Waiting for reset" : "Wait for reset") {
           HStack(spacing: 6) {
             // The nuthatch swings on its branch while Sitta waits for the reset.
             if question.waiting { Mascot(size: 22, swinging: true).accessibilityHidden(true) }
@@ -45,7 +45,7 @@ struct LimitCard: View {
           }
         }
         if !others.isEmpty { otherModels }
-        option(.stop, "멈추기") { EmptyView() }
+        option(.stop, "Stop") { EmptyView() }
       }
       footer
     }
@@ -73,7 +73,7 @@ struct LimitCard: View {
           // Red only when this window passed the saved cap; a provider-side limit
           // can stop work before it.
           let over = (hit?.used_percent).map { $0 >= cap } ?? false
-          Text("상한 \(Int(cap.rounded()))%").font(Typeface.mono(11.5))
+          Text("Cap \(Int(cap.rounded()))%").font(Typeface.mono(11.5))
             .foregroundStyle(over ? Palette.red : Palette.fog)
         }
       }
@@ -111,7 +111,7 @@ struct LimitCard: View {
         .frame(maxHeight: .infinity)
       }
       .frame(height: 14)
-      Text(used.map { "\(Int($0.rounded()))%" } ?? "모름").font(Typeface.mono(11.5))
+      Text(used.map { "\(Int($0.rounded()))%" } ?? "Unknown").font(Typeface.mono(11.5))
         .foregroundStyle(over ? Palette.red : Palette.ink).frame(width: 40, alignment: .trailing)
     }
     .accessibilityElement(children: .combine)
@@ -144,7 +144,7 @@ struct LimitCard: View {
     return VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 12) {
         Radio(on: on)
-        Text("다른 모델로").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Text("Switch model").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
       }
       ForEach(others, id: \.model) { capability in
         Button {
@@ -176,7 +176,7 @@ struct LimitCard: View {
             ForEach(values, id: \.self) { value in Button(value) { effort = .level(value) } }
           } label: {
             HStack(spacing: 6) {
-              Text(EffortText.text(effort) ?? "고르기").font(Typeface.text(12)).monospacedDigit()
+              Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
                 .foregroundStyle(effort == nil ? Palette.faint : Palette.black)
               Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
@@ -187,7 +187,7 @@ struct LimitCard: View {
           }
           .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).fixedSize()
           if effort == nil {
-            Text("이 모델에 맞는 effort를 골라 주세요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            Text("Choose an effort this model supports").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
           }
         }
         .padding(.leading, 38).padding(.top, 2)
@@ -200,7 +200,7 @@ struct LimitCard: View {
 
   private var footer: some View {
     HStack(spacing: 8) {
-      Text("설정한 상한은 그대로예요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      Text("Your saved cap stays the same").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       Spacer()
       Button(action: answer) {
         Text(actionTitle).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.sheet)
@@ -216,11 +216,11 @@ struct LimitCard: View {
 
   private var actionTitle: String {
     switch pick {
-    case .continueTo100: "100%까지 계속"
-    case .wait: "기다리기"
-    case .stop: "멈추기"
-    case .other: "이 모델로 이어 가기"
-    case nil: "골라 주세요"
+    case .continueTo100: "Continue to 100%"
+    case .wait: "Wait"
+    case .stop: "Stop"
+    case .other: "Continue with this model"
+    case nil: "Choose one"
     }
   }
 

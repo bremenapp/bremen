@@ -53,10 +53,10 @@ struct CrewScreen: View {
   var body: some View {
     VStack(spacing: 0) {
       ScreenBar {
-        Text("크루").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text("Crews").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         Button {
-          ask(NamePrompt(title: "새 크루", action: "만들기") { name in
+          ask(NamePrompt(title: "New crew", action: "Create") { name in
             guard let lead = model.leadRoleReference else { return }
             model.createCrew(name: name, bindings: [RoleBinding(role: lead, required: true)])
           })
@@ -64,7 +64,7 @@ struct CrewScreen: View {
           Image(systemName: "plus").font(.system(size: 13)).frame(width: 28, height: 28)
         }
         .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-        .tip("새 크루").accessibilityLabel("새 크루").disabled(model.busy)
+        .tip("New crew").accessibilityLabel("New crew").disabled(model.busy)
       }
       HStack(spacing: 0) {
         list
@@ -88,7 +88,7 @@ struct CrewScreen: View {
           ) { page = .crew(team.reference.id) }
         }
         Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 8)
-        ListItem(title: "모든 역할", detail: "\(roles.count)", selected: shown == .roles) { page = .roles }
+        ListItem(title: "All roles", detail: "\(roles.count)", selected: shown == .roles) { page = .roles }
       }
       .padding(8)
     }
@@ -133,22 +133,22 @@ struct CrewScreen: View {
           Button {
             model.makeDefaultCrew(team)
           } label: {
-            if isDefault { Label("기본 크루", systemImage: "checkmark") } else { Text("기본 크루로 지정") }
+            if isDefault { Label("Default crew", systemImage: "checkmark") } else { Text("Make default") }
           }
           .disabled(isDefault)
-          Button("복제…") {
-            ask(NamePrompt(title: "크루 복제", action: "복제", text: team.config.name + " 사본") {
+          Button("Duplicate…") {
+            ask(NamePrompt(title: "Duplicate crew", action: "Duplicate", text: team.config.name + " copy") {
               model.copyCrew(team, name: $0)
             })
           }
           Divider()
-          Button("삭제…", role: .destructive) { confirmDelete(team) }.disabled(teams.count < 2)
+          Button("Delete…", role: .destructive) { confirmDelete(team) }.disabled(teams.count < 2)
         } label: {
           Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)
             .contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
-        .foregroundStyle(Palette.fog).accessibilityLabel("\(team.config.name) 크루 메뉴")
+        .foregroundStyle(Palette.fog).accessibilityLabel("\(team.config.name) crew menu")
       }
       VStack(spacing: 0) {
         TableHead(trunk: true, speed: showsSpeed)
@@ -175,9 +175,9 @@ struct CrewScreen: View {
             }
           }
           if !missing.isEmpty { Divider() }
-          Button("새 역할…") { openEditor(nil, into: team) }
+          Button("New role…") { openEditor(nil, into: team) }
         } label: {
-          Label("역할 추가", systemImage: "plus").font(Typeface.text(13))
+          Label("Add role", systemImage: "plus").font(Typeface.text(13))
             .padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
@@ -192,16 +192,16 @@ struct CrewScreen: View {
   private var rolesPage: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 8) {
-        Text("모든 역할").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
+        Text("All roles").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
         Spacer()
-        SoftButton(title: "새 역할") { openEditor(nil) }
+        SoftButton(title: "New role") { openEditor(nil) }
       }
       RoleTable(
         model: model, roles: roles, speed: showsSpeed, edit: { openEditor($0) },
         delete: { role in
           modal.confirm(
-            title: "‘\(role.definition.name)’ 역할을 삭제할까요?",
-            message: "지난 작업 기록은 그대로 남아요.", action: "삭제"
+            title: "Delete the ‘\(role.definition.name)’ role?",
+            message: "Past task history stays as it is.", action: "Delete"
           ) { model.deleteRole(role) }
         })
     }
@@ -224,14 +224,14 @@ private struct NameCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(prompt.title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
-      TextField("이름", text: $text).textFieldStyle(.plain).font(Typeface.text(13))
+      TextField("Name", text: $text).textFieldStyle(.plain).font(Typeface.text(13))
         .padding(.horizontal, 10).frame(height: 32)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.black : Palette.rule))
         .focused($focused).onSubmit(done)
       HStack(spacing: 8) {
         Spacer()
-        Button("취소", action: close).buttonStyle(DialogButton(kind: .secondary))
+        Button("Cancel", action: close).buttonStyle(DialogButton(kind: .secondary))
           .keyboardShortcut(.cancelAction)
         Button(prompt.action, action: done).buttonStyle(DialogButton(kind: .primary))
           .keyboardShortcut(.defaultAction).disabled(!valid)
@@ -293,7 +293,7 @@ private struct DefaultDot: View {
   var body: some View {
     Circle().fill(Palette.lime).frame(width: size, height: size)
       .overlay(Circle().strokeBorder(Palette.black.opacity(0.12), lineWidth: 0.5))
-      .tip("새 작업의 기본 크루").accessibilityLabel("기본 크루")
+      .tip("Default crew for new tasks").accessibilityLabel("Default crew")
   }
 }
 
@@ -306,8 +306,8 @@ private struct TableHead: View {
   var menu = true
   var body: some View {
     HStack(spacing: 0) {
-      Text("역할").padding(.leading, Self.nameInset).frame(maxWidth: .infinity, alignment: .leading)
-      Text("모델").padding(.leading, 8).frame(width: ModelCells.modelWidth, alignment: .leading)
+      Text("Role").padding(.leading, Self.nameInset).frame(maxWidth: .infinity, alignment: .leading)
+      Text("Model").padding(.leading, 8).frame(width: ModelCells.modelWidth, alignment: .leading)
       Text("effort").padding(.leading, 8).frame(width: ModelCells.effortWidth, alignment: .leading)
       if speed {
         Text("speed").padding(.leading, 8).frame(width: ModelCells.speedWidth, alignment: .leading)
@@ -394,7 +394,7 @@ private struct MemberLine: View {
         RoleName(name: member.name, lead: place == .lead || place == .alone, unavailable: role?.tool_unavailability)
           .padding(.leading, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
       }
-      .buttonStyle(.plain).disabled(role == nil).accessibilityHint("역할 편집")
+      .buttonStyle(.plain).disabled(role == nil).accessibilityHint("Edit role")
       ModelCells(
         capabilities: model.crews?.models ?? [], value: value, base: base, speed: speed,
         disabled: model.busy || role == nil, commit: commit)
@@ -408,13 +408,13 @@ private struct MemberLine: View {
   }
 
   @ViewBuilder private var items: some View {
-    Button("역할 편집…", action: edit).disabled(role == nil)
+    Button("Edit role…", action: edit).disabled(role == nil)
     if changed {
-      Button("역할 기본값으로 재설정") { commit(base ?? value) }
+      Button("Reset to role defaults") { commit(base ?? value) }
     }
     if let remove {
       Divider()
-      Button("크루에서 제거", action: remove)
+      Button("Remove from crew", action: remove)
     }
   }
 
@@ -497,12 +497,12 @@ private struct RoleLine: View {
   }
 
   @ViewBuilder private var items: some View {
-    Button("역할 편집…") { edit?() }
+    Button("Edit role…") { edit?() }
     if !lead, let delete {
       Divider()
-      Button("삭제…", role: .destructive, action: delete).disabled(!usedBy.isEmpty)
+      Button("Delete…", role: .destructive, action: delete).disabled(!usedBy.isEmpty)
       if !usedBy.isEmpty {
-        Text("\(usedBy.map(\.config.name).joined(separator: ", "))에서 제거하면 삭제할 수 있어요")
+        Text("Remove from \(usedBy.map(\.config.name).joined(separator: ", ")) to delete")
       }
     }
   }
@@ -525,9 +525,9 @@ private struct RoleName: View {
       Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
       if lead {
         Image(systemName: "lock.fill").font(.system(size: 8)).foregroundStyle(Palette.faint)
-          .tip("Lead는 크루에서 뺄 수 없어요")
+          .tip("The Lead can't be removed")
       }
-      if let unavailable { CutTag(text: "쓸 수 없음").help(unavailable) }
+      if let unavailable { CutTag(text: "Unavailable").help(unavailable) }
     }
   }
 }
@@ -543,7 +543,7 @@ private struct RowMenu<Items: View>: View {
     }
     .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
     .foregroundStyle(Palette.fog).opacity(visible ? 1 : 0)
-    .accessibilityLabel("\(label) 메뉴")
+    .accessibilityLabel("\(label) menu")
   }
 }
 
@@ -602,7 +602,7 @@ struct ModelCells: View {
   private var modelMenu: some View {
     Menu {
       if let base, let model = base.model {
-        Button { choose(model) } label: { Checked(on: !own(\.model), title: "역할 기본값 (\(model.model))") }
+        Button { choose(model) } label: { Checked(on: !own(\.model), title: "Role default (\(model.model))") }
         Divider()
       }
       ModelMenuItems(
@@ -614,12 +614,12 @@ struct ModelCells: View {
           ProviderMark(provider: model.provider, size: 6)
           Text(model.model).foregroundStyle(tone(\.model)).lineLimit(1).truncationMode(.middle)
         } else {
-          Text("모델 고르기").foregroundStyle(Palette.red)
+          Text("Choose a model").foregroundStyle(Palette.red)
         }
       }
     }
     .cellMenu()
-    .tip(own(\.model) ? "이 크루에서만 바꾼 값" : "")
+    .tip(own(\.model) ? "Set for this crew only" : "")
   }
 
   @ViewBuilder private var effortCell: some View {
@@ -627,7 +627,7 @@ struct ModelCells: View {
     case .levels(let values):
       Menu {
         if let base, let effort = base.effort, let text = EffortText.text(effort) {
-          Button { chooseEffort(effort) } label: { Checked(on: !own(\.effort), title: "역할 기본값 (\(text))") }
+          Button { chooseEffort(effort) } label: { Checked(on: !own(\.effort), title: "Role default (\(text))") }
           Divider()
         }
         ForEach(values, id: \.self) { value in
@@ -643,14 +643,14 @@ struct ModelCells: View {
           if let text = EffortText.text(shown.effort) {
             Text(text).foregroundStyle(tone(\.effort))
           } else {
-            Text("고르기").foregroundStyle(Palette.red)
+            Text("Choose").foregroundStyle(Palette.red)
           }
         }
       }
       .cellMenu()
-      .tip(own(\.effort) ? "이 크루에서만 바꾼 값" : "")
+      .tip(own(\.effort) ? "Set for this crew only" : "")
     case .modelDefined:
-      Text("모델이 정함").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
+      Text("Set by model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
     case nil:
       Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.leading, 8)
     }
@@ -660,7 +660,7 @@ struct ModelCells: View {
     if let capability, !capability.speeds.isEmpty || !capability.unavailable_speeds.isEmpty {
       Menu {
         if let base, let value = base.speed {
-          Button { chooseSpeed(value) } label: { Checked(on: !own(\.speed), title: "역할 기본값 (\(value.rawValue))") }
+          Button { chooseSpeed(value) } label: { Checked(on: !own(\.speed), title: "Role default (\(value.rawValue))") }
           Divider()
         }
         ForEach(Speed.allCases, id: \.self) { value in
@@ -677,12 +677,12 @@ struct ModelCells: View {
           if let value = shown.speed {
             Text(value.rawValue).foregroundStyle(tone(\.speed))
           } else {
-            Text("고르기").foregroundStyle(Palette.red)
+            Text("Choose").foregroundStyle(Palette.red)
           }
         }
       }
       .cellMenu()
-      .tip(own(\.speed) ? "이 크루에서만 바꾼 값" : "")
+      .tip(own(\.speed) ? "Set for this crew only" : "")
     } else {
       Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.leading, 8)
     }
@@ -774,13 +774,13 @@ private struct DeleteCrewDialog: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("‘\(team.config.name)’ 크루를 삭제할까요?").font(Typeface.text(14, .semibold))
+      Text("Delete the ‘\(team.config.name)’ crew?").font(Typeface.text(14, .semibold))
         .foregroundStyle(Palette.black)
-      Text("이 크루로 시작한 작업과 크루에 있던 역할은 그대로 남아요. 삭제한 크루는 되돌릴 수 없어요.")
+      Text("Tasks started with this crew and its roles stay. You can't undo this.")
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
       if choosing {
-        Text("새 기본 크루").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
+        Text("New default crew").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
           .padding(.top, 4)
         VStack(spacing: 0) {
           ForEach(others) { other in
@@ -804,14 +804,14 @@ private struct DeleteCrewDialog: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
       } else if isDefault, let next = others.first {
-        Text("‘\(next.config.name)’ 크루가 새 기본 크루가 돼요.").font(Typeface.text(12))
+        Text("‘\(next.config.name)’ becomes the default crew.").font(Typeface.text(12))
           .foregroundStyle(Palette.fog)
       }
       HStack(spacing: 8) {
         Spacer()
-        Button("취소", action: close).buttonStyle(DialogButton(kind: .secondary))
+        Button("Cancel", action: close).buttonStyle(DialogButton(kind: .secondary))
           .keyboardShortcut(.cancelAction)
-        Button("삭제") {
+        Button("Delete") {
           model.deleteCrew(team, replacement: choosing ? replacement : nil)
           close()
         }
@@ -851,15 +851,15 @@ private struct RoleEditor: View {
     VStack(alignment: .leading, spacing: 16) {
       HStack(spacing: 10) {
         RoleMark(symbol: draft.symbol, size: 16, color: Palette.ink).frame(width: 22)
-        Text(role == nil ? "새 역할" : "역할 편집").font(Typeface.text(15, .semibold))
+        Text(role == nil ? "New role" : "Edit role").font(Typeface.text(15, .semibold))
           .foregroundStyle(Palette.black)
       }
-      Field(label: "이름") {
-        TextField("역할 이름", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
+      Field(label: "Name") {
+        TextField("Role name", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
           .padding(.horizontal, 10).frame(height: 32).boxed()
       }
-      Field(label: "기호") { symbols }
-      Field(label: "지침") {
+      Field(label: "Symbol") { symbols }
+      Field(label: "Instructions") {
         TextEditor(text: $draft.instructions).font(Typeface.text(13)).scrollContentBackground(.hidden)
           .padding(6).frame(height: 110).boxed()
       }
@@ -872,21 +872,21 @@ private struct RoleEditor: View {
         if let role, !lead {
           Button {
             modal.confirm(
-              title: "‘\(role.definition.name)’ 역할을 삭제할까요?",
-              message: "지난 작업 기록은 그대로 남아요.", action: "삭제"
+              title: "Delete the ‘\(role.definition.name)’ role?",
+              message: "Past task history stays as it is.", action: "Delete"
             ) { model.deleteRole(role) }
           } label: {
             Image(systemName: "trash").font(.system(size: 12)).frame(width: 28, height: 28)
           }
           .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
           .disabled(!usedBy.isEmpty || model.busy)
-          .tip(usedBy.isEmpty ? "삭제" : "\(usedBy.map(\.config.name).joined(separator: ", "))에서 제거하면 삭제할 수 있어요")
-          .accessibilityLabel("삭제")
+          .tip(usedBy.isEmpty ? "Delete" : "Remove from \(usedBy.map(\.config.name).joined(separator: ", ")) to delete")
+          .accessibilityLabel("Delete")
         }
         Spacer()
-        Button("취소", action: close).buttonStyle(DialogButton(kind: .secondary))
+        Button("Cancel", action: close).buttonStyle(DialogButton(kind: .secondary))
           .keyboardShortcut(.cancelAction)
-        Button(role == nil ? "만들기" : "저장", action: save).buttonStyle(DialogButton(kind: .primary))
+        Button(role == nil ? "Create" : "Save", action: save).buttonStyle(DialogButton(kind: .primary))
           .keyboardShortcut(.defaultAction).disabled(!valid || model.busy)
       }
       .padding(.top, 4)
@@ -912,7 +912,7 @@ private struct RoleEditor: View {
   }
 
   private var joinList: some View {
-    Field(label: "추가할 크루") {
+    Field(label: "Add to crews") {
       HStack(spacing: 14) {
         ForEach(model.savedTeams) { team in
           Toggle(isOn: Binding(
@@ -974,7 +974,7 @@ struct ExecutionFields: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .top, spacing: 8) {
-        Field(label: "모델") {
+        Field(label: "Model") {
           Menu {
             ModelMenuItems(capabilities: capabilities, checked: model) { capability in
                 model = capability.model
@@ -995,7 +995,7 @@ struct ExecutionFields: View {
                 Text(model.model).font(Typeface.text(12)).foregroundStyle(Palette.black).lineLimit(1)
                   .truncationMode(.middle)
               } else {
-                Text("모델 고르기").font(Typeface.text(12.5)).foregroundStyle(Palette.faint)
+                Text("Choose a model").font(Typeface.text(12.5)).foregroundStyle(Palette.faint)
               }
               Spacer(minLength: 4)
               Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
@@ -1010,7 +1010,7 @@ struct ExecutionFields: View {
         }
       }
       if let chosen, !chosen.speeds.isEmpty || !chosen.unavailable_speeds.isEmpty {
-        Field(label: "speed", tip: "빠를수록 한도를 더 써요") {
+        Field(label: "speed", tip: "Faster speeds use more of your limit") {
           HStack(spacing: 2) {
             ForEach(Speed.allCases, id: \.self) { value in
               let blocked = chosen.unavailable_speeds.first { $0.value == value }
@@ -1043,7 +1043,7 @@ struct ExecutionFields: View {
         }
       } label: {
         HStack {
-          Text(EffortText.text(effort) ?? "고르기").font(Typeface.text(12.5))
+          Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12.5))
             .foregroundStyle(EffortText.text(effort) == nil ? Palette.faint : Palette.black)
           Spacer(minLength: 2)
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
@@ -1052,7 +1052,7 @@ struct ExecutionFields: View {
       }
       .menuStyle(.button).buttonStyle(.tactile(.ghost)).menuIndicator(.hidden)
     case .modelDefined:
-      Text("모델이 정함").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      Text("Set by model").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
     case nil:
@@ -1069,9 +1069,9 @@ private struct ConversationField: View {
   @Binding var value: ConversationModel?
 
   var body: some View {
-    Field(label: "대화 모델", tip: "답과 질문만 이 모델이 써요. 따로 고르면 메시지마다 호출이 하나 늘어요") {
+    Field(label: "Conversation model", tip: "Writes only replies and questions. A separate model adds one call per message") {
       Menu {
-        Button("판단 모델과 같음") { value = nil }
+        Button("Same as decision model") { value = nil }
         Divider()
         ModelMenuItems(capabilities: capabilities, checked: value?.model) { capability in
             let effort: Effort =
@@ -1088,7 +1088,7 @@ private struct ConversationField: View {
             Text(value.model.model).font(Typeface.text(12.5)).foregroundStyle(Palette.black)
             if let effort = EffortText.text(value.effort) { Tag(text: effort) }
           } else {
-            Text("판단 모델과 같음").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+            Text("Same as decision model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
           }
           Spacer(minLength: 4)
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)

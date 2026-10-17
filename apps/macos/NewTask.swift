@@ -83,7 +83,7 @@ struct NewTaskScreen: View {
       Spacer(minLength: 24)
       VStack(spacing: 14) {
         Mascot(size: 64)
-        Text("무엇을 맡길까요?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
+        Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
           .kerning(-0.5)
         projectChip
       }
@@ -100,8 +100,8 @@ struct NewTaskScreen: View {
         }
         if model.previousDraft != nil && model.newRequest.isEmpty && model.creation == nil {
           HStack(spacing: 10) {
-            Text("작성하던 초안을 비웠어요").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            Button("되돌리기", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
+            Text("Draft cleared").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Button("Undo", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
               .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
           }
           .padding(.horizontal, 8)
@@ -120,10 +120,10 @@ struct NewTaskScreen: View {
         Button(model.projectName(path)) { model.selectProject(path) }
       }
       Divider()
-      Button("폴더 열기…") { model.pickFolder() }.keyboardShortcut("o")
+      Button("Open folder…") { model.pickFolder() }.keyboardShortcut("o")
     } label: {
       Label(
-        model.project.isEmpty ? "프로젝트 고르기" : model.projectName(model.project),
+        model.project.isEmpty ? "Choose a project" : model.projectName(model.project),
         systemImage: "folder")
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -133,20 +133,20 @@ struct NewTaskScreen: View {
       Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
         .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
-    .help(model.project.isEmpty ? "작업할 프로젝트 폴더" : abbreviated(model.project))
+    .help(model.project.isEmpty ? "Project folder" : abbreviated(model.project))
   }
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: 10) {
       ZStack(alignment: .topLeading) {
         if model.newRequest.isEmpty {
-          Text("할 일을 적어 주세요").font(Typeface.text(14)).foregroundStyle(Palette.faint)
+          Text("Describe the task").font(Typeface.text(14)).foregroundStyle(Palette.faint)
             .padding(.leading, EditorInset.leading).allowsHitTesting(false)
         }
         TextEditor(text: $model.newRequest)
           .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
           .frame(minHeight: 44, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
-          .focused($focused).accessibilityLabel("새 작업 요청")
+          .focused($focused).accessibilityLabel("New task request")
           .sendsOnReturn($model.newRequest) { if sendable { send() } }
       }
       .padding(.leading, 6)
@@ -160,7 +160,7 @@ struct NewTaskScreen: View {
             .background(Circle().fill(sendable ? Palette.black : Palette.soft))
         }
         .buttonStyle(.tactile(.solid, radius: 16)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("↩ 보내고 실행, ⇧↩ 줄바꿈").accessibilityLabel("보내고 실행")
+        .disabled(!sendable).help("↩ to send and run, ⇧↩ for a new line").accessibilityLabel("Send and run")
       }
     }
     .padding(.top, 14).padding(.leading, 12).padding(.trailing, 10).padding(.bottom, 10)
@@ -173,15 +173,15 @@ struct NewTaskScreen: View {
     let git = model.projectInfo?.git
     return Menu {
       ForEach(git?.branches ?? []) { branch in
-        Button(mark(branch.name + (branch.default ? " (기본)" : ""), branch.reference == selectedBranch?.reference)) {
+        Button(mark(branch.name + (branch.default ? " (default)" : ""), branch.reference == selectedBranch?.reference)) {
           model.base = branch.default ? "" : branch.reference
         }
       }
       if git?.truncated == true {
-        Text("브랜치가 많아 일부만 보여요")
+        Text("Showing some branches")
       }
     } label: {
-      Label(branchName ?? "기본 브랜치", systemImage: "arrow.triangle.branch")
+      Label(branchName ?? "Default branch", systemImage: "arrow.triangle.branch")
     }
     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
@@ -191,7 +191,7 @@ struct NewTaskScreen: View {
         .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
-    .help("시작할 브랜치. 작업은 따로 만든 공간에서 해서 이 폴더의 파일은 바뀌지 않아요")
+    .help("Branch to start from. Work happens in a separate worktree, so files in this folder don't change")
   }
 
   private func mark(_ title: String, _ on: Bool) -> String { (on ? "✓ " : "   ") + title }
@@ -220,8 +220,8 @@ struct NewTaskScreen: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile)
-    .help("담당 고르기")
-    .accessibilityLabel("담당 고르기")
+    .help("Choose who works on it")
+    .accessibilityLabel("Choose who works on it")
     .popover(isPresented: $picking, arrowEdge: .top) {
       CrewPicker(model: model, choice: resolvedChoice) { model.newChoice = $0 }
     }
@@ -267,7 +267,7 @@ struct NewTaskScreen: View {
   private var uncommittedWarning: String? {
     guard model.creation == nil, let count = model.projectInfo?.git?.uncommitted, count > 0
     else { return nil }
-    return "커밋하지 않은 변경 \(count)개는 새 작업에 들어가지 않아요"
+    return "\(count) uncommitted changes won't be included"
   }
 
   private func send() {
@@ -323,7 +323,7 @@ private struct CreationThread: View {
       }
     }
     .accessibilityElement(children: .contain)
-    .accessibilityLabel(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
+    .accessibilityLabel(branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree")
   }
 
   private var title: String {
@@ -334,27 +334,27 @@ private struct CreationThread: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Palette.fog)
-        Text(branch.map { "\($0)에서 작업 공간을 만드는 중" } ?? "작업 공간을 만드는 중")
+        Text(branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree")
           .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         if stopping {
           HStack(spacing: 6) {
             Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
               .frame(width: 8, height: 8)
-            Text("멈추는 중").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Text("Stopping").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         } else {
-          Button("현재 폴더에서 바로 하기", action: model.continueWithoutWorktree)
+          Button("Work in this folder", action: model.continueWithoutWorktree)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-            .help("이번 작업만 프로젝트 폴더에서 직접 해요. 다른 작업과 같은 파일을 고치면 섞일 수 있어요")
-          Button("취소", action: model.cancelCreation)
+            .help("This task works directly in the project folder. Edits can mix with other tasks touching the same files")
+          Button("Cancel", action: model.cancelCreation)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
       }
       .disabled(model.busy)
       VStack(alignment: .leading, spacing: 6) {
-        step("작업 공간 준비", done: phase != .preparing, now: phase == .preparing)
-        step("파일 가져오기", done: phase == .ready, now: phase == .checking_out)
+        step("Preparing worktree", done: phase != .preparing, now: phase == .preparing)
+        step("Checking out files", done: phase == .ready, now: phase == .checking_out)
       }
       .padding(.leading, 20)
     }
@@ -363,7 +363,7 @@ private struct CreationThread: View {
   // The message box stays where the task will use it; it opens once the task does.
   private var waitingBox: some View {
     HStack(spacing: 6) {
-      Text("작업 공간이 준비되면 이어서 말할 수 있어요").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
+      Text("You can reply once the worktree is ready").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
       Spacer()
       Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.faint)
         .frame(width: 30, height: 30).background(Circle().fill(Palette.soft))
@@ -398,7 +398,7 @@ private struct CreationThread: View {
 
   private var failure: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Label("작업 공간을 만들지 못했어요", systemImage: "exclamationmark.triangle")
+      Label("Couldn't create the worktree", systemImage: "exclamationmark.triangle")
         .font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.red)
       if let error = creation.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.fog).textSelection(.enabled)
@@ -408,13 +408,13 @@ private struct CreationThread: View {
         Spacer()
         // An unconfirmed stop keeps the saved task locked; it cannot be opened yet.
         if let id = creation.retained_task_id, creation.stop_confirmed != false {
-          Button("저장된 작업 열기") {
+          Button("Open the saved task") {
             model.dismissCreation()
             model.openTask(id)
           }
           .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
         }
-        Button("닫기", action: model.dismissCreation)
+        Button("Close", action: model.dismissCreation)
           .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
     }
@@ -433,7 +433,7 @@ private struct CrewPicker: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        SlidingSegments(options: [(0, "크루"), (1, "역할")], selection: $tab).frame(width: 128)
+        SlidingSegments(options: [(0, "Crews"), (1, "Roles")], selection: $tab).frame(width: 128)
         Spacer()
         Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
@@ -464,7 +464,7 @@ private struct CrewPicker: View {
     switch choice {
     case .roles(let ids):
       let extra = ids.subtracting([model.leadRoleReference?.id ?? -1]).count
-      return extra == 0 ? "리드 혼자" : "리드와 \(extra)개"
+      return extra == 0 ? "Lead only" : "Lead + \(extra)"
     case .team(let reference):
       return model.savedTeams.first { $0.reference.id == reference.id }?.config.name ?? ""
     case nil:
@@ -484,7 +484,7 @@ private struct CrewPicker: View {
               .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.faint)
             Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if team.reference.id == model.home?.default_team.id {
-              Text("기본").font(Typeface.text(10.5, .semibold)).foregroundStyle(.white)
+              Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Color.black))
             }
             Spacer(minLength: 8)
@@ -537,7 +537,7 @@ private struct CrewPicker: View {
             if !isLead { RoleMark(symbol: role.definition.symbol, size: 14) } else { Color.clear.frame(width: 14) }
             Text(role.definition.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if isLead {
-              Text("항상 포함").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+              Text("Always included").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
                 .padding(.horizontal, 5).frame(height: 16).background(RoundedRectangle(cornerRadius: 3).fill(Palette.soft))
             }
             Spacer(minLength: 8)
@@ -545,7 +545,7 @@ private struct CrewPicker: View {
               .frame(width: 196, alignment: .leading)
             Group {
               if let reason = role.tool_unavailability {
-                CutTag(text: "쓸 수 없음").help(reason)
+                CutTag(text: "Unavailable").help(reason)
               } else if let hot = self.model.hotWindow(role.definition.model) {
                 Label(hot, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
               } else {
@@ -577,12 +577,12 @@ private struct CrewPicker: View {
           Button {
             adding = true
           } label: {
-            Label("새 역할", systemImage: "plus").font(Typeface.text(12.5, .semibold))
+            Label("New role", systemImage: "plus").font(Typeface.text(12.5, .semibold))
               .foregroundStyle(Palette.black)
           }
           .buttonStyle(.tactile(.ghost))
           Spacer()
-          Text("고치거나 지우는 곳은 크루 화면이에요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+          Text("Edit or delete roles on the Crews screen").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
       }
@@ -593,7 +593,7 @@ private struct CrewPicker: View {
 private struct LeadHint: ViewModifier {
   let lead: Bool
   func body(content: Content) -> some View {
-    if lead { content.accessibilityHint("리드는 항상 포함돼요") } else { content }
+    if lead { content.accessibilityHint("The Lead is always included") } else { content }
   }
 }
 
@@ -627,14 +627,14 @@ private struct NewRoleForm: View {
           .accessibilityAddTraits(draft.symbol == symbol ? .isSelected : [])
         }
       }
-      TextField("역할 이름", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
+      TextField("Role name", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
         .padding(.horizontal, 10).frame(height: 32)
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.black : Palette.rule))
         .focused($naming)
       ExecutionFields(capabilities: capabilities, model: $draft.model, effort: $draft.effort, speed: $draft.speed)
       ZStack(alignment: .topLeading) {
         if draft.instructions.isEmpty {
-          Text("이 역할이 할 일. 예: 키보드 이동과 색 대비를 점검하고, 고칠 곳을 파일과 줄로 남겨 주세요.")
+          Text("What this role does. For example: check keyboard navigation and color contrast, and list fixes by file and line.")
             .font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.horizontal, 11).padding(.vertical, 8)
             .allowsHitTesting(false)
         }
@@ -644,10 +644,10 @@ private struct NewRoleForm: View {
       .frame(height: 64)
       .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
       HStack(spacing: 8) {
-        Text("지침은 이 역할의 모델에게 그대로 전달돼요").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Text("Sent to this role's model as written").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         Spacer()
-        Button("취소", action: cancel).buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
-        Button("만들기") {
+        Button("Cancel", action: cancel).buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
+        Button("Create") {
           model.createRole(draft, into: []) { created($0) }
         }
         .buttonStyle(DialogButton(kind: .primary)).disabled(!ready || model.busy)
@@ -719,7 +719,7 @@ struct ModelLine: View {
             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
         }
       } else {
-        Text("모델 고르기").font(Typeface.text(11.5)).foregroundStyle(Palette.red)
+        Text("Choose a model").font(Typeface.text(11.5)).foregroundStyle(Palette.red)
       }
     }
   }

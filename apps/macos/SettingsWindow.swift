@@ -20,7 +20,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
       styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-    window.title = "설정"
+    window.title = "Settings"
     window.isReleasedWhenClosed = false
     window.delegate = self
     window.contentView = NSHostingView(rootView: SettingsView(model: model, selection: selection))
@@ -55,8 +55,8 @@ private struct SettingsView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 4) {
-        tab(.connections, "연결", "powerplug")
-        tab(.limits, "사용 한도", "gauge.with.dots.needle.33percent")
+        tab(.connections, "Connections", "powerplug")
+        tab(.limits, "Usage limits", "gauge.with.dots.needle.33percent")
       }
       .padding(.vertical, 8)
       Rectangle().fill(Palette.rule).frame(height: 1)
@@ -178,9 +178,9 @@ private struct ConnectionRow: View {
         }
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).tip("CLI 설정 상속").accessibilityLabel("\(ProviderName.text(provider)) CLI 설정 상속")
+      .buttonStyle(.plain).tip("Inherited CLI settings").accessibilityLabel("\(ProviderName.text(provider)) inherited CLI settings")
     } else {
-      Text("연결 안 됨").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+      Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
     }
   }
 
@@ -189,9 +189,9 @@ private struct ConnectionRow: View {
       EmptyView()
     } else if saved != nil {
       Menu {
-        Button("다시 확인", action: connect)
+        Button("Check again", action: connect)
         if let path = saved?.executable {
-          Button("Finder에서 보기") {
+          Button("Show in Finder") {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
           }
         }
@@ -200,9 +200,9 @@ private struct ConnectionRow: View {
       }
       .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
       .foregroundStyle(Palette.fog).disabled(elsewhere || model.busy)
-      .accessibilityLabel("\(ProviderName.text(provider)) 연결 메뉴")
+      .accessibilityLabel("\(ProviderName.text(provider)) connection menu")
     } else {
-      SoftButton(title: progress?.stage == .failed ? "다시 시도" : "연결", action: connect)
+      SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect", action: connect)
         .disabled(elsewhere || model.busy)
     }
   }
@@ -218,7 +218,7 @@ private struct ConnectionRow: View {
             .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.faint).frame(width: 12)
           Text(InheritanceName.text(item.item)).font(Typeface.text(12))
             .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.fog)
-          Text(item.state == .inherited ? "그대로 사용" : "격리").font(Typeface.text(12))
+          Text(item.state == .inherited ? "Inherited" : "Isolated").font(Typeface.text(12))
             .foregroundStyle(Palette.faint)
         }
         .tip(item.reason ?? "")
@@ -234,7 +234,7 @@ private struct ConnectionRow: View {
 private struct ConnectionSteps: View {
   let progress: CLIConnectionProgress
   private let steps: [(CLIConnectionProgress.Stage, String)] = [
-    (.findingExecutable, "실행 파일"), (.checkingLogin, "로그인"), (.loadingModels, "모델"),
+    (.findingExecutable, "Executable"), (.checkingLogin, "Login"), (.loadingModels, "Model"),
   ]
   var body: some View {
     HStack(spacing: 6) {
@@ -274,10 +274,10 @@ private struct ConnectionSteps: View {
 private enum InheritanceName {
   static func text(_ item: String) -> String {
     switch item {
-    case "user_instructions": "사용자 지침"
-    case "project_instructions": "프로젝트 지침"
-    case "skills": "스킬"
-    case "plugins": "플러그인"
+    case "user_instructions": "User instructions"
+    case "project_instructions": "Project instructions"
+    case "skills": "Skills"
+    case "plugins": "Plugins"
     case "mcp": "MCP"
     case "hooks": "hook"
     default: item
@@ -302,7 +302,7 @@ private struct LimitsTab: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if providers.isEmpty {
-        Text("연결한 계정이 알려 준 한도 구간이 없어요.").font(Typeface.text(12.5))
+        Text("Connected accounts haven't reported any limit windows.").font(Typeface.text(12.5))
           .foregroundStyle(Palette.fog).padding(.vertical, 20)
       }
       ForEach(providers, id: \.self) { provider in
@@ -311,7 +311,7 @@ private struct LimitsTab: View {
       }
       VStack(alignment: .leading, spacing: 4) {
         Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 8)
-        Text("상한에 닿으면 새로 시작하기 전에 물어요. API 요금은 쓰지 않아요.")
+        Text("At a cap, Sitta asks before starting new work. API billing is never used.")
         if let error = model.error {
           Text(error).foregroundStyle(Palette.red).textSelection(.enabled)
         }
@@ -347,14 +347,14 @@ struct ProviderLimits: View {
             }
           }
           if let seen = usage?.observedMS {
-            Text("\(Stamp.time(seen))에 확인").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+            Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
               .padding(.leading, 15)
           }
         }
         .frame(width: 150, alignment: .leading)
         VStack(alignment: .leading, spacing: 10) {
           if windows.isEmpty {
-            Text("이 계정은 한도 구간을 알려 주지 않았어요.").font(Typeface.text(11.5))
+            Text("This account hasn't reported limit windows.").font(Typeface.text(11.5))
               .foregroundStyle(Palette.fog)
           }
           ForEach(windows, id: \.window) { entry in
@@ -388,13 +388,13 @@ private struct LimitSlider: View {
       VStack(spacing: 2) {
         CapSlider(
           value: Binding(get: { shown }, set: { value = $0 }),
-          label: "\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) 사용률 상한",
+          label: "\(ProviderName.text(provider)) \(UsageWindowLabel.text(minutes: durationMinutes, fallback: window)) usage cap",
           commit: save)
         GeometryReader { geo in
           if let used = usage?.used_percent {
             Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
               .position(x: geo.size.width * min(max(used, 0), 100) / 100, y: 3)
-              .help("지금 \(Int(used.rounded()))%")
+              .help("Now \(Int(used.rounded()))%")
           }
         }.frame(height: 6)
       }
@@ -435,21 +435,21 @@ private struct CreditsRow: View {
   }
   private var tip: String {
     switch client {
-    case "claude": "Fast는 구독 밖 usage credits를 써요. 상한은 Anthropic 계정 설정을 따르고, 비용은 추정이에요"
-    case "codex": "구독 밖 크레딧을 쓰는 speed를 고를 수 있어요"
-    default: "개인 AI 크레딧을 쓸 수 있어요"
+    case "claude": "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"
+    case "codex": "Allows speeds that use credits outside your plan"
+    default: "Allows your personal AI credits"
     }
   }
 
   var body: some View {
     HStack(spacing: 6) {
-      Text("추가 크레딧 사용").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+      Text("Use extra credits").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
       Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
         .accessibilityLabel(tip)
       Spacer()
       Toggle("", isOn: Binding(get: { allowed }, set: { model.setProviderCredits(client, $0) }))
         .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
-        .accessibilityLabel("\(ProviderName.text(provider)) 추가 크레딧 사용")
+        .accessibilityLabel("Use \(ProviderName.text(provider)) extra credits")
     }
     .padding(.leading, 162).padding(.bottom, 14)
   }

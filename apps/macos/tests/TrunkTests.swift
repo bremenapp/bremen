@@ -196,7 +196,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     guard case .branch(let finished) = later[2] else { fatalError() }
     precondition(finished.foldedByDefault)
     guard case .branch(let current) = later[3] else { fatalError("running: \(later)") }
-    precondition(current.state == .now && current.liveLabel == "retry.ts 쓰는 중")
+    precondition(current.state == .now && current.liveLabel == "Writing retry.ts")
     // A running chapter shows no file chips or running-tool counts yet.
     precondition(!current.blocks.contains { if case .files = $0 { true } else { false } })
     precondition(!current.blocks.contains { if case .tools = $0 { true } else { false } })

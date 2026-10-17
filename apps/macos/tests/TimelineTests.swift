@@ -40,7 +40,7 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
     timeline.apply(
       page([entry(4, "replace", "final"), entry(5, "end", "", status: "complete")], seq: 5))
     precondition(timeline.rows[0].text == "final" && timeline.rows[0].status == .complete)
-    precondition(timeline.rows[0].notice.contains("출력 완료"))
+    precondition(timeline.rows[0].notice.contains("Written"))
     timeline.apply(first)  // a stale page cannot roll the cursor back
     precondition(timeline.rows[0].text == "final")
     timeline = TimelineModel()

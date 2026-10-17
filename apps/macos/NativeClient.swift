@@ -54,7 +54,7 @@ protocol NativeCalling {
         let input = String(decoding: encoded, as: UTF8.self)
         let response = try input.withCString { pointer in
           guard let output = sitta_desktop_request(pointer) else {
-            throw NativeFailure(message: "앱 실행기가 응답하지 않았습니다")
+            throw NativeFailure(message: "The app host didn't respond")
           }
           defer { sitta_desktop_free(output) }
           return try NativeResponse<Request.Reply>.decode(Data(String(cString: output).utf8))

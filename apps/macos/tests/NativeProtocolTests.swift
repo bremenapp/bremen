@@ -127,7 +127,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(row.meters.count == 2 && row.meters[0].cached_input_tokens == 10)
     precondition(row.meters[0].cache_creation_input_tokens == 3 && row.meters[0].reasoning_output_tokens == 2)
     precondition(row.meters[0].cost?.basis == .reported && row.meters[1].cost?.basis == .estimated)
-    precondition(row.meters[0].cost?.label == "USD 0.000123 · 실측" && row.meters[1].cost?.currency == "KRW")
+    precondition(row.meters[0].cost?.label == "USD 0.000123 · reported" && row.meters[1].cost?.currency == "KRW")
     let missingRow = report.rows.first { $0.id.role == "review" }!
     precondition(missingRow.calls == nil && missingRow.callsIncomplete && missingRow.input == nil && missingRow.output == nil)
     precondition(missingRow.incomplete && missingRow.id.reportedModel == nil && missingRow.meters.isEmpty)
@@ -135,7 +135,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(partial.calls == nil && partial.callsIncomplete && partial.input == 20 && partial.output == nil && partial.incomplete)
     precondition(partial.meters[0].cost == nil && !partial.meters[0].is_final)
     precondition(report.attempts[0].attempt.outcome == .failed && report.attempts[4].attempt.outcome == .cancelled)
-    precondition(report.summary.contains("미보고") && report.summary.contains("미완료"))
+    precondition(report.summary.contains("Not reported") && report.summary.contains("incomplete"))
     let noCall = report.rows.first { $0.id.assigned.provider == "missing" }!
     precondition(noCall.calls == 0 && !noCall.callsIncomplete && noCall.input == nil)
     let reportJSON = fixtures["usage_views"]!.items.last!["report"]
@@ -144,7 +144,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let conversationAttempt = changing(attemptJSON[0], "attempt", to: changing(attemptJSON[0]["attempt"], "assignment", to: conversationAssignment))
     let conversationReport = try NativeResponse<TaskUsageReport>.decode(responseData(changing(reportJSON, "attempts", to: .array([attemptJSON[0], conversationAttempt]))))
     precondition(conversationReport.rows.count == 2)
-    precondition(conversationReport.rows[1].roleLabel == "Lead 대화")
+    precondition(conversationReport.rows[1].roleLabel == "Lead conversation")
     precondition(conversationReport.rows[0].calls == conversationReport.rows[1].calls)
     let speedSelection = changing(attemptJSON[0]["attempt"]["assignment"]["selection"], "preferences",
       to: fixtureJSON(#"{"speed":"fast"}"#))
@@ -162,7 +162,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let mixed = fixtureDecode(TaskUsageReport.self, changing(reportJSON, "attempts", to: .array([
       attemptJSON[0], changing(attemptJSON[1], "submitted_turns", to: .null)
     ])))
-    precondition(mixed.rows[0].calls == 2 && mixed.rows[0].callsLabel == "2 + 미보고")
+    precondition(mixed.rows[0].calls == 2 && mixed.rows[0].callsLabel == "2 + unreported")
     // A different reported model has usage evidence, but no observed internal
     // call count. Do not attribute the parent's outer requests to that model.
     let assigned = changing(attemptJSON[0]["attempt"]["assignment"], "model", to:
@@ -327,17 +327,17 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(home.policy.windows.first { $0.window == "10080m" }?.duration_minutes == 10080)
     let cleanup = try decode(ApprovalPrompt.self, "cleanup_prompt")
     precondition(cleanup.cleanupDescription.contains("print("))
-    precondition(cleanup.cleanupDescription.contains("실행 위치:"))
-    precondition(!cleanup.cleanupDescription.contains("알 수 없음"))
+    precondition(cleanup.cleanupDescription.contains("Directory:"))
+    precondition(!cleanup.cleanupDescription.contains("unknown"))
     let unknownTargets = fixtureJSON(#"{"targets":[{"command":null,"working_directory":null,"truncated":false}],"targets_omitted":false}"#)
-    precondition(ApprovalPrompt.cleanupDescription(unknownTargets) == "명령: 알 수 없음\n실행 위치: 알 수 없음")
+    precondition(ApprovalPrompt.cleanupDescription(unknownTargets) == "Command: unknown\nDirectory: unknown")
     let clippedTargets = fixtureJSON(#"{"targets":[{"command":"python…","working_directory":"/tmp","truncated":true}],"targets_omitted":true}"#)
-    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("일부만 표시"))
-    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("표시하지 않은 명령"))
+    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("Truncated"))
+    precondition(ApprovalPrompt.cleanupDescription(clippedTargets).contains("More commands"))
     let targetLinks = fixtureJSON(#"{"targets":[{"tool_id":7},{"command_id":9},{"command":null}]}"#)
     precondition(ApprovalPrompt.cleanupReferences(targetLinks) == [
       TimelineReference(kind: .tool, id: 7), TimelineReference(kind: .command, id: 9)])
-    precondition(ApprovalPrompt.cleanupDescription(.null) == "명령: 알 수 없음\n실행 위치: 알 수 없음")
+    precondition(ApprovalPrompt.cleanupDescription(.null) == "Command: unknown\nDirectory: unknown")
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question == nil)
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
