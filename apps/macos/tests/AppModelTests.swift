@@ -92,6 +92,7 @@ final class FakeNative: NativeCalling {
     checkTrunkWaitsForExecution()
     checkQueuedMessageEdits()
     checkCrewDeletion()
+    checkAccountRenameAndRemoval()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -269,6 +270,35 @@ private func checkNewDraft() {
 
 // Deleting the default with several crews left sends the user's replacement;
 // the reply alone updates the crew list and the default.
+@MainActor
+private func checkAccountRenameAndRemoval() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  let pending = ClientConfiguration(provider: "codex", executable: "/x/codex", profile: "/p/work", label: "Work")
+  let connected = ClientConfiguration(provider: "codex", executable: "/x/codex", account: "acct", profile: "/p/work", label: "Work")
+  // A registration awaiting login is named by its profile, a connected login by its account.
+  model.renameAccount(pending, to: "Client")
+  let rename = native.request("rename_account")
+  precondition(rename["profile"].text == "/p/work" && rename["account"] == .null && rename["label"].text == "Client")
+  native.reply("rename_account", fixtureHome())
+  var previewed: [AccountUse]?
+  model.removeAccount(connected) { previewed = $0 }
+  let preview = native.request("remove_account")
+  guard case .object(let fields) = preview, fields["confirmed_uses"] == nil, fields["profile"] == nil else {
+    preconditionFailure("preview confirmed")
+  }
+  native.reply("remove_account", .object(["removed": .bool(false), "uses": .array([]), "home": fixtureHome()]))
+  precondition(previewed == [])
+  // Confirming echoes the preview, including an empty one.
+  model.removeAccount(connected, confirmed: [])
+  precondition(native.request("remove_account")["confirmed_uses"] == .array([]))
+  native.reply("remove_account", .object(["removed": .bool(true), "uses": .array([]), "home": fixtureHome()]))
+  precondition(native.request("crews")["op"].text == "crews")
+}
+
 @MainActor
 private func checkCrewDeletion() {
   let native = FakeNative()
