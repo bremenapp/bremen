@@ -1,0 +1,542 @@
+use super::*;
+
+fn register_second(host: &mut AppHost, executable: &Path, provider: Provider) -> Result<Client> {
+    fs::write(
+        executable.parent().unwrap().join("login-account"),
+        "second@example.test",
+    )?;
+    host.dispatch(Request::BeginAccountLogin {
+        provider,
+        label: "Work".into(),
+        executable: Some(executable.into()),
+        profile: None,
+    })?;
+    let done = connection_result(host)?;
+    assert_eq!(done["connection"]["stage"], "connected", "{done}");
+    Ok(host
+        .settings
+        .runtime
+        .clients
+        .iter()
+        .find(|c| c.provider == provider && c.profile.is_some())
+        .unwrap()
+        .clone())
+}
+
+fn remove(
+    host: &mut AppHost,
+    client: &Client,
+    confirmed_uses: Option<Vec<AccountUse>>,
+) -> Result<Value> {
+    host.dispatch(Request::RemoveAccount {
+        provider: client.provider,
+        account: client.account.clone(),
+        profile: client.profile.clone(),
+        confirmed_uses,
+    })
+}
+
+fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
+    host.dispatch(Request::RenameAccount {
+        provider: client.provider,
+        account: client.account.clone(),
+        profile: client.profile.clone(),
+        label: label.into(),
+    })
+}
+
+pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
+    let (mut p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    rename(&mut host, &first, "Personal")?;
+    let second = register_second(&mut host, &first.executable, first.provider)?;
+    let first_model = host
+        .settings
+        .catalog
+        .iter()
+        .find(|c| Some(&c.model.account) == first.account.as_ref())
+        .unwrap()
+        .model
+        .clone();
+    let second_model = host
+        .settings
+        .catalog
+        .iter()
+        .find(|c| Some(&c.model.account) == second.account.as_ref())
+        .unwrap()
+        .model
+        .clone();
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "print('permission pending')")?;
+    run(&mut host)?;
+    wait(&host, |s| s.pending.is_some())?;
+    let running_error = remove(&mut host, &first, None).unwrap_err().to_string();
+    host.runtime.close_task(p.task.id)?;
+    // A new task pins its initial account name and records the admitted name.
+    p.task = host
+        .store
+        .create_task("Keep the original name", &p.workspace)?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
+    response(
+        &p,
+        &host,
+        flow::Action::Ask {
+            question: "Continue?".into(),
+        },
+    )?;
+    run(&mut host)?;
+    wait(&host, |s| !s.running)?;
+    let history = serde_json::to_value(host.store.report(p.task.id)?)?;
+    assert_eq!(history["account_labels"][0]["label"], "Personal");
+    assert_eq!(
+        history["attempts"][0]["attempt"]["account_label"],
+        "Personal"
+    );
+    let pinned = host.store.execution_snapshot(p.task.team.unwrap())?;
+    let lead = configured_host_lead(&mut host)?;
+    let mut definition = lead.definition.clone();
+    definition.conversation = Some(ConversationModel {
+        model: first_model.clone(),
+        effort: "low".into(),
+    });
+    let lead = host
+        .store
+        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let role = create_host_role(&mut host, "Other account default")?;
+    let mut definition = role.definition;
+    definition.model = Some(second_model.clone());
+    definition.functions.push(RoleFunction {
+        id: "check".into(),
+        name: "Check".into(),
+        instructions: "Inspect".into(),
+        calls_model: true,
+    });
+    let role = host
+        .store
+        .update_role(role.reference, definition, &host.settings.catalog)?;
+    let team = host.store.create_role_team(
+        "Explicit override",
+        &[
+            host_lead_binding(lead.reference),
+            RoleBinding {
+                model_unset: false,
+                role: role.reference,
+                model: Some(first_model.clone()),
+                effort: None,
+                speed: None,
+                required: false,
+            },
+        ],
+        None,
+        &host.settings.catalog,
+    )?;
+    // Legacy function defaults must also be reported and emptied.
+    let mut legacy = team.clone();
+    legacy.config.preferences.model = Preference::Fixed(first_model.clone());
+    let function = legacy
+        .config
+        .functions
+        .iter_mut()
+        .find(|f| f.execution.is_some())
+        .unwrap();
+    function.execution.as_mut().unwrap().model = Some(Preference::Fixed(first_model.clone()));
+    host.store.update_team(legacy.reference, legacy.config)?;
+
+    let before_settings = serde_json::to_value(&host.settings)?;
+    let before_roles = serde_json::to_value(host.store.roles()?)?;
+    let before_teams = serde_json::to_value(host.store.teams()?)?;
+    let duplicate_error = rename(&mut host, &first, " Work ").unwrap_err().to_string();
+    for label in ["", "\n", "Bad\nName", &"a".repeat(41)] {
+        assert!(rename(&mut host, &first, label).is_err());
+    }
+    assert_eq!(serde_json::to_value(&host.settings)?, before_settings);
+    let renamed = rename(&mut host, &first, " Renamed ")?;
+    let mut expected_settings = before_settings;
+    expected_settings["runtime"]["clients"][0]["label"] = json!("Renamed");
+    assert_eq!(serde_json::to_value(&host.settings)?, expected_settings);
+    assert_eq!(serde_json::to_value(host.store.roles()?)?, before_roles);
+    assert_eq!(serde_json::to_value(host.store.teams()?)?, before_teams);
+    assert_eq!(
+        serde_json::to_value(host.store.report(p.task.id)?)?,
+        history
+    );
+
+    host.settings.runtime.policy.allow_codex_credits = true;
+    host.save_settings(&host.settings)?;
+    let preview = remove(&mut host, &first, None)?;
+    assert_eq!(preview["removed"], false);
+    let kinds: Vec<_> = preview["uses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["kind"].as_str().unwrap())
+        .collect();
+    for kind in [
+        "role_model",
+        "role_conversation",
+        "crew_model",
+        "crew_role_model",
+        "crew_conversation",
+        "crew_function_model",
+    ] {
+        assert!(kinds.contains(&kind), "missing {kind}: {preview}");
+    }
+    assert!(remove(&mut host, &first, Some(vec![])).is_err());
+    assert_eq!(host.settings.runtime.clients.len(), 2);
+    let settings = fs::read(p.root.path().join("settings.json"))?;
+    assert_eq!(remove(&mut host, &first, None)?, preview);
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, settings);
+
+    // Even an instruction-only edit invalidates the dialog's receipt.
+    let old_uses = serde_json::from_value(preview["uses"].clone())?;
+    let mut definition = role.definition.clone();
+    definition.instructions.push_str(" Keep this instruction.");
+    let updated = host
+        .store
+        .update_role(role.reference, definition, &host.settings.catalog)?;
+    assert!(remove(&mut host, &first, Some(old_uses)).is_err());
+    let preview = remove(&mut host, &first, None)?;
+    let uses: Vec<AccountUse> = serde_json::from_value(preview["uses"].clone())?;
+    let login_sentinel = first
+        .executable
+        .parent()
+        .unwrap()
+        .join("existing-login.json");
+    fs::write(&login_sentinel, "existing CLI login")?;
+    let project_sentinel = p.workspace.join("keep-project.txt");
+    fs::write(&project_sentinel, "keep project")?;
+    let removed = remove(&mut host, &first, Some(uses))?;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(fs::read_to_string(&login_sentinel)?, "existing CLI login");
+    assert_eq!(fs::read_to_string(&project_sentinel)?, "keep project");
+    assert!(second.profile.as_ref().unwrap().is_dir());
+    assert!(host.settings.runtime.policy.allow_codex_credits);
+    assert!(host
+        .settings
+        .runtime
+        .policy
+        .models
+        .iter()
+        .all(|p| p.model.account != first_model.account));
+    assert!(host
+        .store
+        .usage_windows()?
+        .iter()
+        .all(|u| u.account != first_model.account));
+    assert!(host
+        .store
+        .account_uses("openai", &first_model.account)?
+        .is_empty());
+    assert_eq!(host.store.execution_snapshot(p.task.team.unwrap())?, pinned);
+    assert_eq!(
+        serde_json::to_value(host.store.report(p.task.id)?)?,
+        history
+    );
+    let cleared = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    let member = cleared
+        .config
+        .roles
+        .iter()
+        .find(|r| r.definition.unwrap().id == role.reference.id)
+        .unwrap();
+    assert!(!member.inherits_role_model);
+    assert_eq!(member.execution.model, Some(Preference::Sitta));
+    assert_eq!(
+        host.store
+            .role_revision(updated.reference)?
+            .definition
+            .model,
+        Some(second_model)
+    );
+    // A membership edit keeps an explicitly empty override instead of inheriting.
+    let bindings: Vec<_> = cleared
+        .config
+        .roles
+        .iter()
+        .map(|r| RoleBinding {
+            role: r.definition.unwrap(),
+            model_unset: !r.inherits_role_model && r.execution.model == Some(Preference::Sitta),
+            model: None,
+            effort: None,
+            speed: None,
+            required: r.required,
+        })
+        .collect();
+    let rebuilt =
+        host.store
+            .update_role_team(cleared.reference, &bindings, None, &host.settings.catalog)?;
+    assert!(rebuilt.config.selected_models()?.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(p.root.path())?;
+    assert_eq!(host.settings.runtime.clients.len(), 1);
+    assert_eq!(
+        serde_json::to_value(host.store.report(p.task.id)?)?,
+        history
+    );
+    assert!(!p.root.path().join("account-removal.json").exists());
+    Ok(BTreeMap::from([
+        ("account_renamed".into(), renamed),
+        ("account_remove_preview".into(), preview),
+        ("account_removed".into(), removed),
+        ("account_history".into(), history),
+        ("account_cleared_crew".into(), rebuilt.display_value()?),
+        (
+            "account_running_error".into(),
+            json!({"ok": false, "error": running_error}),
+        ),
+        (
+            "account_duplicate_error".into(),
+            json!({"ok": false, "error": duplicate_error}),
+        ),
+    ]))
+}
+
+#[test]
+fn account_rename_removal_preserves_history_and_requires_current_confirmation() -> Result<()> {
+    contract().map(drop)
+}
+
+#[test]
+fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<()> {
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Claude, FixtureProvider::Claude),
+    ] {
+        let p = Project::new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        let mut host = AppHost::open(p.root.path())?;
+        host.connect(
+            Client::new(provider, fixture.executable.clone()),
+            Some(&p.workspace),
+            73.,
+            &BTreeMap::new(),
+        )?;
+        let first = host.settings.runtime.clients[0].clone();
+        let second = register_second(&mut host, &fixture.executable, provider)?;
+        let profile = second.profile.as_ref().unwrap();
+        let sentinel = p.workspace.join("keep");
+        fs::write(&sentinel, "project")?;
+        std::os::unix::fs::symlink(&p.workspace, profile.join("outside-link"))?;
+        let original_policy = host.settings.runtime.policy.models[0].clone();
+        assert_eq!(
+            rename(&mut host, &second, "Renamed")?["connection"]["label"],
+            "Renamed"
+        );
+        assert!(rename(&mut host, &first, "Renamed").is_err());
+        assert_eq!(remove(&mut host, &second, None)?["uses"], json!([]));
+        assert!(remove(&mut host, &second, Some(vec![]))?["home"]["connection"].is_null());
+        assert!(!profile.exists());
+        assert_eq!(fs::read_to_string(sentinel)?, "project");
+        assert_eq!(host.settings.runtime.policy.models, vec![original_policy]);
+        assert_eq!(host.settings.runtime.clients.len(), 1);
+        assert_eq!(host.settings.runtime.clients[0].account, first.account);
+    }
+    Ok(())
+}
+
+#[test]
+fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
+    for (provider, fixture_provider) in [
+        (Provider::Codex, FixtureProvider::Codex),
+        (Provider::Claude, FixtureProvider::Claude),
+        (Provider::Gemini, FixtureProvider::Gemini),
+    ] {
+        let p = Project::new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        let mut host = AppHost::open(p.root.path())?;
+        host.connect(
+            Client::new(provider, fixture.executable.clone()),
+            Some(&p.workspace),
+            73.,
+            &BTreeMap::new(),
+        )?;
+        let client = host.settings.runtime.clients[0].clone();
+        assert!(client.profile.is_none());
+        assert!(!host.store.usage_windows()?.is_empty());
+        host.settings.runtime.policy.set_credits(provider, true);
+        host.save_settings(&host.settings)?;
+        let login = fixture.executable.parent().unwrap().join("existing-login");
+        let settings = fixture
+            .executable
+            .parent()
+            .unwrap()
+            .join("existing-settings");
+        fs::write(&login, "user login")?;
+        fs::write(&settings, "user settings")?;
+        remove(&mut host, &client, Some(vec![]))?;
+        assert!(host.settings.runtime.clients.is_empty());
+        assert!(host.settings.catalog.is_empty());
+        assert!(host.settings.runtime.policy.models.is_empty());
+        assert!(host.store.usage_windows()?.is_empty());
+        assert!(host.settings.runtime.policy.allows_credits(provider));
+        assert_eq!(fs::read_to_string(login)?, "user login");
+        assert_eq!(fs::read_to_string(settings)?, "user settings");
+        assert!(fixture.executable.is_file());
+    }
+    Ok(())
+}
+
+#[test]
+fn account_removal_rejects_running_use_and_keeps_unrelated_workers() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let second = register_second(&mut host, &first.executable, Provider::Codex)?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "print('approved')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    assert!(remove(&mut host, &first, None).is_err());
+    assert!(remove(&mut host, &first, Some(vec![])).is_err());
+    rename(&mut host, &first, "Still running")?;
+    remove(&mut host, &second, Some(vec![]))?;
+    let unchanged = snapshot(&host)?;
+    assert_eq!(unchanged.session, pending.session);
+    assert_eq!(unchanged.pending.unwrap().id, pending.pending.unwrap().id);
+    assert!(unchanged.running);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let second = register_second(&mut host, &first.executable, Provider::Codex)?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "print('must not run')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let settings = p.root.path().join("settings.json");
+    let backup = p.root.path().join("settings.saved");
+    fs::rename(&settings, &backup)?;
+    fs::create_dir(&settings)?;
+    assert!(remove(&mut host, &second, Some(vec![])).is_err());
+    assert!(host.dispatch(Request::Home { before: None }).is_err());
+    host.dispatch(Request::Poll {
+        task_id: p.task.id,
+        session: pending.session.clone(),
+        cursor: None,
+        state_only: Some(true),
+    })?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: pending.session,
+            revision: pending.revision,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    assert!(p.root.path().join("account-removal.json").exists());
+    fs::remove_dir(&settings)?;
+    fs::rename(backup, settings)?;
+    host.dispatch(Request::Home { before: None })?;
+    assert!(!second.profile.unwrap().exists());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let second = register_second(&mut host, &first.executable, Provider::Codex)?;
+    let profile = second.profile.clone().unwrap();
+    // Force failure after the database commit, before settings/profile removal.
+    let settings = p.root.path().join("settings.json");
+    let backup = p.root.path().join("settings.saved");
+    fs::rename(&settings, &backup)?;
+    fs::create_dir(&settings)?;
+    assert!(remove(&mut host, &second, Some(vec![])).is_err());
+    assert!(p.root.path().join("account-removal.json").exists());
+    assert!(profile.exists());
+    assert!(host.dispatch(Request::Home { before: None }).is_err());
+    fs::remove_dir(&settings)?;
+    fs::rename(backup, settings)?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(p.root.path())?;
+    assert_eq!(host.settings.runtime.clients.len(), 1);
+    assert!(!profile.exists());
+    assert!(!p.root.path().join("account-removal.json").exists());
+    Ok(())
+}
+
+#[test]
+fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    command(&p, &host, "print('cleanup target')")?;
+    run(&mut host)?;
+    let permission = wait(&host, |s| s.pending.is_some())?;
+    respond(&mut host, &permission)?;
+    wait(&host, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "command_cleanup")
+    })?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    assert!(!host.runtime.has_active_work());
+    assert!(remove(&mut host, &first, None).is_err());
+    assert!(remove(&mut host, &first, Some(vec![])).is_err());
+    assert_eq!(host.settings.runtime.clients.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn account_removal_cleans_a_failed_registration_without_discovery() -> Result<()> {
+    let p = Project::new()?;
+    let fixture = p.fixture(FixtureProvider::Codex)?;
+    fs::write(fixture.executable.parent().unwrap().join("login-fails"), "")?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::BeginAccountLogin {
+        provider: Provider::Codex,
+        label: "Pending".into(),
+        executable: Some(fixture.executable.clone()),
+        profile: None,
+    })?;
+    assert_eq!(
+        connection_result(&mut host)?["connection"]["stage"],
+        "failed"
+    );
+    let pending = host.settings.runtime.clients[0].clone();
+    assert!(pending.account.is_none());
+    rename(&mut host, &pending, "Retry later")?;
+    assert_eq!(remove(&mut host, &pending, None)?["uses"], json!([]));
+    remove(&mut host, &pending, Some(vec![]))?;
+    assert!(host.settings.runtime.clients.is_empty());
+    assert!(!pending.profile.unwrap().exists());
+    assert!(!fixture
+        .executable
+        .parent()
+        .unwrap()
+        .join("account-turns")
+        .exists());
+    Ok(())
+}
+
+#[test]
+fn account_removal_rejects_external_and_replaced_profile_roots() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let mut second = register_second(&mut host, &first.executable, Provider::Codex)?;
+    let profile = second.profile.clone().unwrap();
+    let original = fs::read(p.root.path().join("settings.json"))?;
+    fs::remove_dir_all(&profile)?;
+    std::os::unix::fs::symlink(&p.workspace, &profile)?;
+    assert!(remove(&mut host, &second, Some(vec![])).is_err());
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, original);
+    fs::remove_file(profile)?;
+    second.profile = Some(p.workspace.clone());
+    host.settings.runtime.clients[1] = second.clone();
+    assert!(remove(&mut host, &second, Some(vec![])).is_err());
+    assert!(p.workspace.is_dir());
+    Ok(())
+}

@@ -236,6 +236,9 @@ impl StopEvidence {
 pub struct Attempt {
     pub id: i64,
     pub task_id: i64,
+    /// Display name captured on admission; absent in historical records.
+    #[serde(default)]
+    pub account_label: Option<String>,
     pub assignment: Assignment,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
@@ -369,6 +372,9 @@ pub struct ProviderTokenSubtotal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskReport {
     pub task: Task,
+    /// Account names at task creation, never backfilled from current settings.
+    #[serde(default)]
+    pub account_labels: Vec<crate::AccountLabel>,
     pub attempts: Vec<AttemptReport>,
     /// Provider token units remain separate. Providers with missing observations
     /// retain an incomplete subtotal; tasks with no model attempts have none.

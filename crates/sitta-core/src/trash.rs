@@ -280,6 +280,7 @@ impl Store {
             "task_model_changes",
             "task_quota_grants",
             "task_teams",
+            "task_account_labels",
             "task_trash",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [id])?;

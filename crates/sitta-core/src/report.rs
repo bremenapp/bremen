@@ -15,6 +15,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     // including writes from other connections and removal during cleanup.
     for (table, owner, update) in [
         ("tasks", "row.id", "old.request IS NOT new.request OR old.workspace IS NOT new.workspace OR old.state IS NOT new.state"),
+        ("task_account_labels", "row.task_id", "old.provider IS NOT new.provider OR old.account IS NOT new.account OR old.product IS NOT new.product OR old.label IS NOT new.label"),
         ("task_teams", "row.task_id", "old.team_id IS NOT new.team_id OR old.revision IS NOT new.revision"),
         ("attempts", "row.task_id", "old.task_id IS NOT new.task_id OR old.data IS NOT new.data"),
         ("usage", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
@@ -39,7 +40,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
                 END;"))?;
         }
     }
-    db.pragma_update(None, "user_version", 34)?;
+    db.pragma_update(None, "user_version", 35)?;
     Ok(())
 }
 
@@ -170,6 +171,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
         });
     }
     Ok(TaskReport {
+        account_labels: crate::accounts::task_labels(tx, id)?,
         task: task(tx, id)?,
         attempts,
         tokens: providers
@@ -290,14 +292,55 @@ mod tests {
         assert!(store.report_update(i64::MAX, Some(0)).is_err());
         Ok(())
     }
+
     #[test]
-    fn version_33_reports_survive_migration_and_initialize_revisions() -> Result<()> {
+    fn reports_track_pinned_account_names_without_rewriting_them_on_rename() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let task = store.create_task("account report", &workspace)?;
+        let writer = Connection::open(&store.path)?;
+        let (revision, _) = store.report_update(task.id, None)?;
+        writer.execute("INSERT INTO task_account_labels VALUES(?1,'fixture','account','subscription','Original')", [task.id])?;
+        let (revision, report) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(report.unwrap().account_labels[0].label, "Original");
+        store.set_account_labels(&[crate::AccountLabel {
+            provider: "fixture".into(),
+            account: "account".into(),
+            product: "subscription".into(),
+            label: "Renamed".into(),
+        }])?;
+        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
+        assert_eq!(store.report(task.id)?.account_labels[0].label, "Original");
+        writer.execute(
+            "UPDATE task_account_labels SET label='Corrected' WHERE task_id=?1",
+            [task.id],
+        )?;
+        let (revision, report) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(report.unwrap().account_labels[0].label, "Corrected");
+        writer.execute(
+            "DELETE FROM task_account_labels WHERE task_id=?1",
+            [task.id],
+        )?;
+        assert!(store
+            .report_update(task.id, Some(revision))?
+            .1
+            .unwrap()
+            .account_labels
+            .is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn version_34_reports_survive_migration_and_initialize_revisions() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("tasks.sqlite");
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let mut store = Store::open(&path)?;
         let task = store.create_task("migration fixture", &workspace)?;
+        store.db.execute("INSERT INTO task_account_labels VALUES(?1,'fixture','account','subscription','Preserved')", [task.id])?;
         let before = serde_json::to_value(store.report(task.id)?)?;
         let names: Vec<String> = store
             .db
@@ -311,7 +354,7 @@ mod tests {
         }
         store
             .db
-            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=33;")?;
+            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=34;")?;
         drop(store);
         let store = Store::open(&path)?;
         let (revision, report) = store.report_update(task.id, None)?;

@@ -701,6 +701,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     let lead = configured_lead(&mut p.store, "a");
     let bindings = [
         RoleBinding {
+            model_unset: false,
             speed: Default::default(),
             effort: None,
             role: role.reference,
@@ -911,6 +912,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
             "UX",
             &[
                 RoleBinding {
+                    model_unset: false,
                     speed: Default::default(),
                     effort: None,
                     role: role.reference,
@@ -1052,6 +1054,7 @@ fn configured_lead(store: &mut Store, selected: &str) -> RoleRevision {
 }
 fn lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
+        model_unset: false,
         speed: Default::default(),
         role,
         model: None,
@@ -1092,6 +1095,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
         .create_role_team(
             "Inherited",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 effort: None,
                 role: role.reference,
@@ -1109,6 +1113,7 @@ fn role_model_changes_reach_inheriting_teams_and_override_reset_but_not_started_
         .create_role_team(
             "Explicit A",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 effort: Some("low".into()),
                 role: role.reference,
@@ -1302,6 +1307,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
         .create_role_team(
             "Old explicit team",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 effort: None,
                 role: role.reference,
@@ -1366,7 +1372,7 @@ fn v19_role_defaults_and_explicit_team_models_migrate_without_rewriting_history(
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        34
+        35
     );
     assert_eq!(
         p.store
@@ -1525,6 +1531,7 @@ fn effort_inheritance_is_independent_and_incompatible_crews_wait_for_user_select
                 .create_role_team(
                     name,
                     &[RoleBinding {
+                        model_unset: false,
                         speed: Default::default(),
                         role: role.reference,
                         model,
@@ -1669,6 +1676,7 @@ fn compatible_model_change_retains_effort_and_reset_changes_only_requested_dimen
         .create_role_team(
             "Crew",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 role: role.reference,
                 model: None,
@@ -1726,6 +1734,7 @@ fn v21_effort_and_inheritance_project_without_rewriting_task_or_role_json() {
         .create_role_team(
             "Old crew",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 role: role.reference,
                 model: None,
@@ -1874,7 +1883,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        34
+        35
     );
     assert_eq!(
         db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
@@ -1893,6 +1902,7 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
         .create_role_team(
             "Saved crew",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 role: role.reference,
                 model: None,
@@ -2217,6 +2227,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
     let bindings: Vec<_> = [lead.reference, specialist.reference]
         .into_iter()
         .map(|role| RoleBinding {
+            model_unset: false,
             speed: Default::default(),
             role,
             model: None,
@@ -2315,6 +2326,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .create_role_team(
             "Deleted",
             &[RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 role: latest.reference,
                 model: None,
@@ -2371,7 +2383,7 @@ fn v25_role_deletion_migration_preserves_saved_json() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        34
+        35
     );
     assert!(p
         .store
@@ -2613,6 +2625,7 @@ fn v27_upgrade_repairs_current_crews_and_preserves_task_compositions() {
                 .roles
                 .iter()
                 .map(|r| RoleBinding {
+                    model_unset: false,
                     speed: Default::default(),
                     role: r.definition.unwrap(),
                     model: None,
@@ -2830,6 +2843,7 @@ fn membership_edits_preserve_function_execution_until_its_role_settings_change()
             .unwrap();
         let extra = user_role(&mut p.store, "Additional role", "a");
         let mut binding = RoleBinding {
+            model_unset: false,
             speed: Default::default(),
             role: role.reference,
             model: Some(model("a")),
@@ -2876,6 +2890,7 @@ fn membership_edits_preserve_function_execution_until_its_role_settings_change()
                 &[
                     binding,
                     RoleBinding {
+                        model_unset: false,
                         speed: Default::default(),
                         role: extra.reference,
                         model: None,
@@ -3168,6 +3183,7 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
             &[
                 lead_binding(lead.reference),
                 RoleBinding {
+                    model_unset: false,
                     role: screen.reference,
                     required: false,
                     ..lead_binding(lead.reference)

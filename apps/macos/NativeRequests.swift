@@ -139,6 +139,24 @@ enum NativeRequests {
     var executable: String? = nil
     var profile: String? = nil
   }
+  struct RenameAccount: NativeRequest {
+    static let operation = "rename_account"
+    typealias Reply = HomeReply
+    let provider: String
+    // Use account for a connected login, or profile for a pending registration.
+    var account: String? = nil
+    var profile: String? = nil
+    let label: String
+  }
+  struct RemoveAccount: NativeRequest {
+    static let operation = "remove_account"
+    typealias Reply = AccountRemovalReply
+    let provider: String
+    var account: String? = nil
+    var profile: String? = nil
+    // nil only previews. After confirmation, echo uses unchanged, including [].
+    var confirmed_uses: [AccountUse]? = nil
+  }
   struct CancelConnection: NativeRequest {
     static let operation = "cancel_connection"
     typealias Reply = HomeReply
