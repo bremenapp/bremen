@@ -308,9 +308,9 @@ private struct TableHead: View {
     HStack(spacing: 0) {
       Text("Role").padding(.leading, Self.nameInset).frame(maxWidth: .infinity, alignment: .leading)
       Text("Model").padding(.leading, 8).frame(width: ModelCells.modelWidth, alignment: .leading)
-      Text("effort").padding(.leading, 8).frame(width: ModelCells.effortWidth, alignment: .leading)
+      Text("Effort").padding(.leading, 8).frame(width: ModelCells.effortWidth, alignment: .leading)
       if speed {
-        Text("speed").padding(.leading, 8).frame(width: ModelCells.speedWidth, alignment: .leading)
+        Text("Speed").padding(.leading, 8).frame(width: ModelCells.speedWidth, alignment: .leading)
       }
       if menu { Color.clear.frame(width: 28 + 8) }
     }
@@ -617,7 +617,8 @@ struct ModelCells: View {
             Text("· \(account)").foregroundStyle(Palette.fog).lineLimit(1)
           }
         } else {
-          Text("Choose a model").foregroundStyle(Palette.red)
+          // Missing only matters once there are models to choose from.
+          Text("Choose a model").foregroundStyle(capabilities.isEmpty ? Palette.fog : Palette.red)
         }
       }
     }
@@ -742,7 +743,7 @@ private struct Cell<Content: View>: View {
     HStack(spacing: 6) {
       content
       Image(systemName: "chevron.up.chevron.down").font(.system(size: 7.5, weight: .semibold))
-        .foregroundStyle(Palette.faint)
+        .foregroundStyle(Palette.faint).accessibilityHidden(true)
     }
     .font(Typeface.text(12.5))
     .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
