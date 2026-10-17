@@ -23,9 +23,18 @@ impl TaskRuntime {
     /// Includes detached workers and cancellation writes still awaiting retry.
     /// Hosts must not replace the runtime while either responsibility remains.
     pub fn has_active_work(&self) -> bool {
+        self.active_task_count() != 0
+    }
+
+    /// Execution ownership, independent of presentation pages and statuses.
+    /// Approval waits and cancellation writes awaiting retry remain active.
+    pub fn active_task_count(&self) -> usize {
         self.tasks
             .values()
-            .any(|task| task.cancel_pending || task.execution.shared.state.lock().unwrap().running)
+            .filter(|task| {
+                task.cancel_pending || task.execution.shared.state.lock().unwrap().running
+            })
+            .count()
     }
 
     /// Running workers and durable, unconfirmed owners both keep their accounts.

@@ -10,41 +10,65 @@ static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
 #[derive(Default)]
 struct Observer {
-    callback: Option<extern "C" fn()>,
-    pending: bool,
+    callback: Option<extern "C" fn(u32)>,
+    pending: u32,
+}
+impl Observer {
+    fn queue(&mut self, scopes: u32) -> Option<(extern "C" fn(u32), u32)> {
+        let callback = self.callback?;
+        let fresh = scopes & !self.pending;
+        if fresh == 0 {
+            return None;
+        }
+        self.pending |= fresh;
+        Some((callback, fresh))
+    }
 }
 static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
     callback: None,
-    pending: false,
+    pending: 0,
 });
 
+pub(crate) const TASK: u32 = 1;
+pub(crate) const HOME: u32 = 2;
+pub(crate) const STORAGE: u32 = 4;
+
+// The callback carries its bits; an unrelated request cannot erase an already
+// queued hint. A new scope must be delivered even while another is pending.
+fn notify(scopes: u32) {
+    let dispatch = OBSERVER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .queue(scopes);
+    if let Some((callback, fresh)) = dispatch {
+        callback(fresh);
+    }
+}
 pub(crate) fn changed() {
-    let callback = {
-        let mut observer = OBSERVER.lock().unwrap_or_else(|error| error.into_inner());
-        if observer.pending {
-            return;
-        }
-        let Some(callback) = observer.callback else {
-            return;
-        };
-        observer.pending = true;
-        callback
-    };
-    callback();
+    notify(TASK | HOME);
+}
+pub(crate) fn storage_changed() {
+    notify(STORAGE);
+}
+pub(crate) fn store_changed(kind: sitta_core::changes::ChangeKind) {
+    notify(match kind {
+        sitta_core::changes::ChangeKind::Task => TASK,
+        sitta_core::changes::ChangeKind::Overview => TASK | HOME,
+    });
 }
 
 /// Register a process-lifetime function that only schedules a native refresh.
 /// Passing None detaches it. An already dispatched hint may still arrive; it
-/// carries no state or authority. At most one hint waits for the next request.
+/// carries no state or authority. At most one hint per scope waits for the next request.
 #[no_mangle]
-pub extern "C" fn sitta_desktop_observe(callback: Option<extern "C" fn()>) {
+pub extern "C" fn sitta_desktop_observe(callback: Option<extern "C" fn(u32)>) {
     {
         let mut observer = OBSERVER.lock().unwrap_or_else(|error| error.into_inner());
         observer.callback = callback;
-        observer.pending = false;
+        observer.pending = 0;
     }
     if callback.is_some() {
-        changed();
+        notify(TASK | HOME | STORAGE);
     }
 }
 
@@ -90,6 +114,9 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     if shutdown && host.is_none() {
         return Ok(json!({ "stopped": true }));
     }
+    if matches!(request, Request::ShutdownStatus {}) && host.is_none() {
+        return Ok(json!({ "running_tasks": 0, "creating_task": false, "connecting": false }));
+    }
     let result = host
         .as_mut()
         .context("Open the app first")?
@@ -117,7 +144,7 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
     OBSERVER
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .pending = false;
+        .pending = 0;
     let result = std::panic::catch_unwind(|| {
         anyhow::ensure!(!input.is_null(), "The app request is empty");
         let _signals = ThreadSignals::unblocked()?;
@@ -145,6 +172,26 @@ pub unsafe extern "C" fn sitta_desktop_free(value: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_scopes_survive_coalescing_and_request_acknowledgement() {
+        extern "C" fn callback(_: u32) {}
+        let mut observer = Observer {
+            callback: Some(callback),
+            pending: 0,
+        };
+        let (_, task) = observer.queue(TASK).unwrap();
+        assert!(observer.queue(TASK).is_none());
+        let (_, home) = observer.queue(TASK | HOME).unwrap();
+        let (_, storage) = observer.queue(STORAGE).unwrap();
+        assert_eq!((task, home, storage), (TASK, HOME, STORAGE));
+        assert!(observer.queue(TASK | HOME | STORAGE).is_none());
+        observer.pending = 0; // Request starts; queued callback payloads remain valid.
+        assert_eq!(task | home | storage, TASK | HOME | STORAGE);
+        assert_eq!(observer.queue(HOME).unwrap().1, HOME);
+        observer.callback = None;
+        assert!(observer.queue(STORAGE).is_none());
+    }
 
     #[test]
     fn only_rejected_question_replies_may_discard_the_message_receipt() {
@@ -200,6 +247,13 @@ mod tests {
     #[test]
     fn ffi_owns_responses_rejects_invalid_input_and_reopens_after_shutdown() -> Result<()> {
         assert_eq!(unsafe { call(std::ptr::null()) }["ok"], false);
+        let status = CString::new(r#"{"op":"shutdown_status"}"#)?;
+        assert_eq!(
+            unsafe { call(status.as_ptr()) },
+            json!({"ok": true, "data": {
+                "running_tasks": 0, "creating_task": false, "connecting": false
+            }})
+        );
         for input in [
             "{".to_string(),
             "x".repeat(1024 * 1024 + 1),

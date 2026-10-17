@@ -9,6 +9,12 @@ func fixtureDecode<Value: Decodable>(_ type: Value.Type, _ value: JSON) -> Value
 func fixtureStorage() -> JSON {
   fixtureJSON(#"{"bytes":null,"measured_ms":null,"error":null}"#)
 }
+func fixtureShutdownStatus(running: Int64 = 0, creating: Bool = false, connecting: Bool = false) -> JSON {
+  .object([
+    "running_tasks": .integer(running), "creating_task": .bool(creating),
+    "connecting": .bool(connecting),
+  ])
+}
 func fixtureHome(tasks: [JSON] = []) -> JSON {
   .object([
     "tasks": .array(tasks), "response_needed": .integer(0), "usage": .array([]),

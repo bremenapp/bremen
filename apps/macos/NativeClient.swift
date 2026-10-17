@@ -2,9 +2,16 @@ import Darwin
 import Foundation
 
 private let desktopChanges = Notification.Name("SittaDesktopChanges")
-private func desktopDidChange() {
+struct ChangeHints: OptionSet, Sendable {
+  let rawValue: UInt32
+  static let task = Self(rawValue: 1)
+  static let home = Self(rawValue: 2)
+  static let storage = Self(rawValue: 4)
+  static let all: Self = [.task, .home, .storage]
+}
+private func desktopDidChange(_ scopes: UInt32) {
   // Rust may call from any writer thread. Never reenter Rust from its callback.
-  DispatchQueue.main.async { NotificationCenter.default.post(name: desktopChanges, object: nil) }
+  DispatchQueue.main.async { NotificationCenter.default.post(name: desktopChanges, object: nil, userInfo: ["scopes": scopes]) }
 }
 private final class NotificationObservation {
   let token: NSObjectProtocol
@@ -14,7 +21,7 @@ private final class NotificationObservation {
 
 @MainActor
 protocol NativeCalling {
-  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?)
+  func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?)
   func call<Request: NativeRequest>(
     _ request: Request,
     completion: @escaping @MainActor @Sendable (Result<Request.Reply, NativeFailure>) -> Void)
@@ -22,7 +29,7 @@ protocol NativeCalling {
 
 @MainActor final class NativeClient: NativeCalling {
   private var observation: NotificationObservation?
-  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?) {
+  func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?) {
     observation = nil
     guard let handler else {
       sitta_desktop_observe(nil)
@@ -30,8 +37,9 @@ protocol NativeCalling {
     }
     observation = NotificationObservation(
       NotificationCenter.default.addObserver(forName: desktopChanges, object: nil, queue: .main) {
-        _ in
-        MainActor.assumeIsolated { handler() }
+        notification in
+        let hints = ChangeHints(rawValue: notification.userInfo?["scopes"] as? UInt32 ?? 0)
+        MainActor.assumeIsolated { handler(hints) }
       })
     sitta_desktop_observe(desktopDidChange)
   }

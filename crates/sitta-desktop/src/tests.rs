@@ -366,6 +366,47 @@ fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomica
 }
 
 #[test]
+fn shutdown_status_counts_detached_approval_beyond_the_home_page() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "pass")?;
+    assert_eq!(
+        host.dispatch(Request::ShutdownStatus {})?["running_tasks"],
+        0
+    );
+    run(&mut host)?;
+    wait(&host, |s| s.running && s.pending.is_some())?;
+    let current = host.home(None)?;
+    assert_eq!(current["tasks"][0]["status"]["kind"], "response_needed");
+    for _ in 0..51 {
+        host.store.create_task("Newer task", &p.workspace)?;
+    }
+    let home = host.home(None)?;
+    assert_eq!(home["tasks"].as_array().unwrap().len(), 50);
+    assert!(!home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == p.task.id));
+    host.dispatch(Request::Detach {})?;
+    let before = serde_json::to_value(host.store.workflow(p.task.id)?)?;
+    for _ in 0..2 {
+        let status = host.dispatch(Request::ShutdownStatus {})?;
+        assert_eq!(
+            status,
+            json!({"running_tasks":1,"creating_task":false,"connecting":false})
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(host.store.workflow(p.task.id)?)?,
+        before
+    );
+    assert!(host.runtime.has_active_work());
+    host.dispatch(Request::Shutdown {})?;
+    assert_eq!(host.runtime.active_task_count(), 0);
+    Ok(())
+}
+
+#[test]
 fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> Result<()> {
     let (p, mut host) = fixture()?;
     command(&p, &host, "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)")?;
@@ -1046,6 +1087,10 @@ fn native_contract_matches_swift() -> Result<()> {
         .any(|t| t["id"] == chat.id));
     replies.insert("home_chat".into(), chat_home);
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
+    replies.insert(
+        "shutdown_status".into(),
+        host.dispatch(Request::ShutdownStatus {})?,
+    );
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
     let (cleanup_project, mut cleanup_host) = fixture()?;
     command(&cleanup_project, &cleanup_host, "print('cleanup target')")?;
@@ -1090,7 +1135,10 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 82);
+    assert_eq!(requests.len(), 83);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ShutdownStatus {})));
     assert!(requests.iter().any(
         |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
     ));
@@ -3523,6 +3571,9 @@ fn shutdown_joins_pending_creation_and_keeps_it_out_of_execution() -> Result<()>
         .snapshot()
         .task_id
         .unwrap();
+    let preview = host.dispatch(Request::ShutdownStatus {})?;
+    assert_eq!(preview["creating_task"], true);
+    assert_eq!(preview["running_tasks"], 0);
     host.dispatch(Request::Shutdown {})?;
     assert!(host.store.task(task_id).is_err());
     assert!(host

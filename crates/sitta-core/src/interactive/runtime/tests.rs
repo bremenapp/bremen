@@ -13,6 +13,101 @@ impl Drop for Probe {
 }
 
 #[test]
+fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond_the_page(
+) -> Result<()> {
+    let (_root, original, mut flow) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let workspace = app.store.task(original.task_id)?.workspace;
+    let mut active = vec![original.task_id];
+    for request in ["Waiting for reset", "Cancellation needs persistence"] {
+        let task = app.store.create_task(request, &workspace)?;
+        flow["task_id"] = json!(task.id);
+        app.store.db.execute(
+            "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+            rusqlite::params![task.id, flow.to_string()],
+        )?;
+        active.push(task.id);
+    }
+    for (index, id) in active.iter().enumerate() {
+        let view = app.open_task(*id)?;
+        {
+            let mut state = view.execution.shared.state.lock().unwrap();
+            state.running = index != 2;
+            match index {
+                0 => {
+                    state.pending = Some(Prompt {
+                        id: 1,
+                        kind: "command_permission",
+                        detail: json!({}),
+                    })
+                }
+                1 => {
+                    state.waiting_until = Some(i64::MAX);
+                    state.reset_ms = Some(i64::MAX);
+                }
+                _ => {
+                    state.closed = true;
+                    state.cancelling = true;
+                }
+            }
+        }
+        if index == 2 {
+            app.tasks.get_mut(id).unwrap().cancel_pending = true;
+        }
+        drop(view);
+    }
+    // Newer history fills the first page, without attaching or running it.
+    for _ in 0..51 {
+        app.store.create_task("Newer idle history", &workspace)?;
+    }
+    let page = app.overview(None, 50)?;
+    assert_eq!(page.tasks.len(), 50);
+    assert!(page.tasks.iter().all(|task| !active.contains(&task.id)));
+    let writes = app.store.db.total_changes();
+    let revisions: Vec<_> = active
+        .iter()
+        .map(|id| {
+            app.tasks[id]
+                .execution
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .revision
+        })
+        .collect();
+    for _ in 0..3 {
+        assert_eq!(app.active_task_count(), 3);
+        assert!(app.has_active_work());
+    }
+    assert_eq!(app.store.db.total_changes(), writes);
+    assert_eq!(app.tasks.len(), 3);
+    assert_eq!(
+        active
+            .iter()
+            .map(|id| app.tasks[id]
+                .execution
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .revision)
+            .collect::<Vec<_>>(),
+        revisions
+    );
+    // A joined worker with failed cancellation still counts until persistence
+    // succeeds; no presentation status or attached view determines ownership.
+    for id in &active[..2] {
+        app.tasks[id].execution.shared.state.lock().unwrap().running = false;
+    }
+    assert_eq!(app.active_task_count(), 1);
+    app.shutdown()?;
+    assert_eq!(app.active_task_count(), 0);
+    assert!(!app.has_active_work());
+    Ok(())
+}
+
+#[test]
 fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
     let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;

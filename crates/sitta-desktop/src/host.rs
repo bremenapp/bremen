@@ -241,6 +241,7 @@ pub(super) enum Request {
         task_id: i64,
         session: String,
     },
+    ShutdownStatus {},
     Shutdown {},
 }
 
@@ -415,10 +416,10 @@ impl AppHost {
         let store = Store::open(&database)?;
         let reader = TimelineReader::open(&database)?;
         let runtime = TaskRuntime::new(&database, settings.runtime.clone())?;
-        let changes = store.observe_changes(crate::bridge::changed);
+        let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
             directory.clone(),
-            crate::bridge::changed,
+            crate::bridge::storage_changed,
         )?);
         let mut host = Self {
             connection: Default::default(),
@@ -469,6 +470,7 @@ impl AppHost {
         file.as_file().sync_all()?;
         file.persist(directory.join("settings.json"))?;
         File::open(directory)?.sync_all()?;
+        crate::bridge::changed();
         Ok(())
     }
 
@@ -1448,6 +1450,13 @@ impl AppHost {
     }
 
     pub(super) fn dispatch(&mut self, request: Request) -> Result<Value> {
+        if matches!(request, Request::ShutdownStatus {}) {
+            return Ok(json!({
+                "running_tasks": self.runtime.active_task_count(),
+                "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
+                "connecting": self.connection.busy(),
+            }));
+        }
         if matches!(request, Request::Shutdown {}) {
             self.closing = true;
             if let Some(maintenance) = &self.maintenance {
@@ -1511,7 +1520,9 @@ impl AppHost {
             );
         }
         match request {
-            Request::Open { .. } | Request::Shutdown {} => bail!("The app is already open"),
+            Request::Open { .. } | Request::ShutdownStatus {} | Request::Shutdown {} => {
+                bail!("The app is already open")
+            }
             Request::Home { before } => self.home(before),
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),

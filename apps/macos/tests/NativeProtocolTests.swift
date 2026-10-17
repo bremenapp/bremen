@@ -51,6 +51,21 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(StorageStatus.self, changing(fixtureStorage(), "bytes", to: .string("10")))
     try rejects(ShutdownReply.self, fixtureJSON(#"{"stopped":false}"#))
     try rejects(ShutdownReply.self, .object([:]))
+    let idleShutdown = fixtureShutdownStatus()
+    for key in ["running_tasks", "creating_task", "connecting"] {
+      try rejects(ShutdownStatus.self, changing(idleShutdown, key, to: nil))
+    }
+    for invalid in [JSON.integer(-1), .number(1.5), .string("1"), .null] {
+      try rejects(ShutdownStatus.self, changing(idleShutdown, "running_tasks", to: invalid))
+    }
+    try rejects(ShutdownStatus.self, changing(idleShutdown, "creating_task", to: .string("false")))
+    try rejects(ShutdownStatus.self, changing(idleShutdown, "connecting", to: .integer(0)))
+    precondition(!fixtureDecode(ShutdownStatus.self, idleShutdown).needsConfirmation)
+    for active in [fixtureShutdownStatus(running: 51), fixtureShutdownStatus(creating: true), fixtureShutdownStatus(connecting: true)] {
+      precondition(fixtureDecode(ShutdownStatus.self, active).needsConfirmation)
+    }
+    let shutdownRequest = try requestJSON(NativeRequests.CheckShutdown())
+    precondition(shutdownRequest["op"].text == "shutdown_status")
     for malformed in [
       #"{}"#, #"{"ok":1,"data":{}}"#, #"{"ok":true}"#, #"{"ok":false}"#,
       #"{"ok":false,"error":""}"#,
@@ -333,6 +348,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     _ = try decode(StorageStatus.self, "storage")
     _ = try decode(ConnectionReply.self, "connection")
     _ = try decode(ShutdownReply.self, "shutdown")
+    _ = try decode(ShutdownStatus.self, "shutdown_status")
     _ = try decode(DetachReply.self, "detach")
     let info = try decode(ProjectInfoReply.self, "project_info")
     precondition(info.git == nil)
@@ -574,7 +590,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.SetProviderCredits(provider: "codex", allowed: true)),
       requestJSON(NativeRequests.SetProviderCredits(provider: "claude", allowed: true)),
       requestJSON(NativeRequests.SetProviderCredits(provider: "gemini", allowed: false)),
-      requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.Shutdown()),
+      requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.CheckShutdown()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))
   }

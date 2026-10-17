@@ -10,8 +10,16 @@ final class AppModel: ObservableObject {
   @Published var historyHasPrevious = true
   @Published var firstSequence: Int64 = 0
   @Published var lastSequence: Int64 = 0
-  private var refreshNeeded = false
-  private var refreshScheduled = false
+  private var taskRefresh = RefreshRead()
+  private var homeRefresh = RefreshRead()
+  private var storageRefresh = RefreshRead()
+  private var changesRefresh = RefreshRead()
+  private var executionRefresh = RefreshRead()
+  private var refreshTimer: Task<Void, Never>?
+  private var refreshDeadline: ContinuousClock.Instant?
+  private var observing = false
+  private var needsReattach = false
+  private var homeBefore: Int64?
   @Published var home: HomeReply?
   @Published var cliConnectionErrors: [String: String] = [:]
   @Published var control: ControlSnapshot?
@@ -75,13 +83,16 @@ final class AppModel: ObservableObject {
   private var timeline = TimelineModel()
   private var generation = 0
   private var visible = false
-  private var polling = false
   private var reattachRequested = false
   private var drafts: [Int64: String] = [:]
   // Set once the user picks a folder or No folder; until then the first project is used.
   private var projectChosen = false
   private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
   private var creationPolling = false
+  private var creationRetry: Task<Void, Never>?
+  private var creationRetryDelay: Double = 1
+  private var creationReadyAt = ContinuousClock.now
+  private var quitWait: Task<Void, Never>?
   private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
   // Project tasks and chats. A task still being created cannot be opened or trashed yet.
@@ -150,9 +161,9 @@ final class AppModel: ObservableObject {
     visible = false
     generation += 1
     connected = false
+    needsReattach = true
     if let selected { drafts[selected] = draft }
-    native.setChangeHandler(nil)
-    refreshNeeded = false
+    taskRefresh.needed = false
     native.call(NativeRequests.Detach()) { _ in }
   }
   private func finishedRequest() {
@@ -165,25 +176,59 @@ final class AppModel: ObservableObject {
     scheduleRefresh()
   }
   private func startObserving() {
-    guard visible && opened && !closing else { return }
-    native.setChangeHandler { [weak self] in self?.requestRefresh() }
-    requestRefresh()
+    guard opened && !closing else { return }
+    if !observing {
+      observing = true
+      native.setChangeHandler { [weak self] in self?.requestRefresh($0) }
+    }
+    requestRefresh(.all)
   }
-  private func requestRefresh() {
-    guard visible && opened && !closing else { return }
-    pollCreation()
-    refreshNeeded = true
+  private func requestRefresh(_ hints: ChangeHints = .task) {
+    guard opened && !closing else { return }
+    if hints.contains(.task) {
+      pollCreation()
+      if visible && selected != nil { taskRefresh.needed = true }
+    }
+    if hints.contains(.home) { homeRefresh.needed = true }
+    if hints.contains(.storage) { storageRefresh.needed = true }
     scheduleRefresh()
   }
   private func scheduleRefresh() {
-    guard refreshNeeded && !refreshScheduled && visible && opened && !closing && !busy && !polling
-    else { return }
-    refreshScheduled = true
-    // One scheduled refresh and one in-flight read, regardless of burst size.
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+    guard opened && !closing && !busy else { return }
+    let reads = [homeRefresh, storageRefresh]
+      + (visible && selected != nil ? [taskRefresh] : [])
+      + (visible && connected && control != nil ? [changesRefresh, executionRefresh] : [])
+    guard let due = reads.filter({ $0.needed && !$0.inFlight }).map(\.readyAt).min() else { return }
+    let deadline = max(due, .now + .milliseconds(100))
+    if let scheduled = refreshDeadline, scheduled <= deadline { return }
+    refreshTimer?.cancel()
+    refreshDeadline = deadline
+    // One timer and at most one outstanding read of each scope. Failed reads
+    // back off independently; a missing task view cannot freeze the app summary.
+    refreshTimer = Task { [weak self] in
+      do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      self.refreshTimer = nil
+      self.refreshDeadline = nil
+      guard self.opened && !self.closing && !self.busy else { return }
+      if self.homeRefresh.ready { self.readHome() }
+      if self.storageRefresh.ready { self.readStorage() }
+      if self.taskRefresh.ready && self.visible { self.poll() }
+      if self.visible && self.connected, let selected = self.selected, let control = self.control {
+        if self.changesRefresh.ready { self.loadChanges(session: control.session) }
+        if self.executionRefresh.ready { self.loadExecution(selected, session: control.session) }
+      }
+      self.scheduleRefresh()
+    }
+  }
+  private func readStorage() {
+    storageRefresh.begin()
+    native.call(NativeRequests.Storage()) { [weak self] result in
       guard let self else { return }
-      self.refreshScheduled = false
-      if self.refreshNeeded { self.poll() }
+      self.storageRefresh.finish(success: result.isSuccess)
+      guard !self.closing else { return }
+      if case .success(let value) = result { self.storage = value }
+      self.scheduleRefresh()
     }
   }
   private func updateHome(_ value: HomeReply) {
@@ -219,14 +264,24 @@ final class AppModel: ObservableObject {
   }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
-    native.call(NativeRequests.Home(before: before)) {
-      [weak self] result in
+    homeBefore = before
+    homeRefresh.needed = true
+    if !homeRefresh.inFlight { readHome() }
+  }
+  private func readHome() {
+    homeRefresh.begin()
+    let before = homeBefore
+    native.call(NativeRequests.Home(before: before)) { [weak self] result in
       guard let self else { return }
-      if case .success(let value) = result {
-        self.updateHome(value)
-      } else if case .failure(let e) = result {
-        self.failed(e)
+      self.homeRefresh.finish(success: result.isSuccess)
+      guard !self.closing else { return }
+      if before == self.homeBefore {
+        switch result {
+        case .success(let value): self.updateHome(value)
+        case .failure(let failure): self.failed(failure)
+        }
       }
+      self.scheduleRefresh()
     }
   }
   func openTask(_ id: Int64, prepare: Bool = false) {
@@ -240,6 +295,10 @@ final class AppModel: ObservableObject {
     draft = drafts[id] ?? ""
     generation += 1
     let epoch = generation
+    needsReattach = false
+    taskRefresh.resetRetry()
+    changesRefresh.resetRetry()
+    executionRefresh.resetRetry()
     connected = false
     busy = true
     control = nil
@@ -262,10 +321,14 @@ final class AppModel: ObservableObject {
       [weak self] result in
       guard let self else { return }
       self.finishedRequest()
-      guard self.generation == epoch && self.visible else { return }
+      guard self.generation == epoch && self.visible && !self.closing else { return }
       switch result {
       case .success(let value): self.applyView(value)
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure):
+        self.failed(failure)
+        self.needsReattach = true
+        self.taskRefresh.finish(success: false)
+        self.scheduleRefresh()
       }
     }
     if prepare {
@@ -276,32 +339,12 @@ final class AppModel: ObservableObject {
   }
   private func applyState(_ value: ControlSnapshot, storage: StorageStatus) {
     if self.storage != storage { self.storage = storage }
-    // The sidebar status comes from home, which is not polled; reread it when
-    // the open task changes state, such as finishing.
-    let stateChanged = control.map { Self.sidebarState($0) != Self.sidebarState(value) } ?? false
     if control != value { control = value }
-    if stateChanged {
-      refreshHome()
-    }
     connected = true
   }
   private func applyReport(_ value: TaskUsageReport?, revision: Int64?) {
     if let value, report != value { report = value }
     reportRevision = revision
-  }
-  // The parts of a snapshot the sidebar status icon reflects. Status text
-  // changes with task state, not with each turn.
-  private struct SidebarState: Equatable {
-    let running, cancelling, recovering, recovery, limit: Bool
-    let pending: UInt64?
-    let question, status: String?
-    let waitingUntil: Int64?
-  }
-  private static func sidebarState(_ c: ControlSnapshot) -> SidebarState {
-    SidebarState(
-      running: c.running, cancelling: c.cancelling, recovering: c.recovering,
-      recovery: c.recovery != nil, limit: c.limit_question != nil, pending: c.pending?.id,
-      question: c.question, status: c.status, waitingUntil: c.waiting_until)
   }
   private func rebuildTrunk() {
     guard executionKnown == selected else {
@@ -328,29 +371,55 @@ final class AppModel: ObservableObject {
     let items = TrunkBuilder.items(input)
     if trunk != items { trunk = items }
   }
+  private var currentChangesKey: String? {
+    selected.map { "\($0)-\(timeline.changesRevision)" }
+  }
   private func loadChanges(session: String) {
-    guard let selected else { return }
-    let key = "\(selected)-\(timeline.changesRevision)"
-    guard changesKey != key else { return }
-    changesKey = key
+    guard let selected, let key = currentChangesKey, changesKey != key else {
+      changesRefresh.needed = false
+      return
+    }
+    changesRefresh.needed = true
+    guard changesRefresh.ready && !closing else { scheduleRefresh(); return }
+    changesRefresh.begin()
     let epoch = generation
     native.call(NativeRequests.Diff(task_id: selected, session: session)) { [weak self] result in
-      // A refused read (for example while a writer owns the folder) keeps the last list.
-      guard let self, self.generation == epoch, case .success(let value) = result else { return }
-      if self.changes != value { self.changes = value }
+      guard let self else { return }
+      self.changesRefresh.inFlight = false
+      defer { self.scheduleRefresh() }
+      guard self.generation == epoch && !self.closing else {
+        self.changesRefresh.needed = true
+        return
+      }
+      self.changesRefresh.finish(success: result.isSuccess)
+      guard key == self.currentChangesKey else { self.changesRefresh.needed = true; return }
+      if case .success(let value) = result {
+        self.changesKey = key
+        if self.changes != value { self.changes = value }
+      }
     }
   }
   private func loadExecution(_ id: Int64, session: String) {
-    guard executionLoaded != id else { return }
-    executionLoaded = id
+    guard executionLoaded != id else { executionRefresh.needed = false; return }
+    executionRefresh.needed = true
+    guard executionRefresh.ready && !closing else { scheduleRefresh(); return }
+    executionRefresh.begin()
     let epoch = generation
     native.call(NativeRequests.TaskExecution(task_id: id, session: session)) { [weak self] result in
-      guard let self, self.generation == epoch else { return }
+      guard let self else { return }
+      self.executionRefresh.inFlight = false
+      defer { self.scheduleRefresh() }
+      guard self.generation == epoch && !self.closing else {
+        self.executionRefresh.needed = true
+        return
+      }
+      self.executionRefresh.finish(success: result.isSuccess)
       self.executionKnown = id
       guard case .success(let snapshot) = result else {
         self.rebuildTrunk()
         return
       }
+      self.executionLoaded = id
       self.leadRole = snapshot.config.orchestrator
       let lead = snapshot.config.roles.first { $0.id == snapshot.config.orchestrator }
       self.taskCrew = TaskCrew(
@@ -392,13 +461,19 @@ final class AppModel: ObservableObject {
     if page.has_more { requestRefresh() }
   }
   private func failed(_ failure: NativeFailure) {
-    if failure.invalidResponse { connected = false }
+    if failure.invalidResponse {
+      connected = false
+      needsReattach = true
+      if visible && selected != nil { taskRefresh.needed = true; scheduleRefresh() }
+    }
     error = failure.message
   }
   func poll() {
     pollCreation()
-    guard visible && opened && !closing && !busy && !polling else { return }
-    if let selected, let control {
+    guard visible && opened && !closing && !busy && !taskRefresh.inFlight else { return }
+    if let selected, needsReattach || control == nil {
+      reconnectTask(selected)
+    } else if let selected, let control {
       if browsingHistory {
         readUpdate(NativeRequests.State(task_id: selected, session: control.session, report_revision: reportRevision)) {
           $0.applyState($1.control, storage: $1.storage)
@@ -412,25 +487,51 @@ final class AppModel: ObservableObject {
         }
       }
     } else {
-      readUpdate(NativeRequests.Storage()) { $0.storage = $1 }
+      taskRefresh.needed = false
+    }
+  }
+  // Reattach only the view. Never replay execution, preparation or approvals.
+  private func reconnectTask(_ id: Int64) {
+    taskRefresh.begin()
+    let epoch = generation
+    native.call(NativeRequests.OpenTask(task_id: id)) { [weak self] result in
+      guard let self else { return }
+      self.taskRefresh.inFlight = false
+      guard self.generation == epoch && self.visible && !self.closing else {
+        self.scheduleRefresh()
+        return
+      }
+      self.taskRefresh.finish(success: result.isSuccess)
+      switch result {
+      case .success(let value):
+        self.needsReattach = false
+        if self.cursor != nil {
+          self.applyState(value.control, storage: value.storage)
+          self.applyReport(value.report, revision: value.report_revision)
+          self.taskRefresh.needed = true // Catch up from the saved cursor, including missed pages.
+        } else { self.applyView(value) }
+      case .failure(let failure): self.failed(failure)
+      }
+      self.scheduleRefresh()
     }
   }
   private func readUpdate<Request: NativeRequest>(
     _ request: Request,
     apply: @escaping @MainActor @Sendable (AppModel, Request.Reply) -> Void
   ) {
-    polling = true
-    refreshNeeded = false
+    taskRefresh.begin()
     let epoch = generation
     native.call(request) { [weak self] result in
       guard let self else { return }
-      self.polling = false
+      self.taskRefresh.inFlight = false
       defer { self.scheduleRefresh() }
       guard self.generation == epoch && self.visible && !self.closing else { return }
+      self.taskRefresh.finish(success: result.isSuccess)
       switch result {
       case .success(let value): apply(self, value)
       case .failure(let failure):
         self.connected = false
+        self.needsReattach = true
         self.failed(failure)
       }
     }
@@ -470,7 +571,7 @@ final class AppModel: ObservableObject {
         session: control.session, revision: control.revision, workflow: control.workflow_revision,
         choice: choice)
     }
-    submit(NativeRequests.Action(task_id: selected, action: action)) {
+    submit(NativeRequests.Action(task_id: selected, action: action), taskScoped: true) {
       self.control = $0.control
       self.poll()
       self.refreshHome()
@@ -483,7 +584,7 @@ final class AppModel: ObservableObject {
     else { return }
     submit(NativeRequests.Action(task_id: selected, action: .editPendingMessage(
       session: control.session, id: message.id, expectedText: message.text, text: text))
-    ) {
+    , taskScoped: true) {
       self.control = $0.control
       self.poll()
     }
@@ -492,7 +593,7 @@ final class AppModel: ObservableObject {
     guard let selected, let control, message.editable else { return }
     submit(NativeRequests.Action(task_id: selected, action: .deletePendingMessage(
       session: control.session, id: message.id, expectedText: message.text))
-    ) {
+    , taskScoped: true) {
       self.control = $0.control
       self.poll()
     }
@@ -536,7 +637,7 @@ final class AppModel: ObservableObject {
     }
   }
   private func submit<Request: NativeRequest>(
-    _ request: Request, success: @escaping @MainActor @Sendable (Request.Reply) -> Void
+    _ request: Request, taskScoped: Bool = false, success: @escaping @MainActor @Sendable (Request.Reply) -> Void
   ) {
     guard !busy && !closing else { return }
     busy = true
@@ -545,7 +646,7 @@ final class AppModel: ObservableObject {
     native.call(request) { [weak self] result in
       guard let self else { return }
       self.finishedRequest()
-      guard self.generation == epoch && self.visible && !self.closing else { return }
+      guard !self.closing && (!taskScoped || (self.generation == epoch && self.visible)) else { return }
       switch result {
       case .success(let data): success(data)
       case .failure(let failure): self.failed(failure)
@@ -675,19 +776,46 @@ final class AppModel: ObservableObject {
   }
   private func pollCreation() {
     guard let creation, creation.active, !creationPolling, opened, !closing else { return }
+    guard creationReadyAt <= .now else {
+      if creationRetry == nil { scheduleCreationPoll(at: creationReadyAt) }
+      return
+    }
     creationPolling = true
+    creationRetry?.cancel()
+    creationRetry = nil
     native.call(NativeRequests.PollTaskCreation(operation_id: creation.operation_id)) {
       [weak self] result in
       guard let self else { return }
       self.creationPolling = false
       switch result {
-      case .success(let value): self.applyCreation(value)
-      case .failure(let failure): self.failed(failure)
+      case .success(let value):
+        self.creationRetryDelay = 1
+        self.applyCreation(value)
+      case .failure(let failure):
+        self.failed(failure)
+        self.creationReadyAt = .now + .seconds(self.creationRetryDelay)
+        self.scheduleCreationPoll()
+        self.creationRetryDelay = min(self.creationRetryDelay * 2, 30)
       }
+    }
+  }
+  private func scheduleCreationPoll(at deadline: ContinuousClock.Instant? = nil) {
+    creationRetry?.cancel()
+    guard creation?.active == true && !closing else { creationRetry = nil; return }
+    let deadline = deadline ?? .now + .seconds(creationRetryDelay)
+    creationRetry = Task { [weak self] in
+      do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+      guard !Task.isCancelled else { return }
+      self?.creationRetry = nil
+      self?.pollCreation()
     }
   }
   private func applyCreation(_ value: TaskCreation) {
     guard creation == nil || creation?.operation_id == value.operation_id else { return }
+    creationRetry?.cancel()
+    creationRetry = nil
+    creationReadyAt = .now
+    creationRetryDelay = 1
     switch value.state {
     case "ready":
       creation = nil
@@ -704,11 +832,7 @@ final class AppModel: ObservableObject {
     default:
       creation = value
       // Change notifications drive polling; this only covers a missed one.
-      if value.active {
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) { [weak self] in
-          self?.pollCreation()
-        }
-      }
+      if value.active { scheduleCreationPoll() }
     }
   }
   private func adoptCreated(
@@ -831,7 +955,7 @@ final class AppModel: ObservableObject {
   func inspect(_ reference: TimelineReference) {
     guard canAct, let selected, let control else { return }
     submit(
-      NativeRequests.Reference(task_id: selected, session: control.session, reference: reference)
+      NativeRequests.Reference(task_id: selected, session: control.session, reference: reference), taskScoped: true
     ) {
       self.detailTitle = "Saved run evidence"
       self.detail = $0
@@ -841,7 +965,7 @@ final class AppModel: ObservableObject {
   }
   func diff() {
     guard canAct, let selected, let control else { return }
-    submit(NativeRequests.Diff(task_id: selected, session: control.session)) {
+    submit(NativeRequests.Diff(task_id: selected, session: control.session), taskScoped: true) {
       self.detailTitle = "Task changes"
       self.detail = ""
       self.detailChanges = $0
@@ -910,7 +1034,7 @@ final class AppModel: ObservableObject {
   }
   func history(before: Int64) {
     guard canAct, let selected, let control else { return }
-    submit(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
+    submit(NativeRequests.History(task_id: selected, session: control.session, before: before), taskScoped: true) {
       page in
       guard !page.entries.isEmpty else {
         self.historyHasPrevious = false
@@ -938,12 +1062,56 @@ final class AppModel: ObservableObject {
     panel.prompt = "Choose a project"
     if panel.runModal() == .OK, let path = panel.url?.path { selectProject(path) }
   }
+  func checkShutdown(completion: @escaping @MainActor @Sendable (Result<ShutdownStatus, NativeFailure>) -> Void) {
+    // Let an admitted UI mutation finish its response and any chained saves
+    // before freezing admission. Cancelling Quit must not lose their callbacks.
+    if busy {
+      quitWait = Task { [weak self] in
+        while self?.busy == true {
+          do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+        guard let self, !Task.isCancelled else { return }
+        self.quitWait = nil
+        self.checkShutdown(completion: completion)
+      }
+      return
+    }
+    // Freeze UI admission before queuing the authoritative read. Otherwise a
+    // new Run could be queued behind an empty snapshot but ahead of shutdown.
+    closing = true
+    refreshTimer?.cancel()
+    refreshTimer = nil
+    refreshDeadline = nil
+    native.call(NativeRequests.CheckShutdown()) { [weak self] result in
+      if case .failure(let failure) = result {
+        self?.error = failure.message
+        self?.cancelShutdownCheck()
+      }
+      completion(result)
+    }
+  }
+  func cancelShutdownCheck() {
+    closing = false
+    startObserving()
+  }
   func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
     closing = true
+    quitWait?.cancel()
+    quitWait = nil
+    creationRetry?.cancel()
+    creationRetry = nil
     connected = false
     generation += 1
     native.setChangeHandler(nil)
-    refreshNeeded = false
+    observing = false
+    refreshTimer?.cancel()
+    refreshTimer = nil
+    refreshDeadline = nil
+    taskRefresh.needed = false
+    homeRefresh.needed = false
+    storageRefresh.needed = false
+    changesRefresh.needed = false
+    executionRefresh.needed = false
     native.call(NativeRequests.Shutdown()) { [weak self] result in
       switch result {
       case .success: completion(true)
@@ -1019,4 +1187,25 @@ struct TaskCrew: Equatable {
   let name: String?
   let lead: ModelIdentity?
   var members: [Member] = []
+}
+
+private struct RefreshRead {
+  var needed = false
+  var inFlight = false
+  var readyAt = ContinuousClock.now
+  private var delay: Double = 0.5
+  var ready: Bool { needed && !inFlight && readyAt <= .now }
+  mutating func begin() { needed = false; inFlight = true }
+  mutating func resetRetry() { delay = 0.5; readyAt = .now }
+  mutating func finish(success: Bool) {
+    inFlight = false
+    if success { resetRetry() } else {
+      needed = true
+      readyAt = .now + .seconds(delay)
+      delay = min(delay * 2, 30)
+    }
+  }
+}
+private extension Result {
+  var isSuccess: Bool { if case .success = self { return true }; return false }
 }
