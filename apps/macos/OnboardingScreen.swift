@@ -25,19 +25,19 @@ struct OnboardingScreen: View {
       Rectangle().fill(Palette.rule).frame(width: 1)
       ScrollView {
         VStack(alignment: .leading, spacing: 28) {
-          section("연결") {
+          section("Connections") {
             ConnectionsTab(model: model)
           }
-          section("사용 한도", tip: "어느 구간이든 상한에 닿으면 새로 시작하기 전에 물어요") {
+          section("Usage limits", tip: "When any window reaches its cap, Sitta asks before starting new work") {
             if limitProviders.isEmpty {
-              Text("연결하면 고를 수 있어요").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+              Text("Available after you connect").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
             } else {
               ForEach(limitProviders, id: \.self) { provider in
                 ProviderLimits(model: model, provider: provider, first: provider == limitProviders.first)
               }
             }
           }
-          section("역할 모델") {
+          section("Role models") {
             RoleModels(model: model)
           }
           if let error = model.error {
@@ -46,13 +46,13 @@ struct OnboardingScreen: View {
           HStack {
             Spacer()
             Button(action: done) {
-              Text("시작하기").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.sheet)
+              Text("Get started").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.sheet)
                 .padding(.horizontal, 18).frame(height: 34)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Palette.black))
                 .opacity(ready ? 1 : 0.35)
             }
             .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready)
-            .help(ready ? "" : "제공사를 연결하고 Lead의 모델을 고르면 시작할 수 있어요")
+            .help(ready ? "" : "Connect a provider and choose the Lead's model to start")
           }
         }
         .padding(EdgeInsets(top: 44, leading: 48, bottom: 28, trailing: 48))
@@ -83,7 +83,7 @@ struct OnboardingScreen: View {
         Mascot(size: 88).offset(x: -40, y: -16)
       }
       .frame(height: 120).padding(.horizontal, -28)
-      Text("Sitta 계정 없이, 각 CLI의 로그인을 그대로 써요.")
+      Text("No Sitta account. Each CLI uses its own login.")
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .fixedSize(horizontal: false, vertical: true).padding(.top, 28)
     }
@@ -145,7 +145,7 @@ private struct RoleModels: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if crewRoles.isEmpty {
-        Text("연결하면 고를 수 있어요").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+        Text("Available after you connect").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
       } else {
         RoleTable(
           model: model, roles: more ? crewRoles + otherRoles : crewRoles,
@@ -155,7 +155,7 @@ private struct RoleModels: View {
             Button {
               withAnimation(Motion.ease) { more.toggle() }
             } label: {
-              Label(more ? "접기" : "역할 \(otherRoles.count)개 더 보기", systemImage: more ? "chevron.up" : "chevron.down")
+              Label(more ? "Collapse" : "Show \(otherRoles.count) more roles", systemImage: more ? "chevron.up" : "chevron.down")
                 .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
             }

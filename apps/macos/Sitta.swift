@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   // The sidebar item names what it will do; the workspace saves the choice.
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     if item.action == #selector(toggleSidebar) {
-      item.title = UserDefaults.standard.bool(forKey: "sidebarHidden") ? "사이드바 펼치기" : "사이드바 접기"
+      item.title = UserDefaults.standard.bool(forKey: "sidebarHidden") ? "Show Sidebar" : "Hide Sidebar"
     }
     return true
   }
@@ -87,10 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     guard !closeNoticeShown else { return true }
     modal.present {
       DialogCard(
-        title: "창을 닫아도 작업은 계속돼요",
-        message: "실행 중인 작업은 창 없이 이어 가요. Dock의 Sitta를 누르면 다시 열리고, 끝내려면 Sitta 종료(⌘Q)를 고르세요."
+        title: "Tasks keep running after the window closes",
+        message: "Running tasks continue without a window. Click Sitta in the Dock to reopen it, or choose Quit Sitta (⌘Q) to end them."
       ) {
-        Button("창 닫기") {
+        Button("Close Window") {
           self.closeNoticeShown = true
           self.modal.dismiss()
           sender.close()
@@ -130,18 +130,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       showWindow()
       modal.present {
         DialogCard(
-          title: "실행 중인 작업 \(active)개를 멈추고 종료할까요?",
-          message: "창만 닫으면 작업은 계속돼요. 종료하면 실행을 정리하고, 다음에 열 때 멈춘 지점부터 볼 수 있어요."
+          title: "Stop \(active) running tasks and quit?",
+          message: "Closing the window keeps them running. Quitting stops them, and you can pick up where they stopped next time."
         ) {
-          Button("취소") { self.modal.dismiss() }
+          Button("Cancel") { self.modal.dismiss() }
             .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
-          Button("창만 닫기") {
+          Button("Close Window Only") {
             self.closeNoticeShown = true
             self.modal.dismiss()
             self.window?.close()
           }
           .buttonStyle(DialogButton(kind: .secondary))
-          Button("멈추고 종료") {
+          Button("Stop and Quit") {
             self.quitConfirmed = true
             self.modal.dismiss()
             NSApp.terminate(nil)
@@ -162,10 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         sender.reply(toApplicationShouldTerminate: false)
         self.showWindow()
         let alert = NSAlert()
-        alert.messageText = "종료 상태를 모두 저장하지 못했습니다"
+        alert.messageText = "Couldn't save the full stop state"
         alert.informativeText =
-          (self.model.error ?? "") + "\n종료가 완료되지 않았습니다. 원인을 해결한 뒤 Sitta 종료를 다시 선택하세요."
-        alert.addButton(withTitle: "확인")
+          (self.model.error ?? "") + "\nSitta didn't quit. Fix the cause, then choose Quit Sitta again."
+        alert.addButton(withTitle: "OK")
         alert.runModal()
       }
     }
@@ -174,46 +174,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private func installMenus() {
     let bar = NSMenu()
     let appMenu = NSMenu()
-    let settings = NSMenuItem(title: "설정…", action: #selector(showSettings), keyEquivalent: ",")
+    let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
     settings.target = self
     appMenu.addItem(settings)
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: "Sitta 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: "Quit Sitta", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let appItem = NSMenuItem()
     appItem.submenu = appMenu
     bar.addItem(appItem)
-    let file = NSMenu(title: "파일")
+    let file = NSMenu(title: "File")
     for (title, action, key) in [
-      ("새 작업", #selector(newTask), "n"), ("작업 검색", #selector(searchTasks), "k"),
+      ("New Task", #selector(newTask), "n"), ("Search Tasks", #selector(searchTasks), "k"),
     ] {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
       item.target = self
       file.addItem(item)
     }
     file.addItem(.separator())
-    let reopen = NSMenuItem(title: "작업 창 열기", action: #selector(showWindow), keyEquivalent: "0")
+    let reopen = NSMenuItem(title: "Open Task Window", action: #selector(showWindow), keyEquivalent: "0")
     reopen.target = self
     file.addItem(reopen)
     file.addItem(
-      withTitle: "창 닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-    let fileItem = NSMenuItem(title: "파일", action: nil, keyEquivalent: "")
+      withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
     fileItem.submenu = file
     bar.addItem(fileItem)
-    let view = NSMenu(title: "보기")
-    let sidebar = NSMenuItem(title: "사이드바 접기", action: #selector(toggleSidebar), keyEquivalent: "\\")
+    let view = NSMenu(title: "View")
+    let sidebar = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
     sidebar.target = self
     view.addItem(sidebar)
-    let viewItem = NSMenuItem(title: "보기", action: nil, keyEquivalent: "")
+    let viewItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
     viewItem.submenu = view
-    let edit = NSMenu(title: "편집")
+    let edit = NSMenu(title: "Edit")
     for (title, selector, key) in [
-      ("실행 취소", "undo:", "z"), ("잘라내기", "cut:", "x"), ("복사", "copy:", "c"), ("붙여넣기", "paste:", "v"),
-      ("전체 선택", "selectAll:", "a"),
+      ("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
+      ("Select All", "selectAll:", "a"),
     ] {
       edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
     }
-    let editItem = NSMenuItem(title: "편집", action: nil, keyEquivalent: "")
+    let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
     editItem.submenu = edit
     bar.addItem(editItem)
     bar.addItem(viewItem)

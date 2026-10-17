@@ -9,12 +9,12 @@ struct TrashScreen: View {
 
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
   static let policy =
-    "30일이 지나면 기록과 Sitta가 만든 작업 폴더를 정리해요. 원래 프로젝트 폴더와 올린 브랜치는 그대로예요. 복구해도 다시 실행하지 않아요."
+    "After 30 days, Sitta removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ScreenBar {
-        Text("휴지통").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text("Trash").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
         if !rows.isEmpty {
           Text("\(rows.count)\(model.trash?.tasks.count == 50 ? "+" : "")").font(Typeface.text(12.5))
             .monospacedDigit().foregroundStyle(Palette.fog)
@@ -54,7 +54,7 @@ struct TrashScreen: View {
   private var empty: some View {
     VStack(spacing: 10) {
       Mascot(size: 64)
-      Text("휴지통이 비어 있어요").font(Typeface.text(13)).foregroundStyle(Palette.fog)
+      Text("Trash is empty").font(Typeface.text(13)).foregroundStyle(Palette.fog)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
@@ -63,9 +63,9 @@ struct TrashScreen: View {
     ScrollView {
       VStack(spacing: 0) {
         HStack(spacing: 12) {
-          Text("작업").frame(maxWidth: .infinity, alignment: .leading)
-          Text("삭제한 날").frame(width: 96, alignment: .leading)
-          Text("남은 기간").frame(width: 72, alignment: .trailing)
+          Text("Task").frame(maxWidth: .infinity, alignment: .leading)
+          Text("Deleted").frame(width: 96, alignment: .leading)
+          Text("Remaining").frame(width: 72, alignment: .trailing)
           Color.clear.frame(width: 64)
         }
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
@@ -74,7 +74,7 @@ struct TrashScreen: View {
         .padding(.bottom, 4)
         ForEach(rows) { row in TrashRow(model: model, row: row, now: now) }
         if model.trash?.tasks.count == 50, let last = rows.last {
-          SoftButton(title: "이전 작업 더 보기") { model.refreshTrash(before: last.task.id) }
+          SoftButton(title: "Show older tasks") { model.refreshTrash(before: last.task.id) }
             .padding(.top, 12)
         }
       }
@@ -101,23 +101,23 @@ private struct TrashRow: View {
         .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(row.task.request)
-      Text(Self.day.string(from: Date(timeIntervalSince1970: Double(row.deleted_ms) / 1000)))
+      Text(Stamp.day.string(from: Date(timeIntervalSince1970: Double(row.deleted_ms) / 1000)))
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .frame(width: 96, alignment: .leading)
       Group {
         if row.purging {
-          Text("정리 중").foregroundStyle(Palette.fog)
+          Text("Removing").foregroundStyle(Palette.fog)
         } else if expired {
-          Text("곧 정리").foregroundStyle(Palette.red)
+          Text("Removing soon").foregroundStyle(Palette.red)
         } else {
-          Text("\(daysLeft)일").foregroundStyle(daysLeft <= 7 ? Palette.red : Palette.ink)
+          Text("\(daysLeft)d").foregroundStyle(daysLeft <= 7 ? Palette.red : Palette.ink)
         }
       }
       .font(Typeface.text(12.5)).monospacedDigit().frame(width: 72, alignment: .trailing)
       Button {
         model.restoreTask(row.task.id)
       } label: {
-        Text("복구").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
+        Text("Restore").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
           .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 64, alignment: .trailing)
@@ -129,10 +129,4 @@ private struct TrashRow: View {
     .onHover { hover = $0 }
   }
 
-  private static let day: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "ko_KR")
-    formatter.dateFormat = "M월 d일"
-    return formatter
-  }()
 }

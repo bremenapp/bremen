@@ -62,14 +62,14 @@ struct Sidebar: View {
       .padding(.horizontal, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
       VStack(alignment: .leading, spacing: 1) {
-        NavRow(symbol: "plus", title: "새 작업", key: "⌘N", action: newTask)
+        NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
           .disabled(!model.opened || model.closing)
         if searching {
           searchField
         } else {
-          NavRow(symbol: "magnifyingglass", title: "검색", key: "⌘K") { startSearch() }
+          NavRow(symbol: "magnifyingglass", title: "Search", key: "⌘K") { startSearch() }
         }
-        NavRow(symbol: "person.2", title: "크루", selected: crewOpen, action: openCrew)
+        NavRow(symbol: "person.2", title: "Crews", selected: crewOpen, action: openCrew)
       }
       .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
       if !model.activeUsage.isEmpty {
@@ -79,7 +79,7 @@ struct Sidebar: View {
           UsageMeters(model: model).contentShape(Rectangle())
         }
         .buttonStyle(.tactile(.row, radius: 10))
-        .help("제공사마다 가장 많이 쓴 한도 구간. 누르면 모든 구간과 리셋 시각")
+        .help("Each provider's most-used window. Click for all windows and resets")
         .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
           UsagePopover(model: model) {
             usageOpen = false
@@ -116,7 +116,7 @@ struct Sidebar: View {
             }
             hiddenRow
             if searching && !query.isEmpty && rows.isEmpty {
-              Text("제목에 ‘\(query)’가 들어간 작업이 없어요")
+              Text("No tasks match ‘\(query)’")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 18).padding(.top, 12)
             }
@@ -127,11 +127,11 @@ struct Sidebar: View {
         .padding(.bottom, 8)
       }
       HStack(spacing: 2) {
-        FootButton(symbol: "gearshape", label: "설정", help: "설정") {
+        FootButton(symbol: "gearshape", label: "Settings", help: "Settings") {
           SettingsWindowController.shared.show(model)
         }
         FootButton(
-          symbol: "trash", label: "휴지통", help: trashHelp, selected: trashOpen,
+          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
           alert: model.storage?.error != nil, action: openTrash)
         Spacer()
       }
@@ -145,10 +145,10 @@ struct Sidebar: View {
       Color.clear.frame(height: fullScreen ? 8 : Toolbar.height)  // traffic lights
         .background(TitlebarBackground())
       SidebarToggle(hidden: true, toggle: toggle).padding(.bottom, 4)
-      RailButton(symbol: "plus", label: "새 작업", key: "⌘N", action: newTask)
+      RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
         .disabled(!model.opened || model.closing)
-      RailButton(symbol: "magnifyingglass", label: "검색", key: "⌘K", action: search)
-      RailButton(symbol: "person.2", label: "크루", selected: crewOpen, action: openCrew)
+      RailButton(symbol: "magnifyingglass", label: "Search", key: "⌘K", action: search)
+      RailButton(symbol: "person.2", label: "Crews", selected: crewOpen, action: openCrew)
       if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
       ScrollView {
         LazyVStack(spacing: 2) {
@@ -172,11 +172,11 @@ struct Sidebar: View {
       }
       .scrollIndicators(.never)
       VStack(spacing: 2) {
-        FootButton(symbol: "gearshape", label: "설정", help: "설정") {
+        FootButton(symbol: "gearshape", label: "Settings", help: "Settings") {
           SettingsWindowController.shared.show(model)
         }
         FootButton(
-          symbol: "trash", label: "휴지통", help: trashHelp, selected: trashOpen,
+          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
           alert: model.storage?.error != nil, action: openTrash)
       }
       .padding(.bottom, 8)
@@ -204,8 +204,8 @@ struct Sidebar: View {
       .padding(.vertical, 6).frame(width: 60).contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .tip(usageSummary + "\n누르면 모든 구간과 리셋 시각")
-    .accessibilityLabel("사용률, " + usageSummary)
+    .tip(usageSummary + "\nClick for all windows and resets")
+    .accessibilityLabel("Usage, " + usageSummary)
     .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
       UsagePopover(model: model) {
         usageOpen = false
@@ -217,8 +217,8 @@ struct Sidebar: View {
     model.activeUsage.compactMap { usage in
       model.busiest(usage).map { top in
         "\(ProviderName.text(usage.provider)) \(UsageWindowLabel.text(top.window)) "
-          + (top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "모름")
-          + (top.over ? " 상한 넘음" : "")
+          + (top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "Unknown")
+          + (top.over ? " over cap" : "")
       }
     }.joined(separator: ", ")
   }
@@ -227,7 +227,7 @@ struct Sidebar: View {
     HStack(spacing: 10) {
       Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 15)
         .foregroundStyle(Palette.ink)
-      TextField("작업 제목", text: $query)
+      TextField("Task title", text: $query)
         .textFieldStyle(.plain).font(Typeface.text(13)).foregroundStyle(Palette.black)
         .focused($searchFocused)
         .onExitCommand(perform: endSearch)
@@ -236,7 +236,7 @@ struct Sidebar: View {
         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18)
       }
       .buttonStyle(.tactile(.ghost)).foregroundStyle(Palette.fog)
-      .help("검색 닫기").accessibilityLabel("검색 닫기")
+      .help("Close search").accessibilityLabel("Close search")
     }
     .padding(.horizontal, 10).frame(height: 30)
     .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
@@ -277,10 +277,10 @@ struct Sidebar: View {
     if !hiddenProjects.isEmpty && !searching {
       Menu {
         ForEach(hiddenProjects, id: \.self) { project in
-          Button("\(model.projectName(project)) 다시 보기") { model.setProjectHidden(project, false) }
+          Button("Show \(model.projectName(project))") { model.setProjectHidden(project, false) }
         }
       } label: {
-        Text("숨긴 프로젝트 \(hiddenProjects.count)개").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
+        Text("\(hiddenProjects.count) hidden projects").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .padding(.horizontal, 18).padding(.top, 14)
@@ -297,8 +297,8 @@ struct Sidebar: View {
     return nil
   }
   private var trashHelp: String {
-    guard let bytes = model.storage?.bytes else { return "휴지통\n" + model.storageHelp }
-    return "휴지통, "
+    guard let bytes = model.storage?.bytes else { return "Trash\n" + model.storageHelp }
+    return "Trash, "
       + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
       + "\n" + model.storageHelp
   }
@@ -373,7 +373,7 @@ private struct FootButton: View {
     }
     .buttonStyle(.tactile(.ghost, radius: 7))
     .help(help)
-    .accessibilityLabel(alert ? "\(label), 저장 공간 확인 실패" : label)
+    .accessibilityLabel(alert ? "\(label), storage check failed" : label)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -425,7 +425,7 @@ private struct RailTask: View {
     .buttonStyle(.tactile(.row, radius: 8))
     .tip("\(TaskRowView.title(task))\n\(project), \(StatusIcon.label(task.status))")
     .accessibilityLabel(
-      "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", 안 읽음" : "")")
+      "\(TaskRowView.title(task)), \(StatusIcon.label(task.status))\(unread ? ", unread" : "")")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -458,7 +458,7 @@ private struct ProjectHeader: View {
           .padding(.horizontal, 8).frame(height: 26)
           .background(RoundedRectangle(cornerRadius: 6).fill(Palette.sheet))
           .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
-          .accessibilityLabel("프로젝트 이름")
+          .accessibilityLabel("Project name")
       } else {
         Button(action: fold) {
           HStack(spacing: 6) {
@@ -472,28 +472,28 @@ private struct ProjectHeader: View {
         }
         .buttonStyle(.plain)
         .tip(path)
-        .accessibilityLabel("\(name), 작업 \(count)개, " + (folded ? "접힘" : "펼침"))
+        .accessibilityLabel("\(name), \(count) tasks, " + (folded ? "collapsed" : "expanded"))
         Group {
           Button(action: newTask) {
             Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
           }
-          .buttonStyle(.tactile(.ghost, radius: 6)).tip("\(name)에서 새 작업").accessibilityLabel("\(name)에서 새 작업")
+          .buttonStyle(.tactile(.ghost, radius: 6)).tip("New task in \(name)").accessibilityLabel("New task in \(name)")
           Menu {
-            Button("이름 바꾸기…") {
+            Button("Rename…") {
               draft = name
               editing = true
               focused = true
             }
-            Button("Finder에서 보기") {
+            Button("Show in Finder") {
               NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
             }
             Divider()
-            Button("목록에서 숨기기", action: hide)
+            Button("Hide from list", action: hide)
           } label: {
             Image(systemName: "ellipsis").font(.system(size: 11)).frame(width: 22, height: 22)
           }
           .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-          .accessibilityLabel("\(name) 메뉴")
+          .accessibilityLabel("\(name) menu")
         }
         .foregroundStyle(Palette.fog)
         .opacity(hovering ? 1 : 0).allowsHitTesting(hovering)
@@ -548,7 +548,7 @@ struct TaskRowView: View {
     .padding(.horizontal, 8)
     .tip(StatusIcon.label(task.status))
     .accessibilityLabel(
-      "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", 안 읽음" : "")")
+      "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", unread" : "")")
   }
 
   static func title(_ task: TaskRow) -> String {
@@ -568,18 +568,18 @@ struct TaskRowView: View {
   }
   // Only facts the status carries; a question shows its own text.
   private var liveText: String {
-    guard let status = task.status else { return "시작 전" }
+    guard let status = task.status else { return "Not started" }
     if status.kind == .running, let live { return live.text }
     switch (status.kind, status.reason) {
     case (.responseNeeded, .question):
-      return status.detail.map { "질문: " + $0.replacingOccurrences(of: "\n", with: " ") } ?? "질문에 답해 주세요"
-    case (.responseNeeded, .limit): return "한도에서 이어갈 방법을 골라 주세요"
-    case (.responseNeeded, .approval): return "승인을 기다려요"
-    case (.responseNeeded, _): return "종료 확인이 필요해요"
+      return status.detail.map { "Question: " + $0.replacingOccurrences(of: "\n", with: " ") } ?? "Answer the question"
+    case (.responseNeeded, .limit): return "Choose how to continue at the limit"
+    case (.responseNeeded, .approval): return "Waiting for approval"
+    case (.responseNeeded, _): return "Confirm the previous run stopped"
     case (.waiting, _):
-      return status.resets_ms.map { "\(Stamp.time($0)) 리셋 뒤 이어서 해요" } ?? "리셋을 기다려요"
-    case (.done, .pullRequestOpen): return pullRequest.map { "PR #\($0) 열림" } ?? "PR 열림"
-    case (.stopped, .error): return "오류로 멈췄어요"
+      return status.resets_ms.map { "Continues after the \(Stamp.time($0)) reset" } ?? "Waiting for reset"
+    case (.done, .pullRequestOpen): return pullRequest.map { "PR #\($0) open" } ?? "PR open"
+    case (.stopped, .error): return "Stopped on an error"
     default: return StatusIcon.label(status)
     }
   }
@@ -593,13 +593,13 @@ struct TaskRowView: View {
     guard let ms = task.last_activity_ms else { return nil }
     let date = Date(timeIntervalSince1970: Double(ms) / 1000)
     let minutes = Int(now.timeIntervalSince(date) / 60)
-    if minutes < 1 { return "방금" }
-    if minutes < 60 { return "\(minutes)분" }
-    if Calendar.current.isDate(date, inSameDayAs: now) { return "\(minutes / 60)시간" }
+    if minutes < 1 { return "Now" }
+    if minutes < 60 { return "\(minutes)m" }
+    if Calendar.current.isDate(date, inSameDayAs: now) { return "\(minutes / 60)h" }
     if let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now),
       Calendar.current.isDate(date, inSameDayAs: yesterday)
     {
-      return "어제"
+      return "Yesterday"
     }
     return Stamp.day.string(from: date)
   }
@@ -655,18 +655,18 @@ struct StatusIcon: View {
   }
   static func label(_ status: TaskStatus?) -> String {
     switch (status?.kind, status?.reason) {
-    case (.running, _): "실행 중"
-    case (.stopping, _): "멈추는 중"
-    case (.responseNeeded, .question): "질문"
-    case (.responseNeeded, .limit): "한도 선택"
-    case (.responseNeeded, .stopConfirmation), (.responseNeeded, .recovery): "종료 확인"
-    case (.responseNeeded, _): "응답 필요"
-    case (.waiting, _): "리셋 대기"
-    case (.stopped, .error): "오류"
-    case (.stopped, _): "멈춤"
-    case (.done, .pullRequestOpen): "완료, PR 열림"
-    case (.done, _): "완료"
-    default: "상태 모름"
+    case (.running, _): "Running"
+    case (.stopping, _): "Stopping"
+    case (.responseNeeded, .question): "Question"
+    case (.responseNeeded, .limit): "Limit choice"
+    case (.responseNeeded, .stopConfirmation), (.responseNeeded, .recovery): "Stop check"
+    case (.responseNeeded, _): "Needs response"
+    case (.waiting, _): "Waiting for reset"
+    case (.stopped, .error): "Error"
+    case (.stopped, _): "Stopped"
+    case (.done, .pullRequestOpen): "Done, PR open"
+    case (.done, _): "Done"
+    default: "Unknown status"
     }
   }
 }
@@ -680,7 +680,7 @@ enum UsageWindowLabel {
   }
   static func text(minutes: Int64?, fallback: String) -> String {
     // Claude reports its usage credits as a window without a duration.
-    guard let minutes, minutes > 0 else { return fallback == "extra_usage" ? "크레딧" : fallback }
+    guard let minutes, minutes > 0 else { return fallback == "extra_usage" ? "Credits" : fallback }
     return minutes % 1440 == 0 ? "\(minutes / 1440)d" : "\(max(1, minutes / 60))h"
   }
 }
@@ -700,7 +700,7 @@ enum ProviderName {
 @MainActor enum Stamp {
   private static let today = formatter("HH:mm")
   private static let week = formatter("E HH:mm")
-  static let day = formatter("M월 d일")
+  static let day = formatter("MMM d")
 
   static func time(_ ms: Int64) -> String {
     let date = Date(timeIntervalSince1970: Double(ms) / 1000)
@@ -708,7 +708,7 @@ enum ProviderName {
   }
   private static func formatter(_ format: String) -> DateFormatter {
     let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "ko_KR")
+    formatter.locale = Locale(identifier: "en_US")
     formatter.dateFormat = format
     return formatter
   }
@@ -739,7 +739,7 @@ private struct UsageMeters: View {
   @ObservedObject var model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text("사용률").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
+      Text("Usage").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
       ForEach(model.activeUsage, id: \.provider) { usage in
         if let (top, over) = model.busiest(usage) {
           HStack(spacing: 8) {
@@ -804,7 +804,7 @@ private struct UsagePopover: View {
             }
             Spacer()
             if let seen = usage.windows.map(\.observed_ms).max() {
-              Text("\(Stamp.time(seen))에 확인").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+              Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
             }
           }
           ForEach(usage.windows, id: \.window) { window in
@@ -819,7 +819,7 @@ private struct UsagePopover: View {
                 .rolling(window.used_percent).frame(width: 38, alignment: .trailing)
               Group {
                 if let reset = window.resets_ms {
-                  (Text(Stamp.time(reset)).font(Typeface.text(11)).monospacedDigit() + Text(" 리셋"))
+                  (Text(Stamp.time(reset)).font(Typeface.text(11)).monospacedDigit() + Text(" reset"))
                 } else {
                   Text("")
                 }
@@ -834,7 +834,7 @@ private struct UsagePopover: View {
       }
       HStack {
         Spacer()
-        Button("상한 바꾸기", action: openLimits).buttonStyle(.tactile(.ghost))
+        Button("Change caps", action: openLimits).buttonStyle(.tactile(.ghost))
           .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
       }
       .padding(.horizontal, 12).padding(.vertical, 8)
@@ -918,8 +918,8 @@ struct SidebarToggle: View {
       Image(systemName: "sidebar.left").font(.system(size: 13)).frame(width: 28, height: 28)
     }
     .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-    .tip(hidden ? "사이드바 펼치기, ⌘\\" : "사이드바 접기, ⌘\\")
-    .accessibilityLabel(hidden ? "사이드바 펼치기" : "사이드바 접기")
+    .tip(hidden ? "Show sidebar, ⌘\\" : "Hide sidebar, ⌘\\")
+    .accessibilityLabel(hidden ? "Show Sidebar" : "Hide Sidebar")
   }
 }
 
@@ -944,18 +944,18 @@ struct TaskHeader: View {
       }
       Menu {
         if model.historyHasPrevious && model.firstSequence > 1 {
-          Button("이전 기록 보기") { model.history(before: model.firstSequence) }
+          Button("Show earlier history") { model.history(before: model.firstSequence) }
         }
         if model.browsingHistory, let id = model.selected {
-          Button("최신으로") { model.openTask(id) }
+          Button("Jump to latest") { model.openTask(id) }
         }
         Divider()
-        Button("휴지통으로 이동…", role: .destructive, action: moveToTrash)
+        Button("Move to Trash…", role: .destructive, action: moveToTrash)
       } label: {
         Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .foregroundStyle(Palette.fog).help("작업 메뉴").accessibilityLabel("작업 메뉴")
+      .foregroundStyle(Palette.fog).help("Task menu").accessibilityLabel("Task menu")
       Spacer(minLength: 8)
       if let pullRequest {
         Link(destination: pullRequest) {
@@ -967,7 +967,7 @@ struct TaskHeader: View {
           .foregroundStyle(Palette.black).padding(.horizontal, 9).frame(height: 28)
           .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
         }
-        .help("GitHub에서 PR 열기")
+        .help("Open PR on GitHub")
       }
       paneButton
       Button {
@@ -980,7 +980,7 @@ struct TaskHeader: View {
       .buttonStyle(.tactile(.ghost, radius: 8))
       .foregroundStyle(paneOpen && paneTab == .task ? Palette.black : Palette.fog)
       .keyboardShortcut("0", modifiers: [.command, .option])
-      .help("작업 정보, ⌥⌘0").accessibilityLabel("작업 정보")
+      .help("Task details, ⌥⌘0").accessibilityLabel("Task details")
     }
   }
 
@@ -1004,8 +1004,8 @@ struct TaskHeader: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 8))
-      .help("바뀐 파일 \(total.files)개")
-      .accessibilityLabel("바뀐 파일 \(total.files)개, \(total.added)줄 추가, \(total.deleted)줄 삭제")
+      .help("\(total.files) changed files")
+      .accessibilityLabel("\(total.files) changed files, \(total.added) lines added, \(total.deleted) lines removed")
     }
   }
   private func show(_ tab: PaneTab) {
@@ -1069,19 +1069,19 @@ struct Composer: View {
           .focused($focused)
           .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
           .acceptsSuggestion(acceptable ? suggestion : nil, into: $model.draft)
-          .accessibilityLabel(replying ? "리드에게 답장" : "메시지")
+          .accessibilityLabel(replying ? "Reply to the Lead" : "Message")
           .accessibilityHint(
-            suggestion.map { acceptable ? "제안: \($0). Tab을 누르면 입력창에 채워요" : "제안: \($0)" } ?? "")
+            suggestion.map { acceptable ? "Suggestion: \($0). Press Tab to fill it in" : "Suggestion: \($0)" } ?? "")
       }
       .padding(.vertical, 5)
       // A saved task that is not running starts again only on an explicit run.
       if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
-        Button("실행") { model.action(.run) }
+        Button("Run") { model.action(.run) }
           .buttonStyle(.tactile(.ghost, radius: 9)).font(Typeface.text(12.5, .semibold))
           .foregroundStyle(Palette.black)
           .padding(.horizontal, 12).frame(height: 30)
           .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.rule))
-          .disabled(!model.canAct).help("저장된 작업을 지금 실행")
+          .disabled(!model.canAct).help("Run the saved task now")
       }
       // While work runs and nothing is typed, the send button stops it.
       if stoppable && !sendable {
@@ -1091,7 +1091,7 @@ struct Composer: View {
             .background(Circle().fill(Palette.black))
         }
         .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
-        .disabled(!model.canAct).help("멈추기, ⌘.").accessibilityLabel("멈추기")
+        .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
       } else {
         Button(action: model.sendMessage) {
           Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
@@ -1099,7 +1099,7 @@ struct Composer: View {
             .background(Circle().fill(sendable ? Palette.black : Palette.soft))
         }
         .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
+        .disabled(!sendable).help("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
       }
     }
     .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 9)
@@ -1129,10 +1129,10 @@ struct Composer: View {
   // Tab takes it only while the app can act on the task.
   private var acceptable: Bool { suggestion != nil && model.canAct }
   private var placeholder: String {
-    if !(model.control?.question ?? "").isEmpty { return "답장" }
+    if !(model.control?.question ?? "").isEmpty { return "Reply" }
     switch model.control?.running {
-    case true: return "대기열에 추가"
-    default: return "이어서 할 일"
+    case true: return "Add to queue"
+    default: return "What's next"
     }
   }
 }
@@ -1145,7 +1145,7 @@ private struct QueueTray: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         Image(systemName: "clock").font(.system(size: 10))
-        Text("대기 \(items.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
+        Text("Queued \(items.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
       }
       .foregroundStyle(Palette.fog)
       ForEach(items, id: \.id) { item in
@@ -1161,7 +1161,7 @@ private struct QueueTray: View {
     .background(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16).fill(Palette.soft))
     .padding(.horizontal, 10).padding(.bottom, -10)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("대기 중인 메시지 \(items.count)개")
+    .accessibilityLabel("\(items.count) queued messages")
   }
 }
 
@@ -1226,9 +1226,9 @@ private struct StopCard: View {
       HStack(spacing: 10) {
         Circle().fill(.white).frame(width: 24, height: 24)
           .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(.black))
-        Text("이전 실행이 끝났는지 확인해 주세요").font(Typeface.text(13.5, .semibold))
+        Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold))
       }
-      Text("종료를 확인하지 못해 작업 폴더를 잠가 두었어요. 아직 파일을 쓰고 있다면 다음 작업과 섞일 수 있어요.")
+      Text("Sitta couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
         .font(Typeface.text(12.5)).foregroundStyle(Color(white: 0.79)).padding(.leading, 34)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
@@ -1245,11 +1245,11 @@ private struct StopCard: View {
         .padding(.leading, 34)
       }
       HStack(spacing: 6) {
-        Button("끝났어요", action: confirm).buttonStyle(CardButton(primary: true))
-        if let unknown { Button("아직 모름", action: unknown).buttonStyle(CardButton(primary: false)) }
+        Button("It stopped", action: confirm).buttonStyle(CardButton(primary: true))
+        if let unknown { Button("Not sure", action: unknown).buttonStyle(CardButton(primary: false)) }
         Spacer()
         if detail != nil {
-          Button(showDetail ? "기록 접기" : "명령 기록 보기") { showDetail.toggle() }
+          Button(showDetail ? "Hide record" : "Show command record") { showDetail.toggle() }
             .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Color(white: 0.64))
         }
       }
@@ -1264,7 +1264,7 @@ private struct StopCard: View {
       Text(detail).font(Typeface.mono(11)).foregroundStyle(Color(white: 0.85))
         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
-        Button("명령 \(index + 1) 원문 보기") { inspect(reference) }
+        Button("Open command \(index + 1)") { inspect(reference) }
           .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).disabled(!enabled)
       }
     }
@@ -1282,14 +1282,14 @@ private struct ApprovalCard: View {
       Circle().fill(.white).frame(width: 24, height: 24)
         .overlay(Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.black))
       VStack(alignment: .leading, spacing: 4) {
-        Text("허용 요청").font(Typeface.text(13, .semibold))
+        Text("Permission request").font(Typeface.text(13, .semibold))
         Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.lime).lineLimit(4)
           .textSelection(.enabled)
       }
       Spacer(minLength: 8)
       HStack(spacing: 6) {
-        Button("허용", action: allow).buttonStyle(CardButton(primary: true))
-        Button("거절", action: decline).buttonStyle(CardButton(primary: false))
+        Button("Allow", action: allow).buttonStyle(CardButton(primary: true))
+        Button("Deny", action: decline).buttonStyle(CardButton(primary: false))
       }.disabled(!enabled)
     }
     .foregroundStyle(.white)
@@ -1326,7 +1326,7 @@ struct ChangesPane: View {
         if let changes {
           VStack(alignment: .leading, spacing: 2) {
             if !changes.baseline_available {
-              Text("시작 시점이 저장되지 않아 비교할 수 없어요.")
+              Text("No saved starting point to compare against.")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
             ForEach(changes.files, id: \.display_path) { file in
@@ -1376,7 +1376,7 @@ private struct FileRow: View {
               PatchText(patch: patch)
             }
           } else {
-            Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(11.5))
+            Text("No preview. The file is binary or too large.").font(Typeface.text(11.5))
               .foregroundStyle(Palette.fog)
           }
         }
@@ -1397,8 +1397,8 @@ private struct FileRow: View {
   }
   @ViewBuilder private var trailing: some View {
     switch file.status {
-    case .typeChanged: Text("종류 바뀜").font(Typeface.text(11)).foregroundStyle(Palette.fog)
-    case .modeChanged: Text("권한 바뀜").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    case .typeChanged: Text("type changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    case .modeChanged: Text("mode changed").font(Typeface.text(11)).foregroundStyle(Palette.fog)
     default:
       if file.additions != nil || file.deletions != nil {
         HStack(spacing: 4) {

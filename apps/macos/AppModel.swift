@@ -370,9 +370,9 @@ final class AppModel: ObservableObject {
     if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
     lastSequence = page.entries.last?.seq ?? lastSequence
     if page.omitted_through != nil || page.prior_history_unavailable {
-      historyNotice = "이전 버전에서 저장하지 않은 진행 기록이 있습니다."
+      historyNotice = "Some progress from an earlier version was not saved."
     }
-    if page.capture_unfinished { historyNotice = "이전 실행의 마지막 진행 기록이 일부 저장되지 않았을 수 있습니다." }
+    if page.capture_unfinished { historyNotice = "The end of the last run may not have been saved." }
     timeline.apply(page)
     recommendationReadyTask = page.task.state == "Completed"
       && page.task.request.hasPrefix("역할별 모델 추천\n") ? page.task.id : nil
@@ -383,7 +383,7 @@ final class AppModel: ObservableObject {
     loadChanges(session: value.control.session)
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
-      historyNotice = "화면에는 최근 기록을 최대 200개 표시합니다. 이전 기록 버튼으로 저장된 기록을 읽을 수 있습니다."
+      historyNotice = "Showing the latest 200 events. Earlier history loads on request."
     }
     if page.has_more { requestRefresh() }
   }
@@ -663,7 +663,7 @@ final class AppModel: ObservableObject {
       creationDone = nil
       if let start = result.git_start, start.source == "local_fallback" {
         startNotices[result.task_id] =
-          "원격의 \(start.base_branch)를 받지 못해 이 컴퓨터에 있는 \(start.base_branch)에서 시작했어요."
+          "Couldn't fetch \(start.base_branch) from the remote, so this started from the local \(start.base_branch)."
       }
       adoptCreated(result, request: pending.request, done: pending.done)
     case "cancelled":
@@ -705,7 +705,7 @@ final class AppModel: ObservableObject {
     applyView(value.view)
     updateHome(value.home)
     if let failure = value.run_error {
-      error = "작업을 저장했지만 실행하지 못했습니다: " + failure
+      error = "Saved the task but couldn't run it: " + failure
     }
     if newRequest == request {
       newRequest = ""
@@ -801,7 +801,7 @@ final class AppModel: ObservableObject {
     submit(
       NativeRequests.Reference(task_id: selected, session: control.session, reference: reference)
     ) {
-      self.detailTitle = "저장된 실행 근거"
+      self.detailTitle = "Saved run evidence"
       self.detail = $0
       self.detailChanges = nil
       self.showDetail = true
@@ -810,22 +810,22 @@ final class AppModel: ObservableObject {
   func diff() {
     guard canAct, let selected, let control else { return }
     submit(NativeRequests.Diff(task_id: selected, session: control.session)) {
-      self.detailTitle = "작업 변경"
+      self.detailTitle = "Task changes"
       self.detail = ""
       self.detailChanges = $0
       self.showDetail = true
     }
   }
   var storageLabel: String {
-    guard let bytes = storage?.bytes else { return "저장 공간 확인 중…" }
-    return "저장 공간 "
+    guard let bytes = storage?.bytes else { return "Checking storage…" }
+    return "Storage "
       + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
   var storageHelp: String {
     let date = Date(timeIntervalSince1970: Double(storage?.measured_ms ?? 0) / 1000)
     let measured =
-      storage?.measured_ms == nil ? "아직 측정하지 않았습니다." : "마지막 측정: " + date.formatted()
-    return "휴지통을 포함한 Sitta 데이터입니다. 5분마다 확인합니다.\n" + measured
+      storage?.measured_ms == nil ? "Not measured yet." : "Last measured: " + date.formatted()
+    return "Sitta data, including Trash. Checked every 5 minutes.\n" + measured
       + (storage?.error.map { "\n" + $0 } ?? "")
   }
   func refreshTrash(before: Int64? = nil) {
@@ -881,7 +881,7 @@ final class AppModel: ObservableObject {
       page in
       guard !page.entries.isEmpty else {
         self.historyHasPrevious = false
-        self.historyNotice = "더 이전에 저장된 기록이 없습니다."
+        self.historyNotice = "No earlier history."
         return
       }
       self.browsingHistory = true
@@ -894,7 +894,7 @@ final class AppModel: ObservableObject {
       self.lastSequence = page.entries.last?.seq ?? 0
       self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
       self.historyNotice =
-        page.omitted_through != nil ? "이전 버전에서 저장하지 않은 기록이 있습니다." : "저장된 이전 기록을 보고 있습니다."
+        page.omitted_through != nil ? "Some history from an earlier version was not saved." : "Viewing earlier history."
     }
   }
   func pickFolder() {
@@ -902,7 +902,7 @@ final class AppModel: ObservableObject {
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.canCreateDirectories = false
-    panel.prompt = "프로젝트 선택"
+    panel.prompt = "Choose a project"
     if panel.runModal() == .OK, let path = panel.url?.path { selectProject(path) }
   }
   func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {

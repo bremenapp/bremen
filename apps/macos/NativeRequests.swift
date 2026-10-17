@@ -27,7 +27,7 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   }
   static func decode(_ data: Data) throws -> Reply {
     do { return try JSONDecoder().decode(Self.self, from: data).value } catch is DecodingError {
-      throw NativeFailure(message: "앱 응답 형식이 올바르지 않습니다. 작업 화면을 다시 연결하세요.", invalidResponse: true)
+      throw NativeFailure(message: "The app received an invalid response. Reconnect the task view.", invalidResponse: true)
     }
   }
 }

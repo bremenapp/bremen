@@ -31,7 +31,7 @@ final class ModalCenter: ObservableObject {
   ) {
     present {
       DialogCard(title: title, message: message) {
-        Button("취소") { self.dismiss() }
+        Button("Cancel") { self.dismiss() }
           .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
         Button(action) {
           self.dismiss()
@@ -289,7 +289,7 @@ struct SwitchStyle: ToggleStyle {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(.isToggle)
-    .accessibilityValue(configuration.isOn ? "켜짐" : "꺼짐")
+    .accessibilityValue(configuration.isOn ? "On" : "Off")
   }
 }
 
@@ -306,7 +306,7 @@ struct WorkingDot: View {
         guard !reduceMotion else { return }
         withAnimation(.easeInOut(duration: 0.8).repeatForever()) { breathe = true }
       }
-      .accessibilityLabel("진행 중")
+      .accessibilityLabel("In progress")
   }
 }
 
@@ -323,13 +323,13 @@ struct DetailCard: View {
       HStack(spacing: 8) {
         Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         if let changes {
-          Text("\(changes.files.count)개 파일").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          Text("\(changes.files.count) files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
         Spacer()
         Button(action: close) {
           Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
         }
-        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("닫기")
+        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("Close")
       }
       .padding(.horizontal, 18).frame(height: 48)
       Rectangle().fill(Palette.rule).frame(height: 1)
@@ -337,7 +337,7 @@ struct DetailCard: View {
         VStack(alignment: .leading, spacing: 18) {
           if let changes {
             if changes.files.isEmpty {
-              Text("바뀐 파일이 없어요").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+              Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
             }
             ForEach(changes.files, id: \.display_path) { file in
               VStack(alignment: .leading, spacing: 8) {
@@ -353,7 +353,7 @@ struct DetailCard: View {
                 if let patch = file.patch, !file.patch_omitted {
                   PatchText(patch: patch)
                 } else {
-                  Text("미리보기 없음. 바이너리이거나 너무 큰 파일이에요.").font(Typeface.text(12))
+                  Text("No preview. The file is binary or too large.").font(Typeface.text(12))
                     .foregroundStyle(Palette.fog)
                 }
               }
