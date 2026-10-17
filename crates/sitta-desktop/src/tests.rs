@@ -1129,6 +1129,45 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     limit_host.dispatch(Request::Shutdown {})?;
+    for with_options in [false, true] {
+        let (question_project, mut question_host) = fixture()?;
+        let options = if with_options {
+            vec![
+                flow::QuestionOption {
+                    label: "Revise".into(),
+                    description: "Update the result.".into(),
+                    recommended: false,
+                },
+                flow::QuestionOption {
+                    label: "Inspect".into(),
+                    description: "Review the result.".into(),
+                    recommended: true,
+                },
+            ]
+        } else {
+            vec![]
+        };
+        response(
+            &question_project,
+            &question_host,
+            flow::Action::Ask {
+                question: "다음에 무엇을 할까요?".into(),
+                options,
+            },
+        )?;
+        run(&mut question_host)?;
+        let question = wait(&question_host, |s| !s.running && s.question.is_some())?;
+        replies.insert(
+            if with_options {
+                "options_control"
+            } else {
+                "question_control"
+            }
+            .into(),
+            serde_json::to_value(question)?,
+        );
+        question_host.dispatch(Request::Shutdown {})?;
+    }
     replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
@@ -1139,7 +1178,12 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 83);
+    assert_eq!(requests.len(), 84);
+    assert!(requests.iter().any(|r| matches!(r,
+        Request::Action { action: Action::Message { message_id, text, reply_to, .. }, .. }
+        if message_id == "option-reply" && text == "Inspect"
+            && *reply_to == replies["options_control"]["workflow_revision"].as_i64()
+    )));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::ShutdownStatus {})));
@@ -2253,6 +2297,7 @@ fn task_view_exposes_current_native_steps_and_durable_responsibilities() -> Resu
         &p,
         &host,
         flow::Action::Ask {
+            options: Vec::new(),
             question: "Inspect the saved plan".into(),
         },
     )?;
@@ -2311,6 +2356,7 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
         &p,
         &host,
         flow::Action::Ask {
+            options: Vec::new(),
             question: "Finished under task exception".into(),
         },
     )?;
@@ -4596,6 +4642,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         &p,
         &host,
         flow::Action::Ask {
+            options: Vec::new(),
             question: "Above saved cap".into(),
         },
     )?;

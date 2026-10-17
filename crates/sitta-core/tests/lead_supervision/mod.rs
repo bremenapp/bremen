@@ -142,6 +142,7 @@ fn worker_checks_and_questions_return_to_lead_without_finishing_or_prompting_use
         models.advance(&mut p, &mut host)?;
         let action = match outcome {
             "question" => flow::Action::Ask {
+                options: Vec::new(),
                 question: "The assigned scope needs clarification".into(),
             },
             "reassign" => flow::Action::Model {
@@ -443,6 +444,7 @@ fn saved_worker_proposals_resume_through_lead_without_replay_or_completion_bypas
                 on_success: None,
             },
             "ask" => flow::Action::Ask {
+                options: Vec::new(),
                 question: "worker question".into(),
             },
             _ => flow::Action::Model { request: worker },

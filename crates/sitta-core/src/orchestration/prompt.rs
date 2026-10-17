@@ -52,6 +52,7 @@ Optional notes: [{"kind":"fact","text":"observed fact","references":["reference"
         parts.push(r#"For an unchanged completed follow-up, ACTION may be {"kind":"reply"}."#);
     }
     if config.orchestrator.as_deref() == Some(&request.role) {
+        parts.push(r#"For ask, optionally include options in the same action: [{"label":"Short name","description":"One-line explanation.","recommended":true},{"label":"Another choice","description":"One-line explanation.","recommended":false}]. Choose 2–4 distinct options only when useful; otherwise omit options or use []. You decide the choices and whether to recommend at most one, placing it first. Labels and descriptions are English UI text, each on one line; keep the question, response and user/model message language unchanged. A selected label arrives through the ordinary user reply, and free-form answers remain valid. Do not make another model call to generate options."#);
         parts.push("Optional next_instruction is one suggested user instruction, at most 160 Unicode characters on one line, only for Lead's complete/reply. Otherwise omit it or use null. It is a placeholder, not user intent or execution authorization.");
     }
     Ok(parts.join("\n"))

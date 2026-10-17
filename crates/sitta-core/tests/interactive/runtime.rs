@@ -235,6 +235,7 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Continue?".into(),
             },
         ),
@@ -274,6 +275,7 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ),

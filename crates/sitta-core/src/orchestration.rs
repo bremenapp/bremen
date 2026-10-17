@@ -8,6 +8,8 @@ pub(crate) mod conversation;
 pub(crate) mod followup;
 mod notes;
 mod prompt;
+mod question;
+pub use question::QuestionOption;
 mod repair;
 mod session;
 pub use crate::{SharedNote, WorkNote};
@@ -179,6 +181,9 @@ pub enum ActionData<R> {
     },
     Ask {
         question: String,
+        /// Optional model-selected answers. Older decisions omit this field.
+        #[serde(default, deserialize_with = "question::deserialize_options")]
+        options: Vec<QuestionOption>,
     },
     /// Historical proposal, read only for migration; new model replies reject it.
     Publish {
@@ -562,7 +567,7 @@ impl DecisionData<IncomingRequest> {
                     .transpose()?,
             },
             ActionData::Complete { assessment } => Action::Complete { assessment },
-            ActionData::Ask { question } => Action::Ask { question },
+            ActionData::Ask { question, options } => Action::Ask { question, options },
             ActionData::Publish { request } => Action::Publish { request },
             ActionData::Reply => Action::Reply,
         };
@@ -621,7 +626,7 @@ impl Decision {
             Action::Complete { assessment } => assessment
                 .validate()
                 .map_err(|e| Rejected::new(Issue::Assessment, e))?,
-            Action::Ask { question } if question.trim().is_empty() => {
+            Action::Ask { question, .. } if question.trim().is_empty() => {
                 return Err(Rejected::new(Issue::Format, "question is empty").into());
             }
             Action::Ask { .. } | Action::Reply => {}
@@ -711,7 +716,7 @@ pub fn advance_at(
         store.adopt_lead_contract(&mut flow)?;
         return Ok(Status::Advanced);
     }
-    if let Action::Ask { question } = &flow.action {
+    if let Action::Ask { question, .. } = &flow.action {
         return Ok(Status::AwaitingInput(
             flow.conversation_question
                 .clone()
@@ -1159,7 +1164,7 @@ fn model_step(
                 },
             )?;
             return Ok(match &flow.action {
-                Action::Ask { question } => Status::AwaitingInput(question.clone()),
+                Action::Ask { question, .. } => Status::AwaitingInput(question.clone()),
                 _ => Status::Advanced,
             });
         }

@@ -778,6 +778,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Which endpoint?".into(),
             },
         ),
@@ -800,6 +801,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Saved".into(),
             },
         ),
@@ -1021,6 +1023,7 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "replanned".into(),
             },
         ),
@@ -1053,6 +1056,7 @@ fn review_sessions_cannot_write_through_any_provider() -> Result<()> {
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "inspected".into(),
                 },
             ),
@@ -1456,6 +1460,7 @@ fn crashed_check_returns_saved_signal_evidence_to_repair_model() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "repaired".into(),
             },
         ),
@@ -1527,6 +1532,7 @@ fn idle_cancellation_survives_restart_and_requires_replanning() -> Result<()> {
                 on_failure: initial.clone(),
             },
             "ask" => flow::Action::Ask {
+                options: Vec::new(),
                 question: "Continue?".into(),
             },
             _ => flow::Action::Model { request: next },
@@ -1866,7 +1872,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
             fs::write(
                 p.root.path().join("codex/workflow.json"),
                 serde_json::to_vec(&json!({
-                    "text":decision(&p, flow::Action::Ask { question:"native command settled".into() }),
+                    "text":decision(&p, flow::Action::Ask { options: Vec::new(), question:"native command settled".into() }),
                     "native_commands":[["/usr/bin/false"]]
                 }))?,
             )?;
@@ -1983,6 +1989,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Which endpoint?".into(),
             },
         ),
@@ -2299,6 +2306,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
             let mut ask: flow::Decision = serde_json::from_str(&decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ))?;
@@ -2448,6 +2456,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
                 &decision(
                     &p,
                     flow::Action::Ask {
+                        options: Vec::new(),
                         question: "Original request continued".into(),
                     },
                 ),
@@ -2534,6 +2543,7 @@ fn provider_activity_reaches_host_before_committed_decisions() -> Result<()> {
         let answer = decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "fixture question".into(),
             },
         );
@@ -2827,6 +2837,7 @@ fn accepted_native_approval_processes_queued_policy_events_before_submission() -
                 &decision(
                     &p,
                     flow::Action::Ask {
+                        options: Vec::new(),
                         question: "Next?".into(),
                     },
                 ),
@@ -2939,6 +2950,7 @@ fn approval_metadata_tail_preserves_the_host_decision_and_delivers_progress() ->
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Next?".into(),
             },
         ),
@@ -3123,7 +3135,7 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
         fs::write(
             p.root.path().join("codex/workflow.json"),
             serde_json::to_vec(&json!({
-                "text":decision(&p, flow::Action::Ask { question:if background_only { "Original request handled" } else { "Obsolete question" }.into() }),
+                "text":decision(&p, flow::Action::Ask { options: Vec::new(), question:if background_only { "Original request handled" } else { "Obsolete question" }.into() }),
                 // No fixture-only approval flag: ordinary commands must be gated by
                 // the policy the adapter actually sends to the CLI.
                 "parallel_commands": parallel,
@@ -3199,6 +3211,7 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Follow-up handled".into(),
                 },
             ),
@@ -3292,6 +3305,7 @@ fn codex_followup_blocks_a_file_change_before_its_old_answer() -> Result<()> {
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Obsolete answer".into(),
             },
         ),
@@ -3563,6 +3577,7 @@ fn followup_backlog_retains_unseen_messages_until_an_accepted_decision() -> Resu
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Next requirement?".into(),
             },
         ),
@@ -3669,6 +3684,7 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
             flow::Action::Model { request: first }
         } else {
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "Obsolete question".into(),
             }
         };
@@ -3792,6 +3808,7 @@ fn claude_native_approval_drains_queued_quota_terminal_and_disconnect_events() -
             &decision(
                 &p,
                 flow::Action::Ask {
+                    options: Vec::new(),
                     question: "Next?".into(),
                 },
             ),
@@ -3878,6 +3895,7 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "ready for a follow-up".into(),
             },
         ),
@@ -3960,6 +3978,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
         &decision(
             &p,
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "ready for a follow-up".into(),
             },
         ),
@@ -4744,6 +4763,7 @@ fn handled_limit_receipts_do_not_consume_or_cancel_older_unseen_instructions() -
                 &decision(
                     &p,
                     flow::Action::Ask {
+                        options: Vec::new(),
                         question: "Next?".into(),
                     },
                 ),

@@ -205,6 +205,7 @@ fn conversation_limit_switch_is_explicit_and_does_not_replace_lead_model() -> Re
     lead_response(
         &p,
         flow::Action::Ask {
+            options: Vec::new(),
             question: "원래 질문입니다.".into(),
         },
     )?;
@@ -255,7 +256,7 @@ fn conversation_limit_switch_is_explicit_and_does_not_replace_lead_model() -> Re
     );
     let flow = p.store.workflow(p.task.id)?.unwrap();
     assert!(
-        matches!(flow.action, flow::Action::Ask { ref question } if question == "원래 질문입니다.")
+        matches!(flow.action, flow::Action::Ask { ref question, .. } if question == "원래 질문입니다.")
     );
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
     Ok(())
@@ -577,6 +578,7 @@ fn next_instruction_is_optional_bounded_and_absent_for_questions() -> Result<()>
         ),
         (
             flow::Action::Ask {
+                options: Vec::new(),
                 question: "어느 부분인가요?".into(),
             },
             Some("보이면 안 되는 제안".into()),
@@ -628,5 +630,106 @@ fn next_instruction_waits_for_conversation_quota_and_falls_back_without_extra_ca
         Some("다음 검사를 실행해 줘")
     );
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn question_options_survive_conversation_reopen_and_ordinary_replies_without_extra_calls(
+) -> Result<()> {
+    for enabled in [false, true] {
+        for with_options in [false, true] {
+            let (mut p, models) = configured(enabled)?;
+            let options = if with_options {
+                vec![
+                    flow::QuestionOption {
+                        label: "Revise".into(),
+                        description: "Update the result.".into(),
+                        recommended: false,
+                    },
+                    flow::QuestionOption {
+                        label: "Inspect".into(),
+                        description: "Review the result.".into(),
+                        recommended: true,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            lead_response(
+                &p,
+                flow::Action::Ask {
+                    question: "다음에 무엇을 할까요?".into(),
+                    options,
+                },
+            )?;
+            models.advance(&mut p, &mut Host::new())?;
+            if enabled {
+                assert!(suggestion_snapshot(&p, &models)?
+                    .question_options
+                    .is_empty());
+                response(
+                    &p,
+                    Provider::Claude,
+                    r#"{"response":"응답입니다.","question":"다음으로 어떤 일을 할까요?"}"#,
+                    None,
+                )?;
+                models.advance(&mut p, &mut Host::new())?;
+            }
+            p.reopen()?;
+            let snapshot = suggestion_snapshot(&p, &models)?;
+            assert_eq!(
+                snapshot.question.as_deref(),
+                Some(if enabled {
+                    "다음으로 어떤 일을 할까요?"
+                } else {
+                    "다음에 무엇을 할까요?"
+                })
+            );
+            assert_eq!(
+                snapshot.question_options.len(),
+                if with_options { 2 } else { 0 }
+            );
+            if with_options {
+                assert_eq!(snapshot.question_options[0].label, "Inspect");
+                assert!(snapshot.question_options[0].recommended);
+            }
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts.len(), if enabled { 2 } else { 1 });
+            assert_eq!(
+                report
+                    .attempts
+                    .iter()
+                    .map(|a| a.submitted_turns.unwrap())
+                    .sum::<u64>(),
+                if enabled { 2 } else { 1 }
+            );
+            // The same reply storage accepts either a card label or a free-form answer.
+            let answer = if with_options {
+                "Inspect"
+            } else {
+                "새 요구사항을 먼저 확인해 줘"
+            };
+            p.store.send_message_at(
+                p.task.id,
+                "choice-reply",
+                answer,
+                Some(snapshot.workflow_revision),
+            )?;
+            lead_response(&p, lead_supervision::complete())?;
+            models.advance(&mut p, &mut Host::new())?;
+            let submitted = serde_json::from_slice::<serde_json::Value>(&fs::read(
+                p.root.path().join("codex/turn-params"),
+            )?)?
+            .to_string();
+            assert!(submitted.contains("다음에 무엇을 할까요?"));
+            if with_options {
+                assert!(submitted.contains("Review the result."));
+            }
+            assert_eq!(p.store.user_messages(p.task.id, 0, 10)?[0].text, answer);
+            assert!(suggestion_snapshot(&p, &models)?
+                .question_options
+                .is_empty());
+        }
+    }
     Ok(())
 }

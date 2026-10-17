@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-const MESSAGE_LIMIT: usize = 16 * 1024;
+pub(crate) const MESSAGE_LIMIT: usize = 16 * 1024;
 const CONTEXT_LIMIT: usize = 64 * 1024;
 
 /// The reply was rejected before receipt because its displayed question changed.
@@ -365,10 +365,21 @@ impl Store {
             Some(if let Some(limit) = &limit {
                 limit.text()
             } else {
-                flow["action"]["question"]
+                let question = flow["action"]["question"]
                     .as_str()
-                    .context("missing question")?
-                    .to_owned()
+                    .context("missing question")?;
+                let options = &flow["action"]["options"];
+                // A label alone may be ambiguous after an unsent edit, another
+                // message or a model switch replaces the workflow's feedback.
+                // Keep choices in the existing durable reply context and budget.
+                if options
+                    .as_array()
+                    .is_some_and(|options| !options.is_empty())
+                {
+                    format!("{question}\nOptions: {options}")
+                } else {
+                    question.to_owned()
+                }
             })
         } else {
             None
