@@ -181,7 +181,9 @@ struct WorkspaceView: View {
               action: "Move to Trash"
             ) { model.trashTask(task.id) }
           }
-          TrunkView(items: model.trunk, inspect: model.inspect, usage: model.report, column: column(id))
+          TrunkView(
+            items: model.trunk, inspect: model.inspect, usage: model.report,
+            account: { attempt in model.taskAccountLabel(attempt: attempt) }, column: column(id))
             .id(id)
           VStack(alignment: .leading, spacing: 10) {
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
@@ -272,6 +274,9 @@ struct TaskInfo: View {
               if let identity = member.model {
                 ProviderMark(provider: identity.provider, size: 6)
                 Text(identity.model).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
+                if let account = model.taskAccountLabel(identity) {
+                  Text("· \(account)").font(Typeface.text(11)).foregroundStyle(Palette.fog).lineLimit(1)
+                }
               }
               if let effort = member.effort, case .level(let level) = effort {
                 Text(level).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
@@ -298,7 +303,7 @@ struct TaskInfo: View {
       }
       if let report = model.report, !report.tokens.isEmpty {
         section("Usage") {
-          TaskUsageView(report: report) { model.roleLabel($0).name }
+          TaskUsageView(report: report, account: { model.taskAccountLabel($0) }) { model.roleLabel($0).name }
         }
       }
     }
@@ -315,6 +320,7 @@ struct TaskInfo: View {
 // Usage of the task so far; the detail opens below it.
 private struct TaskUsageView: View {
   let report: TaskUsageReport
+  let account: (ModelIdentity) -> String?
   let roleName: (String) -> String
   @State private var expanded = false
   var body: some View {
@@ -331,7 +337,7 @@ private struct TaskUsageView: View {
       .buttonStyle(.tactile)
       if expanded {
         VStack(alignment: .leading, spacing: 12) {
-          ForEach(report.rows) { row in UsageRow(row: row, roleName: roleName) }
+          ForEach(report.rows) { row in UsageRow(row: row, account: account(row.id.assigned), roleName: roleName) }
         }
         .padding(.leading, 20).textSelection(.enabled)
       }
@@ -343,6 +349,7 @@ private struct TaskUsageView: View {
 
 private struct UsageRow: View {
   let row: TaskUsageReport.Row
+  let account: String?
   let roleName: (String) -> String
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -351,6 +358,7 @@ private struct UsageRow: View {
         Text(row.roleLabel == row.id.role ? roleName(row.id.role) : row.roleLabel)
           .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
         Text(row.modelLabel).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.ink)
+        if let account { Text("· \(account)").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
         if row.incomplete { CutTag(text: "Incomplete") }
         Spacer(minLength: 8)
         pair("Calls", row.callsLabel)

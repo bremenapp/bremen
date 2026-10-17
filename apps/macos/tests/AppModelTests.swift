@@ -93,6 +93,7 @@ final class FakeNative: NativeCalling {
     checkQueuedMessageEdits()
     checkCrewDeletion()
     checkAccountRenameAndRemoval()
+    checkTaskAccountLabels()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -270,6 +271,27 @@ private func checkNewDraft() {
 
 // Deleting the default with several crews left sends the user's replacement;
 // the reply alone updates the crew list and the default.
+@MainActor
+private func checkTaskAccountLabels() {
+  let model = AppModel(native: FakeNative())
+  func attempt(_ id: Int, _ account: String, _ label: String?) -> String {
+    #"{"submitted_turns":1,"attempt":{"id":\#(id),"account_label":\#(label.map { "\"\($0)\"" } ?? "null"),"assignment":{"role":"implementation","model":{"provider":"openai","account":"\#(account)","product":"codex","model":"m"},"billing":"Subscription","selection":null},"ended_ms":1,"outcome":null,"stop":null},"usage":[]}"#
+  }
+  func report(_ attempts: [String], labels: String = "[]") -> TaskUsageReport {
+    fixtureDecode(TaskUsageReport.self, fixtureJSON(#"{"account_labels":\#(labels),"attempts":[\#(attempts.joined(separator: ","))],"tokens":[]}"#))
+  }
+  // Each attempt keeps the name it ran under; Home's current names are not used.
+  model.report = report([attempt(1, "a", "Work"), attempt(2, "b", "Personal")])
+  precondition(model.taskAccountLabel(attempt: 1) == "Work" && model.taskAccountLabel(attempt: 2) == "Personal")
+  // An unrecorded attempt falls back to the task's initial names, else nothing.
+  model.report = report([attempt(1, "a", nil), attempt(2, "b", nil)],
+    labels: #"[{"provider":"openai","account":"a","product":"codex","label":"Work"}]"#)
+  precondition(model.taskAccountLabel(attempt: 1) == "Work" && model.taskAccountLabel(attempt: 2) == nil)
+  // One account needs no name.
+  model.report = report([attempt(1, "a", "Work")])
+  precondition(model.taskAccountLabel(attempt: 1) == nil)
+}
+
 @MainActor
 private func checkAccountRenameAndRemoval() {
   let native = FakeNative()

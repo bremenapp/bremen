@@ -972,6 +972,42 @@ struct NewTaskDraft: Equatable {
 }
 
 // A saved crew has a name; an ad hoc pick does not.
+// CLI rows use the adapter IDs; usage, plans and limits use model provider IDs.
+enum ProviderID {
+  static func usage(_ cli: String) -> String {
+    switch cli {
+    case "codex": "openai"
+    case "claude": "anthropic"
+    case "gemini": "google"
+    default: cli
+    }
+  }
+}
+
+extension AppModel {
+  // The name saved with the open task for the account it ran on, shown once the
+  // provider has several. Names survive renames and removal; Home's are never used.
+  func taskAccountLabel(_ identity: ModelIdentity, attempt: Int64? = nil) -> String? {
+    guard let report else { return nil }
+    let match = report.attempts.last { item in
+      attempt.map { item.attempt.id == $0 } ?? (item.attempt.assignment.model == identity)
+    }
+    let label = match?.attempt.account_label
+      ?? report.account_labels?.first {
+        $0.provider == identity.provider && $0.account == identity.account && $0.product == identity.product
+      }?.label
+    guard let label else { return nil }
+    let seen = Set(report.attempts.map(\.attempt.assignment.model).filter { $0.provider == identity.provider }.map(\.account))
+      .union((report.account_labels ?? []).filter { $0.provider == identity.provider }.map(\.account))
+    return seen.count > 1 || (home?.clients ?? []).filter { ProviderID.usage($0.provider) == identity.provider && $0.account != nil }.count > 1 ? label : nil
+  }
+  func taskAccountLabel(attempt: Int64) -> String? {
+    guard let identity = report?.attempts.first(where: { $0.attempt.id == attempt })?.attempt.assignment.model
+    else { return nil }
+    return taskAccountLabel(identity, attempt: attempt)
+  }
+}
+
 struct TaskCrew: Equatable {
   struct Member: Equatable {
     let symbol: RoleSymbol
