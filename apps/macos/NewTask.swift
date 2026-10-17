@@ -94,6 +94,14 @@ struct NewTaskScreen: View {
             .foregroundStyle(Palette.red).textSelection(.enabled)
         }
         composer
+        if unconnected {
+          HStack(spacing: 8) {
+            Text("No provider connected").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Button("Connect…") { SettingsWindowController.shared.show(model) }
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          }
+          .padding(.horizontal, 8)
+        }
         if let warning = uncommittedWarning {
           Label(warning, systemImage: "exclamationmark.triangle")
             .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.horizontal, 8)
@@ -276,10 +284,13 @@ struct NewTaskScreen: View {
   }
 
   private var sendable: Bool {
-    model.opened && !model.busy && model.creation == nil
+    model.opened && !model.busy && model.creation == nil && !unconnected
       && selection != nil
       && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
+
+  // Nothing can run until a provider is connected.
+  private var unconnected: Bool { model.home?.clients.isEmpty == true }
 
   private var uncommittedWarning: String? {
     guard model.creation == nil, let count = model.projectInfo?.git?.uncommitted, count > 0

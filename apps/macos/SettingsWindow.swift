@@ -142,8 +142,13 @@ private struct ProviderAccounts: View {
           } else {
             Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
           }
-          SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
-            .disabled(busyElsewhere || model.busy)
+          // A first connection can wait on the browser indefinitely; it must be stoppable here.
+          if let progress, progress.stage != .connected, progress.stage != .failed {
+            SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+          } else {
+            SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
+              .disabled(busyElsewhere || model.busy)
+          }
         } else if multiple {
           Button {
             label = ""
