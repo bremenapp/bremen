@@ -129,7 +129,6 @@ private struct Branch: Shape {
 private struct RoleModels: View {
   @ObservedObject var model: AppModel
   @State private var more = false
-  @State private var recommending = false
 
   private var defaultTeam: ExecutionSnapshot? {
     model.savedTeams.first { $0.reference.id == model.home?.default_team.id }
@@ -163,12 +162,6 @@ private struct RoleModels: View {
             .buttonStyle(.tactile(.ghost, radius: 7))
           }
           Spacer()
-          SoftButton(title: "모델 추천") { recommending = true }
-            .disabled(model.crews?.models.isEmpty ?? true)
-            .tip("연결한 모델이 역할마다 모델과 effort를 골라요. 고른 것만 적용해요")
-            .popover(isPresented: $recommending, arrowEdge: .bottom) {
-              RecommendStart(model: model) { recommending = false }
-            }
         }
       }
     }

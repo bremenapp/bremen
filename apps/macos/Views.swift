@@ -177,12 +177,6 @@ struct WorkspaceView: View {
             if let notice = model.startNotices[id] {
               ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
             }
-            if model.recommendationReadyTask == id {
-              Button("역할 추천 확인") {
-                model.previewRoleRecommendations(id)
-                crewOpen = true
-              }
-            }
             ResponseCard(model: model)
             Composer(model: model)
           }
@@ -307,7 +301,7 @@ private struct TaskInfo: View {
                 .foregroundStyle(Palette.black).lineLimit(1)
               Spacer(minLength: 6)
               if let identity = member.model {
-                Circle().fill(Palette.provider(identity.provider)).frame(width: 6, height: 6)
+                ProviderMark(provider: identity.provider, size: 6)
                 Text(identity.model).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
               }
               if let effort = member.effort, case .level(let level) = effort {
@@ -384,7 +378,7 @@ private struct UsageRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 8) {
-        Circle().fill(Palette.provider(row.id.assigned.provider)).frame(width: 6, height: 6)
+        ProviderMark(provider: row.id.assigned.provider, size: 6)
         Text(row.roleLabel == row.id.role ? roleName(row.id.role) : row.roleLabel)
           .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
         Text(row.modelLabel).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.ink)

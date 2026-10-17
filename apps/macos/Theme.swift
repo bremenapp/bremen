@@ -33,10 +33,13 @@ enum Palette {
   static let checkFailure = rgb(0xFF8B7E)
   static let checkFailureEdge = rgb(0xFF6B5B)
 
+  // Google's four colors, which the Antigravity mark also draws from.
+  static let google: [Color] = [rgb(0x4285F4), rgb(0xEA4335), rgb(0xFBBC04), rgb(0x34A853)]
   static func provider(_ id: String) -> Color {
     switch id {
     case "anthropic", "claude": rgb(0xD97757)
-    case "openai", "codex": rgb(0x10A37F)
+    // Codex's current product gradient, not ChatGPT's older green.
+    case "openai", "codex": rgb(0x6F62CD)
     case "google", "gemini", "antigravity": rgb(0x4285F4)
     default: faint
     }

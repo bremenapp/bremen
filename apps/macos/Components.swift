@@ -423,14 +423,54 @@ struct ModelMenuItems: View {
   private static var cache: [String: NSImage] = [:]
   static func image(_ provider: String) -> Image {
     if let image = cache[provider] { return Image(nsImage: image) }
-    let color = NSColor(Palette.provider(provider))
+    let colors = ProviderMark.multicolor(provider)
+      ? Palette.google.map { NSColor($0) } : [NSColor(Palette.provider(provider))]
     let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
-      color.setFill()
-      NSBezierPath(ovalIn: rect.insetBy(dx: 2.5, dy: 2.5)).fill()
+      let dot = rect.insetBy(dx: 2.5, dy: 2.5)
+      let center = NSPoint(x: dot.midX, y: dot.midY)
+      for (index, color) in colors.enumerated() {
+        color.setFill()
+        let path = NSBezierPath()
+        if colors.count == 1 {
+          path.appendOval(in: dot)
+        } else {
+          let start = 90 - CGFloat(index) * 360 / CGFloat(colors.count)
+          path.move(to: center)
+          path.appendArc(
+            withCenter: center, radius: dot.width / 2, startAngle: start,
+            endAngle: start - 360 / CGFloat(colors.count), clockwise: true)
+          path.close()
+        }
+        path.fill()
+      }
       return true
     }
     image.isTemplate = false
     cache[provider] = image
     return Image(nsImage: image)
+  }
+}
+
+// A provider's dot: one color, or Google's four for Antigravity.
+struct ProviderMark: View {
+  let provider: String
+  var size: CGFloat = 6
+  static func multicolor(_ provider: String) -> Bool {
+    ["google", "gemini", "antigravity"].contains(provider)
+  }
+  var body: some View {
+    Group {
+      if Self.multicolor(provider) {
+        Circle().fill(
+          AngularGradient(
+            stops: Palette.google.enumerated().flatMap { index, color in
+              [Gradient.Stop(color: color, location: Double(index) / 4),
+               Gradient.Stop(color: color, location: Double(index + 1) / 4)]
+            }, center: .center, angle: .degrees(-90)))
+      } else {
+        Circle().fill(Palette.provider(provider))
+      }
+    }
+    .frame(width: size, height: size)
   }
 }
