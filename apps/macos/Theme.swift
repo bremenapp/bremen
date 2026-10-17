@@ -19,6 +19,26 @@ enum Palette {
   static let lime = rgb(0xC4F042)
   static let red = dynamic(light: 0xE0442F, dark: 0xFF6B5B)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x4CC27A)
+  static let meter = rgb(0x5C5C5C)
+
+  // Lime stays lime in both appearances, so its ink stays black.
+  static let onLime = rgb(0x000000)
+
+  // Black surfaces with light content: the review launcher and selected tab, the
+  // Default badge, and the approval and stop cards. Their content colors are made
+  // for a dark fill, so the dark appearance only lifts the fill off the window;
+  // the final dark palette is still open.
+  enum Solid {
+    static let fill = Palette.dynamic(light: 0x000000, dark: 0x2C2F34)
+    static let text = Palette.rgb(0xFFFFFF)
+    static let detail = Palette.rgb(0xD9D9D9)
+    static let secondary = Palette.rgb(0xC9C9C9)
+    static let muted = Palette.rgb(0xA3A3A3)
+    static let edge = Palette.rgb(0x666666)
+    static let inset = Palette.rgb(0x1F1F1F)
+    static let added = Palette.rgb(0x7DE3A8)
+    static let deleted = Palette.rgb(0xFF8F80)
+  }
 
   // The lead trunk and role branches.
   static let trunk = dynamic(light: 0x22252A, dark: 0xC9CDD3)

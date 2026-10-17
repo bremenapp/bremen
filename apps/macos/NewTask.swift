@@ -383,7 +383,7 @@ private struct CreationThread: View {
           Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.fog)
         } else if now && !stopping {
           // Lime marks what is happening now, as on the sidebar and trunk.
-          Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 1.2))
+          Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
             .frame(width: 9, height: 9)
         } else {
           Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
@@ -484,8 +484,8 @@ private struct CrewPicker: View {
               .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.faint)
             Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if team.reference.id == model.home?.default_team.id {
-              Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(.white)
-                .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Color.black))
+              Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.Solid.text)
+                .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.Solid.fill))
             }
             Spacer(minLength: 8)
             HStack(spacing: 6) {
