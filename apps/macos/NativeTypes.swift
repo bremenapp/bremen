@@ -694,6 +694,8 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let project: String
   let workspace: String
   @RequiredNullable var status: TaskStatus?
+  // Last stored activity at the latest Home snapshot. Home refreshes on task,
+  // account and crew state changes; text chunks update the task view alone.
   @RequiredNullable var last_activity_ms: Int64?
   let id: Int64
   let request: String
@@ -1583,4 +1585,14 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     }.joined(separator: "  |  ")
   }
   static func count(_ value: Int64?) -> String { value.map(String.init) ?? "Not reported" }
+}
+
+// Live execution ownership across every page, project and detached view.
+// A pending approval still owns a running worker. Creation and connection work
+// can also be interrupted by shutdown, even before a task is ready to display.
+struct ShutdownStatus: Decodable, Sendable {
+  let running_tasks: UInt64
+  let creating_task: Bool
+  let connecting: Bool
+  var needsConfirmation: Bool { running_tasks > 0 || creating_task || connecting }
 }

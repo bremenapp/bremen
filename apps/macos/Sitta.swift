@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private var terminating = false
   // The user chose to stop running work in the quit dialog.
   private var quitConfirmed = false
+  private var quitDialog = false
   private var badge: AnyCancellable?
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
@@ -126,36 +127,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     return true
   }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard !quitDialog else { return .terminateCancel }
     guard !terminating else { return .terminateLater }
-    // Quitting stops running work, so ask first (canvas board 13). Closing the
-    // window does not stop anything.
-    let active = model.taskRows.filter { [.running, .stopping, .waiting].contains($0.status?.kind) }.count
-    if active > 0 && !quitConfirmed {
-      showWindow()
-      modal.present {
-        DialogCard(
-          title: "Stop \(active) running tasks and quit?",
-          message: "Closing the window keeps them running. Quitting stops them, and you can pick up where they stopped next time."
-        ) {
-          Button("Cancel") { self.modal.dismiss() }
-            .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
-          Button("Close Window Only") {
-            self.closeNoticeShown = true
-            self.modal.dismiss()
-            self.window?.close()
-          }
-          .buttonStyle(DialogButton(kind: .secondary))
-          Button("Stop and Quit") {
-            self.quitConfirmed = true
-            self.modal.dismiss()
-            NSApp.terminate(nil)
-          }
-          .buttonStyle(DialogButton(kind: .primary)).keyboardShortcut(.defaultAction)
+    terminating = true
+    if quitConfirmed || model.closing {
+      finishQuit(sender)
+    } else {
+      model.checkShutdown { [weak self] result in
+        guard let self else { return }
+        switch result {
+        case .failure(let failure):
+          self.terminating = false
+          sender.reply(toApplicationShouldTerminate: false)
+          self.showQuitError("Couldn't check running work", failure.message)
+        case .success(let state):
+          if state.needsConfirmation {
+            self.terminating = false
+            sender.reply(toApplicationShouldTerminate: false)
+            self.confirmQuit(state)
+          } else { self.finishQuit(sender) }
         }
       }
-      return .terminateCancel
     }
-    terminating = true
+    return .terminateLater
+  }
+  private func confirmQuit(_ state: ShutdownStatus) {
+    quitDialog = true
+    showWindow()
+    modal.present(onDismiss: { [weak self] in
+      guard let self else { return }
+      self.quitDialog = false
+      if !self.quitConfirmed { self.model.cancelShutdownCheck() }
+    }) {
+      DialogCard(
+        title: state.running_tasks > 0
+          ? "Stop \(state.running_tasks) running tasks and quit?" : "Stop active work and quit?",
+        message: "Quitting stops running tasks, task creation and account connection. Closing the window keeps them running."
+      ) {
+        Button("Cancel") {
+          self.modal.dismiss()
+        }
+        .buttonStyle(DialogButton(kind: .secondary)).keyboardShortcut(.cancelAction)
+        Button("Close Window Only") {
+          self.closeNoticeShown = true
+          self.modal.dismiss()
+          self.window?.close()
+        }
+        .buttonStyle(DialogButton(kind: .secondary))
+        Button("Stop and Quit") {
+          self.quitConfirmed = true
+          self.modal.dismiss()
+          NSApp.terminate(nil)
+        }
+        .buttonStyle(DialogButton(kind: .primary)).keyboardShortcut(.defaultAction)
+      }
+    }
+  }
+  private func finishQuit(_ sender: NSApplication) {
     model.shutdown { [weak self] success in
       guard let self else { return }
       if success {
@@ -164,16 +192,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         self.terminating = false
         self.quitConfirmed = false
         sender.reply(toApplicationShouldTerminate: false)
-        self.showWindow()
-        let alert = NSAlert()
-        alert.messageText = "Couldn't save the full stop state"
-        alert.informativeText =
-          (self.model.error ?? "") + "\nSitta didn't quit. Fix the cause, then choose Quit Sitta again."
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        self.showQuitError("Couldn't save the full stop state",
+          (self.model.error ?? "") + "\nSitta didn't quit. Fix the cause, then choose Quit Sitta again.")
       }
     }
-    return .terminateLater
+  }
+  private func showQuitError(_ title: String, _ detail: String) {
+    showWindow()
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = detail
+    alert.addButton(withTitle: "OK")
+    alert.runModal()
   }
   private func installMenus() {
     let bar = NSMenu()

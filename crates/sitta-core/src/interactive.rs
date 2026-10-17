@@ -197,7 +197,7 @@ impl State {
         self.revision += 1;
         self.changed_ms = crate::store::now().ok();
         if let Some(changes) = &self.changes {
-            changes.notify();
+            changes.notify(crate::changes::ChangeKind::Overview);
         }
     }
 }
@@ -704,11 +704,28 @@ fn wait_for_reset(
     reason: &str,
     changed: impl FnOnce() -> bool,
 ) -> bool {
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64)
-    };
+    wait_for_reset_with_clock(
+        shared,
+        resets_ms,
+        reason,
+        changed,
+        || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64)
+        },
+        std::time::Duration::from_secs(30),
+    )
+}
+
+fn wait_for_reset_with_clock(
+    shared: &Shared,
+    resets_ms: i64,
+    reason: &str,
+    changed: impl FnOnce() -> bool,
+    now: impl Fn() -> i64,
+    clock_check_interval: std::time::Duration,
+) -> bool {
     let wake = resets_ms
         .saturating_add(RESET_MARGIN_MS)
         .max(now().saturating_add(MIN_RETRY_MS));
@@ -736,7 +753,13 @@ fn wait_for_reset(
         }
         state = shared
             .ready
-            .wait_timeout(state, std::time::Duration::from_millis(remaining as u64))
+            // Relative condition-variable waits do not follow wall-clock
+            // corrections or suspended time on every platform. Recheck only
+            // the clock; leave provider usage checks to the resumed worker.
+            .wait_timeout(
+                state,
+                std::time::Duration::from_millis(remaining as u64).min(clock_check_interval),
+            )
             .unwrap()
             .0;
     }

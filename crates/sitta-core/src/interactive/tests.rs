@@ -76,7 +76,7 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let _subscription = original.store.observe_changes(move || {
+    let _subscription = original.store.observe_changes(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
     });
     let mut host = InteractiveHost {
@@ -236,6 +236,76 @@ fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
     let shared = Shared::default();
     assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));
     assert!(shared.state.lock().unwrap().waiting_until.is_none());
+}
+
+#[test]
+fn quota_wait_rechecks_wall_clock_without_notifications_or_repeated_admission_checks() {
+    use std::sync::{
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    // Cover a future reset and a stale reset that must retain the retry margin.
+    for reset in [3_700_000, 50_000] {
+        let shared = Arc::new(Shared::default());
+        let clock = Arc::new(AtomicI64::new(100_000));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let waiting = shared.clone();
+        let time = clock.clone();
+        let admissions = checks.clone();
+        let (done, result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let resume = wait_for_reset_with_clock(
+                &waiting,
+                reset,
+                "five_hour",
+                || {
+                    admissions.fetch_add(1, Ordering::SeqCst);
+                    false
+                },
+                || time.load(Ordering::SeqCst),
+                Duration::from_millis(5),
+            );
+            done.send(resume).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let (deadline, revision) = loop {
+            let state = shared.state.lock().unwrap();
+            if let Some(deadline) = state.waiting_until {
+                break (deadline, state.revision);
+            }
+            drop(state);
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(
+            deadline,
+            (reset + RESET_MARGIN_MS).max(100_000 + MIN_RETRY_MS)
+        );
+        // A backward correction must not resume work or change displayed state.
+        clock.store(10_000, Ordering::SeqCst);
+        assert!(result.recv_timeout(Duration::from_millis(30)).is_err());
+        clock.store(deadline - 1, Ordering::SeqCst);
+        assert!(result.recv_timeout(Duration::from_millis(30)).is_err());
+        assert_eq!(shared.state.lock().unwrap().revision, revision);
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+        // No message, policy change or condition-variable signal accompanies
+        // this forward correction. The clock check alone must end the wait.
+        clock.store(deadline, Ordering::SeqCst);
+        let resumed = result.recv_timeout(Duration::from_secs(2));
+        if resumed.is_err() {
+            shared.state.lock().unwrap().closed = true;
+            shared.ready.notify_all();
+        }
+        worker.join().unwrap();
+        assert!(resumed.unwrap());
+        let state = shared.state.lock().unwrap();
+        assert!(
+            state.waiting_until.is_none() && state.reset_ms.is_none() && state.status.is_none()
+        );
+    }
 }
 
 #[test]

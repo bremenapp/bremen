@@ -3,19 +3,23 @@ import Foundation
 
 @MainActor
 final class FakeNative: NativeCalling {
-  var changeHandler: (@MainActor @Sendable () -> Void)?
-  func setChangeHandler(_ handler: (@MainActor @Sendable () -> Void)?) { changeHandler = handler }
+  var changeHandler: (@MainActor @Sendable (ChangeHints) -> Void)?
+  func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?) { changeHandler = handler }
   struct Pending {
     let request: JSON
     let completion: @MainActor @Sendable (Result<JSON, NativeFailure>) -> Void
   }
   var pending: [Pending] = []
+  var sent: [JSON] = []
+  func count(_ op: String) -> Int { pending.filter { $0.request["op"].text == op }.count }
+  func sentCount(_ op: String) -> Int { sent.filter { $0["op"].text == op }.count }
   func call<Request: NativeRequest>(
     _ request: Request,
     completion: @escaping @MainActor @Sendable (Result<Request.Reply, NativeFailure>) -> Void
   ) {
     let encoded = try! JSONEncoder().encode(RequestEnvelope(request: request))
     let value = try! JSONDecoder().decode(JSON.self, from: encoded)
+    sent.append(value)
     pending.append(
       Pending(request: value) { result in
         do {
@@ -87,7 +91,6 @@ final class FakeNative: NativeCalling {
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkLimitAnswer()
     checkUsageAccountSelection()
-    checkSidebarRefresh()
     checkNewDraft()
     checkTrunkWaitsForExecution()
     checkQueuedMessageEdits()
@@ -102,6 +105,14 @@ final class FakeNative: NativeCalling {
     checkUnboundReceiptWhenQuestionAppears()
     checkExistingConnectionRecovery()
     try await checkChangeRefresh()
+    try await checkGlobalRefresh()
+    try await checkRefreshRecovery()
+    try await checkAuxiliaryReadRecovery()
+    try await checkStaleRecovery()
+    try await checkCreationRefreshRecovery()
+    try await checkCreationRetryAfterQuitCancel()
+    checkHiddenSettings()
+    try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
@@ -187,35 +198,6 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
-}
-
-// Home is not polled, so the open task's state change rereads it for the
-// sidebar; an unchanged state does not.
-@MainActor
-private func checkSidebarRefresh() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.openTask(1)
-  func state(running: Bool, status: String?) -> JSON {
-    guard case .object(var fields) = view("s"), case .object(var control) = fields["control"] else {
-      preconditionFailure()
-    }
-    control["running"] = .bool(running)
-    control["status"] = status.map(JSON.string) ?? .null
-    fields["control"] = .object(control)
-    return .object(fields)
-  }
-  native.reply("open_task", state(running: true, status: nil))
-  let homeRequests = { native.pending.filter { $0.request["op"].text == "home" }.count }
-  model.poll()
-  native.reply("poll", state(running: true, status: nil))
-  precondition(homeRequests() == 0)
-  model.poll()
-  native.reply("poll", state(running: false, status: "작업을 완료했습니다"))
-  precondition(homeRequests() == 1)
 }
 
 // The trunk waits for the task's execution snapshot, which names the Lead, so
@@ -500,10 +482,10 @@ private func checkChangeRefresh() async throws {
   model.openTask(1)
   native.reply("open_task", view("one"))
   // Initial catch-up and a burst share one read, rather than one per event.
-  for _ in 0..<1000 { native.changeHandler?() }
+  for _ in 0..<1000 { native.changeHandler?(.task) }
   try await Task.sleep(nanoseconds: 200_000_000)
   precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
-  for _ in 0..<1000 { native.changeHandler?() }
+  for _ in 0..<1000 { native.changeHandler?(.task) }
   try await Task.sleep(nanoseconds: 150_000_000)
   precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
   native.reply("poll", view("one", report: fixtureUsage(10)))
@@ -514,20 +496,20 @@ private func checkChangeRefresh() async throws {
   try await Task.sleep(nanoseconds: 1_100_000_000)
   precondition(!native.pending.contains { $0.request["op"].text == "poll" })
   model.action(.run)
-  native.changeHandler?()
+  native.changeHandler?(.task)
   try await Task.sleep(nanoseconds: 150_000_000)
   precondition(!native.pending.contains { $0.request["op"].text == "poll" })
   native.reply("action", view("one"))
   native.reply("poll", view("one"))
   model.browsingHistory = true
-  native.changeHandler?()
+  native.changeHandler?(.task)
   try await Task.sleep(nanoseconds: 200_000_000)
   precondition(native.request("poll")["state_only"].flag)
   native.reply("poll", view("one", report: fixtureUsage(20)))
   precondition(model.report?.tokens.first?.tokens.input_tokens == 20)
   model.poll()
   model.detached()
-  precondition(native.changeHandler == nil)
+  precondition(native.changeHandler != nil)
   native.reply("poll", view("stale"))
   native.reply("detach", .object(["detached": .bool(true)]))
   try await Task.sleep(nanoseconds: 150_000_000)
@@ -539,6 +521,369 @@ private func checkChangeRefresh() async throws {
   model.shutdown { _ in }
   precondition(native.changeHandler == nil)
   native.reply("shutdown", .object(["stopped": .bool(true)]))
+}
+
+@MainActor
+private func waitForRequest(_ native: FakeNative, _ op: String, file: StaticString = #file, line: UInt = #line) async throws {
+  let deadline = ContinuousClock.now + .seconds(3)
+  while native.count(op) == 0 && ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  precondition(native.count(op) == 1, "Expected one outstanding \(op) request", file: file, line: line)
+}
+
+@MainActor
+private func stopFixture(_ model: AppModel, _ native: FakeNative) {
+  model.shutdown { success in precondition(success) }
+  native.reply("shutdown", .object(["stopped": .bool(true)]))
+}
+
+@MainActor
+private func checkGlobalRefresh() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  try await waitForRequest(native, "home")
+  native.reply("home", fixtureHome())
+  native.reply("storage", fixtureStorage())
+  precondition(model.selected == nil && native.count("poll") == 0)
+  model.detached()
+  native.reply("detach", .object(["detached": .bool(true)]))
+  precondition(native.changeHandler != nil)
+
+  guard case .object(var changed) = fixtureHome(tasks: [fixtureJSON(#"{"id":2,"request":"Background task","state":"Waiting","prepared":true,"workspace":"/tmp","project":"/tmp","status":{"kind":"response_needed","reason":"question"},"last_activity_ms":12}"#)]) else { preconditionFailure() }
+  changed["response_needed"] = .integer(3)
+  changed["usage"] = fixtureJSON(#"[{"provider":"openai","account":"a","plan":"pro","windows":[{"product":"codex","window":"300m","duration_minutes":300,"used_percent":81,"resets_ms":100,"observed_ms":12}]}]"#)
+  changed["connection"] = fixtureJSON(#"{"provider":"codex","stage":"connected","stages":["checking_login","connected"],"inheritance":[]}"#)
+  for _ in 0..<1000 { native.changeHandler?(.home) }
+  try await waitForRequest(native, "home")
+  native.changeHandler?(.home)
+  native.reply("home", .object(changed))
+  precondition(model.home?.response_needed == 3 && model.taskRows.first?.id == 2)
+  precondition(model.home?.usage.first?.windows.first?.used_percent == 81)
+  precondition(model.home?.connection?.stage == .connected)
+  try await waitForRequest(native, "home")
+  native.reply("home", .object(changed))
+  try await Task.sleep(for: .milliseconds(200))
+  precondition(native.count("home") == 0 && native.sentCount("poll") == 0)
+
+  // A final failed read must recover even if no further write produces a hint.
+  native.changeHandler?(.home)
+  try await waitForRequest(native, "home")
+  native.reply("home", error: "database temporarily unavailable")
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("home") == 0 && model.home?.response_needed == 3)
+  try await waitForRequest(native, "home")
+  changed["response_needed"] = .integer(4)
+  native.reply("home", .object(changed))
+  precondition(model.home?.response_needed == 4)
+  native.changeHandler?(.storage)
+  try await waitForRequest(native, "storage")
+  native.reply("storage", fixtureJSON(#"{"bytes":123,"measured_ms":12,"error":null}"#))
+  precondition(model.storage?.bytes == 123 && native.count("home") == 0)
+
+  model.shown()
+  native.reply("home", .object(changed))
+  model.openTask(1)
+  native.reply("open_task", view("scope"))
+  native.changeHandler?(.task)
+  try await waitForRequest(native, "poll")
+  native.reply("poll", view("scope"))
+  if native.count("home") > 0 { native.reply("home", .object(changed)) }
+  if native.count("storage") > 0 { native.reply("storage", fixtureStorage()) }
+  try await Task.sleep(for: .milliseconds(200))
+  let homeReads = native.sentCount("home")
+  for _ in 0..<1000 { native.changeHandler?(.task) }
+  try await waitForRequest(native, "poll")
+  native.reply("poll", view("scope"))
+  try await Task.sleep(for: .milliseconds(200))
+  precondition(native.sentCount("home") == homeReads && native.count("poll") == 0)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkRefreshRecovery() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var initial) = view("old") else { preconditionFailure() }
+  initial["timeline"] = fixturePage([fixtureEntry(1, text: "Saved progress")], seq: 1)
+  native.reply("open_task", .object(initial))
+  model.draft = "Preserve this message"
+  model.sendMessage()
+  let receipt = native.request("action")["action"]["message_id"]
+  native.reply("action", error: "Reply lost after message receipt")
+  model.poll()
+  let cursor = native.request("poll")["cursor"]
+  native.reply("poll", error: "Reopen the task view")
+  precondition(!model.connected && model.lastSequence == 1)
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("open_task") == 0)
+  try await waitForRequest(native, "open_task")
+  precondition(native.request("open_task")["task_id"] == .integer(1))
+  native.reply("open_task", view("renewed"))
+  precondition(model.connected && model.control?.session == "renewed")
+  precondition(model.lastSequence == 1 && model.events.first?.text == "Saved progress")
+  precondition(model.draft == "Preserve this message")
+  precondition(native.sentCount("action") == 1 && native.sentCount("prepare_task") == 0)
+  try await waitForRequest(native, "poll")
+  precondition(native.request("poll")["cursor"] == cursor)
+  precondition(native.request("poll")["session"].text == "renewed")
+  initial["control"] = fixtureControl("renewed")
+  native.reply("poll", .object(initial))
+  model.sendMessage()
+  precondition(native.request("action")["action"]["message_id"] == receipt)
+  native.reply("action", view("renewed"))
+  precondition(model.draft.isEmpty)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkStaleRecovery() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", view("first"))
+  model.poll()
+  native.reply("poll", error: "temporary failure")
+  try await waitForRequest(native, "open_task")
+  model.openTask(2)
+  precondition(native.count("open_task") == 2)
+  native.reply("open_task", view("stale-retry"))
+  precondition(model.selected == 2 && model.control == nil && !model.connected)
+  native.reply("open_task", view("second"))
+  model.poll()
+  native.reply("poll", error: "temporary failure")
+  try await waitForRequest(native, "open_task")
+  model.detached()
+  native.reply("open_task", view("hidden-retry"))
+  precondition(model.control?.session == "second" && !model.connected)
+  native.reply("detach", .object(["detached": .bool(true)]))
+  let reads = native.sentCount("open_task")
+  try await Task.sleep(for: .milliseconds(600))
+  precondition(native.sentCount("open_task") == reads)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkAuxiliaryReadRecovery() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var initial) = view("auxiliary") else { preconditionFailure() }
+  initial["timeline"] = fixturePage([fixtureEntry(1, text: "Preserved progress")], seq: 1)
+  native.reply("open_task", .object(initial))
+  native.reply("task_execution", error: "Temporary execution snapshot read failure")
+  native.reply("diff", error: "The workspace writer has not released its lock")
+  precondition(model.connected && model.changes == nil && model.taskCrew == nil)
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("task_execution") == 0 && native.count("diff") == 0)
+  // No new chapter or native notification is required to recover these panes.
+  try await waitForRequest(native, "task_execution")
+  try await waitForRequest(native, "diff")
+  let execution = fixtureJSON(#"""
+    {"reference":{"id":1,"revision":1},"config":{"name":"Recovered crew","instructions":"","permission_contract":"per_call",
+     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
+     "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
+       "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,
+       "effort_requires_selection":false,"execution":{"model":null,"effort":null}}],
+     "composition":"saved_team","runtime_models":null}}
+    """#)
+  let diff = fixtureJSON(#"""
+    {"location":{"mode":"current","project":"/tmp","path":"/tmp"},"baseline_available":true,
+     "files":[{"path":[97],"display_path":"a","status":"modified","additions":1,"deletions":0,"patch":null,"patch_omitted":true}]}
+    """#)
+  native.reply("task_execution", execution)
+  native.reply("diff", diff)
+  precondition(model.taskCrew?.name == "Recovered crew" && model.roleLabel("writing").name == "Writing")
+  precondition(model.changes?.files.first?.display_path == "a")
+  precondition(model.lastSequence == 1 && model.events.first?.text == "Preserved progress")
+  precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 1)
+  try await Task.sleep(for: .milliseconds(200))
+  precondition(native.count("task_execution") == 0 && native.count("diff") == 0)
+
+  // Historical browsing only polls State, so it cannot recreate lost auxiliary
+  // reads through applyView after a cancelled quit check.
+  model.openTask(2)
+  native.reply("open_task", view("history-auxiliary"))
+  model.browsingHistory = true
+  precondition(native.count("task_execution") == 1 && native.count("diff") == 1)
+  model.checkShutdown { result in
+    guard case .success(let state) = result else { preconditionFailure() }
+    precondition(state.needsConfirmation)
+  }
+  native.reply("task_execution", execution)
+  native.reply("diff", diff)
+  precondition(model.closing && model.taskCrew == nil && model.changes == nil)
+  native.reply("shutdown_status", fixtureShutdownStatus(running: 1))
+  model.cancelShutdownCheck()
+  try await waitForRequest(native, "poll")
+  precondition(native.request("poll")["state_only"].flag)
+  native.reply("poll", view("history-auxiliary"))
+  try await waitForRequest(native, "task_execution")
+  try await waitForRequest(native, "diff")
+  precondition(native.request("task_execution")["task_id"] == .integer(2))
+  precondition(native.request("diff")["task_id"] == .integer(2))
+  native.reply("task_execution", execution)
+  native.reply("diff", diff)
+  precondition(model.browsingHistory && model.taskCrew?.name == "Recovered crew")
+  precondition(model.changes?.files.first?.display_path == "a")
+  precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 2)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkHiddenSettings() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.detached()
+  native.reply("detach", .object(["detached": .bool(true)]))
+  model.setLimits([
+    (provider: "openai", account: "first", limits: ["300m": 80]),
+    (provider: "openai", account: "second", limits: ["300m": 70]),
+  ])
+  precondition(native.request("set_limits")["account"].text == "first")
+  native.reply("set_limits", fixtureHome())
+  precondition(native.request("set_limits")["account"].text == "second")
+  native.reply("set_limits", fixtureHome())
+  precondition(!model.busy && native.sentCount("set_limits") == 2)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkCreationRefreshRecovery() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.newRequest = "Keep preparing this task"
+  model.createTask {}
+  native.reply("create_crew_task", fixtureJSON(#"{"operation_id":"retry-creation","state":"creating"}"#))
+  model.detached()
+  native.reply("detach", .object(["detached": .bool(true)]))
+  for _ in 0..<1000 { native.changeHandler?(.task) }
+  precondition(native.count("poll_task_creation") == 1)
+  native.reply("poll_task_creation", error: "Temporary creation status failure")
+  for _ in 0..<1000 { native.changeHandler?(.task) }
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("poll_task_creation") == 0 && model.creation?.active == true)
+  try await waitForRequest(native, "poll_task_creation")
+  precondition(native.request("poll_task_creation")["operation_id"].text == "retry-creation")
+  native.reply("poll_task_creation", fixtureJSON(#"{"operation_id":"retry-creation","state":"cancelled"}"#))
+  precondition(model.creation == nil && model.newRequest == "Keep preparing this task")
+  let reads = native.sentCount("poll_task_creation")
+  try await Task.sleep(for: .milliseconds(1100))
+  precondition(native.sentCount("poll_task_creation") == reads)
+  precondition(native.sentCount("create_crew_task") == 1 && native.sentCount("action") == 0)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkCreationRetryAfterQuitCancel() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.newRequest = "Keep preparing after cancelling Quit"
+  model.createTask {}
+  native.reply("create_crew_task", fixtureJSON(#"{"operation_id":"quit-creation","state":"creating"}"#))
+  native.changeHandler?(.task)
+  precondition(native.count("poll_task_creation") == 1)
+  model.checkShutdown { result in
+    guard case .success(let state) = result else { preconditionFailure() }
+    precondition(state.creating_task && state.needsConfirmation)
+  }
+  precondition(model.closing)
+  // A failed in-flight read cannot schedule its fallback while quitting.
+  native.reply("poll_task_creation", error: "Creation status temporarily unavailable")
+  native.reply("shutdown_status", fixtureShutdownStatus(creating: true))
+  model.cancelShutdownCheck()
+  precondition(!model.closing && model.creation?.active == true)
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("poll_task_creation") == 0)
+  // Cancelling Quit restores the delayed retry without another native hint.
+  try await waitForRequest(native, "poll_task_creation")
+  precondition(native.request("poll_task_creation")["operation_id"].text == "quit-creation")
+  native.reply("poll_task_creation", fixtureJSON(#"{"operation_id":"quit-creation","state":"cancelled"}"#))
+  precondition(model.creation == nil && native.sentCount("create_crew_task") == 1)
+  precondition(native.sentCount("action") == 0 && native.sentCount("shutdown") == 0)
+  stopFixture(model, native)
+}
+
+@MainActor
+private func checkShutdownPreflight() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  // A quit check waits for the complete user mutation, including chained saves.
+  model.setLimits([
+    (provider: "openai", account: "first", limits: ["300m": 80]),
+    (provider: "openai", account: "second", limits: ["300m": 70]),
+  ])
+  model.checkShutdown { result in
+    guard case .success(let state) = result else { preconditionFailure() }
+    precondition(!state.needsConfirmation)
+  }
+  precondition(native.count("shutdown_status") == 0)
+  native.reply("set_limits", fixtureHome())
+  try await Task.sleep(for: .milliseconds(150))
+  precondition(native.count("shutdown_status") == 0)
+  precondition(native.request("set_limits")["account"].text == "second")
+  native.reply("set_limits", fixtureHome())
+  try await waitForRequest(native, "shutdown_status")
+  native.reply("shutdown_status", fixtureShutdownStatus())
+  precondition(model.closing && native.sentCount("set_limits") == 2)
+  model.cancelShutdownCheck()
+  model.openTask(1)
+  native.reply("open_task", view("quit"))
+  model.checkShutdown { result in
+    guard case .success(let state) = result else { preconditionFailure() }
+    precondition(state.running_tasks == 51 && state.needsConfirmation)
+  }
+  precondition(model.closing && !model.canAct)
+  model.action(.run)
+  model.beginConnection("codex")
+  model.createTask {}
+  precondition(native.count("action") == 0 && native.count("begin_connection") == 0)
+  precondition(native.count("create_crew_task") == 0)
+  native.reply("shutdown_status", fixtureShutdownStatus(running: 51))
+  precondition(model.closing && !model.canAct && native.count("shutdown") == 0)
+  native.changeHandler?(.all)
+  model.cancelShutdownCheck()
+  precondition(!model.closing && model.canAct && native.changeHandler != nil)
+  try await waitForRequest(native, "home")
+  native.reply("home", fixtureHome())
+  native.reply("storage", fixtureStorage())
+  native.reply("poll", view("quit"))
+  model.checkShutdown { result in
+    guard case .failure = result else { preconditionFailure() }
+  }
+  native.reply("shutdown_status", error: "Could not inspect worker ownership")
+  precondition(!model.closing && model.canAct && native.count("shutdown") == 0)
+  model.checkShutdown { result in
+    guard case .success(let state) = result else { preconditionFailure() }
+    precondition(!state.needsConfirmation)
+  }
+  native.reply("shutdown_status", fixtureShutdownStatus())
+  stopFixture(model, native)
 }
 
 @MainActor
@@ -683,15 +1028,21 @@ private func checkNativeBridge() async throws {
   let home = try await call(request).get()
   precondition(!home.teams.isEmpty && home.tasks.isEmpty)
   let changes = ChangeCounter()
-  client.setChangeHandler { changes.count += 1 }
+  client.setChangeHandler { hints in
+    changes.count += 1
+    changes.hints.formUnion(hints)
+  }
   try await Task.sleep(nanoseconds: 100_000_000)
   precondition(changes.count > 0)
+  precondition(changes.hints.contains(.all), "Initial native scopes: \(changes.hints.rawValue)")
   _ = try await call(NativeRequests.Home()).get()
   let before = changes.count
+  changes.hints = []
   let copy = NativeRequests.CopyTeam(source: home.default_team, name: "Change fixture")
   _ = try await call(copy).get()
   try await Task.sleep(nanoseconds: 100_000_000)
   precondition(changes.count > before)
+  precondition(changes.hints.contains(.home))
   client.setChangeHandler(nil)
   let detached = changes.count
   _ = try await call(copy).get()
@@ -748,7 +1099,10 @@ private func checkNativeBridge() async throws {
   print("Native bridge round-trip checks passed")
 }
 
-@MainActor private final class ChangeCounter { var count = 0 }
+@MainActor private final class ChangeCounter {
+  var count = 0
+  var hints: ChangeHints = []
+}
 
 @MainActor
 private func checkTrashWhileDetached() {

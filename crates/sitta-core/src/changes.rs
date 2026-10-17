@@ -4,13 +4,21 @@ use crate::Store;
 use anyhow::Result;
 use rusqlite::{ffi, Connection};
 use std::{
+    cell::Cell,
     collections::HashMap,
-    ffi::{c_char, c_int, c_void},
+    ffi::{c_char, c_int, c_void, CStr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-type Listener = dyn Fn() + Send + Sync;
+/// Overview changes also invalidate the selected task. Timeline-only commits
+/// must not reload every task, account and crew on each streamed text chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Task,
+    Overview,
+}
+type Listener = dyn Fn(ChangeKind) + Send + Sync;
 static SIGNALS: OnceLock<Mutex<HashMap<PathBuf, Weak<Signal>>>> = OnceLock::new();
 
 #[derive(Default)]
@@ -29,7 +37,7 @@ impl Signal {
         signal
     }
 
-    pub(crate) fn notify(&self) {
+    pub(crate) fn notify(&self, kind: ChangeKind) {
         let listeners = {
             let mut listeners = self.listeners.lock().unwrap();
             listeners.retain(|listener| listener.strong_count() != 0);
@@ -40,7 +48,7 @@ impl Signal {
         };
         for listener in listeners {
             // An observer cannot turn a committed write into an execution error.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener()));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(kind)));
         }
     }
 }
@@ -56,7 +64,7 @@ pub struct ChangeSubscription {
 impl Store {
     pub fn observe_changes(
         &self,
-        listener: impl Fn() + Send + Sync + 'static,
+        listener: impl Fn(ChangeKind) + Send + Sync + 'static,
     ) -> ChangeSubscription {
         let listener: Arc<Listener> = Arc::new(listener);
         let mut listeners = self.notifications.signal.listeners.lock().unwrap();
@@ -76,7 +84,10 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         // Unregister while both the connection and its context are still alive.
-        unsafe { ffi::sqlite3_wal_hook(self.db.handle(), None, std::ptr::null_mut()) };
+        unsafe {
+            ffi::sqlite3_wal_hook(self.db.handle(), None, std::ptr::null_mut());
+            ffi::sqlite3_update_hook(self.db.handle(), None, std::ptr::null_mut());
+        }
     }
 }
 
@@ -85,10 +96,12 @@ impl Drop for Store {
 pub(crate) struct DatabaseNotifications {
     signal: Arc<Signal>,
     checkpoint_pages: c_int,
+    overview_dirty: Cell<bool>,
 }
 pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifications>> {
     let notifications = Box::new(DatabaseNotifications {
         signal: Signal::for_path(path),
+        overview_dirty: Cell::new(false),
         checkpoint_pages: db.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?,
     });
     // The WAL hook runs after commit and release of the writer lock. A commit
@@ -96,6 +109,13 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
     // Installing it replaces SQLite's default auto-checkpoint hook, so retain
     // its PASSIVE threshold behavior below.
     unsafe {
+        ffi::sqlite3_update_hook(
+            db.handle(),
+            Some(updated),
+            (&*notifications as *const DatabaseNotifications)
+                .cast_mut()
+                .cast(),
+        );
         ffi::sqlite3_wal_hook(
             db.handle(),
             Some(committed),
@@ -107,6 +127,43 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
     Ok(notifications)
 }
 
+// These rowid tables supply Home's task status, account usage and crew data.
+// update_hook runs before commit: only mark dirty here and publish from WAL.
+// A rollback may leave a harmless extra overview hint at the next commit.
+// Every WAL commit still emits Task, including WITHOUT ROWID timeline tables.
+unsafe extern "C" fn updated(
+    context: *mut c_void,
+    _operation: c_int,
+    _database: *const c_char,
+    table: *const c_char,
+    _row: i64,
+) {
+    let table = unsafe { CStr::from_ptr(table) }.to_bytes();
+    if matches!(
+        table,
+        b"tasks"
+            | b"task_teams"
+            | b"git_workspaces"
+            | b"orchestrations"
+            | b"leases"
+            | b"command_leases"
+            | b"task_limits"
+            | b"publications"
+            | b"task_trash"
+            | b"provider_snapshots"
+            | b"teams"
+            | b"team_revisions"
+            | b"team_default"
+            | b"roles"
+            | b"role_revisions"
+            | b"team_roles"
+    ) {
+        unsafe { &*context.cast::<DatabaseNotifications>() }
+            .overview_dirty
+            .set(true);
+    }
+}
+
 unsafe extern "C" fn committed(
     context: *mut c_void,
     db: *mut ffi::sqlite3,
@@ -116,7 +173,12 @@ unsafe extern "C" fn committed(
     // SAFETY: install registers a stable Box held until after db is closed.
     let notifications = unsafe { &*context.cast::<DatabaseNotifications>() };
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        notifications.signal.notify();
+        let kind = if notifications.overview_dirty.replace(false) {
+            ChangeKind::Overview
+        } else {
+            ChangeKind::Task
+        };
+        notifications.signal.notify(kind);
     }));
     if notifications.checkpoint_pages > 0 && pages >= notifications.checkpoint_pages {
         // Match SQLite's default hook: PASSIVE, no busy wait, ignore its result.
@@ -131,6 +193,103 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    fn overview_hints_follow_committed_home_changes_and_mixed_transactions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let task = store.create_task("Original request", &workspace)?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let _subscription = store.observe_changes(move |kind| recorded.lock().unwrap().push(kind));
+
+        let tx = store.db.transaction()?;
+        tx.execute(
+            "UPDATE tasks SET request='Rolled back' WHERE id=?1",
+            [task.id],
+        )?;
+        assert!(seen.lock().unwrap().is_empty());
+        tx.rollback()?;
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(store.task(task.id)?.request, "Original request");
+
+        store.db.execute(
+            "UPDATE tasks SET request='Committed' WHERE id=?1",
+            [task.id],
+        )?;
+        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Overview]);
+        seen.lock().unwrap().clear();
+
+        // Timeline updates may precede or follow a Home mutation in one commit.
+        // Neither order can downgrade the commit to a task-only hint.
+        for home_first in [false, true] {
+            let tx = store.db.transaction()?;
+            let statements = [
+                "UPDATE tasks SET request=request||'!' WHERE id=?1",
+                "UPDATE timeline_entries SET at_ms=at_ms+1 WHERE task_id=?1",
+            ];
+            for index in if home_first { [0, 1] } else { [1, 0] } {
+                assert!(tx.execute(statements[index], [task.id])? > 0);
+            }
+            assert!(seen.lock().unwrap().is_empty());
+            tx.commit()?;
+            assert_eq!(*seen.lock().unwrap(), [ChangeKind::Overview]);
+            seen.lock().unwrap().clear();
+        }
+        store.db.execute(
+            "INSERT INTO provider_snapshots(provider,account,data) VALUES('fixture','local','{}')",
+            [],
+        )?;
+        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Overview]);
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_timeline_and_provider_state_commits_only_invalidate_the_task() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let task = store.create_task("Streaming task", &workspace)?;
+        store.db.execute(
+            "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
+            [task.id],
+        )?;
+        let attempt = store.db.last_insert_rowid();
+        store.db.execute(
+            "INSERT INTO provider_states(attempt_id,data) VALUES(?1,'{}')",
+            [attempt],
+        )?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let _subscription = store.observe_changes(move |kind| recorded.lock().unwrap().push(kind));
+
+        // This is a WITHOUT ROWID table: update_hook cannot observe its writes,
+        // so task invalidation must come from the post-commit WAL hook.
+        let schema: String = store.db.query_row(
+            "SELECT sql FROM sqlite_master WHERE name='timeline_entries'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(schema.contains("WITHOUT ROWID"));
+        assert!(
+            store.db.execute(
+                "UPDATE timeline_entries SET at_ms=at_ms+1 WHERE task_id=?1",
+                [task.id]
+            )? > 0
+        );
+        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Task]);
+        seen.lock().unwrap().clear();
+
+        store.db.execute(
+            "UPDATE provider_states SET data='{\"plan\":[]}' WHERE attempt_id=?1",
+            [attempt],
+        )?;
+        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Task]);
+        Ok(())
+    }
+
+    #[test]
     fn changes_are_committed_visible_and_survive_connection_reopen() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("tasks.sqlite");
@@ -138,7 +297,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = seen.clone();
         let source = path.clone();
-        let subscription = store.observe_changes(move || {
+        let subscription = store.observe_changes(move |_| {
             // This independent reader must see the commit that caused the hint.
             let db =
                 Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -171,7 +330,7 @@ mod tests {
         let store = Store::open(&root.path().join("tasks.sqlite"))?;
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
-        let _subscription = store.observe_changes(move || {
+        let _subscription = store.observe_changes(move |_| {
             count.fetch_add(1, Ordering::Relaxed);
         });
         let reopened = Store::open(&store.path)?;
@@ -195,7 +354,7 @@ mod tests {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=1;")?;
         store.notifications = install(&store.db, &store.path)?;
         let before = std::fs::metadata(&store.path)?.len();
-        let _subscription = store.observe_changes(|| panic!("observer failure"));
+        let _subscription = store.observe_changes(|_| panic!("observer failure"));
         store.db.execute_batch("CREATE TABLE checkpoint_fixture(value BLOB); INSERT INTO checkpoint_fixture VALUES(zeroblob(65536));")?;
         assert!(std::fs::metadata(&store.path)?.len() > before);
         assert_eq!(

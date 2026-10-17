@@ -49,6 +49,10 @@ struct RequestEnvelope<Request: NativeRequest>: Encodable {
 }
 
 enum NativeRequests {
+  struct CheckShutdown: NativeRequest {
+    static let operation = "shutdown_status"
+    typealias Reply = ShutdownStatus
+  }
   struct Open: NativeRequest {
     static let operation = "open"
     typealias Reply = HomeReply
