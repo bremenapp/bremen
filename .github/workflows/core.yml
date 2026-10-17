@@ -34,11 +34,10 @@ jobs:
 
   core:
     needs: quick
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain
