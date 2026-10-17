@@ -117,6 +117,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .create_role_team(
                 "Gemini crew",
                 &[RoleBinding {
+                    model_unset: false,
                     role: lead.reference,
                     model: None,
                     effort: None,

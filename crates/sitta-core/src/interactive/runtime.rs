@@ -28,6 +28,82 @@ impl TaskRuntime {
             .any(|task| task.cancel_pending || task.execution.shared.state.lock().unwrap().running)
     }
 
+    /// Running workers and durable, unconfirmed owners both keep their accounts.
+    pub fn ensure_account_idle(&self, provider: &str, account: &str) -> Result<()> {
+        let mut ids: Vec<i64> = self
+            .store
+            .db
+            .prepare("SELECT task_id FROM leases UNION SELECT task_id FROM command_leases")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids.extend(
+            self.tasks
+                .iter()
+                .filter(|(_, task)| {
+                    task.cancel_pending || task.execution.shared.state.lock().unwrap().running
+                })
+                .map(|(id, _)| *id),
+        );
+        ids.sort_unstable();
+        ids.dedup();
+        let belongs = |model: &ModelId| model.provider == provider && model.account == account;
+        for id in ids {
+            let uses_team = self.store.task(id)?.team.is_some()
+                && self
+                    .store
+                    .task_execution_snapshot(id)?
+                    .config
+                    .selected_models()?
+                    .iter()
+                    .any(belongs);
+            let uses_workflow = self.store.workflow(id)?.is_some_and(|flow| {
+                belongs(&flow.source.model)
+                    || matches!(&flow.action, flow::Action::Model { request } if belongs(&request.model))
+            });
+            let uses_owner = match super::recovery::owner(&self.store, id)? {
+                Some(ProcessOwner::Attempt { attempt_id }) => {
+                    belongs(&self.store.attempt(attempt_id)?.assignment.model)
+                }
+                Some(ProcessOwner::Command { command_id }) => {
+                    match self.store.command(command_id)?.after_attempt_id {
+                        Some(id) => belongs(&self.store.attempt(id)?.assignment.model),
+                        None => false,
+                    }
+                }
+                _ => false,
+            };
+            ensure!(!uses_team && !uses_workflow && !uses_owner,
+                "This account is used by task {id}. Stop the task and confirm that all writes have stopped before removing it.");
+        }
+        Ok(())
+    }
+
+    /// Serialize profile removal with metadata discovery, without replacing
+    /// workers or detaching task views belonging to other accounts.
+    pub fn edit_accounts(
+        &mut self,
+        next: &RuntimeConfig,
+        removing: Option<(&str, &str)>,
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!self.closed, "The app runtime has stopped.");
+        for client in &next.clients {
+            client.validate()?;
+        }
+        let mut clients = self.config.clients.try_write().map_err(|_| {
+            anyhow::anyhow!(
+                "CLI account metadata is being read. Try again when the check finishes."
+            )
+        })?;
+        if let Some((provider, account)) = removing {
+            self.ensure_account_idle(provider, account)?;
+        }
+        save()?;
+        *clients = next.clients.clone();
+        *self.config.policy.write().unwrap() = next.policy.clone();
+        Ok(())
+    }
+
     pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
         for client in &config.clients {
             client.validate()?;

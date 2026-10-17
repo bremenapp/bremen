@@ -109,6 +109,35 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     func decode<Value: Decodable & Sendable>(_ type: Value.Type, _ name: String) throws -> Value {
       try NativeResponse<Value>.decode(responseData(fixtures[name]!))
     }
+    let accountPreview = try decode(AccountRemovalReply.self, "account_remove_preview")
+    let accountRemoved = try decode(AccountRemovalReply.self, "account_removed")
+    let accountRenamed = try decode(HomeReply.self, "account_renamed")
+    precondition(!accountPreview.removed && accountRemoved.removed)
+    precondition(accountPreview.uses == accountRemoved.uses && !accountPreview.uses.isEmpty)
+    precondition(accountRenamed.clients.contains { $0.label == "Renamed" })
+    precondition(!accountRemoved.home.clients.contains { $0.label == "Renamed" })
+    let accountHistory = try decode(TaskUsageReport.self, "account_history")
+    precondition(accountHistory.account_labels?.first?.label == "Personal")
+    precondition(accountHistory.attempts.first?.attempt.account_label == "Personal")
+    for name in ["account_running_error", "account_duplicate_error"] {
+      do {
+        _ = try NativeResponse<AccountRemovalReply>.decode(JSONEncoder().encode(fixtures[name]!))
+        preconditionFailure("Account operation failure was accepted")
+      } catch let failure as NativeFailure {
+        precondition(!failure.invalidResponse && !failure.message.isEmpty)
+      }
+    }
+    let accountCrew = try decode(ExecutionSnapshot.self, "account_cleared_crew")
+    let emptyBindings = accountCrew.config.roles.compactMap(RoleBinding.init)
+    precondition(emptyBindings.contains { $0.model_unset && $0.model == nil })
+    for field in ["removed", "uses", "home"] {
+      try rejects(AccountRemovalReply.self, changing(fixtures["account_remove_preview"]!, field, to: nil))
+    }
+    for use in accountPreview.uses {
+      let encoded = try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(use))
+      try rejects(AccountUse.self, changing(encoded, "kind", to: .string("unknown")))
+      try rejects(AccountUse.self, changing(encoded, "model", to: nil))
+    }
     let usageViews = try decode([TaskViewReply].self, "usage_views")
     precondition(usageViews.first!.report.rows.isEmpty)
     let report = usageViews.last!.report
@@ -517,6 +546,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.ConnectionStatus()),
       requestJSON(NativeRequests.BeginAccountLogin(provider: "codex", label: "회사")),
       requestJSON(NativeRequests.BeginAccountLogin(provider: "claude", label: "개인", executable: "/tmp/claude", profile: "/tmp/account")),
+      requestJSON(NativeRequests.RenameAccount(provider: "codex", account: "fixture", label: "Renamed")),
+      requestJSON(NativeRequests.RemoveAccount(provider: "codex", account: "fixture")),
+      requestJSON(NativeRequests.RemoveAccount(provider: "codex", account: "fixture", confirmed_uses: accountPreview.uses)),
+      requestJSON(NativeRequests.RemoveAccount(provider: "claude", profile: "/tmp/account", confirmed_uses: [])),
       requestJSON(NativeRequests.CancelConnection()),
       requestJSON(NativeRequests.BeginConnection(provider: "codex", account: "second", max_percent: 90)),
       requestJSON(NativeRequests.SetLimits(provider: "codex", account: "second", limits: ["300m": 70])),

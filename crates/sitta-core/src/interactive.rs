@@ -31,19 +31,19 @@ pub struct RuntimeConfig {
 }
 
 struct RuntimeSettings {
-    clients: Vec<flow::Client>,
+    clients: RwLock<Vec<flow::Client>>,
     policy: Arc<RwLock<Policy>>,
 }
 impl RuntimeSettings {
     fn new(config: RuntimeConfig) -> Self {
         Self {
-            clients: config.clients,
+            clients: RwLock::new(config.clients),
             policy: Arc::new(RwLock::new(config.policy)),
         }
     }
     fn snapshot(&self) -> RuntimeConfig {
         RuntimeConfig {
-            clients: self.clients.clone(),
+            clients: self.clients.read().unwrap().clone(),
             policy: self.policy.read().unwrap().clone(),
         }
     }
@@ -799,8 +799,9 @@ fn run(
             pending
         };
         // Usage limits can change while a task runs; each step admits work
-        // under the policy saved at that boundary. Clients never change here:
-        // hosts replace the runtime only when no task is active.
+        // under the policy saved at that boundary. Running tasks keep their
+        // selected clients: removal rejects those accounts, and later workers
+        // snapshot the updated registry. No per-step client copy is needed.
         config.policy = shared_config.policy.read().unwrap().clone();
         host.policy_revision = config.policy.revision.clone();
         let waiting_for_limit = store.limit_question(task_id)?.is_some_and(|q| {
@@ -810,7 +811,10 @@ fn run(
             && catalog.is_none()
             && matches!(pending.action, flow::Action::Model { .. })
         {
-            catalog = Some(flow::discover(&mut store, task_id, &config.clients, &config.policy)?.0);
+            // Keep profiles alive while metadata is being read, even for an
+            // account offered only as a possible limit-answer choice.
+            let clients = shared_config.clients.read().unwrap();
+            catalog = Some(flow::discover(&mut store, task_id, &clients, &config.policy)?.0);
         }
         let status = flow::advance_at(
             &mut store,

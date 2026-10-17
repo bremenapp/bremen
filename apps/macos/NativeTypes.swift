@@ -208,9 +208,11 @@ struct RolesReply: Decodable, Sendable {
   let models: [ModelCapability]
 }
 
-// Each nil independently inherits that role default, including on override reset.
+// Each nil inherits its role default, except an explicitly empty model_unset.
 struct RoleBinding: Encodable, Sendable {
   let role: RoleReference
+  // Explicit "Choose model" after removal; false + nil inherits the role.
+  var model_unset = false
   var model: ModelIdentity? = nil
   var effort: Effort? = nil
   var speed: Speed? = nil
@@ -223,6 +225,7 @@ extension RoleBinding {
     guard let role = member.definition else { return nil }
     self.init(
       role: role,
+      model_unset: !member.inherits_role_model && member.execution.model == .sitta,
       model: member.inherits_role_model ? nil : member.execution.model?.model,
       effort: member.inherits_role_effort ? nil : member.execution.effort?.effort,
       speed: member.inherits_role_speed == false ? member.execution.speed : nil,
@@ -707,10 +710,128 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   let executable: String
   var account: String? = nil
   var profile: String? = nil
+  // Rename changes this display name and catalog.account_label. Execution
+  // identity, model choices, permissions, limits and saved history stay intact.
   var label: String? = nil
   // A profile without an account is a durable registration awaiting login.
   // It is never an executable model choice. No credential is included here.
 }
+
+struct AccountLabel: Codable, Equatable, Sendable {
+  let provider: String
+  let account: String
+  let product: String
+  let label: String
+}
+
+// Current saved settings affected by account removal. Names are for the dialog;
+// role/crew revisions and model identities form the confirmation receipt.
+// Inherited crew choices appear alongside their role defaults. Legacy crew and
+// function defaults are included too. Historical/ad-hoc task snapshots are absent.
+enum AccountUse: Codable, Equatable, Sendable {
+  case roleModel(role: RoleReference, name: String, model: ModelIdentity)
+  case roleConversation(role: RoleReference, name: String, model: ModelIdentity)
+  case crewModel(crew: ExecutionReference, name: String, model: ModelIdentity)
+  case crewRoleModel(crew: ExecutionReference, crewName: String, role: String, roleName: String,
+                     inherited: Bool, model: ModelIdentity)
+  case crewConversation(crew: ExecutionReference, crewName: String, role: String, roleName: String,
+                        model: ModelIdentity)
+  case crewFunctionModel(crew: ExecutionReference, crewName: String, function: String, name: String,
+                         model: ModelIdentity)
+  private enum Key: String, CodingKey {
+    case kind, role, crew, name, model, crew_name, role_name, inherited, function
+  }
+  private enum Kind: String, Codable {
+    case roleModel = "role_model", roleConversation = "role_conversation", crewModel = "crew_model"
+    case crewRoleModel = "crew_role_model", crewConversation = "crew_conversation"
+    case crewFunctionModel = "crew_function_model"
+  }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    let model = try fields.decode(ModelIdentity.self, forKey: .model)
+    switch try fields.decode(Kind.self, forKey: .kind) {
+    case .roleModel:
+      self = .roleModel(role: try fields.decode(RoleReference.self, forKey: .role),
+                        name: try fields.decode(String.self, forKey: .name), model: model)
+    case .roleConversation:
+      self = .roleConversation(role: try fields.decode(RoleReference.self, forKey: .role),
+                               name: try fields.decode(String.self, forKey: .name), model: model)
+    case .crewModel:
+      self = .crewModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
+                        name: try fields.decode(String.self, forKey: .name), model: model)
+    case .crewRoleModel:
+      self = .crewRoleModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
+        crewName: try fields.decode(String.self, forKey: .crew_name),
+        role: try fields.decode(String.self, forKey: .role),
+        roleName: try fields.decode(String.self, forKey: .role_name),
+        inherited: try fields.decode(Bool.self, forKey: .inherited), model: model)
+    case .crewConversation:
+      self = .crewConversation(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
+        crewName: try fields.decode(String.self, forKey: .crew_name),
+        role: try fields.decode(String.self, forKey: .role),
+        roleName: try fields.decode(String.self, forKey: .role_name), model: model)
+    case .crewFunctionModel:
+      self = .crewFunctionModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
+        crewName: try fields.decode(String.self, forKey: .crew_name),
+        function: try fields.decode(String.self, forKey: .function),
+        name: try fields.decode(String.self, forKey: .name), model: model)
+    }
+  }
+  func encode(to encoder: Encoder) throws {
+    var fields = encoder.container(keyedBy: Key.self)
+    switch self {
+    case .roleModel(let role, let name, let model), .roleConversation(let role, let name, let model):
+      let kind: Kind = if case .roleModel = self { .roleModel } else { .roleConversation }
+      try fields.encode(kind, forKey: .kind)
+      try fields.encode(role, forKey: .role)
+      try fields.encode(name, forKey: .name)
+      try fields.encode(model, forKey: .model)
+    case .crewModel(let crew, let name, let model):
+      try fields.encode(Kind.crewModel, forKey: .kind)
+      try fields.encode(crew, forKey: .crew)
+      try fields.encode(name, forKey: .name)
+      try fields.encode(model, forKey: .model)
+    case .crewRoleModel(let crew, let crewName, let role, let roleName, let inherited, let model):
+      try fields.encode(Kind.crewRoleModel, forKey: .kind)
+      try fields.encode(crew, forKey: .crew)
+      try fields.encode(crewName, forKey: .crew_name)
+      try fields.encode(role, forKey: .role)
+      try fields.encode(roleName, forKey: .role_name)
+      try fields.encode(inherited, forKey: .inherited)
+      try fields.encode(model, forKey: .model)
+    case .crewConversation(let crew, let crewName, let role, let roleName, let model):
+      try fields.encode(Kind.crewConversation, forKey: .kind)
+      try fields.encode(crew, forKey: .crew)
+      try fields.encode(crewName, forKey: .crew_name)
+      try fields.encode(role, forKey: .role)
+      try fields.encode(roleName, forKey: .role_name)
+      try fields.encode(model, forKey: .model)
+    case .crewFunctionModel(let crew, let crewName, let function, let name, let model):
+      try fields.encode(Kind.crewFunctionModel, forKey: .kind)
+      try fields.encode(crew, forKey: .crew)
+      try fields.encode(crewName, forKey: .crew_name)
+      try fields.encode(function, forKey: .function)
+      try fields.encode(name, forKey: .name)
+      try fields.encode(model, forKey: .model)
+    }
+  }
+}
+
+// removed=false is a read-only preview. Echo uses in confirmed_uses only after
+// user confirmation; [] explicitly confirms removal without affected settings.
+// Changed references are rejected: request a fresh preview and show it again.
+// removed=true means model values are empty (no fallback), caps/snapshots are
+// cleared, and the managed profile is gone. Default CLI logins are only unlinked.
+// Provider credit permission and all task/attempt history remain unchanged.
+// Running use or unconfirmed cleanup returns NativeFailure, never a preview.
+// On success, uses describes what was cleared; its revisions are now historical.
+// Home refreshes connections/usage/teams. Reload Roles or Crews for their new refs.
+struct AccountRemovalReply: Decodable, Sendable {
+  let removed: Bool
+  let uses: [AccountUse]
+  let home: HomeReply
+}
+
 // Adapter behavior for each source (user_instructions, project_instructions,
 // skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
 // not prove that a particular file was read. isolated always includes a reason.
@@ -1230,6 +1351,9 @@ struct WorkspaceChanges: Codable, Equatable, Sendable {
 // task outcome. Provider token units are never combined. Null means unreported;
 // a subtotal with incomplete=true contains only the values observed so far.
 struct TaskUsageReport: Codable, Equatable, Sendable {
+  // Names captured with the task's initial model selection. They survive rename
+  // and removal. Older tasks have no saved names; never fill them from Home.
+  var account_labels: [AccountLabel]? = nil
   struct Tokens: Codable, Equatable, Sendable {
     @RequiredNullable var input_tokens: Int64?
     @RequiredNullable var output_tokens: Int64?
@@ -1265,6 +1389,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     let is_final: Bool
   }
   struct Attempt: Codable, Equatable, Sendable {
+    // Name at admission, including later account/model switches. Nil means the
+    // historical name was not recorded, not that the current name should be used.
+    var account_label: String? = nil
     struct Assignment: Codable, Equatable, Sendable {
       struct Selection: Codable, Equatable, Sendable {
         struct Preferences: Codable, Equatable, Sendable { let speed: Speed? }

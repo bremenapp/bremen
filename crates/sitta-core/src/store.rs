@@ -488,7 +488,7 @@ impl Store {
             // Verify ownership before changing an existing database's format.
             let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 33, "database requires a newer Sitta version");
+            ensure!(version <= 34, "database requires a newer Sitta version");
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
@@ -509,7 +509,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 33, "database requires a newer Sitta version");
+        ensure!(version <= 34, "database requires a newer Sitta version");
         if version == 0 {
             let tables: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
@@ -705,6 +705,11 @@ impl Store {
                 WHERE json_extract(data,'$.kind')='task' AND json_extract(data,'$.text')='작업 재개'
                 AND json_extract(data,'$.source') IS NULL AND json_extract(data,'$.payload') IS NULL;")?;
             tx.pragma_update(None, "user_version", 33)?;
+        }
+        if version < 34 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS account_labels(provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(provider,account,product));
+                CREATE TABLE IF NOT EXISTS task_account_labels(task_id INTEGER NOT NULL REFERENCES tasks(id),provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(task_id,provider,account,product));
+                PRAGMA user_version=34;")?;
         }
         tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -1209,6 +1214,7 @@ impl Store {
         let value = Attempt {
             id: tx.last_insert_rowid(),
             task_id,
+            account_label: crate::accounts::account_label(&tx, &assignment.model)?,
             assignment,
             started_ms: now()?,
             ended_ms: None,
@@ -1635,6 +1641,7 @@ impl Store {
             });
         }
         Ok(TaskReport {
+            account_labels: crate::accounts::task_labels(&tx, id)?,
             task: task(&tx, id)?,
             attempts,
             tokens: providers
@@ -1768,6 +1775,7 @@ pub(crate) fn create_task_in(
     db.execute("INSERT INTO tasks(id,request,workspace,state,observed_cleanup,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,1,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
+    crate::accounts::capture_labels(db, id, &crate::teams::revision(db, reference)?.config)?;
     #[cfg(target_os = "macos")]
     crate::current_folder::save(db, id, &workspace, database)?;
     let value = task(db, id)?;

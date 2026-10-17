@@ -4,6 +4,9 @@ use sitta_core::interactive::{Action, Snapshot};
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
+#[path = "account_tests.rs"]
+mod accounts;
+
 fn fixture() -> Result<(Project, AppHost)> {
     let mut p = Project::new()?;
     let client = p.fixture(FixtureProvider::Codex)?;
@@ -816,6 +819,7 @@ fn native_contract_matches_swift() -> Result<()> {
         name: "Protocol team".into(),
         bindings: vec![
             RoleBinding {
+                model_unset: false,
                 speed: Default::default(),
                 effort: None,
                 role: role.reference,
@@ -853,6 +857,7 @@ fn native_contract_matches_swift() -> Result<()> {
             expected: configured.reference,
             bindings: vec![
                 RoleBinding {
+                    model_unset: false,
                     speed: Default::default(),
                     role: role.reference,
                     model: None,
@@ -1064,6 +1069,7 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     limit_host.dispatch(Request::Shutdown {})?;
+    replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
     let output = std::process::Command::new(checker).arg(path).output()?;
@@ -1073,10 +1079,19 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 78);
+    assert_eq!(requests.len(), 82);
     assert!(requests.iter().any(
         |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
     ));
+    assert!(requests.iter().any(|r| matches!(r, Request::RenameAccount { provider: Provider::Codex, label, .. } if label == "Renamed")));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::RemoveAccount {
+            confirmed_uses: None,
+            ..
+        }
+    )));
+    assert!(requests.iter().any(|r| matches!(r, Request::RemoveAccount { confirmed_uses: Some(uses), .. } if serde_json::to_value(uses).unwrap() == replies["account_remove_preview"]["uses"])));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::BeginAccountLogin {
@@ -1767,6 +1782,7 @@ fn configured_host_lead(host: &mut AppHost) -> Result<RoleRevision> {
 }
 fn host_lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
+        model_unset: false,
         speed: Default::default(),
         role,
         model: None,
@@ -1809,6 +1825,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             name: "Read only".into(),
             bindings: vec![
                 RoleBinding {
+                    model_unset: false,
                     speed: Default::default(),
                     effort: None,
                     role: role.reference,
@@ -2001,6 +2018,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                     .create_role_team(
                         "Saved crew",
                         &[RoleBinding {
+                            model_unset: false,
                             speed: Default::default(),
                             role: first.reference,
                             model: None,
@@ -2351,6 +2369,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
             bindings: [lead.reference, specialist.reference]
                 .into_iter()
                 .map(|role| RoleBinding {
+                    model_unset: false,
                     speed: Default::default(),
                     role,
                     model: None,
@@ -2375,6 +2394,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
         })
         .is_err());
     let binding = |role| RoleBinding {
+        model_unset: false,
         speed: Default::default(),
         role,
         model: None,
@@ -2392,6 +2412,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
         .dispatch(Request::UpdateRoleTeam {
             expected: team.reference,
             bindings: vec![RoleBinding {
+                model_unset: false,
                 effort: Some("unsupported".into()),
                 ..binding(lead.reference)
             }],
@@ -2537,6 +2558,7 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
             bindings: vec![
                 host_lead_binding(lead.reference),
                 RoleBinding {
+                    model_unset: false,
                     role: screen.reference,
                     required: false,
                     ..host_lead_binding(lead.reference)
@@ -2618,6 +2640,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
     .enumerate()
     {
         let mut attempt = Attempt {
+            account_label: None,
             id: index as i64 + 1,
             task_id: p.task.id,
             assignment: Assignment {
@@ -2814,6 +2837,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     let team = host.store.create_role_team(
         "speed crew",
         &[RoleBinding {
+            model_unset: false,
             role: role.reference,
             model: None,
             effort: None,
@@ -2980,6 +3004,7 @@ fn role_model_changes_revalidate_crew_speed_overrides_before_saving() -> Result<
     let team = host.store.create_role_team(
         "Fast override",
         &[RoleBinding {
+            model_unset: false,
             role: lead.reference,
             model: None,
             effort: None,

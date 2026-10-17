@@ -1219,6 +1219,7 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         crate::teams::attach(&tx, id, reference)?;
+        crate::accounts::capture_labels(&tx, id, &crate::teams::revision(&tx, reference)?.config)?;
         let mut value = GitWorkspace {
             task_id: id,
             source,
