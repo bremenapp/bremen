@@ -1,35 +1,35 @@
 import AppKit
 import SwiftUI
 
-// Design tokens from the canvas (direction A, "signal"). Colors resolve per
+// Design tokens from the canvas (direction A, "signal"). The dark appearance is
+// Slate (canvas board 28): blue-gray from the nuthatch on Sitta's mark. Colors resolve per
 // appearance; semantic meaning stays fixed: lime = working now, filled black =
 // the user's turn, red = a problem. Provider colors appear only beside model names
 // and usage meters.
 enum Palette {
   // The sidebar and quiet fills: a tone, not a panel, with no divider against the sheet.
-  static let paper = dynamic(light: 0xF6F6F7, dark: 0x0F1012)
-  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x151618)
-  static let black = dynamic(light: 0x000000, dark: 0xF3F4F6)
-  static let ink = dynamic(light: 0x22252A, dark: 0xC9CDD3)
-  static let fog = dynamic(light: 0x6B7079, dark: 0x8D939C)
-  static let rule = dynamic(light: 0xECEDEF, dark: 0x26282C)
-  static let soft = dynamic(light: 0xF1F2F4, dark: 0x1D1F22)
-  static let faint = dynamic(light: 0xA2A7AF, dark: 0x5E646D)
-  static let selection = dynamic(light: 0xE7E8EB, dark: 0x24262A)
+  static let paper = dynamic(light: 0xF6F6F7, dark: 0x151922)
+  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x1B2029)
+  static let black = dynamic(light: 0x000000, dark: 0xE9EEF5)
+  static let ink = dynamic(light: 0x22252A, dark: 0xC6CDD8)
+  static let fog = dynamic(light: 0x6B7079, dark: 0x8D97A6)
+  static let rule = dynamic(light: 0xECEDEF, dark: 0x2A313D)
+  static let soft = dynamic(light: 0xF1F2F4, dark: 0x222833)
+  static let faint = dynamic(light: 0xA2A7AF, dark: 0x5D6878)
+  static let selection = dynamic(light: 0xE7E8EB, dark: 0x2B3340)
   static let lime = rgb(0xC4F042)
-  static let red = dynamic(light: 0xE0442F, dark: 0xFF6B5B)
-  static let added = dynamic(light: 0x2F9E5B, dark: 0x4CC27A)
+  static let red = dynamic(light: 0xE0442F, dark: 0xFF6E62)
+  static let added = dynamic(light: 0x2F9E5B, dark: 0x52C985)
   static let meter = rgb(0x5C5C5C)
 
   // Lime stays lime in both appearances, so its ink stays black.
   static let onLime = rgb(0x000000)
 
   // Black surfaces with light content: the review launcher and selected tab, the
-  // Default badge, and the approval and stop cards. Their content colors are made
-  // for a dark fill, so the dark appearance only lifts the fill off the window;
-  // the final dark palette is still open.
+  // Default badge, and the approval and stop cards. In the dark appearance they
+  // rise one step above the sheet instead of turning white.
   enum Solid {
-    static let fill = Palette.dynamic(light: 0x000000, dark: 0x2C2F34)
+    static let fill = Palette.dynamic(light: 0x000000, dark: 0x2E3644)
     static let text = Palette.rgb(0xFFFFFF)
     static let detail = Palette.rgb(0xD9D9D9)
     static let secondary = Palette.rgb(0xC9C9C9)
@@ -41,12 +41,12 @@ enum Palette {
   }
 
   // The lead trunk and role branches.
-  static let trunk = dynamic(light: 0x22252A, dark: 0xC9CDD3)
-  static let branch = dynamic(light: 0xC9CDD3, dark: 0x3A3D44)
+  static let trunk = dynamic(light: 0x22252A, dark: 0xC2CBD8)
+  static let branch = dynamic(light: 0xC9CDD3, dark: 0x3D4757)
 
   // Sitta checks are terminal blocks in both appearances.
-  static let checkBackground = dynamic(light: 0x15171A, dark: 0x0B0C0E)
-  static let checkEdge = dynamic(light: 0x15171A, dark: 0x2A2D33)
+  static let checkBackground = dynamic(light: 0x15171A, dark: 0x10131A)
+  static let checkEdge = dynamic(light: 0x15171A, dark: 0x2E3644)
   static let checkText = rgb(0xC8CCD2)
   static let checkCommand = rgb(0xF2F3F5)
   static let checkMuted = rgb(0x8C929C)
