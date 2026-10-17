@@ -169,7 +169,7 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
 }
 
 #[test]
-fn native_read_only_assignment_cannot_approve_a_shell_or_write() {
+fn native_read_only_assignment_denies_edits_and_sandboxes_shell_writes() {
     for shell in [false, true] {
         let mut p = Project::with_access("low", false);
         if shell {
@@ -182,13 +182,102 @@ fn native_read_only_assignment_cannot_approve_a_shell_or_write() {
         s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
             .unwrap();
         completed(&mut s, &mut p.store);
-        assert!(settle(&mut s, &mut p.store)
-            .iter()
-            .all(|r| r.status == AgentToolStatus::Declined));
+        assert!(settle(&mut s, &mut p.store).iter().all(|r| r.status
+            == if shell {
+                AgentToolStatus::Failed
+            } else {
+                AgentToolStatus::Declined
+            }));
         assert!(s.close(&mut p.store).unwrap().confirmed());
         assert!(!p.task.workspace.join("result.txt").exists());
         assert!(!p.task.workspace.join("forbidden").exists());
     }
+}
+
+#[test]
+fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
+    let mut p = Project::with_speed(
+        Effort::ModelDefined,
+        false,
+        Speed::Standard,
+        false,
+        "model-defined",
+    );
+    let profile = p.root.path().join("selected-profile");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("fixture-mode"), "native-command").unwrap();
+    fs::write(profile.join("fixture-account"), "test@example.invalid").unwrap();
+    fs::write(
+        p.root.path().join("native-command"),
+        "touch \"$CLAUDE_CONFIG_DIR/forbidden\"; printf '%s' \"$CLAUDE_CONFIG_DIR\"",
+    )
+    .unwrap();
+    p.discovery = ClaudeDiscovery::read_with_profile(
+        &mut p.store,
+        &p.root.path().join("claude"),
+        &p.task.workspace,
+        false,
+        Some(&profile),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut s = connect(&mut p);
+    assert!(s.effort.is_none());
+    s.start_turn(&mut p.store, "inspect selected profile")
+        .unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    completed(&mut s, &mut p.store);
+    let runs = settle(&mut s, &mut p.store);
+    let AgentTool::Command {
+        output: Some(output),
+        ..
+    } = &runs[0].tool
+    else {
+        panic!("missing command output");
+    };
+    assert!(output.contains(profile.to_str().unwrap()));
+    assert!(output.contains("Operation not permitted"));
+    assert!(!profile.join("forbidden").exists());
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn native_read_only_shell_reads_and_blocks_external_writes() {
+    let mut p = Project::with_access("low", false);
+    p.mode("native-command");
+    let external = p.root.path().join("external.txt");
+    fs::write(&external, "external original").unwrap();
+    fs::write(
+        p.root.path().join("native-command"),
+        format!(
+            "cat '{}'; printf changed > '{}'; cat '{}'",
+            external.display(),
+            external.display(),
+            external.display()
+        ),
+    )
+    .unwrap();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "inspect").unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    completed(&mut s, &mut p.store);
+    let runs = settle(&mut s, &mut p.store);
+    assert_eq!(runs[0].status, AgentToolStatus::Completed);
+    let AgentTool::Command {
+        output: Some(output),
+        ..
+    } = &runs[0].tool
+    else {
+        panic!("missing command output");
+    };
+    assert!(output.contains("external original"));
+    assert!(output.contains("Operation not permitted"));
+    assert_eq!(fs::read_to_string(external).unwrap(), "external original");
+    assert!(s.close(&mut p.store).unwrap().confirmed());
 }
 
 #[test]
@@ -869,4 +958,39 @@ fn a_continuation_rechecks_quota_before_sending_the_next_turn() {
     );
     assert_eq!(s.state.turns_started, 1);
     assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn inherited_skill_activation_keeps_host_approval_across_turns() {
+    for metadata in [
+        "description: Read sources",
+        "model: other-model",
+        "allowed-tools: Bash",
+    ] {
+        let mut p = Project::new();
+        p.mode("native-skill");
+        let directory = p.root.path().join(".claude/skills/sitta-fixture-skill");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: sitta-fixture-skill\n{metadata}\n---\nRead reference.md."),
+        )
+        .unwrap();
+        let mut s = connect(&mut p);
+        for _ in 0..2 {
+            s.start_turn(&mut p.store, "Use the inherited skill")
+                .unwrap();
+            let request = approval(&mut s, &mut p.store);
+            assert_eq!(request.params["tool_name"], "Skill");
+            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap();
+            completed(&mut s, &mut p.store);
+            assert_eq!(
+                p.root.path().join("skill-loaded").exists(),
+                metadata.starts_with("description:")
+            );
+            settle(&mut s, &mut p.store);
+        }
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
 }

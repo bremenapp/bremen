@@ -143,6 +143,7 @@ fn source_notice_preserves_sparse_omissions_and_counts_empty_intent_to_add() {
 
 #[test]
 fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_same_base() {
+    let _observations = crate::supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     let remote = p.root.path().join("remote.git");
     p.git(&[
@@ -194,6 +195,26 @@ fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_s
         fs::read_to_string(offline_task.workspace.join("tracked.txt")).unwrap(),
         "base\n"
     );
+}
+
+#[test]
+fn uncertain_fetch_stop_never_selects_a_local_fallback() {
+    let _observations = crate::supervisor::WriterObservationFixture::install(false);
+    let p = Project::new();
+    p.git(&[
+        "remote",
+        "add",
+        "origin",
+        p.root.path().join("offline.git").to_str().unwrap(),
+    ]);
+    let progress = control();
+    assert!(p
+        .store
+        .git_task_start(&p.source, "main", &progress)
+        .is_err());
+    let state = progress.snapshot();
+    assert!(state.termination_uncertain);
+    assert!(state.task_id.is_none());
 }
 
 #[test]
@@ -331,6 +352,7 @@ fn cancel_hanging_fetch_confirms_transport_exit_and_does_not_start_locally() {
     let database = p.store.path.clone();
     let source = p.source.clone();
     let worker = thread::spawn(move || {
+        let _observations = crate::supervisor::WriterObservationFixture::install(true);
         Store::open(&database)
             .unwrap()
             .git_task_start(&source, "main", &cancel)

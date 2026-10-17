@@ -94,7 +94,7 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
             serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
         assert_eq!(params["ephemeral"], false);
         assert_eq!(params["threadSource"], HIDDEN_THREAD_SOURCE);
-        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalPolicy"], "untrusted");
         assert_eq!(params["approvalsReviewer"], "user");
         assert!(!p.root.path().join("turn-requests").exists());
         if mode == "normal" {
@@ -108,6 +108,69 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
                 .to_string()
                 .contains("durable hidden execution thread"));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_account_home_preserves_instructions_and_hides_saved_grants() -> Result<()> {
+    for changed_home in [false, true] {
+        let mut p = Project::new("normal");
+        let profile = p.root.path().join("selected-account");
+        fs::create_dir_all(profile.join("rules"))?;
+        fs::write(profile.join("AGENTS.md"), "selected account instructions")?;
+        fs::write(
+            profile.join("rules/allow.rules"),
+            "prefix_rule(pattern=[\"cat\"], decision=\"allow\")",
+        )?;
+        // Probe the adapter's actual child sandbox before the protocol peer
+        // answers initialization. Discovery remains an ordinary metadata call.
+        let server = SERVER.replace(
+            "thread_id = 'fixture-thread'",
+            r#"if any(arg.startswith('default_permissions=') for arg in sys.argv):
+ assert profile is not None
+ assert (profile/'AGENTS.md').read_text() == 'selected account instructions'
+ try: (profile/'rules/allow.rules').read_text()
+ except FileNotFoundError: pass
+ else: raise AssertionError('selected account saved grants are visible')
+ (root/'selected-home-isolated').touch()
+thread_id = 'fixture-thread'"#,
+        );
+        fs::write(&p.discovery.executable, server)?;
+        let mut discovery = CodexDiscovery::read_with_profile(
+            &mut p.store,
+            &p.discovery.executable,
+            &p.task.workspace,
+            false,
+            Some(&profile),
+            &mut |_| {},
+        )?;
+        assert_eq!(discovery.codex_home.logical, profile);
+        assert_eq!(discovery.account, p.discovery.account);
+        if changed_home {
+            let replacement = p.root.path().join("replacement-account");
+            fs::create_dir(&replacement)?;
+            fs::write(
+                replacement.join("AGENTS.md"),
+                "selected account instructions",
+            )?;
+            discovery.profile = Some(replacement);
+        }
+        let connected = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &discovery);
+        assert!(p.root.path().join("selected-home-isolated").exists());
+        if changed_home {
+            assert!(connected
+                .err()
+                .context("changed account home was accepted")?
+                .to_string()
+                .contains("Codex home changed after discovery"));
+            assert!(!p.root.path().join("thread-params").exists());
+        } else {
+            let mut session = connected?;
+            assert!(session.state.hidden_thread);
+            session.abort(&mut p.store, Outcome::Cancelled)?;
+        }
+        assert!(!p.root.path().join("turn-requests").exists());
     }
     Ok(())
 }
@@ -329,6 +392,15 @@ fn completed(session: &mut CodexAttempt, store: &mut Store) {
         session
             .next_event(store, Duration::from_millis(100))
             .unwrap();
+        if let Some(request) = session.pending_approval().cloned() {
+            if let Err(error) = session.answer_approval(store, &request, ApprovalDecision::Approve)
+            {
+                assert!(
+                    error.is::<crate::providers::ApprovalPendingInput>(),
+                    "{error:#}"
+                );
+            }
+        }
     }
 }
 
@@ -1521,7 +1593,7 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
 
 #[test]
 fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
-    for mode in ["allow", "decline", "cancel", "review"] {
+    for mode in ["allow", "decline", "cancel", "review", "turn-grant"] {
         let mut p = Project::new("workflow");
         if mode == "review" {
             p.store
@@ -1551,7 +1623,9 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 .unwrap();
         }
         fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
-            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "text":"done", "approval":if mode == "turn-grant" {
+                json!({"method":"item/permissions/requestApproval","params":{"permissions":{"fileSystem":{"write":[p.task.workspace]}}}})
+            } else { json!({"method":"item/commandExecution/requestApproval"}) },
             "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('native-effect.txt').write_text('done'); print('한' * 6000)"]]
         })).unwrap()).unwrap();
         let mut session =
@@ -1602,7 +1676,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
         assert_eq!(
             resolved,
             vec![match mode {
-                "allow" => ApprovalDecision::Approve,
+                "allow" | "review" => ApprovalDecision::Approve,
                 "cancel" => ApprovalDecision::Cancel,
                 _ => ApprovalDecision::Decline,
             }]
@@ -1618,6 +1692,11 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(0), output:Some(output), output_truncated:true, .. } if output.len() <= 16 * 1024)
             );
             assert_eq!(tools[0].status, AgentToolStatus::Completed);
+        } else if mode == "review" {
+            assert_eq!(tools[0].status, AgentToolStatus::Failed);
+            assert!(
+                matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(code), .. } if *code != 0)
+            );
         } else {
             assert_eq!(tools[0].status, AgentToolStatus::Declined);
         }

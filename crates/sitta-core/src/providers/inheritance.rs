@@ -22,19 +22,16 @@ impl Provider {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
             .map(|item| {
+                let inherited = matches!(item, "user_instructions" | "project_instructions" | "skills");
                 let reason = match (self, item) {
-                    (Self::Codex, "user_instructions" | "project_instructions" | "skills") => None,
-                    (Self::Codex, "hooks") => Some("Permission hooks are disabled because they can approve actions before Sitta responds or start processes Sitta cannot track."),
-                    (Self::Codex, _) => Some("Plugins and MCP are disabled because Sitta cannot enforce billing, permissions and termination confirmation for external tools."),
-                    (Self::Claude, "user_instructions" | "project_instructions") => Some("Instruction discovery in the supported CLI also loads general settings, including authentication, environment settings and plugins. This path remains isolated."),
-                    (Self::Claude, "skills") => Some("Skills remain isolated because Sitta's approval path cannot mediate their model and effort changes or separate agent executions."),
-                    (Self::Claude, "hooks") => Some("Permission hooks are disabled because they can approve actions before Sitta responds or start separate processes."),
-                    (Self::Claude, _) => Some("Plugins and MCP are disabled because Sitta cannot enforce billing, permissions and termination confirmation for external tools."),
-                    (Self::Gemini, _) => Some("User and project settings can change billing paths and approval hook arguments or order. Sitta uses a separate settings directory and its own approval gate."),
+                    (Self::Claude, "skills") => Some("Inherits instruction skills from user and workspace sources verified at connection. Nested discovery, model, effort or permission changes, separate executions, hooks and command substitution are not supported."),
+                    (_, "user_instructions" | "project_instructions" | "skills") => None,
+                    (_, "hooks") => Some("User hooks are disabled because they can approve actions before Sitta responds or start processes Sitta cannot track."),
+                    (_, _) => Some("Plugins and MCP are disabled because Sitta cannot enforce billing, permissions and termination confirmation for external tools."),
                 };
                 InheritanceItem {
                     item: item.into(),
-                    state: if reason.is_some() { InheritanceState::Isolated } else { InheritanceState::Inherited },
+                    state: if inherited { InheritanceState::Inherited } else { InheritanceState::Isolated },
                     reason: reason.map(str::to_owned),
                 }
             }).collect()
@@ -50,13 +47,19 @@ mod tests {
             let items = provider.inheritance();
             assert_eq!(items.len(), 6);
             for item in items {
+                if item.state == InheritanceState::Isolated {
+                    assert!(item.reason.is_some());
+                }
                 assert!(item
                     .reason
                     .as_ref()
                     .is_none_or(|reason| reason.is_ascii() && !reason.is_empty()));
                 assert_eq!(
-                    item.reason.is_some(),
-                    item.state == InheritanceState::Isolated
+                    item.state == InheritanceState::Inherited,
+                    matches!(
+                        item.item.as_str(),
+                        "user_instructions" | "project_instructions" | "skills"
+                    )
                 );
             }
         }

@@ -16,6 +16,7 @@ similar = { version = "3.2", default-features = false, features = ["std", "text"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 tempfile = "3"
+serde_yaml_ng = "0.10"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
 
 [dev-dependencies]

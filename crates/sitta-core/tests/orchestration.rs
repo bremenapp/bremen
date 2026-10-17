@@ -1,6 +1,8 @@
 #![cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod support;
+#[path = "support/unclassified_process.rs"]
+mod unclassified_process;
 use anyhow::{ensure, Result};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -56,6 +58,16 @@ impl Host {
     }
 }
 impl flow::Host for Host {
+    fn codex_approval(
+        &mut self,
+        _: &codex::CodexApproval,
+    ) -> Result<Option<codex::ApprovalDecision>> {
+        Ok(Some(if self.allow {
+            codex::ApprovalDecision::Approve
+        } else {
+            codex::ApprovalDecision::Decline
+        }))
+    }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
         let label = match activity {
@@ -1239,6 +1251,19 @@ fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
         deadline: Instant,
     }
     impl flow::Host for LiveHost {
+        fn codex_approval(
+            &mut self,
+            request: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(
+                if request.method == "item/fileChange/requestApproval" {
+                    codex::ApprovalDecision::Approve
+                } else {
+                    codex::ApprovalDecision::Decline
+                },
+            ))
+        }
+
         fn command_permission(
             &mut self,
             request: &CommandRequest,
@@ -1609,6 +1634,12 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
         response(&p, reviewer, &decision(&p, flow::Action::Complete { assessment: Assessment {
             summary: "Verified API change".into(), evidence: "Inspected API source against the greeting requirement and the saved passing check".into(), limitations: vec![],
         } }), None)?;
+        if reviewer == Provider::Claude {
+            let path = p.root.path().join("claude/workflow.json");
+            let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            payload["expected_input_fragments"] = json!(["commands", "exit_code"]);
+            fs::write(path, serde_json::to_vec(&payload)?)?;
+        }
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
         let plan = p.store.task_plan(p.task.id)?.unwrap();
         let evidence = plan
@@ -1620,13 +1651,8 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
         assert_eq!(actual.assignment.model, review.model);
         assert_eq!(actual.assignment.selection.unwrap().effort, review.effort);
         assert!(!actual.assignment.writes_workspace);
-        if reviewer != Provider::Gemini {
-            let file = if reviewer == Provider::Codex {
-                "turn-params"
-            } else {
-                "submitted"
-            };
-            let submitted = fs::read_to_string(p.root.path().join(reviewer.name()).join(file))?;
+        if reviewer == Provider::Codex {
+            let submitted = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
             assert!(submitted.contains("commands") && submitted.contains("exit_code"));
         }
         response(
@@ -2191,6 +2217,13 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
         receipts: Vec<usize>,
     }
     impl flow::Host for BoundaryHost {
+        fn codex_approval(
+            &mut self,
+            request: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Host::new().codex_approval(request)
+        }
+
         fn activity(&mut self, activity: flow::Activity<'_>) {
             if matches!(
                 activity,
@@ -2307,8 +2340,16 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
         db: std::path::PathBuf,
         task: i64,
         receipts: Vec<usize>,
+        delete_pending: bool,
     }
     impl flow::Host for MessageHost {
+        fn codex_approval(
+            &mut self,
+            request: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Host::new().codex_approval(request)
+        }
+
         fn activity(&mut self, activity: flow::Activity<'_>) {
             if matches!(
                 activity,
@@ -2349,6 +2390,12 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             turn: &str,
             tools: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
+            if self.delete_pending {
+                let mut store = Store::open(&self.db)?;
+                let message = store.user_messages(self.task, 0, 10)?[0].id;
+                store.change_pending_message(self.task, message, "Stop and ask me", None)?;
+                self.delete_pending = false;
+            }
             self.receipts.push(
                 tools
                     .iter()
@@ -2363,7 +2410,11 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             }))
         }
     }
-    for which in PROVIDERS {
+    for (which, delete) in PROVIDERS
+        .map(|provider| (provider, false))
+        .into_iter()
+        .chain([(Provider::Codex, true)])
+    {
         let mut p = Project::new()?;
         p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[which])?;
@@ -2375,6 +2426,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             db: p.db.clone(),
             task: p.task.id,
             receipts: Vec::new(),
+            delete_pending: delete,
         };
         assert_eq!(
             models.advance(&mut p, &mut host)?,
@@ -2385,7 +2437,32 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
         assert_eq!(provider_turns(&p, which)?, 1, "{which:?}");
         let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
         assert!(attempt.stop.as_ref().unwrap().confirmed(), "{which:?}");
-        assert!(p.store.workflow(p.task.id)?.unwrap().user_message.is_some());
+        assert_eq!(
+            p.store.workflow(p.task.id)?.unwrap().user_message.is_some(),
+            !delete
+        );
+        if delete {
+            response(
+                &p,
+                which,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Original request continued".into(),
+                    },
+                ),
+                None,
+            )?;
+            assert_eq!(
+                models.advance(&mut p, &mut host)?,
+                flow::Status::AwaitingInput("Original request continued".into())
+            );
+            let next = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
+            assert!(!next.contains("Stop and ask me"));
+            assert!(next.contains("queued follow-up was withdrawn"));
+            assert!(next.contains(&p.store.task(p.task.id)?.request));
+            assert!(next.contains("/usr/bin/true"));
+        }
     }
     Ok(())
 }
@@ -2882,6 +2959,368 @@ fn approval_metadata_tail_preserves_the_host_decision_and_delivers_progress() ->
     assert_eq!(host.calls, 1);
     assert!(host.saw_plan);
     assert!(p.workspace.join("approved.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> Result<()> {
+    const ORIGINAL: &str = "Do not run the next command. Inspect the completed command instead.";
+    const EDITED: &str = "Explain the completed command and its artifacts before making changes.";
+    #[derive(Clone, Copy, PartialEq)]
+    enum MessageChange {
+        Keep,
+        Edit,
+        Delete,
+        DeleteWhileRunning,
+        DeleteBackgroundOnly,
+    }
+    struct FollowupHost {
+        base: Host,
+        db: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        task: i64,
+        queued: bool,
+        approvals: usize,
+        parallel: bool,
+        finish_after_turn: bool,
+        boundary_polls: usize,
+        change: MessageChange,
+        changed: bool,
+        changed_boundary_polls: usize,
+    }
+    impl FollowupHost {
+        fn change_message(&mut self) -> Result<()> {
+            if self.changed || self.change == MessageChange::Keep {
+                return Ok(());
+            }
+            let mut store = Store::open(&self.db)?;
+            let message = store.user_messages(self.task, 0, 10)?[0].id;
+            store.change_pending_message(
+                self.task,
+                message,
+                ORIGINAL,
+                (self.change == MessageChange::Edit).then_some(EDITED),
+            )?;
+            self.changed = true;
+            Ok(())
+        }
+    }
+    impl flow::Host for FollowupHost {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            let interrupted = matches!(
+                event,
+                flow::Activity::Provider {
+                    event: flow::ProviderEvent::Codex(codex::CodexEvent::Turn {
+                        status: codex::TurnStatus::Interrupted,
+                        ..
+                    }),
+                    ..
+                }
+            );
+            let declined = matches!(
+                event,
+                flow::Activity::Provider {
+                    event: flow::ProviderEvent::Codex(codex::CodexEvent::Tool(run)),
+                    ..
+                } if run.status == AgentToolStatus::Declined
+            );
+            if interrupted || (declined && self.change == MessageChange::DeleteWhileRunning) {
+                // This message is still editable after the old turn has been
+                // interrupted, because no subsequent turn received it yet.
+                self.change_message().unwrap();
+            }
+        }
+        fn codex_approval(
+            &mut self,
+            _: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            self.approvals += 1;
+            Ok(Some(codex::ApprovalDecision::Approve))
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            if !self.queued && self.workspace.join("current-started").exists() {
+                Store::open(&self.db)?.send_message(self.task, "while-command-runs", ORIGINAL)?;
+                self.queued = true;
+                fs::write(self.workspace.join("finish-current"), "release")?;
+            }
+            if self.parallel
+                && (self.workspace.join("next-approval-ready").exists()
+                    || self.change == MessageChange::DeleteBackgroundOnly)
+            {
+                self.boundary_polls += 1;
+                if self.workspace.join("background-observed").exists() {
+                    self.change_message()?;
+                    if self.changed {
+                        self.changed_boundary_polls += 1;
+                    }
+                }
+                if self.boundary_polls >= 2
+                    && (!self.finish_after_turn
+                        || self.workspace.join("background-observed").exists())
+                    && (!self.changed || self.changed_boundary_polls >= 2)
+                {
+                    fs::write(self.workspace.join("let-current-finish"), "release")?;
+                }
+            }
+            if self
+                .workspace
+                .join("background-empty-before-result")
+                .exists()
+            {
+                fs::write(self.workspace.join("publish-background-result"), "release")?;
+            }
+            Ok(false)
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!("this case uses native commands")
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!("this case uses native commands")
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn: &str,
+            tools: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            self.base.agent_stop(attempt, turn, tools)
+        }
+    }
+    for (parallel, finish_after_turn, delay_background_result, change) in [
+        (false, false, false, MessageChange::Keep),
+        (true, false, false, MessageChange::Keep),
+        (true, true, false, MessageChange::Keep),
+        (true, true, true, MessageChange::Keep),
+        (false, false, false, MessageChange::Delete),
+        (true, true, true, MessageChange::Edit),
+        (true, true, true, MessageChange::Delete),
+        (true, true, true, MessageChange::DeleteWhileRunning),
+        (true, true, true, MessageChange::DeleteBackgroundOnly),
+    ] {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[Provider::Codex])?;
+        p.mode(Provider::Codex, "workflow")?;
+        let first = request(
+            &models.catalog,
+            Provider::Codex,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, first, &[])?;
+        let mut command = "from pathlib import Path\nimport time\nPath('current-started').touch()\ndeadline=time.monotonic()+10\nwhile not Path('finish-current').exists():\n if time.monotonic()>deadline: raise RuntimeError('host did not enqueue follow-up')\n time.sleep(.005)\n".to_string();
+        if parallel {
+            command.push_str("while not Path('let-current-finish').exists():\n if time.monotonic()>deadline: raise RuntimeError('current command was not allowed to finish')\n time.sleep(.005)\n");
+        }
+        command.push_str("Path('current-finished').touch()");
+        let background_only = change == MessageChange::DeleteBackgroundOnly;
+        let mut native_commands = vec![json!(["/usr/bin/python3", "-c", command])];
+        if !background_only {
+            native_commands.push(json!(["/usr/bin/touch", "stale-next.txt"]));
+        }
+        if change == MessageChange::DeleteWhileRunning {
+            native_commands.push(json!(["/usr/bin/touch", "stale-after-deletion.txt"]));
+        }
+        fs::write(
+            p.root.path().join("codex/workflow.json"),
+            serde_json::to_vec(&json!({
+                "text":decision(&p, flow::Action::Ask { question:if background_only { "Original request handled" } else { "Obsolete question" }.into() }),
+                // No fixture-only approval flag: ordinary commands must be gated by
+                // the policy the adapter actually sends to the CLI.
+                "parallel_commands": parallel,
+                "finish_after_turn": finish_after_turn,
+                "delay_background_result": delay_background_result,
+                "native_commands":native_commands
+            }))?,
+        )?;
+        let mut host = FollowupHost {
+            base: Host::new(),
+            db: p.db.clone(),
+            workspace: p.workspace.clone(),
+            task: p.task.id,
+            queued: false,
+            approvals: 0,
+            parallel,
+            finish_after_turn,
+            boundary_polls: 0,
+            change,
+            changed: false,
+            changed_boundary_polls: 0,
+        };
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            if background_only {
+                flow::Status::AwaitingInput("Original request handled".into())
+            } else {
+                flow::Status::Advanced
+            }
+        );
+        assert!(host.queued);
+        assert_eq!(host.changed, change != MessageChange::Keep);
+        assert!(p.workspace.join("current-finished").exists());
+        assert!(!p.workspace.join("background-killed").exists());
+        if delay_background_result {
+            assert!(p.workspace.join("background-empty-before-result").exists());
+        }
+        if finish_after_turn {
+            assert!(p.workspace.join("background-observed").exists());
+        }
+        assert!(!p.workspace.join("stale-next.txt").exists());
+        assert!(!p.workspace.join("stale-after-deletion.txt").exists());
+        assert_eq!(host.approvals, 1, "superseded command reached the host");
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        assert!(report.attempts[0]
+            .attempt
+            .stop
+            .as_ref()
+            .unwrap()
+            .confirmed());
+        assert_eq!(
+            report.attempts[0].attempt.outcome,
+            Some(if background_only {
+                Outcome::Succeeded
+            } else {
+                Outcome::Fallback
+            })
+        );
+        let tools = p.store.agent_tools(p.task.id, 0, 100)?;
+        assert_eq!(tools.len(), native_commands.len());
+        assert_eq!(tools[0].status, AgentToolStatus::Completed);
+        assert!(tools[1..]
+            .iter()
+            .all(|tool| tool.status == AgentToolStatus::Declined));
+        if background_only {
+            continue;
+        }
+        response(
+            &p,
+            Provider::Codex,
+            &decision(
+                &p,
+                flow::Action::Ask {
+                    question: "Follow-up handled".into(),
+                },
+            ),
+            None,
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::AwaitingInput("Follow-up handled".into())
+        );
+        let next = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
+        match change {
+            MessageChange::Keep => assert!(next.contains(ORIGINAL)),
+            MessageChange::Edit => {
+                assert!(!next.contains(ORIGINAL));
+                assert!(next.contains(EDITED));
+            }
+            MessageChange::Delete
+            | MessageChange::DeleteWhileRunning
+            | MessageChange::DeleteBackgroundOnly => {
+                assert!(!next.contains(ORIGINAL));
+                assert!(!next.contains(EDITED));
+                assert!(next.contains(&p.store.task(p.task.id)?.request));
+                assert!(next.contains("queued follow-up was withdrawn"));
+            }
+        }
+        assert!(next.contains("current-finished"));
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_followup_blocks_a_file_change_before_its_old_answer() -> Result<()> {
+    struct Followup {
+        db: std::path::PathBuf,
+        task: i64,
+        queued: bool,
+    }
+    impl flow::Host for Followup {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if !self.queued
+                && matches!(
+                    event,
+                    flow::Activity::Provider {
+                        event: flow::ProviderEvent::Codex(
+                            codex::CodexEvent::ReasoningSummaryDelta { .. }
+                        ),
+                        ..
+                    }
+                )
+            {
+                Store::open(&self.db)
+                    .unwrap()
+                    .send_message(
+                        self.task,
+                        "before-edit",
+                        "Keep api.py unchanged and explain it first",
+                    )
+                    .unwrap();
+                self.queued = true;
+            }
+        }
+        fn codex_approval(
+            &mut self,
+            _: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            unreachable!("superseded edit must not reach the host")
+        }
+        fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+            unreachable!()
+        }
+        fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+            unreachable!()
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let mut p = Project::new()?;
+    fs::write(p.workspace.join("api.py"), BAD)?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    response(
+        &p,
+        Provider::Codex,
+        &decision(
+            &p,
+            flow::Action::Ask {
+                question: "Obsolete answer".into(),
+            },
+        ),
+        Some(GOOD),
+    )?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut plan: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    plan["progress"] = json!(true);
+    fs::write(path, serde_json::to_vec(&plan)?)?;
+    let mut host = Followup {
+        db: p.db.clone(),
+        task: p.task.id,
+        queued: false,
+    };
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert!(host.queued);
+    assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, BAD);
+    let tools = p.store.agent_tools(p.task.id, 0, 100)?;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status, AgentToolStatus::Declined);
+    assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
+    assert!(report.attempts[0]
+        .attempt
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
     Ok(())
 }
 
@@ -3689,6 +4128,13 @@ fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()
         cleanup_requests: usize,
     }
     impl flow::Host for Handoff {
+        fn codex_approval(
+            &mut self,
+            request: &codex::CodexApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Host::new().codex_approval(request)
+        }
+
         fn activity(&mut self, event: flow::Activity<'_>) {
             if matches!(
                 event,
@@ -3806,6 +4252,13 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
             confirmed: bool,
         }
         impl flow::Host for Cleanup {
+            fn codex_approval(
+                &mut self,
+                request: &codex::CodexApproval,
+            ) -> Result<Option<codex::ApprovalDecision>> {
+                Host::new().codex_approval(request)
+            }
+
             fn command_permission(
                 &mut self,
                 _: &CommandRequest,

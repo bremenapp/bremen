@@ -7,7 +7,7 @@ pub(super) fn is_tool(name: &str) -> bool {
 }
 
 pub(super) const NAME: &str = "sitta-reader";
-pub(super) const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep"];
+pub(super) const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "Skill"];
 
 pub(super) fn valid_request(input: &Value) -> bool {
     input.as_object().is_some_and(|o| {
@@ -58,11 +58,13 @@ impl ClaudeAttempt {
                 ));
             }
         }
-        Ok(
-            json!({NAME:{"description":"Read-only exploration or review within the current assigned role; returns findings to the parent.",
+        let mut definition = json!({NAME:{"description":"Read-only exploration or review within the current assigned role; returns findings to the parent.",
             "prompt":instructions,"tools":READ_TOOLS,"disallowedTools":["Agent","Bash","Write","Edit"],
-            "model":self.assignment.model.model,"effort":self.effort,"omitClaudeMd":true}}),
-        )
+            "model":self.assignment.model.model,"omitClaudeMd":false}});
+        if let Some(effort) = &self.effort {
+            definition[NAME]["effort"] = effort.clone().into();
+        }
+        Ok(definition)
     }
 
     pub(super) fn check_child_definition(&self, init: &Value) -> Result<()> {
@@ -83,7 +85,10 @@ impl ClaudeAttempt {
         AgentTool::Subagent {
             role: self.assignment.role.clone(),
             model: self.assignment.model.model.clone(),
-            effort: self.effort.clone(),
+            effort: self
+                .effort
+                .clone()
+                .unwrap_or_else(|| "model-defined".into()),
             description: input["description"]
                 .as_str()
                 .unwrap_or("Unsupported delegation")

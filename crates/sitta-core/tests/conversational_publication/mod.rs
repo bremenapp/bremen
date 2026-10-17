@@ -1,5 +1,91 @@
 // Included by orchestration.rs to exercise the real adapter, store and Git runner.
 use super::*;
+use crate::unclassified_process;
+
+struct PublicationHost {
+    base: Host,
+    db: std::path::PathBuf,
+    task: i64,
+    force_uncertain: bool,
+    orphan: Option<unclassified_process::UnclassifiedProcess>,
+    cleanup_requests: usize,
+}
+
+impl flow::Host for PublicationHost {
+    fn codex_approval(
+        &mut self,
+        request: &codex::CodexApproval,
+    ) -> Result<Option<codex::ApprovalDecision>> {
+        self.base.codex_approval(request)
+    }
+
+    fn activity(&mut self, event: flow::Activity<'_>) {
+        if self.force_uncertain
+            && self.orphan.is_none()
+            && matches!(
+                event,
+                flow::Activity::Provider {
+                    event: flow::ProviderEvent::Codex(codex::CodexEvent::Tool(_)),
+                    ..
+                }
+            )
+        {
+            // The provider has launched and captured its baseline. This unrelated
+            // orphan must make the later external-writer snapshot uncertain.
+            self.orphan = Some(unclassified_process::UnclassifiedProcess::start().unwrap());
+        }
+        self.base.activity(event);
+    }
+
+    fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
+        unreachable!("publication uses native commands")
+    }
+
+    fn command_stop(&mut self, _: &CommandRun) -> Result<CommandStop> {
+        unreachable!("publication uses native commands")
+    }
+
+    fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn agent_stop(
+        &mut self,
+        attempt: &Attempt,
+        turn_id: &str,
+        tools: &[AgentToolRun],
+    ) -> Result<Option<AgentStop>> {
+        self.cleanup_requests += 1;
+        let store = Store::open(&self.db)?;
+        assert_eq!(store.task(self.task)?.state, TaskState::Blocked);
+        assert_eq!(
+            store.process(attempt.id)?.unwrap().phase,
+            ProcessPhase::GroupStopped
+        );
+        assert!(store.attempt(attempt.id)?.ended_ms.is_none());
+        assert!(store.workflow(self.task)?.unwrap().pull_request.is_none());
+        assert_eq!(tools.len(), 3);
+        assert!(tools.iter().all(|tool| {
+            tool.attempt_id == attempt.id
+                && tool.turn_id == turn_id
+                && tool.status == AgentToolStatus::Completed
+                && matches!(tool.tool, AgentTool::Command { .. })
+        }));
+        let db = rusqlite::Connection::open(&self.db)?;
+        let owner: i64 = db.query_row(
+            "SELECT attempt_id FROM leases WHERE task_id=?1",
+            [self.task],
+            |row| row.get(0),
+        )?;
+        assert_eq!(owner, attempt.id);
+        Ok(Some(AgentStop {
+            attempt_id: attempt.id,
+            turn_id: turn_id.into(),
+            external_writers_stopped: true,
+            detail: "publication fixture verified terminal results for its fixed git add, hook-free unsigned git commit, and printf commands; none creates detached or remote work".into(),
+        }))
+    }
+}
 
 pub(super) fn fixture() -> Result<(Project, Models)> {
     let mut p = Project::new()?;
@@ -66,6 +152,16 @@ pub(super) fn fixture() -> Result<(Project, Models)> {
 
 #[test]
 fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> Result<()> {
+    lead_native_delivery(false)
+}
+
+#[test]
+fn lead_native_delivery_requires_cleanup_receipt_when_external_writers_are_uncertain() -> Result<()>
+{
+    lead_native_delivery(true)
+}
+
+fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     let (mut p, models) = fixture()?;
     let original = p.store.workflow(p.task.id)?.unwrap().verification;
     let url = "https://github.com/fixture/project/pull/1";
@@ -83,12 +179,26 @@ fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> R
         }]))?,
     )?;
     p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
-    let mut host = Host::new();
+    let mut host = PublicationHost {
+        base: Host::new(),
+        db: p.db.clone(),
+        task: p.task.id,
+        force_uncertain,
+        orphan: None,
+        cleanup_requests: 0,
+    };
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-    assert_eq!(
-        host.cleanup_requests, 0,
-        "observed Git delivery must not ask for cleanup"
-    );
+    if force_uncertain {
+        assert_eq!(host.cleanup_requests, 1);
+        host.orphan
+            .take()
+            .expect("orphan was not started")
+            .finish()?;
+    } else {
+        // A live machine can contain unrelated processes with unknown ancestry.
+        // The host validates the blocked cleanup boundary before confirming it.
+        assert!(host.cleanup_requests <= 1);
+    }
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(saved.verification, original);
     assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);
@@ -118,7 +228,23 @@ fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> R
         .join("result.txt")
         .exists());
     assert!(p.store.commands(p.task.id)?.is_empty());
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 2);
+    let attempt = &report.attempts.last().unwrap().attempt;
+    assert_eq!(attempt.outcome, Some(Outcome::Succeeded));
+    assert!(attempt.ended_ms.is_some());
+    assert!(attempt.stop.as_ref().unwrap().confirmed());
+    assert_eq!(
+        p.store.process(attempt.id)?.unwrap().phase,
+        ProcessPhase::GroupStopped
+    );
+    let db = rusqlite::Connection::open(&p.db)?;
+    let leases: i64 = db.query_row(
+        "SELECT COUNT(*) FROM leases WHERE task_id=?1",
+        [p.task.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(leases, 0);
     let config = sitta_core::interactive::RuntimeConfig {
         clients: models.clients.clone(),
         policy: models.policy.clone(),

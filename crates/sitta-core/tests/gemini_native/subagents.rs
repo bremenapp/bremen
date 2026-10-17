@@ -120,16 +120,25 @@ fn child_requires_matching_read_completion_and_idle_receipts() -> Result<()> {
 }
 
 #[test]
-fn readonly_child_and_denied_outside_read_can_finish() -> Result<()> {
-    for mode in ["native-child-readonly", "native-child-outside"] {
+fn readonly_child_can_read_external_skill_references_only_after_approval() -> Result<()> {
+    for (mode, decision) in [
+        ("native-child-readonly", ApprovalDecision::Approve),
+        ("native-child-outside", ApprovalDecision::Approve),
+        ("native-child-outside", ApprovalDecision::Decline),
+    ] {
         let mut p = Project::new()?;
         let mut s = spawn(&mut p, mode)?;
+        let external = p.root.path().join("gemini/skills/example/references");
+        fs::create_dir_all(&external)?;
+        fs::write(external.join("guide.md"), "original skill reference")?;
         let r = approval(&mut s, &mut p.store)?;
-        s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
+        s.answer_approval(&mut p.store, &r, decision)?;
         completed(&mut s, &mut p.store)?;
         let run = settle(&mut s, &mut p.store)?.remove(0);
-        let expected = if mode == "native-child-outside" {
+        let expected = if decision == ApprovalDecision::Decline {
             "declined"
+        } else if mode == "native-child-outside" {
+            "original skill reference"
         } else {
             "child observation"
         };

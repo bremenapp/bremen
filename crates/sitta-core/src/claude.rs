@@ -1,6 +1,7 @@
 //! Claude Code subscription adapter. The pinned official CLI owns authentication
 //! and native tools; Sitta owns admission, permission replies and stop evidence.
 mod display;
+mod inheritance;
 mod native;
 mod session;
 mod subagents;
@@ -44,7 +45,7 @@ fn now() -> Result<i64> {
 }
 fn command(
     executable: &Path,
-    model: Option<(&str, &str)>,
+    model: Option<(&str, Option<&str>)>,
     session: Option<&str>,
 ) -> Result<ProcessCommand> {
     ensure!(
@@ -88,12 +89,10 @@ fn command(
     .map(Into::into)
     .to_vec();
     if let Some((model, effort)) = model {
-        s.args.extend([
-            "--model".into(),
-            model.into(),
-            "--effort".into(),
-            effort.into(),
-        ]);
+        s.args.extend(["--model".into(), model.into()]);
+        if let Some(effort) = effort {
+            s.args.extend(["--effort".into(), effort.into()]);
+        }
     }
     if let Some(id) = session {
         s.args.extend(["--session-id".into(), id.into()]);
@@ -147,7 +146,11 @@ fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
     spec.args[i] = serde_json::to_string(&settings)?.into();
     Ok(())
 }
-fn validate_fast_settings(v: &Value, model: Option<(&str, &str)>, fast: bool) -> Result<()> {
+fn validate_fast_settings(
+    v: &Value,
+    model: Option<(&str, Option<&str>)>,
+    fast: bool,
+) -> Result<()> {
     ensure!(
         v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
         "The Claude speed setting changed"
@@ -223,7 +226,7 @@ fn validate_hooks(v: &Value) -> Result<()> {
     );
     Ok(())
 }
-fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
+fn validate_settings(v: &Value, model: Option<(&str, Option<&str>)>) -> Result<()> {
     ensure!(
         v.pointer("/effective/disableAllHooks")
             .and_then(Value::as_bool)
@@ -258,7 +261,11 @@ fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
     if let Some((model, effort)) = model {
         ensure!(
             v.pointer("/applied/model").and_then(Value::as_str) == Some(model)
-                && v.pointer("/applied/effort").and_then(Value::as_str) == Some(effort),
+                && match effort {
+                    Some(effort) =>
+                        v.pointer("/applied/effort").and_then(Value::as_str) == Some(effort),
+                    None => v.pointer("/applied/effort").is_some_and(Value::is_null),
+                },
             "The Claude model or effort changed"
         );
     }
@@ -403,7 +410,7 @@ fn probe_fast_model(
     workspace: &Path,
     account: &str,
     model: &str,
-    effort: &str,
+    effort: Option<&str>,
     profile: Option<&Path>,
 ) -> Result<FastAvailability> {
     let mut spec = command(executable, Some((model, effort)), None)?;
@@ -490,7 +497,11 @@ impl ClaudeDiscovery {
                     product: "claude-code".into(),
                     model: model.model.clone(),
                 },
-                effort: EffortSupport::Levels(model.efforts.clone()),
+                effort: if model.efforts.is_empty() {
+                    EffortSupport::ModelDefined
+                } else {
+                    EffortSupport::Levels(model.efforts.clone())
+                },
             }
         }))
     }
@@ -551,23 +562,21 @@ impl ClaudeDiscovery {
             if settings.pointer("/applied/model").and_then(Value::as_str) == Some(&model.model) {
                 fast_models.insert(model.model.clone(), FastAvailability::from_init(&init));
             } else if allow_credits && quota.credits_enabled == Some(true) {
-                if let Some(effort) = model.efforts.first() {
-                    fast_models.insert(
-                        model.model.clone(),
-                        probe_fast_model(
-                            executable,
-                            workspace,
-                            &account,
-                            &model.model,
-                            effort,
-                            profile,
-                        )
-                        .unwrap_or(FastAvailability {
-                            ready: false,
-                            reason: None,
-                        }),
-                    );
-                }
+                fast_models.insert(
+                    model.model.clone(),
+                    probe_fast_model(
+                        executable,
+                        workspace,
+                        &account,
+                        &model.model,
+                        model.efforts.first().map(String::as_str),
+                        profile,
+                    )
+                    .unwrap_or(FastAvailability {
+                        ready: false,
+                        reason: None,
+                    }),
+                );
             }
         }
         Ok(Self {
@@ -588,7 +597,7 @@ pub struct ClaudeAttempt {
     state: ClaudeState,
     assignment: Assignment,
     policy: Policy,
-    effort: String,
+    effort: Option<String>,
     events: VecDeque<ClaudeEvent>,
     interrupt_id: Option<String>,
     pending_tools: BTreeMap<String, (String, Value)>,
@@ -596,6 +605,7 @@ pub struct ClaudeAttempt {
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
     native: native::NativeState,
+    inherited_skills: inheritance::Skills,
     usage_baseline: Vec<Usage>,
 }
 impl ClaudeAttempt {
@@ -627,10 +637,10 @@ impl ClaudeAttempt {
             a.model.provider == "anthropic" && a.model.account == d.account,
             "The connected Claude account does not match the assignment"
         );
-        let Effort::Level(effort) = a.selected_effort(&d.capabilities())? else {
-            anyhow::bail!("Assign a Claude effort level first");
+        let effort = match a.selected_effort(&d.capabilities())? {
+            Effort::Level(effort) => Some(effort.clone()),
+            Effort::ModelDefined => None,
         };
-        let effort = effort.clone();
         let fast = a
             .selection
             .as_ref()
@@ -662,7 +672,7 @@ impl ClaudeAttempt {
             });
         let mut spec = command(
             &d.executable,
-            Some((&a.model.model, &effort)),
+            Some((&a.model.model, effort.as_deref())),
             Some(&session),
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
@@ -670,6 +680,15 @@ impl ClaudeAttempt {
         if native {
             native::configure(&mut spec)?;
         }
+        let inherited_skills = if native {
+            inheritance::configure(
+                &mut spec,
+                &store.task(attempt.task_id)?.workspace,
+                a.writes_workspace,
+            )?
+        } else {
+            inheritance::Skills::default()
+        };
         let session_persisted = native && a.writes_workspace;
         if session_persisted {
             spec.args.retain(|arg| arg != "--no-session-persistence");
@@ -728,6 +747,7 @@ impl ClaudeAttempt {
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
             native: native::NativeState::default(),
+            inherited_skills,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
         };
         store.save_provider_state(id, &this.state)?;
@@ -808,6 +828,17 @@ impl ClaudeAttempt {
             "The signed-in Claude account changed"
         );
         validate_version(&self.rpc(store, "get_binary_version", json!({}))?)?;
+        if self.effort.is_none() {
+            let models = protocol::models(&init)?;
+            let matching: Vec<_> = models
+                .iter()
+                .filter(|model| model.model == self.assignment.model.model)
+                .collect();
+            ensure!(
+                !matching.is_empty() && matching.iter().all(|model| model.efforts.is_empty()),
+                "The Claude model or effort changed"
+            );
+        }
         if self
             .assignment
             .selection
@@ -827,7 +858,7 @@ impl ClaudeAttempt {
         let settings = self.rpc(store, "get_settings", json!({}))?;
         validate_fast_settings(
             &settings,
-            Some((&self.assignment.model.model, &self.effort)),
+            Some((&self.assignment.model.model, self.effort.as_deref())),
             self.assignment
                 .selection
                 .as_ref()
@@ -835,6 +866,8 @@ impl ClaudeAttempt {
         )?;
         if self.state.native_tools {
             native::validate_rules(&self.rpc(store, "list_permission_rules", json!({}))?)?;
+            let skills = self.rpc(store, "get_skills_dialog", json!({}))?;
+            self.inherited_skills.update_catalog(&skills, &init)?;
         }
         self.refresh_quota_observation(store)
     }

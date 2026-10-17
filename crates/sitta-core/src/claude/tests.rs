@@ -24,7 +24,7 @@ impl Project {
         Self::with_speed(effort, writes_workspace, Speed::Standard, false, "")
     }
     fn with_speed(
-        effort: &str,
+        effort: impl Into<Effort>,
         writes_workspace: bool,
         speed: Speed,
         allow_credits: bool,
@@ -35,6 +35,9 @@ impl Project {
         fs::write(&exe, SERVER).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
+        if mode == "model-defined" {
+            fs::write(root.path().join("model-defined"), "").unwrap();
+        }
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
@@ -85,7 +88,7 @@ impl Project {
                             speed,
                             ..ExecutionPreferences::default()
                         },
-                        effort: Effort::Level(effort.into()),
+                        effort: effort.into(),
                         reason: "fixture execution selection".into(),
                     }),
                     role: "implementation".into(),
@@ -126,7 +129,7 @@ fn completed(s: &mut ClaudeAttempt, store: &mut Store) {
 fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
     let launch = command(
         Path::new("/fixture/claude"),
-        Some(("fixture-model", "high")),
+        Some(("fixture-model", Some("high"))),
         None,
     )
     .unwrap();
@@ -164,6 +167,61 @@ fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
     p = Project::with_effort("unsupported");
     assert!(ClaudeAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
     assert!(p.store.process(p.attempt.id).unwrap().is_none());
+}
+
+#[test]
+fn model_defined_effort_requires_consistent_native_metadata() {
+    for metadata in [
+        json!({}),
+        json!({"supportsEffort":false}),
+        json!({"supportsEffort":false,"supportedEffortLevels":[]}),
+    ] {
+        let mut model = metadata;
+        model["value"] = "haiku".into();
+        model["resolvedModel"] = "claude-haiku-4-5-20251001".into();
+        assert!(protocol::models(&json!({"models":[model]})).unwrap()[0]
+            .efforts
+            .is_empty());
+    }
+    for metadata in [
+        json!({"supportsEffort":true}),
+        json!({"supportsEffort":true,"supportedEffortLevels":[]}),
+        json!({"supportedEffortLevels":[]}),
+        json!({"supportedEffortLevels":null}),
+        json!({"supportedEffortLevels":"high"}),
+        json!({"supportedEffortLevels":["high","high"]}),
+        json!({"supportedEffortLevels":[""]}),
+        json!({"supportsEffort":false,"supportedEffortLevels":["high"]}),
+    ] {
+        let mut model = metadata;
+        model["value"] = "test".into();
+        model["resolvedModel"] = "test-model".into();
+        assert!(protocol::models(&json!({"models":[model]})).is_err());
+    }
+    for (effort, mode) in [
+        (Effort::Level("low".into()), "model-defined"),
+        (Effort::ModelDefined, ""),
+    ] {
+        let mut p = Project::with_speed(effort, true, Speed::Standard, false, mode);
+        assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+        assert!(p.store.process(p.attempt.id).unwrap().is_none());
+    }
+    for drift in ["applied", "catalog"] {
+        let mut p = Project::with_speed(
+            Effort::ModelDefined,
+            true,
+            Speed::Standard,
+            false,
+            "model-defined",
+        );
+        if drift == "applied" {
+            p.mode("effort-drift");
+        } else {
+            fs::remove_file(p.root.path().join("model-defined")).unwrap();
+        }
+        assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+        assert!(!p.root.path().join("submitted").exists());
+    }
 }
 
 #[test]

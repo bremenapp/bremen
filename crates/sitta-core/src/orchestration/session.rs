@@ -5,7 +5,10 @@ pub(super) struct Session {
     run: NativeSession,
     answer: Option<(NativeApproval, ApprovalDecision)>,
     handoff_requested: bool,
+    message_handoff_requested: bool,
     cleanup: Option<(String, Vec<String>)>,
+    pending_terminal: Option<Terminal>,
+    waiting_for_message_boundary: bool,
 }
 impl Session {
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
@@ -13,7 +16,10 @@ impl Session {
             run: discovery.connect(store, id)?,
             answer: None,
             handoff_requested: false,
+            message_handoff_requested: false,
             cleanup: None,
+            pending_terminal: None,
+            waiting_for_message_boundary: false,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -55,9 +61,24 @@ impl Session {
                     || store.attempt(attempt.id)?.stop_requested.is_some()
                 {
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
-                } else if store.pending_messages(attempt.task_id)? != 0 {
+                } else if self.message_handoff_requested
+                    || store.pending_messages(attempt.task_id)? != 0
+                {
+                    // Decline stale calls while admitted commands finish. Holding
+                    // an approval can deadlock a batch whose earlier command failed
+                    // before the CLI emitted its start/completion notifications.
+                    if !self.run.message_boundary_ready(store)? {
+                        self.answer = None;
+                        self.run
+                            .answer_approval(store, &request, ApprovalDecision::Decline)?;
+                        host.approval_resolved(&request)?;
+                        self.handoff_requested = true;
+                        self.message_handoff_requested = true;
+                        return Ok(event.map_or((None, None), |e| e.result()));
+                    }
                     self.run.interrupt(store, Outcome::Fallback)?;
                     self.handoff_requested = true;
+                    self.message_handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel));
                 } else if super::conversation::is_assignment(&attempt.assignment) {
                     self.answer = Some((request.clone(), ApprovalDecision::Decline));
@@ -76,8 +97,21 @@ impl Session {
                                 // before any subsequent approval retry.
                                 return Ok(event.map_or((None, None), |e| e.result()));
                             } else if error.is::<PendingUserMessages>() {
+                                if !self.run.message_boundary_ready(store)? {
+                                    self.run.answer_approval(
+                                        store,
+                                        receipt,
+                                        ApprovalDecision::Decline,
+                                    )?;
+                                    host.approval_resolved(receipt)?;
+                                    self.answer = None;
+                                    self.handoff_requested = true;
+                                    self.message_handoff_requested = true;
+                                    return Ok(event.map_or((None, None), |e| e.result()));
+                                }
                                 self.run.interrupt(store, Outcome::Fallback)?;
                                 self.handoff_requested = true;
+                                self.message_handoff_requested = true;
                                 self.run.answer_approval(
                                     store,
                                     receipt,
@@ -101,8 +135,39 @@ impl Session {
                 }
             }
         }
-        Ok(event.map_or((None, None), |e| e.result()))
+        let (text, terminal) = event.map_or((None, None), |e| e.result());
+        if let Some(terminal) = terminal {
+            self.pending_terminal = Some(terminal);
+        }
+        if self.pending_terminal.is_some()
+            && store.attempt(attempt.id)?.stop_requested.is_none()
+            && (self.waiting_for_message_boundary
+                || self.message_handoff_requested
+                || store.pending_messages(attempt.task_id)? != 0)
+            && self.run.message_background_running(store)?
+        {
+            // A model turn can finish while an admitted command is still alive.
+            // Keep draining its results before normal cleanup can terminate it.
+            // Editing or deleting queued input cannot cancel that command.
+            self.waiting_for_message_boundary = true;
+            return Ok((text, None));
+        }
+        if self.handoff_requested
+            && self.pending_terminal.is_some()
+            && store.attempt(attempt.id)?.stop_requested.is_none()
+        {
+            store.request_stop(attempt.id, Outcome::Fallback)?;
+        }
+        if self.pending_terminal.is_some() {
+            self.waiting_for_message_boundary = false;
+        }
+        Ok((text, self.pending_terminal.take()))
     }
+
+    pub fn message_handoff_requested(&self) -> bool {
+        self.message_handoff_requested
+    }
+
     pub fn settled(&self) -> bool {
         self.run.settled()
     }

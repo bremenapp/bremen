@@ -1,10 +1,13 @@
 use super::*;
 use serde_json::{json, Value};
+#[path = "../../tests/support/unclassified_process.rs"]
+mod unclassified_process;
 use std::{
     io::BufRead,
     process::{Child, Command, Stdio},
     time::Instant,
 };
+use unclassified_process::UnclassifiedProcess;
 
 struct HostProcess(Child, std::path::PathBuf);
 impl Drop for HostProcess {
@@ -71,7 +74,12 @@ fn exchange(
 
 #[test]
 fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
-    for signal in [libc::SIGINT, libc::SIGTERM] {
+    for (signal, unclassified) in [
+        (libc::SIGINT, true),
+        (libc::SIGTERM, true),
+        (libc::SIGINT, false),
+        (libc::SIGTERM, false),
+    ] {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
@@ -169,6 +177,7 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let unclassified_process = unclassified.then(UnclassifiedProcess::start).transpose()?;
         assert_eq!(unsafe { libc::kill(child.0.id() as i32, signal) }, 0);
         loop {
             if let Some(status) = child.0.try_wait()? {
@@ -179,14 +188,39 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
             std::thread::sleep(Duration::from_millis(10));
         }
         let command = store.commands(task.id)?.pop().context("missing command")?;
-        assert!(command
-            .stop
-            .as_ref()
-            .is_some_and(|s| s.owned_processes_stopped));
+        let stop = command.stop.as_ref().context("missing stop evidence")?;
+        assert!(stop.owned_processes_stopped, "{stop:?}");
+        assert!(stop.provider_finished, "{stop:?}");
         assert!(command.ended_ms.is_some());
-        assert!(command.stop.unwrap().confirmed());
+        assert_eq!(command.outcome, Some(sitta_core::Outcome::Cancelled));
+        if unclassified {
+            assert!(!stop.external_writers_stopped, "{stop:?}");
+        }
+        // This host owns the command, not every process of the current user.
+        // Other apps can make the external snapshot uncertain even in the case
+        // without our orphan. That must retain the lease, never fail shutdown or
+        // turn an unconfirmed result into a reusable workspace.
+        assert_eq!(
+            store.task(task.id)?.state,
+            if stop.confirmed() {
+                sitta_core::TaskState::Interrupted
+            } else {
+                sitta_core::TaskState::Blocked
+            },
+            "signal={signal}, unclassified={unclassified}: {stop:?}"
+        );
+        let retained: i64 = db.query_row(
+            "SELECT COUNT(*) FROM command_leases WHERE task_id=?1 AND command_id=?2",
+            rusqlite::params![task.id, command.id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, i64::from(!stop.confirmed()), "{stop:?}");
+        assert_eq!(command.final_revision.is_some(), stop.confirmed());
         std::thread::sleep(Duration::from_millis(2200));
         assert!(!workspace.join("late-write").exists());
+        if let Some(process) = unclassified_process {
+            process.finish()?;
+        }
     }
     Ok(())
 }

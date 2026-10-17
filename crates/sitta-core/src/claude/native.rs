@@ -1,6 +1,8 @@
 use super::*;
 
-const TOOLS: &[&str] = &["Read", "Write", "Edit", "Glob", "Grep", "Bash", "Agent"];
+const TOOLS: &[&str] = &[
+    "Read", "Write", "Edit", "Glob", "Grep", "Bash", "Agent", "Skill",
+];
 
 /// Provider context plus a connection-local identity. Never reconstruct approval
 /// from saved JSON or a model response; answer the exact emitted request.
@@ -52,6 +54,8 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     spec.args.push("--forward-subagent-text".into());
     spec.env
         .insert("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS".into(), "1".into());
+    spec.env
+        .insert("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS".into(), "1".into());
     spec.env
         .insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
     spec.env.insert(
@@ -172,6 +176,16 @@ impl ClaudeAttempt {
             }
         }
         Ok(true)
+    }
+
+    pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
+        // Every tool is gated. An approval still waiting for an answer has not
+        // executed, and the Agent wrapper can wait on its own child's gate.
+        Ok(!self
+            .native
+            .tools
+            .values()
+            .any(|tool| tool.permission == Some(true) && !subagents::is_tool(&tool.name)))
     }
 
     pub(crate) fn pending_approval(&self) -> Option<&ClaudeApproval> {
@@ -415,10 +429,9 @@ impl ClaudeAttempt {
             .tools
             .get(key)
             .context("The Claude tool is missing")?;
-        // Shell commands have arbitrary effects. A read-only call cannot elevate
-        // into one, even with host input. Background execution is unsupported.
-        if (!self.assignment.writes_workspace
-            && matches!(tool.name.as_str(), "Bash" | "Write" | "Edit"))
+        // The launch profile confines read-only shell calls to private runtime
+        // writes. File edits and background execution remain unavailable.
+        if (!self.assignment.writes_workspace && matches!(tool.name.as_str(), "Write" | "Edit"))
             || tool.input.get("run_in_background").and_then(Value::as_bool) == Some(true)
             || request
                 .params
@@ -426,14 +439,20 @@ impl ClaudeAttempt {
                 .and_then(Value::as_bool)
                 == Some(true)
             || (subagents::is_tool(&tool.name) && !subagents::valid_request(&tool.input))
+            || (tool.name == "Skill" && !self.inherited_skills.permits(&tool.input))
         {
             decision = ApprovalDecision::Decline;
         }
         let allow = decision == ApprovalDecision::Approve;
+        let denial = if tool.name == "Skill" {
+            "Sitta could not verify a safe execution configuration for this skill. Only user and project skills without model overrides, permission grants or separate execution settings can run."
+        } else {
+            "Sitta did not authorize this tool execution"
+        };
         let response = if allow {
             json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
         } else {
-            json!({"behavior":"deny","message":"Sitta did not authorize this tool execution","interrupt":decision == ApprovalDecision::Cancel,"toolUseID":key})
+            json!({"behavior":"deny","message":denial,"interrupt":decision == ApprovalDecision::Cancel,"toolUseID":key})
         };
         if allow {
             self.state

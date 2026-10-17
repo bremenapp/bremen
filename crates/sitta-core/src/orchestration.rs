@@ -309,9 +309,9 @@ pub trait Host {
             NativeApproval::Gemini(r) => self.gemini_approval_resolved(r),
         }
     }
-    /// Native permission requests retain their provider context. Ordinary tools
-    /// inside the admitted workspace sandbox do not call this hook. Return promptly
-    /// with None while input is pending so the core can still enforce cancellation.
+    /// Native permission requests retain their provider context, including
+    /// ordinary commands and file changes. Return promptly with None while input
+    /// is pending so the core can still enforce cancellation and new instructions.
     fn codex_approval(
         &mut self,
         _request: &crate::codex::CodexApproval,
@@ -889,11 +889,18 @@ fn model_step(
                             },
                         )?;
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
-                        return Ok(if store.apply_pending_messages(flow)? {
-                            Status::Advanced
-                        } else {
-                            Status::Interrupted
-                        });
+                        if store.apply_pending_messages(flow)? {
+                            return Ok(Status::Advanced);
+                        }
+                        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                            return Ok(Status::Interrupted);
+                        }
+                        if let Some(limit) = store.quota_stop(attempt.id)? {
+                            flow.active = Some(ActiveStep::Dispatching);
+                            store.save_workflow(flow)?;
+                            return store.ask_limit(flow, catalog, &limit);
+                        }
+                        return continue_after_withdrawn_message(store, flow);
                     }
                     if session.between_turns() || (is_conversation && session.turns_started() == 0)
                     {
@@ -1100,6 +1107,16 @@ fn model_step(
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 return Ok(Status::Interrupted);
             }
+            if session.message_handoff_requested()
+                && store.attempt(attempt.id)?.stop_requested == Some(Outcome::Fallback)
+                && store.quota_stop(attempt.id)?.is_none()
+                && terminal != Terminal::Failed
+            {
+                // A queued follow-up can be deleted after it has already stopped
+                // further tool admission. Keep the old decision discarded and let
+                // the same assignment inspect the completed work before continuing.
+                return continue_after_withdrawn_message(store, flow);
+            }
             let decision = match decision {
                 Ok(value) => value,
                 Err(error) => {
@@ -1154,6 +1171,13 @@ fn model_step(
         return conversation::finish(store, flow, None, Err(error));
     }
     Err(error)
+}
+
+fn continue_after_withdrawn_message(store: &mut Store, flow: &mut Workflow) -> Result<Status> {
+    flow.active = None;
+    flow.feedback = "The queued follow-up was withdrawn after interrupting further execution. Continue the existing request from the saved artifacts and actual tool results. Some proposed actions may not have run; do not replay completed actions or reuse an interrupted decision.".into();
+    store.save_workflow(flow)?;
+    Ok(Status::Advanced)
 }
 
 fn run_model(

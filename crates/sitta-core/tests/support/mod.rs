@@ -276,7 +276,8 @@ impl Session {
                 Self::Codex(s) => match s.next_event(store, wait)? {
                     Some(CodexEvent::Turn { status, .. }) => Some(status),
                     Some(CodexEvent::Approval(r)) => {
-                        s.answer_approval(store, &r, ApprovalDecision::Decline)?;
+                        let decision = codex_file_permission(store, &r)?;
+                        s.answer_approval(store, &r, decision)?;
                         None
                     }
                     _ => None,
@@ -346,6 +347,33 @@ impl Session {
             Self::Claude(s) => s.abort(store, Outcome::Failed),
         }
     }
+}
+
+fn codex_file_permission(store: &Store, request: &CodexApproval) -> Result<ApprovalDecision> {
+    let attempt = store.attempt(request.attempt_id)?;
+    if attempt.stop_requested.is_some() {
+        return Ok(ApprovalDecision::Cancel);
+    }
+    if request.method != "item/fileChange/requestApproval" {
+        return Ok(ApprovalDecision::Decline);
+    }
+    let turn = request.params["turnId"]
+        .as_str()
+        .context("missing file turn")?;
+    let item = request.params["itemId"]
+        .as_str()
+        .context("missing file item")?;
+    let workspace = store.task(attempt.task_id)?.workspace;
+    let allowed = store.agent_tools(attempt.task_id, 0, 100)?.iter().any(|run| {
+        run.attempt_id == request.attempt_id && run.turn_id == turn && run.item_id == item && matches!(&run.tool, AgentTool::FileChange { paths }
+            if !paths.is_empty() && paths.iter().all(|path|
+                ["result.txt", "pipeline.py"].iter().any(|name| Path::new(path) == workspace.join(name))))
+    });
+    Ok(if allowed {
+        ApprovalDecision::Approve
+    } else {
+        ApprovalDecision::Decline
+    })
 }
 
 fn file_permission(

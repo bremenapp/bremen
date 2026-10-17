@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import json, os, sys, time, sqlite3, hashlib, subprocess, shlex
+import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re
 from pathlib import Path
 root = Path(__file__).parent
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
@@ -28,13 +28,16 @@ status = 'idle'
 native = False
 runtime = None
 thread_params = {}
+thread_sandbox = 'read-only'
 quota_epoch_path = root / 'quota-epoch'
 if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch = int(quota_epoch_path.read_text())
 def mode():
     p = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
     return p.read_text() if p.exists() else ''
-def send(v): print(json.dumps(v), flush=True)
+output_lock = threading.Lock()
+def send(v):
+    with output_lock: print(json.dumps(v), flush=True)
 def reply(i, v):
     response = {'id':i, 'result':v}
     if mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
@@ -56,6 +59,7 @@ def notify(method, params): send({'method':method, 'params':params})
 def usage(n, tid=None):
     notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
       'tokenUsage':{'total':{'inputTokens':n,'outputTokens':n//10,'cachedInputTokens':n//5,'reasoningOutputTokens':n//20,'totalTokens':n+n//10},'last':{}}})
+background_processes = []
 def complete(state):
     global status
     status = 'idle'
@@ -79,6 +83,59 @@ def metadata(method, i):
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     else: return False
     return True
+def native_permission(plan, item, method):
+    approval = plan.get('approval', {}) if method == 'item/commandExecution/requestApproval' else {}
+    params = {'threadId':thread_id,'turnId':turn,'itemId':item['id'],
+              'cwd':os.getcwd(),'reason':'fixture permission request'}
+    if 'command' in item: params['command'] = item['command']
+    params.update(approval.get('params', {}))
+    if plan.get('parallel_commands') and item['id'].endswith('-command-1'):
+        Path('next-approval-ready').touch()
+    send({'id':'native-approval','method':approval.get('method',method),'params':params})
+    during_approval = plan.get('during_approval')
+    if during_approval:
+        while not (root/'release-approval-event').exists(): time.sleep(.005)
+        if plan.get('ignored_before_approval_event'):
+            notify('thread/status/changed', {'threadId':thread_id,'status':{'type':'active'}})
+        if during_approval == 'quota':
+            notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}})
+        elif during_approval == 'partial_quota':
+            event = json.dumps({'method':'account/rateLimits/updated','params':{'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}}})
+            split = len(event)//2
+            sys.stdout.write(event[:split]); sys.stdout.flush()
+            (root/'approval-event-sent').write_text('partial')
+            time.sleep(.2)
+            sys.stdout.write(event[split:]+'\n'); sys.stdout.flush()
+        elif during_approval == 'terminal':
+            item['status'] = 'declined'
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+            complete('failed'); return None
+        elif during_approval == 'disconnect': sys.exit(0)
+        (root/'approval-event-sent').write_text('sent')
+    while True:
+        answer = json.loads(next(sys.stdin))
+        if answer.get('method') == 'account/read' and mode() == 'approval-refresh-terminal':
+            item['status'] = 'declined'
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+            complete('failed')
+        if answer.get('method') == 'account/read' and mode() == 'approval-refresh-account-change':
+            notify('account/updated', {})
+        if not metadata(answer.get('method'), answer.get('id')): break
+    if answer.get('method') == 'turn/interrupt':
+        db = sqlite3.connect(root/'tasks.sqlite')
+        saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
+        (root/'cancel-observed').write_text(str(saved['stop_requested']))
+        reply(answer['id'], {}); item['status'] = 'declined'
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+        complete('interrupted'); return None
+    assert answer['id'] == 'native-approval'
+    (root/'native-approval-answer').write_text(json.dumps(answer))
+    if answer['result'].get('decision') != 'accept' and not answer['result'].get('permissions'):
+        item['status'] = 'declined'
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+        return False
+    return True
+
 def native_work(plan):
     if plan.get("native_plan"):
         notify("turn/plan/updated", {"threadId":thread_id,"turnId":turn,"plan":plan["native_plan"]})
@@ -101,68 +158,53 @@ def native_work(plan):
         item = {'type':'fileChange','id':'native-file-'+turn,'status':'inProgress',
                 'changes':[{'path':str(path.absolute()),'kind':{'type':'update'},'diff':''}]}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
-        if thread_params['sandbox'] == 'workspace-write':
-            path.write_text(write['content']); item['status'] = 'completed'
-        else: item['status'] = 'declined'
+        allowed = True
+        if thread_params.get('approvalPolicy') == 'untrusted':
+            allowed = native_permission(plan, item, 'item/fileChange/requestApproval')
+            if allowed is None: return
+        if allowed:
+            if thread_sandbox == 'workspace-write':
+                path.write_text(write['content']); item['status'] = 'completed'
+            else: item['status'] = 'declined'
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+    pending_commands = []
+    def finish_command(process, item):
+        output, _ = process.communicate()
+        if plan.get('delay_background_result') and item['id'].endswith('-command-0'):
+            Path('background-process-exited').touch()
+            deadline = time.monotonic()+10
+            while not Path('publish-background-result').exists():
+                assert time.monotonic() < deadline, 'host did not wait for final command event'
+                time.sleep(.005)
+        if output:
+            notify('item/commandExecution/outputDelta', {'threadId':thread_id,'turnId':turn,'itemId':item['id'],'delta':output[:1024]})
+        item.update(status='completed' if process.returncode == 0 else 'failed',
+                    exitCode=process.returncode, aggregatedOutput=output)
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
     for index, command in enumerate(plan.get('native_commands', [])):
         item = {'type':'commandExecution','id':turn+'-command-'+str(index),'status':'inProgress',
                 'command':shlex.join(command),'cwd':os.getcwd(),'aggregatedOutput':None,'exitCode':None}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
-        if plan.get('approval'):
-            approval = plan['approval']
-            params = {'threadId':thread_id,'turnId':turn,'itemId':item['id'],
-                      'command':item['command'],'cwd':os.getcwd(),'reason':'fixture permission request'}
-            params.update(approval.get('params', {}))
-            send({'id':'native-approval','method':approval.get('method','item/commandExecution/requestApproval'),'params':params})
-            during_approval = plan.get('during_approval')
-            if during_approval:
-                while not (root/'release-approval-event').exists(): time.sleep(.005)
-                if plan.get('ignored_before_approval_event'):
-                    notify('thread/status/changed', {'threadId':thread_id,'status':{'type':'active'}})
-                if during_approval == 'quota':
-                    notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}})
-                elif during_approval == 'partial_quota':
-                    event = json.dumps({'method':'account/rateLimits/updated','params':{'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}}})
-                    split = len(event)//2
-                    sys.stdout.write(event[:split]); sys.stdout.flush()
-                    (root/'approval-event-sent').write_text('partial')
-                    time.sleep(.2)
-                    sys.stdout.write(event[split:]+'\n'); sys.stdout.flush()
-                elif during_approval == 'terminal':
-                    item['status'] = 'declined'
-                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
-                    complete('failed'); return
-                elif during_approval == 'disconnect': sys.exit(0)
-                (root/'approval-event-sent').write_text('sent')
-            while True:
-                answer = json.loads(next(sys.stdin))
-                if answer.get('method') == 'account/read' and mode() == 'approval-refresh-terminal':
-                    item['status'] = 'declined'
-                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
-                    complete('failed')
-                if answer.get('method') == 'account/read' and mode() == 'approval-refresh-account-change':
-                    notify('account/updated', {})
-                if not metadata(answer.get('method'), answer.get('id')): break
-            if answer.get('method') == 'turn/interrupt':
-                db = sqlite3.connect(root/'tasks.sqlite')
-                saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
-                (root/'cancel-observed').write_text(str(saved['stop_requested']))
-                reply(answer['id'], {}); item['status'] = 'declined'
-                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
-                complete('interrupted'); return
-            assert answer['id'] == 'native-approval'
-            (root/'native-approval-answer').write_text(json.dumps(answer))
-            if answer['result'].get('decision') != 'accept' and not answer['result'].get('permissions'):
-                item['status'] = 'declined'
-                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
-                continue
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if result.stdout:
-            notify('item/commandExecution/outputDelta', {'threadId':thread_id,'turnId':turn,'itemId':item['id'],'delta':result.stdout[:1024]})
-        item.update(status='completed' if result.returncode == 0 else 'failed',
-                    exitCode=result.returncode, aggregatedOutput=result.stdout)
-        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+        if plan.get('approval') or thread_params.get('approvalPolicy') == 'untrusted':
+            allowed = native_permission(plan, item, 'item/commandExecution/requestApproval')
+            if allowed is None: return
+            if not allowed: continue
+        executed = command
+        if thread_sandbox == 'read-only':
+            executed = ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny file-write*)(deny network*)'] + command
+        process = subprocess.Popen(executed, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if plan.get('parallel_commands') and index == 0:
+            background_processes.append((process, item['id']))
+            worker = threading.Thread(target=finish_command, args=(process, item))
+            worker.start(); pending_commands.append(worker)
+            deadline = time.monotonic()+10
+            while not Path('finish-current').exists():
+                assert time.monotonic() < deadline, 'host did not enqueue follow-up'
+                time.sleep(.005)
+        else:
+            finish_command(process, item)
+    if not plan.get('finish_after_turn'):
+        for worker in pending_commands: worker.join()
     if plan.get('next_quota') is not None: (root/'native-quota').write_text(str(plan['next_quota']))
     if plan.get('wait_before_complete'):
         (root/'turn-ready').touch()
@@ -174,6 +216,16 @@ def native_work(plan):
 
 final_answer = "done"
 features = {}
+permissions = {}
+for argument in sys.argv:
+    match = re.fullmatch(r'permissions\.([^.]+)\.(.+)=(.+)', argument)
+    if not match: continue
+    name, key, value = match.groups()
+    permission_profile = permissions.setdefault(name, {})
+    if key == 'extends': permission_profile[key] = json.loads(value)
+    elif key == 'network.enabled': permission_profile['network'] = {'enabled':json.loads(value)}
+    elif key.startswith('filesystem.'):
+        permission_profile.setdefault('filesystem', {})[json.loads(key[len('filesystem.'):])] = json.loads(value)
 for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
     if arg == '--enable': features[sys.argv[i+1]] = True
@@ -218,7 +270,7 @@ for line in sys.stdin:
             reply(i, {'data':[row], 'nextCursor':None})
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
-        config = {'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}
+        config = {'permissions':permissions,'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
@@ -227,6 +279,8 @@ for line in sys.stdin:
         reply(i, {'config':config})
     elif method in ['thread/start', 'thread/resume']:
         thread_params = p
+        selected_profile = permissions.get(p.get('permissions'), {})
+        thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'read-only')
         native = 'dynamicTools' not in p
         if native:
             ledger = root/'native-threads.json'
@@ -248,7 +302,8 @@ for line in sys.stdin:
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})
         reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
-          'sandbox':{'type':'workspaceWrite' if p['sandbox']=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
+          'approvalPolicy':p['approvalPolicy'], 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
+          'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
         (root/'turn-params').write_text(json.dumps(p))
         count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
@@ -324,9 +379,15 @@ for line in sys.stdin:
             send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
         reply(i,{})
         complete('interrupted')
-    elif method == 'thread/backgroundTerminals/clean': reply(i,{})
+    elif method == 'thread/backgroundTerminals/clean':
+        for process, _ in background_processes:
+            if process.poll() is None: process.terminate(); Path('background-killed').touch()
+        reply(i,{})
     elif method == 'thread/backgroundTerminals/list':
-        reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else [],'nextCursor':None})
+        active_backgrounds = [{'processId':str(p.pid),'itemId':item_id} for p,item_id in background_processes if p.poll() is None]
+        if active_backgrounds: Path('background-observed').touch()
+        elif Path('background-process-exited').exists(): Path('background-empty-before-result').touch()
+        reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else active_backgrounds,'nextCursor':None})
     elif method == 'thread/read': reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
     else: send({'id':i,'error':{'code':-32601,'message':'unsupported fixture RPC'}})
 if mode() == 'late-usage': usage(350)

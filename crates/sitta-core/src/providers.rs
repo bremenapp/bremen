@@ -413,6 +413,19 @@ impl NativeSession {
             Self::Gemini(s) => s.pending_approval().cloned().map(NativeApproval::Gemini),
         }
     }
+    pub fn message_background_running(&mut self, store: &mut Store) -> Result<bool> {
+        match self {
+            Self::Codex(s) => s.message_background_running(store),
+            Self::Claude(_) | Self::Gemini(_) => Ok(false),
+        }
+    }
+    pub fn message_boundary_ready(&self, store: &Store) -> Result<bool> {
+        match self {
+            Self::Codex(s) => s.message_boundary_ready(store),
+            Self::Claude(s) => s.message_boundary_ready(store),
+            Self::Gemini(s) => s.message_boundary_ready(store),
+        }
+    }
     pub fn answer_approval(
         &mut self,
         store: &mut Store,
