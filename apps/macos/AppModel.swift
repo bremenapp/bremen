@@ -63,6 +63,8 @@ final class AppModel: ObservableObject {
   // One-line notes about how a task started, such as a failed fetch.
   @Published var startNotices: [Int64: String] = [:]
   @Published var projectInfo: ProjectInfoReply?
+  // Follow-ups sent while work runs, oldest first, until the core delivers them.
+  @Published private(set) var queued: [(id: String, text: String)] = []
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
   private var cursor: TimelineCursor?
@@ -289,8 +291,16 @@ final class AppModel: ObservableObject {
   private func rebuildTrunk() {
     guard executionKnown == selected else {
       if !trunk.isEmpty { trunk = [] }
+      if !queued.isEmpty { queued = [] }
       return
     }
+    let waiting = timeline.rows.compactMap { row -> (id: String, text: String)? in
+      guard row.kind == "task", let reference = row.reference, reference.kind == .message,
+        timeline.messages[reference.id]?.state == .pending
+      else { return nil }
+      return (row.id, row.detail)
+    }
+    if waiting.map(\.id) != queued.map(\.id) { queued = waiting }
     var rows = timeline.rows
     if timeline.task?.request.hasPrefix("역할별 모델 추천\n") == true {
       struct Draft: Decodable { let roles: [RoleRecommendationPreview.Choice] }

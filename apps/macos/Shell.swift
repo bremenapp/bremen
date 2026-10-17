@@ -193,7 +193,7 @@ struct Sidebar: View {
         ForEach(model.activeUsage, id: \.provider) { usage in
           if let top = model.busiest(usage) {
             HStack(spacing: 4) {
-              Circle().fill(Palette.provider(usage.provider)).frame(width: 6, height: 6)
+              ProviderMark(provider: usage.provider, size: 6)
               Text(top.window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
                 .rolling(top.window.used_percent)
             }
@@ -743,7 +743,7 @@ private struct UsageMeters: View {
       ForEach(model.activeUsage, id: \.provider) { usage in
         if let (top, over) = model.busiest(usage) {
           HStack(spacing: 8) {
-            Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
+            ProviderMark(provider: usage.provider, size: 7)
             Text(ProviderName.text(usage.provider)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
               .frame(width: 70, alignment: .leading).lineLimit(1)
             Meter(value: top.used_percent, cap: model.cap(provider: usage.provider, window: top.window), over: over)
@@ -794,7 +794,7 @@ private struct UsagePopover: View {
       ForEach(model.activeUsage, id: \.provider) { usage in
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 7) {
-            Circle().fill(Palette.provider(usage.provider)).frame(width: 7, height: 7)
+            ProviderMark(provider: usage.provider, size: 7)
             Text(ProviderName.text(usage.provider)).font(Typeface.text(12.5, .semibold))
               .foregroundStyle(Palette.black)
             if let plan = usage.plan {
@@ -1039,6 +1039,13 @@ struct Composer: View {
   var body: some View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
     let replying = !(question ?? "").isEmpty
+    VStack(spacing: 0) {
+      if !model.queued.isEmpty { QueueTray(items: model.queued) }
+      field(replying: replying)
+    }
+  }
+
+  private func field(replying: Bool) -> some View {
     HStack(alignment: .bottom, spacing: 6) {
       ZStack(alignment: .topLeading) {
         if let suggestion {
@@ -1124,9 +1131,37 @@ struct Composer: View {
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty { return "답장" }
     switch model.control?.running {
-    case true: return "메시지는 다음 차례에 전달돼요"
+    case true: return "대기열에 추가"
     default: return "이어서 할 일"
     }
+  }
+}
+
+// Messages sent during work, stacked on the message box in send order. The
+// Lead reads them at its next turn; then they move into the thread.
+private struct QueueTray: View {
+  let items: [(id: String, text: String)]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Image(systemName: "clock").font(.system(size: 10))
+        Text("대기 \(items.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
+      }
+      .foregroundStyle(Palette.fog)
+      ForEach(items, id: \.id) { item in
+        Text(item.text).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(2)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.leading, 16)
+          .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1).fill(Palette.rule).frame(width: 2).padding(.vertical, 2)
+          }
+      }
+    }
+    .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 18)
+    .background(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16).fill(Palette.soft))
+    .padding(.horizontal, 10).padding(.bottom, -10)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("대기 중인 메시지 \(items.count)개")
   }
 }
 

@@ -805,7 +805,7 @@ struct UsageTotals: View {
       Text("사용량").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
       ForEach(report.tokens, id: \.provider) { entry in
         HStack(spacing: 5) {
-          Circle().fill(Palette.provider(entry.provider)).frame(width: 6, height: 6)
+          ProviderMark(provider: entry.provider, size: 6)
           Text("입력").foregroundStyle(Palette.fog)
           Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.text(11.5)).monospacedDigit()
             .rolling(entry.tokens.input_tokens.map(Double.init))
@@ -847,7 +847,7 @@ private struct AuthorLine: View {
   let author: ProseAuthor
   var body: some View {
     HStack(spacing: 5) {
-      Circle().fill(Palette.provider(author.provider)).frame(width: 6, height: 6)
+      ProviderMark(provider: author.provider, size: 6)
       Text(author.model).font(Typeface.text(11)).monospacedDigit() + Text("가 씀").font(Typeface.text(11))
     }
     .foregroundStyle(Palette.fog)
@@ -876,7 +876,7 @@ private struct ModelPill: View {
   let provider: String
   var body: some View {
     HStack(spacing: 5) {
-      Circle().fill(Palette.provider(provider)).frame(width: 6, height: 6)
+      ProviderMark(provider: provider, size: 6)
       Text(model).font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.ink)
     }
     .padding(.horizontal, 8).frame(height: 22)

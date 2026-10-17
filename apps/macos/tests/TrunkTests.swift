@@ -170,8 +170,9 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     precondition(branch.blocks.contains { if case .check(let c) = $0 { c.state == .failed } else { false } })
     precondition(!branch.foldedByDefault)
 
-    guard case .user(_, let follow, let delivery) = items[3] else { fatalError("follow-up") }
-    precondition(follow == "버튼은 그대로" && delivery == "다음 차례에 전달")
+    // A follow-up still waiting for delivery stays out of the thread; the
+    // message box shows it in its queue until the core delivers it.
+    precondition(!items.dropFirst().contains { if case .user = $0 { return true } else { return false } })
 
     // Chapters merge by attempt ID across pages; a later page updates, never appends.
     timeline.apply(
@@ -194,7 +195,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     guard case .lead(let planLead) = later[1], !planLead.handoffLive else { fatalError("stale live") }
     guard case .branch(let finished) = later[2] else { fatalError() }
     precondition(finished.foldedByDefault)
-    guard case .branch(let current) = later[4] else { fatalError("running: \(later)") }
+    guard case .branch(let current) = later[3] else { fatalError("running: \(later)") }
     precondition(current.state == .now && current.liveLabel == "retry.ts 쓰는 중")
     // A running chapter shows no file chips or running-tool counts yet.
     precondition(!current.blocks.contains { if case .files = $0 { true } else { false } })

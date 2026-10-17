@@ -66,7 +66,7 @@ struct LimitCard: View {
           .foregroundStyle(Palette.black)
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
         Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
-        Circle().fill(Palette.provider(question.model.provider)).frame(width: 6, height: 6)
+        ProviderMark(provider: question.model.provider, size: 6)
         Text(question.model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
         if let window = question.window, let cap = model.cap(provider: question.model.provider, window: window) {
@@ -152,7 +152,7 @@ struct LimitCard: View {
           effort = Self.keep(question.effort, for: capability)
         } label: {
           HStack(spacing: 8) {
-            Circle().fill(Palette.provider(capability.model.provider)).frame(width: 7, height: 7)
+            ProviderMark(provider: capability.model.provider, size: 7)
             Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
               .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
             Spacer()

@@ -21,7 +21,6 @@ struct CrewScreen: View {
   @ObservedObject var model: AppModel
   @EnvironmentObject private var modal: ModalCenter
   @State private var page: CrewPage?
-  @State private var recommending = false
 
   private var teams: [ExecutionSnapshot] { model.savedTeams }
   private var roles: [RoleRevision] { model.roleList }
@@ -195,14 +194,8 @@ struct CrewScreen: View {
       HStack(spacing: 8) {
         Text("모든 역할").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
         Spacer()
-        SoftButton(title: "모델 추천") { recommending = true }
-          .disabled(model.crews?.models.isEmpty ?? true)
-          .popover(isPresented: $recommending, arrowEdge: .bottom) {
-            RecommendStart(model: model) { recommending = false }
-          }
         SoftButton(title: "새 역할") { openEditor(nil) }
       }
-      if model.roleRecommendation != nil { RecommendResults(model: model) }
       RoleTable(
         model: model, roles: roles, speed: showsSpeed, edit: { openEditor($0) },
         delete: { role in
@@ -618,7 +611,7 @@ struct ModelCells: View {
     } label: {
       Cell {
         if let model = shown.model {
-          Circle().fill(Palette.provider(model.provider)).frame(width: 6, height: 6)
+          ProviderMark(provider: model.provider, size: 6)
           Text(model.model).foregroundStyle(tone(\.model)).lineLimit(1).truncationMode(.middle)
         } else {
           Text("모델 고르기").foregroundStyle(Palette.red)
@@ -998,7 +991,7 @@ struct ExecutionFields: View {
           } label: {
             HStack(spacing: 8) {
               if let model {
-                Circle().fill(Palette.provider(model.provider)).frame(width: 8, height: 8)
+                ProviderMark(provider: model.provider, size: 8)
                 Text(model.model).font(Typeface.text(12)).foregroundStyle(Palette.black).lineLimit(1)
                   .truncationMode(.middle)
               } else {
@@ -1091,7 +1084,7 @@ private struct ConversationField: View {
       } label: {
         HStack(spacing: 8) {
           if let value {
-            Circle().fill(Palette.provider(value.model.provider)).frame(width: 8, height: 8)
+            ProviderMark(provider: value.model.provider, size: 8)
             Text(value.model.model).font(Typeface.text(12.5)).foregroundStyle(Palette.black)
             if let effort = EffortText.text(value.effort) { Tag(text: effort) }
           } else {
@@ -1104,79 +1097,6 @@ private struct ConversationField: View {
       }
       .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
     }
-  }
-}
-
-// MARK: - Recommendations
-
-struct RecommendStart: View {
-  @ObservedObject var model: AppModel
-  let started: () -> Void
-  @State private var chosen: ModelIdentity?
-  @State private var effort: Effort?
-
-  private var capabilities: [ModelCapability] { model.crews?.models ?? [] }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("모델 추천").font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
-        .tip("고른 모델이 역할마다 모델과 effort를 골라요. 사용량과 한도가 적용돼요")
-      ExecutionFields(
-        capabilities: capabilities, model: $chosen, effort: $effort, speed: .constant(.standard))
-      HStack {
-        Spacer()
-        SoftButton(title: "추천 받기", primary: true) {
-          guard let chosen,
-            let identity = try? JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(chosen)),
-            let effort, let value = try? JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(effort))
-          else { return }
-          model.recommendRoles(identity: identity, effort: value) { started() }
-        }
-        .disabled(model.busy || chosen.map { !ExecutionFields.supports(capabilities, $0, effort) } ?? true)
-      }
-    }
-    .padding(18).frame(width: 340)
-  }
-}
-
-private struct RecommendResults: View {
-  @ObservedObject var model: AppModel
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("모델 추천").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-          .tip("모델이 낸 추천이에요. 적용하면 역할 기본값을 따르는 크루의 다음 작업부터 반영돼요")
-        Spacer()
-        LinkLike(title: "닫기") { model.roleRecommendation = nil }
-      }
-      ForEach(model.roleRecommendation?.roles ?? []) { choice in
-        let role = model.roleList.first { $0.id == choice.id }
-        HStack(alignment: .top, spacing: 10) {
-          RoleMark(symbol: role?.definition.symbol ?? .sparkles, size: 14).frame(width: 18).padding(.top, 2)
-          VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-              Text(role?.definition.name ?? "삭제된 역할").font(Typeface.text(13, .medium))
-                .foregroundStyle(Palette.black)
-              Circle().fill(Palette.provider(choice.model.provider)).frame(width: 6, height: 6)
-              Text(choice.model.model).font(Typeface.text(11.5)).foregroundStyle(Palette.black)
-              Tag(text: choice.effortLabel)
-            }
-            Text(choice.reason).font(Typeface.text(12)).foregroundStyle(Palette.ink)
-              .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-          }
-          Spacer(minLength: 8)
-          if role?.reference == choice.role {
-            SoftButton(title: "적용") { model.applyRoleRecommendation(choice) }.disabled(model.busy)
-          } else {
-            Text("역할이 바뀜").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .help("추천 뒤에 역할이 바뀌어 적용할 수 없어요")
-          }
-        }
-        .padding(.vertical, 6)
-      }
-    }
-    .padding(14)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.soft))
   }
 }
 
@@ -1219,16 +1139,6 @@ struct SoftButton: View {
   }
 }
 
-private struct LinkLike: View {
-  let title: String
-  let action: () -> Void
-  var body: some View {
-    Button(action: action) {
-      Text(title).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
-    }
-    .buttonStyle(.tactile)
-  }
-}
 
 private extension View {
   // Inputs sit on a quiet fill without an outline.

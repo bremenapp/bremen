@@ -522,6 +522,8 @@ enum TrunkBuilder {
     case "task":
       if let reference = row.reference, reference.kind == .message {
         let id = reference.id
+        // Queued follow-ups wait above the message box until delivered.
+        if input.messages[id]?.state == .pending { return nil }
         return .user(
           id: row.id, text: row.detail, delivery: deliveryLabel(input.messages[id]?.state))
       }
@@ -548,9 +550,8 @@ enum TrunkBuilder {
 
   static func deliveryLabel(_ state: MessageDelivery.State?) -> String? {
     switch state {
-    case .pending: "다음 차례에 전달"
     case .cancelled: "보내지 않음"
-    case .delivered, .handled, nil: nil
+    case .pending, .delivered, .handled, nil: nil
     }
   }
 

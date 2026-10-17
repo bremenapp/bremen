@@ -711,7 +711,7 @@ struct ModelLine: View {
   var body: some View {
     HStack(spacing: 6) {
       if let model {
-        Circle().fill(Palette.provider(model.provider)).frame(width: 6, height: 6)
+        ProviderMark(provider: model.provider, size: 6)
         Text(model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog).lineLimit(1)
         if let effort = EffortText.text(effort) {
           Text(effort).font(Typeface.text(10)).monospacedDigit().foregroundStyle(Palette.fog)

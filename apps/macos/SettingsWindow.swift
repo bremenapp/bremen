@@ -139,9 +139,11 @@ private struct ConnectionRow: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         // Filled once connected, an empty ring until then.
-        Circle().strokeBorder(Palette.provider(ProviderID.usage(provider)), lineWidth: 1.5)
-          .background(Circle().fill(saved == nil ? .clear : Palette.provider(ProviderID.usage(provider))))
-          .frame(width: 8, height: 8)
+        if saved == nil {
+          Circle().strokeBorder(Palette.provider(ProviderID.usage(provider)), lineWidth: 1.5).frame(width: 8, height: 8)
+        } else {
+          ProviderMark(provider: ProviderID.usage(provider), size: 8)
+        }
         Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
           .frame(width: 110, alignment: .leading)
         status.frame(maxWidth: .infinity, alignment: .leading)
@@ -335,7 +337,7 @@ struct ProviderLimits: View {
       HStack(alignment: .top, spacing: 12) {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 7) {
-            Circle().fill(Palette.provider(provider)).frame(width: 8, height: 8)
+            ProviderMark(provider: provider, size: 8)
             Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium))
               .foregroundStyle(Palette.black)
             if let plan = usage?.plan {
