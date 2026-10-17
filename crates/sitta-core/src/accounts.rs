@@ -387,7 +387,7 @@ fn v34_adds_account_names_without_backfilling_old_tasks() -> Result<()> {
         store
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        34
+        35
     );
     assert!(store.report(task.id)?.account_labels.is_empty());
     assert!(!store

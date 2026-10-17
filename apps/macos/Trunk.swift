@@ -11,6 +11,7 @@ struct TrunkInput {
   var chapters: [Int64: AttemptChapter] = [:]
   var checks: [Int64: TimelineCheck] = [:]
   var messages: [Int64: MessageDelivery] = [:]
+  var chapterIndex: ChapterIndex?
   // Member ID of the task's Lead from its execution snapshot. Without it no
   // attempt is treated as the Lead; role names are user-editable and not used.
   var leadRole: String?
@@ -182,6 +183,10 @@ enum TrunkItem: Equatable, Identifiable {
 
 enum TrunkBuilder {
   static func items(_ input: TrunkInput) -> [TrunkItem] {
+    var input = input
+    if input.chapterIndex == nil {
+      input.chapterIndex = ChapterIndex(input.chapters.values.map(ChapterSummary.init))
+    }
     var items: [TrunkItem] = []
     if input.historyGap {
       items.append(.gap(id: "gap", text: "Some earlier history isn't shown"))
@@ -196,9 +201,7 @@ enum TrunkBuilder {
       }
     }
     var seen = Set<Int64>()
-    let lastLeadAttempt = input.chapters.values
-      .filter { isLead($0, input) && !isConversation($0) }
-      .max { $0.started_ms < $1.started_ms }?.attempt_id
+    let lastLeadAttempt = input.leadRole.flatMap { input.chapterIndex?.lastWork[$0] }
     for segment in segments {
       guard let attempt = segment.attempt, let chapter = input.chapters[attempt] else {
         items += segment.rows.compactMap { trunkLevel($0, input) }
@@ -240,7 +243,7 @@ enum TrunkBuilder {
   // and conversation prose, including the Lead's own text when writing failed.
   // Other prose sits under a header that already names its model.
   private static func hasConversation(_ input: TrunkInput) -> Bool {
-    input.chapters.values.contains(where: isConversation)
+    input.chapterIndex?.hasConversation == true
   }
 
   private static func author(_ row: EventRow) -> ProseAuthor? {
@@ -267,22 +270,21 @@ enum TrunkBuilder {
       .sorted { $0.started_ms < $1.started_ms }
     let live = chapter.ended_ms == nil && input.running
     if isLead(chapter, input) {
-      let firstLead = input.chapters.values.filter { isLead($0, input) }
-        .min { $0.started_ms < $1.started_ms }?.attempt_id
+      let firstLead = input.chapterIndex?.first[chapter.source.role]
       let kind: TrunkLead.Kind =
         isConversation(chapter) ? .conversation :
         chapter.end_reason == .completed && chapter.attempt_id == lastLead && chapter.handoff == nil
         ? .final : chapter.attempt_id == firstLead ? .plan : .check
       let target = chapter.handoff.flatMap { handoff in
-        input.chapters.values.first { $0.source.role == handoff.to }
+        input.chapterIndex?.roles[handoff.to]
       }
       return .lead(
         TrunkLead(
           attemptID: chapter.attempt_id, kind: kind, startedMs: chapter.started_ms,
           endedMs: chapter.ended_ms, handoff: chapter.handoff,
-          handoffName: target?.role_name ?? chapter.handoff?.to, handoffSymbol: target?.role_symbol,
-          handoffLive: input.running && nextChapter(after: chapter, input)?.ended_ms == nil
-            && nextChapter(after: chapter, input)?.source.role == chapter.handoff?.to,
+          handoffName: target?.roleName ?? chapter.handoff?.to, handoffSymbol: target?.roleSymbol,
+          handoffLive: input.running && nextChapter(after: chapter, input)?.ended == false
+            && nextChapter(after: chapter, input)?.role == chapter.handoff?.to,
           handoffNotes: handoffNotes(chapter.handoff, input),
           assessment: chapter.assessment,
           blocks: attribute(
@@ -302,11 +304,7 @@ enum TrunkBuilder {
         startedMs: chapter.started_ms, endedMs: chapter.ended_ms,
         endReason: chapter.end_reason,
         summary: chapter.assessment?.summary ?? endLabel(chapter.end_reason),
-        redo: input.chapters.values.filter {
-          $0.source.role == chapter.source.role && $0.started_ms < chapter.started_ms
-            && $0.planned_work?.responsibility.scope != nil
-            && $0.planned_work?.responsibility.scope == chapter.planned_work?.responsibility.scope
-        }.count,
+        redo: input.chapterIndex?.redo[chapter.attempt_id] ?? 0,
         blocks: attribute(
           blocks(rows, checks: checks, ended: chapter.ended_ms != nil, note: { noteLine($0, input) }),
           keep: false),
@@ -318,10 +316,10 @@ enum TrunkBuilder {
   static func noteLine(_ raw: SharedWorkNote, _ input: TrunkInput) -> NoteLine {
     var line = NoteLine(raw)
     guard raw.note.kind == .question, let target = raw.note.target else { return line }
-    let attempt = input.chapters.values.first { $0.source.role == target }
-    line.target = attempt?.role_name ?? target
-    line.targetSymbol = attempt?.role_symbol ?? (target == input.leadRole ? .compass : nil)
-    line.passed = input.chapters.values.contains { $0.handoff?.note_refs?.contains(raw.id) == true }
+    let attempt = input.chapterIndex?.roles[target]
+    line.target = attempt?.roleName ?? target
+    line.targetSymbol = attempt?.roleSymbol ?? (target == input.leadRole ? .compass : nil)
+    line.passed = input.chapterIndex?.passedNotes.contains(raw.id) == true
     return line
   }
 
@@ -333,10 +331,9 @@ enum TrunkBuilder {
 
   // The attempt that started right after this one, which a Lead handoff starts.
   private static func nextChapter(after chapter: AttemptChapter, _ input: TrunkInput)
-    -> AttemptChapter?
+    -> ChapterSummary?
   {
-    input.chapters.values.filter { $0.started_ms > chapter.started_ms }
-      .min { $0.started_ms < $1.started_ms }
+    input.chapterIndex?.next[chapter.attempt_id]
   }
 
   private static func merge(

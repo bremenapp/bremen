@@ -235,7 +235,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     let key = project.to_str().unwrap();
     host.settings.projects = vec![project.clone()];
     let before = host.home(None)?;
-    let timeline = host.current(None)?["timeline"].clone();
+    let timeline = host.current(None, None)?["timeline"].clone();
     let renamed = host.dispatch(serde_json::from_value(json!({
         "op": "rename_project", "project": project, "name": "  내 프로젝트  "
     }))?)?;
@@ -251,7 +251,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
-    assert_eq!(host.current(None)?["timeline"], timeline);
+    assert_eq!(host.current(None, None)?["timeline"], timeline);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     host.dispatch(Request::Shutdown {})?;
     drop(host);
@@ -267,7 +267,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
         hidden["project_preferences"]
     );
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-    assert_eq!(host.current(None)?["timeline"], timeline);
+    assert_eq!(host.current(None, None)?["timeline"], timeline);
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
@@ -369,7 +369,8 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
             task_id: p.task.id,
             session: old.session,
             cursor: None,
-            state_only: None
+            state_only: None,
+            report_revision: None,
         })
         .is_err());
     respond(&mut host, &fresh)?;
@@ -930,7 +931,7 @@ fn native_contract_matches_swift() -> Result<()> {
         connection_result(&mut connection_host)?,
     );
 
-    replies.insert("view".into(), host.current(None)?);
+    replies.insert("view".into(), host.current(None, None)?);
     replies.insert("action".into(), action);
     replies.insert(
         "state".into(),
@@ -939,6 +940,7 @@ fn native_contract_matches_swift() -> Result<()> {
             session: pending.session.clone(),
             cursor: None,
             state_only: Some(true),
+            report_revision: None,
         })?,
     );
     replies.insert(
@@ -1219,7 +1221,8 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
             task_id: p.task.id,
             session: old.session,
             cursor: None,
-            state_only: None
+            state_only: None,
+            report_revision: None,
         })
         .is_err());
     let trash = host.dispatch(Request::Trash { before: None })?;
@@ -2700,7 +2703,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
                 rusqlite::params![attempt.id, usage.meter, serde_json::to_string(&usage)?],
             )?;
         }
-        let running = host.current(None)?;
+        let running = host.current(None, None)?;
         assert!(running["report"]["tokens"]
             .as_array()
             .unwrap()
@@ -2729,6 +2732,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
                 session: opened["control"]["session"].as_str().unwrap().into(),
                 cursor: None,
                 state_only,
+                report_revision: None,
             })?;
             assert_eq!(polled["report"], opened["report"]);
         }
@@ -4287,6 +4291,59 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
             .all(|limit| limit.max_percent == 90.));
         assert!(!root.join("account-turns").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let session = opened["control"]["session"].as_str().unwrap().to_owned();
+    let revision = opened["report_revision"].as_i64().unwrap();
+    for state_only in [None, Some(true)] {
+        let response = host.dispatch(Request::Poll {
+            task_id: p.task.id,
+            session: session.clone(),
+            cursor: None,
+            state_only,
+            report_revision: Some(revision),
+        })?;
+        assert!(response["report"].is_null());
+        assert_eq!(response["report_revision"], revision);
+        assert!(response["control"].is_object());
+    }
+    let writer = rusqlite::Connection::open(&p.db)?;
+    writer.execute(
+        "UPDATE tasks SET request='updated request' WHERE id=?1",
+        [p.task.id],
+    )?;
+    let changed = host.dispatch(Request::Poll {
+        task_id: p.task.id,
+        session: session.clone(),
+        cursor: None,
+        state_only: None,
+        report_revision: Some(revision),
+    })?;
+    assert_eq!(changed["report"]["task"]["request"], "updated request");
+    assert_ne!(changed["report_revision"], revision);
+    assert!(host
+        .dispatch(Request::Poll {
+            task_id: p.task.id,
+            session: "stale view".into(),
+            cursor: None,
+            state_only: Some(true),
+            report_revision: changed["report_revision"].as_i64()
+        })
+        .is_err());
+    // Clients without a revision keep the complete existing response contract.
+    let legacy = host.dispatch(Request::Poll {
+        task_id: p.task.id,
+        session,
+        cursor: None,
+        state_only: Some(true),
+        report_revision: None,
+    })?;
+    assert_eq!(legacy["report"], changed["report"]);
     Ok(())
 }
 

@@ -1070,6 +1070,8 @@ impl ClaudeAttempt {
                 if let Some(t) = value.pointer("/event/delta/text").and_then(Value::as_str) {
                     self.emit(ClaudeEvent::Message { text: t.into() })?;
                 }
+                // Display deltas carry no durable provider state.
+                return Ok(());
             }
             "user" => {
                 self.check_session(&value)?;
@@ -1081,14 +1083,14 @@ impl ClaudeAttempt {
                 if self.state.native_tools {
                     self.cancel_permission(&value)?;
                 }
+                return Ok(());
             }
-            "keep_alive" => {}
-            "tool_progress" if self.state.native_tools => {
-                self.native_progress(&value)?;
-            }
+            "keep_alive" => return Ok(()),
+            "tool_progress" if self.state.native_tools => return self.native_progress(&value),
             "tool_use_summary" if self.state.native_tools => {
                 self.check_session(&value)?;
                 self.child_parent(&value)?;
+                return Ok(());
             }
             "command_lifecycle" => {
                 self.check_session(&value)?;
@@ -1100,6 +1102,7 @@ impl ClaudeAttempt {
                 // Informational queue states grant no authority and are not
                 // terminal proof; only the interrupt receipt/result can close.
                 text(&value, "state")?;
+                return Ok(());
             }
             name => anyhow::bail!("Unverified Claude event: {name}"),
         }

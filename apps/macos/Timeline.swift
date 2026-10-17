@@ -39,6 +39,74 @@ struct EventRow: Identifiable, Equatable {
   }
 }
 
+// Compact facts needed after a chapter scrolls out: role identity, ordering,
+// repeated scopes and referenced questions. Full plans, assessments and output
+// stay in the saved journal and are loaded again with history.
+struct ChapterSummary: Equatable {
+  let id: Int64
+  let role: String
+  let roleName: String?
+  let roleSymbol: RoleSymbol?
+  let scope: String?
+  let started: Int64
+  let ended: Bool
+  let conversation: Bool
+  let noteRefs: [Int64]
+  init(_ chapter: AttemptChapter) {
+    id = chapter.attempt_id
+    role = chapter.source.role
+    roleName = chapter.role_name
+    roleSymbol = chapter.role_symbol
+    scope = chapter.planned_work?.responsibility.scope
+    started = chapter.started_ms
+    ended = chapter.ended_ms != nil
+    conversation = chapter.source.function == "__lead_conversation"
+    noteRefs = chapter.handoff?.note_refs ?? []
+  }
+}
+
+// Built once when chapter facts change, reused through text-only updates.
+struct ChapterIndex {
+  var first: [String: Int64] = [:]
+  var lastWork: [String: Int64] = [:]
+  var roles: [String: ChapterSummary] = [:]
+  var next: [Int64: ChapterSummary] = [:]
+  var redo: [Int64: Int] = [:]
+  var passedNotes: Set<Int64> = []
+  var hasConversation = false
+
+  init(_ chapters: [ChapterSummary]) {
+    struct Work: Hashable { let role: String; let scope: String }
+    let ordered = chapters.sorted {
+      $0.started == $1.started ? $0.id < $1.id : $0.started < $1.started
+    }
+    var counts: [Work: Int] = [:]
+    var i = 0
+    while i < ordered.count {
+      var end = i + 1
+      while end < ordered.count && ordered[end].started == ordered[i].started { end += 1 }
+      for chapter in ordered[i..<end] {
+        if first[chapter.role] == nil { first[chapter.role] = chapter.id }
+        if roles[chapter.role] == nil
+          || (roles[chapter.role]?.roleName == nil && chapter.roleName != nil)
+        { roles[chapter.role] = chapter }
+        if !chapter.conversation { lastWork[chapter.role] = chapter.id }
+        hasConversation = hasConversation || chapter.conversation
+        passedNotes.formUnion(chapter.noteRefs)
+        if end < ordered.count { next[chapter.id] = ordered[end] }
+        if let scope = chapter.scope {
+          redo[chapter.id] = counts[Work(role: chapter.role, scope: scope), default: 0]
+        }
+      }
+      // Equal timestamps are not earlier attempts.
+      for chapter in ordered[i..<end] {
+        if let scope = chapter.scope { counts[Work(role: chapter.role, scope: scope), default: 0] += 1 }
+      }
+      i = end
+    }
+  }
+}
+
 // Bound the native presentation, preserve stream identities and make omissions
 // visible. Stored execution evidence remains available through References.
 struct TimelineModel {
@@ -49,6 +117,16 @@ struct TimelineModel {
   private(set) var checks: [Int64: TimelineCheck] = [:]
   private(set) var messages: [Int64: MessageDelivery] = [:]
   private(set) var task: TimelineTask?
+  private var chapterSummaries: [Int64: ChapterSummary] = [:]
+  private var cachedChapterIndex: ChapterIndex?
+  private(set) var changesRevision: UInt64 = 0
+
+  mutating func chapterIndex() -> ChapterIndex {
+    if let cachedChapterIndex { return cachedChapterIndex }
+    let index = ChapterIndex(Array(chapterSummaries.values))
+    cachedChapterIndex = index
+    return index
+  }
   private(set) var historyGap = false
   private var cursor: TimelineCursor?
   static let blockBytes = 16_384
@@ -57,8 +135,23 @@ struct TimelineModel {
     let next = page.cursor
     if let cursor, cursor.journal != next.journal || cursor.task_id != next.task_id { return }
     if let cursor, next.seq < cursor.seq { return }
-    for chapter in page.chapters { chapters[chapter.attempt_id] = chapter }
-    for check in page.checks { checks[check.command_id] = check }
+    for chapter in page.chapters {
+      let summary = ChapterSummary(chapter)
+      if chapterSummaries[chapter.attempt_id] != summary {
+        if summary.ended && chapterSummaries[chapter.attempt_id]?.ended != true {
+          changesRevision &+= 1
+        }
+        chapterSummaries[chapter.attempt_id] = summary
+        cachedChapterIndex = nil
+      }
+      chapters[chapter.attempt_id] = chapter
+    }
+    for check in page.checks {
+      if checks[check.command_id] == nil || checks[check.command_id]?.ended_ms != check.ended_ms {
+        changesRevision &+= 1
+      }
+      checks[check.command_id] = check
+    }
     for message in page.messages { messages[message.message_id] = message }
     task = page.task
     if page.prior_history_unavailable { historyGap = true }
@@ -139,7 +232,23 @@ struct TimelineModel {
     {
       for i in rows.indices where rows[i].status == .streaming { rows[i].status = .interrupted }
     }
+    retainVisibleFacts()
     cursor = next
+  }
+
+  private mutating func retainVisibleFacts() {
+    var attempts = Set(rows.compactMap(\.attemptID))
+    let commands = Set(rows.compactMap { $0.reference?.kind == .command ? $0.reference?.id : nil })
+    let receipts = Set(rows.compactMap { $0.reference?.kind == .message ? $0.reference?.id : nil })
+    for check in checks.values where commands.contains(check.command_id) || check.ended_ms == nil {
+      if let attempt = check.after_attempt_id { attempts.insert(attempt) }
+    }
+    chapters = chapters.filter { attempts.contains($0.key) || $0.value.ended_ms == nil }
+    checks = checks.filter {
+      commands.contains($0.key) || $0.value.ended_ms == nil
+        || $0.value.after_attempt_id.map(attempts.contains) == true
+    }
+    messages = messages.filter { receipts.contains($0.key) }
   }
 
   private static func clip(_ text: String, to limit: Int) -> (String, Bool) {

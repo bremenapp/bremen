@@ -1084,7 +1084,7 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        34
+        35
     );
     let reader = TimelineReader::open(&path).unwrap();
     let after = reader.page(task.id, None, 100).unwrap();

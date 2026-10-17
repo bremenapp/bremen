@@ -1938,3 +1938,30 @@ fn standard_claude_credits_require_permission_and_cli_confirmation() {
         }
     }
 }
+
+#[test]
+fn display_events_validate_identity_without_acquiring_the_database_writer() {
+    let mut p = Project::new();
+    let mut session = p.connect();
+    let saved = serde_json::to_value(&session.state).unwrap();
+    let mut writer = rusqlite::Connection::open(&p.store.path).unwrap();
+    let tx = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    p.store.db.busy_timeout(Duration::ZERO).unwrap();
+    session
+        .handle(&mut p.store, json!({"type":"keep_alive"}))
+        .unwrap();
+    let event = json!({"type":"stream_event","session_id":session.state.session_id,"event":{"delta":{"text":"visible"}}});
+    session.handle(&mut p.store, event.clone()).unwrap();
+    assert!(session
+        .events
+        .iter()
+        .any(|e| matches!(e, ClaudeEvent::Message { text } if text == "visible")));
+    let mut foreign = event;
+    foreign["session_id"] = json!("another-session");
+    assert!(session.handle(&mut p.store, foreign).is_err());
+    assert_eq!(serde_json::to_value(&session.state).unwrap(), saved);
+    tx.rollback().unwrap();
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}

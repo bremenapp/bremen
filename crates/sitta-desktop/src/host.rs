@@ -222,6 +222,7 @@ pub(super) enum Request {
         session: String,
         cursor: Option<TimelineCursor>,
         state_only: Option<bool>,
+        report_revision: Option<i64>,
     },
     Action {
         task_id: i64,
@@ -1246,8 +1247,10 @@ impl AppHost {
         // Sending a new request runs it. A failed start keeps the saved task;
         // reopening a task never runs it.
         let run_error = self.run_current().err().map(|e| format!("{e:#}"));
-        Ok(json!({ "task_id": task.id, "view": self.current(None)?,
-            "home": self.home(None)?, "run_error": run_error, "git_start": start }))
+        Ok(
+            json!({ "task_id": task.id, "view": self.current(None, None)?,
+            "home": self.home(None)?, "run_error": run_error, "git_start": start }),
+        )
     }
 
     fn stop_creation(&mut self, id: &str, fallback: bool) -> Result<Value> {
@@ -1414,7 +1417,7 @@ impl AppHost {
         }
         let controller = self.runtime.open_task(task_id)?;
         self.view = Some((task_id, controller));
-        self.current(None)
+        self.current(None, None)
     }
 
     fn run_current(&mut self) -> Result<()> {
@@ -1427,17 +1430,18 @@ impl AppHost {
         })
     }
 
-    fn current(&self, cursor: Option<&TimelineCursor>) -> Result<Value> {
+    fn current(&self, cursor: Option<&TimelineCursor>, known_report: Option<i64>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("Select a task")?;
+        let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
         Ok(
-            json!({ "control": controller.snapshot()?, "report": self.store.report(*task_id)?, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
+            json!({ "control": controller.snapshot()?, "report": report, "report_revision": report_revision, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
         )
     }
 
     fn check_view(&self, task_id: i64, session: &str) -> Result<()> {
         let (id, controller) = self.view.as_ref().context("Reopen the task view")?;
         ensure!(
-            *id == task_id && controller.snapshot()?.session == session,
+            *id == task_id && controller.session() == session,
             "The task view changed. Reload it."
         );
         Ok(())
@@ -1826,14 +1830,17 @@ impl AppHost {
                 session,
                 cursor,
                 state_only,
+                report_revision,
             } => {
                 self.check_view(task_id, &session)?;
                 if state_only == Some(true) {
+                    let (report_revision, report) =
+                        self.store.report_update(task_id, report_revision)?;
                     Ok(
-                        json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": self.store.report(task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status())}),
+                        json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
-                    self.current(cursor.as_ref())
+                    self.current(cursor.as_ref(), report_revision)
                 }
             }
             Request::Action { task_id, action } => {

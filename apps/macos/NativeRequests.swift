@@ -91,6 +91,7 @@ enum NativeRequests {
     let task_id: Int64
     let session: String
     let cursor: TimelineCursor?
+    var report_revision: Int64? = nil
   }
   struct State: NativeRequest {
     static let operation = "poll"
@@ -98,6 +99,7 @@ enum NativeRequests {
     let task_id: Int64
     let session: String
     let state_only = true
+    var report_revision: Int64? = nil
   }
   struct History: NativeRequest {
     static let operation = "history"
