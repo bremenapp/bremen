@@ -113,7 +113,7 @@ struct UnavailableSpeed: Codable, Equatable, Sendable {
   var message: String {
     switch reason {
     case "additional_billing": return "Extra credits and API billing aren't allowed."
-    case "credits_not_allowed": return "Turn on extra credits for Claude first."
+    case "credits_not_allowed": return "Turn on extra credits for this Claude account first."
     case "credits_disabled": return "Usage credits are off for this Anthropic account."
     case "provider_disabled": return "The provider doesn't allow this speed for the account."
     default: return "Availability or billing path unknown"
