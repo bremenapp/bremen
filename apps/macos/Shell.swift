@@ -1064,7 +1064,7 @@ struct Composer: View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
     let replying = !(question ?? "").isEmpty
     VStack(spacing: 0) {
-      if !model.queued.isEmpty { QueueTray(items: model.queued) }
+      if !model.queued.isEmpty { QueueTray(model: model) }
       field(replying: replying)
     }
   }
@@ -1163,29 +1163,92 @@ struct Composer: View {
 
 // Messages sent during work, stacked on the message box in send order. The
 // Lead reads them at its next turn; then they move into the thread.
+// Follow-ups waiting for the running turn. Until the core delivers one, it can
+// be edited in place or dropped; the core decides when that stops being possible.
 private struct QueueTray: View {
-  let items: [(id: String, text: String)]
+  @ObservedObject var model: AppModel
+  @State private var hovered: Int64?
+  @State private var editing: Int64?
+  @State private var text = ""
+  @FocusState private var focused: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         Image(systemName: "clock").font(.system(size: 10))
-        Text("Queued \(items.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
+        Text("Queued \(model.queued.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
       }
       .foregroundStyle(Palette.fog)
-      ForEach(items, id: \.id) { item in
-        Text(item.text).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(2)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, 16)
-          .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1).fill(Palette.rule).frame(width: 2).padding(.vertical, 2)
-          }
+      .accessibilityElement(children: .combine)
+      ForEach(model.queued) { item in
+        Group {
+          if editing == item.id { field(item) } else { line(item) }
+        }
+        .padding(.leading, 16)
+        .overlay(alignment: .leading) {
+          RoundedRectangle(cornerRadius: 1).fill(Palette.rule)
+            .frame(width: 2).padding(.vertical, 2)
+        }
       }
     }
     .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 18)
     .background(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16).fill(Palette.soft))
     .padding(.horizontal, 10).padding(.bottom, -10)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(items.count) queued messages")
+    .disabled(model.busy)
+    // A message delivered while being edited leaves the queue; so does its field.
+    .onChange(of: model.queued) { _, items in
+      if let editing, !items.contains(where: { $0.id == editing && $0.editable }) { self.editing = nil }
+    }
+  }
+
+  private func line(_ item: AppModel.QueuedMessage) -> some View {
+    HStack(alignment: .top, spacing: 6) {
+      Text(item.text).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if item.editable {
+        HStack(spacing: 0) {
+          Button {
+            text = item.text
+            editing = item.id
+            focused = true
+          } label: {
+            Image(systemName: "pencil").font(.system(size: 11)).frame(width: 22, height: 18)
+          }
+          .help("Edit").accessibilityLabel("Edit queued message")
+          Button { model.deleteQueued(item) } label: {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).frame(width: 22, height: 18)
+          }
+          .help("Remove from queue").accessibilityLabel("Remove queued message")
+        }
+        .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
+        .opacity(hovered == item.id ? 1 : 0)
+      }
+    }
+    .contentShape(Rectangle())
+    .onHover { inside in hovered = inside ? item.id : (hovered == item.id ? nil : hovered) }
+    .accessibilityElement(children: .contain)
+  }
+
+  private func field(_ item: AppModel.QueuedMessage) -> some View {
+    HStack(alignment: .center, spacing: 6) {
+      TextField("Message", text: $text, axis: .vertical)
+        .textFieldStyle(.plain).font(Typeface.text(13)).foregroundStyle(Palette.black)
+        .lineLimit(1...6).focused($focused)
+        .onSubmit { save(item) }
+        .onExitCommand { editing = nil }
+        .accessibilityLabel("Queued message")
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+      Button("Cancel") { editing = nil }
+        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      Button("Save") { save(item) }
+        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+  }
+
+  private func save(_ item: AppModel.QueuedMessage) {
+    editing = nil
+    model.editQueued(item, to: text)
   }
 }
 

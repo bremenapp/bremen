@@ -62,7 +62,13 @@ final class AppModel: ObservableObject {
   @Published var startNotices: [Int64: String] = [:]
   @Published var projectInfo: ProjectInfoReply?
   // Follow-ups sent while work runs, oldest first, until the core delivers them.
-  @Published private(set) var queued: [(id: String, text: String)] = []
+  @Published private(set) var queued: [QueuedMessage] = []
+  struct QueuedMessage: Equatable, Identifiable {
+    let id: Int64
+    let text: String
+    // The core decides; a message about to be delivered can refuse changes.
+    let editable: Bool
+  }
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
   private var cursor: TimelineCursor?
@@ -303,13 +309,13 @@ final class AppModel: ObservableObject {
       if !queued.isEmpty { queued = [] }
       return
     }
-    let waiting = timeline.rows.compactMap { row -> (id: String, text: String)? in
+    let waiting = timeline.rows.compactMap { row -> QueuedMessage? in
       guard row.kind == "task", let reference = row.reference, reference.kind == .message,
-        timeline.messages[reference.id]?.state == .pending
+        let message = timeline.messages[reference.id], message.state == .pending, !message.deleted
       else { return nil }
-      return (row.id, timeline.messages[reference.id]?.text ?? row.detail)
+      return QueuedMessage(id: reference.id, text: message.text ?? row.detail, editable: message.editable)
     }
-    if !waiting.elementsEqual(queued, by: { $0.id == $1.id && $0.text == $1.text }) { queued = waiting }
+    if waiting != queued { queued = waiting }
     let rows = timeline.rows
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
@@ -468,6 +474,27 @@ final class AppModel: ObservableObject {
       self.control = $0.control
       self.poll()
       self.refreshHome()
+    }
+  }
+  // expected_text makes the core refuse a change to text that moved on meanwhile.
+  func editQueued(_ message: QueuedMessage, to text: String) {
+    guard let selected, let control, message.editable, text != message.text,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return }
+    submit(NativeRequests.Action(task_id: selected, action: .editPendingMessage(
+      session: control.session, id: message.id, expectedText: message.text, text: text))
+    ) {
+      self.control = $0.control
+      self.poll()
+    }
+  }
+  func deleteQueued(_ message: QueuedMessage) {
+    guard let selected, let control, message.editable else { return }
+    submit(NativeRequests.Action(task_id: selected, action: .deletePendingMessage(
+      session: control.session, id: message.id, expectedText: message.text))
+    ) {
+      self.control = $0.control
+      self.poll()
     }
   }
   func sendMessage() {

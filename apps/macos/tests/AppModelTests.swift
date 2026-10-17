@@ -803,7 +803,17 @@ private func checkQueuedMessageEdits() {
   }
   native.reply("open_task", received("original", seq: 1))
   native.reply("task_execution", error: "fixture")
-  precondition(model.queued.first?.text == "original")
+  precondition(model.queued.first?.text == "original" && model.queued.first?.editable == true)
+  // Edits and removals name the message and the text the user saw.
+  model.editQueued(model.queued[0], to: "edited")
+  let edit = native.request("action")["action"]
+  precondition(edit["action"].text == "edit_pending_message" && edit["message_id"] == .integer(7))
+  precondition(edit["expected_text"].text == "original" && edit["text"].text == "edited")
+  native.reply("action", received("original", seq: 1))
+  model.deleteQueued(model.queued[0])
+  let removal = native.request("action")["action"]
+  precondition(removal["action"].text == "delete_pending_message" && removal["expected_text"].text == "original")
+  native.reply("action", received("original", seq: 1))
   model.poll()
   native.reply("poll", received("edited", seq: 2))
   precondition(model.queued.first?.text == "edited")
