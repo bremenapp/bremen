@@ -1,6 +1,8 @@
 #![cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod support;
+#[path = "support/unclassified_process.rs"]
+mod unclassified_process;
 use anyhow::{ensure, Result};
 use serde_json::json;
 use sha2::{Digest, Sha256};

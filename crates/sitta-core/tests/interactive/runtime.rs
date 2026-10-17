@@ -1,9 +1,8 @@
 use super::*;
+use crate::unclassified_process;
 use sitta_core::interactive::TaskRuntime;
 
 mod crash;
-#[path = "../support/unclassified_process.rs"]
-mod unclassified_process;
 
 fn runtime(p: &Project, models: &Models) -> Result<TaskRuntime> {
     TaskRuntime::new(

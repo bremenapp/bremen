@@ -1,7 +1,6 @@
 // Included by orchestration.rs to exercise the real adapter, store and Git runner.
 use super::*;
-#[path = "../support/unclassified_process.rs"]
-mod unclassified_process;
+use crate::unclassified_process;
 
 struct PublicationHost {
     base: Host,
