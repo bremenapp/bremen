@@ -2,6 +2,25 @@
 import json, os, sys, time, sqlite3, hashlib, subprocess, shlex
 from pathlib import Path
 root = Path(__file__).parent
+profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
+if '--version' in sys.argv:
+ print('codex-cli 0.159.2');sys.exit(0)
+if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
+ assert profile is not None
+ (root/'login-profile').write_text(str(profile))
+ if (root/'login-child-writer').exists():
+  import subprocess
+  writer = subprocess.Popen([sys.executable, '-c', "import sys,time;from pathlib import Path;p=Path(sys.argv[1]);\nwhile True:p.write_text(str(time.time_ns()));time.sleep(.002)", str(root/'login-writes')])
+ (root/'login-ready').write_text(str(os.getpid()))
+ while (root/'login-blocked').exists():time.sleep(.01)
+ if (root/'login-fails').exists():sys.exit(1)
+ account = (root/'login-account').read_text() if (root/'login-account').exists() else 'account-fixture'
+ (profile/'fixture-account').write_text(account)
+ sys.exit(0)
+def account_identity():
+ source = profile/'fixture-account' if profile else root/'fixture-account'
+ return source.read_text() if source.exists() else 'account-fixture'
+
 thread_id = 'fixture-thread'
 turn = None
 count = 0
@@ -13,7 +32,7 @@ quota_epoch_path = root / 'quota-epoch'
 if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
 quota_epoch = int(quota_epoch_path.read_text())
 def mode():
-    p = root / 'mode'
+    p = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
     return p.read_text() if p.exists() else ''
 def send(v): print(json.dumps(v), flush=True)
 def reply(i, v):
@@ -43,7 +62,7 @@ def complete(state):
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def metadata(method, i):
     if method == 'account/read':
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':'account-fixture'}})
+        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         if mode() == 'cancel-before-submit':
@@ -57,7 +76,7 @@ def metadata(method, i):
             bucket['spendControlReached'] = False
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
-        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else 'account-fixture','ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     else: return False
     return True
 def native_work(plan):
@@ -180,7 +199,7 @@ for line in sys.stdin:
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
     if method == 'initialize':
         version = mode()[8:] if mode().startswith('version-') else '0.159.2'
-        reply(i, {'userAgent':'Codex Desktop/'+version+' (fixture)', 'codexHome':str(root)})
+        reply(i, {'userAgent':'Codex Desktop/'+version+' (fixture)', 'codexHome':str(profile or root)})
     elif method == 'server/diagnostics':
         # Report a real native process path, as app-server does behind a wrapper.
         runtime = subprocess.Popen([str(root/'native-runtime')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -234,6 +253,7 @@ for line in sys.stdin:
             with (root/'native-turns').open('a') as log:
                 log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
+        with open(root/'account-turns','a') as f: f.write(account_identity()+'\n')
         if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
         if mode() not in ['early-events','start-reply-first']: reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})

@@ -372,7 +372,10 @@ pub fn discover(
     let workspace = store.task(task_id)?.workspace;
     let mut models = Vec::new();
     let mut failures = Vec::new();
-    for client in clients {
+    for client in clients
+        .iter()
+        .filter(|c| c.account.is_some() || c.profile.is_none())
+    {
         match client.discover_with_credits(
             store,
             &workspace,
@@ -767,15 +770,15 @@ fn model_step(
         let prepared = (|| -> Result<(Discovery, Assignment)> {
             let client = clients
                 .iter()
-                .find(|c| c.provider.matches(&candidate.model))
-                .context("selected provider is not connected")?;
+                .find(|c| c.matches(&candidate.model))
+                .context("선택한 계정이 연결되지 않았습니다")?;
             ensure!(
                 clients
                     .iter()
-                    .filter(|c| c.provider.matches(&candidate.model))
+                    .filter(|c| c.matches(&candidate.model))
                     .count()
                     == 1,
-                "selected provider has multiple client configurations"
+                "선택한 계정의 연결이 중복되어 있습니다"
             );
             store.refresh_policy(flow.task_id, &mut current_policy)?;
             let discovery = client.discover_with_credits(
