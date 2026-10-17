@@ -574,8 +574,13 @@ final class AppModel: ObservableObject {
       self.refreshHome()
     }
   }
-  func setClaudeCredits(_ allowed: Bool) {
-    submit(NativeRequests.SetClaudeCredits(allowed: allowed)) { self.updateHome($0) }
+  // Progress arrives in Home on change notifications; the first cap applies
+  // only to a new account and can be changed under usage limits afterwards.
+  func beginConnection(_ provider: String) {
+    submit(NativeRequests.BeginConnection(provider: provider, max_percent: 90)) { self.updateHome($0) }
+  }
+  func setProviderCredits(_ provider: String, _ allowed: Bool) {
+    submit(NativeRequests.SetProviderCredits(provider: provider, allowed: allowed)) { self.updateHome($0) }
   }
   // A saved crew, the Lead alone, or the Lead with chosen roles; nil uses the
   // selected saved team. The host prepares the workspace in the background.

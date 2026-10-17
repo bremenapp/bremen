@@ -95,22 +95,190 @@ private struct SettingsView: View {
 
 // MARK: - Connections
 
-// Saved connections remain visible while the new connection controls are wired.
+// Each provider's CLI, found on this Mac and signed in with the user's own
+// login. Connecting walks executable → login → models; Sitta installs nothing.
 struct ConnectionsTab: View {
   @ObservedObject var model: AppModel
+  private let providers = ["codex", "claude", "gemini"]
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      ForEach(model.home?.clients ?? [], id: \.provider) { client in
-        VStack(alignment: .leading, spacing: 4) {
-          Text(["codex": "Codex", "claude": "Claude Code", "gemini": "Antigravity"][client.provider] ?? client.provider)
-            .font(Typeface.text(12.5, .bold)).foregroundStyle(Palette.black)
-          Text(client.executable).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
-            .textSelection(.enabled)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(providers, id: \.self) { provider in
+        if provider != providers.first { Rectangle().fill(Palette.rule).frame(height: 1) }
+        ConnectionRow(model: model, provider: provider)
+      }
+      if let error = model.error, model.home?.connection?.error == nil {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .padding(.top, 8)
+      }
+    }
+  }
+}
+
+private struct ConnectionRow: View {
+  @ObservedObject var model: AppModel
+  let provider: String
+  @State private var details = false
+
+  private var saved: ClientConfiguration? { model.home?.clients.first { $0.provider == provider } }
+  private var info: ProviderConnectionInfo? { model.home?.connections?.first { $0.provider == provider } }
+  private var progress: CLIConnectionProgress? {
+    model.home?.connection.flatMap { $0.provider == provider ? $0 : nil }
+  }
+  private var checking: Bool {
+    guard let stage = progress?.stage else { return false }
+    return stage != .connected && stage != .failed
+  }
+  // Another provider is being checked; one connection runs at a time.
+  private var elsewhere: Bool {
+    guard let other = model.home?.connection, other.provider != provider else { return false }
+    return other.stage != .connected && other.stage != .failed
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        // Filled once connected, an empty ring until then.
+        Circle().strokeBorder(Palette.provider(ProviderID.usage(provider)), lineWidth: 1.5)
+          .background(Circle().fill(saved == nil ? .clear : Palette.provider(ProviderID.usage(provider))))
+          .frame(width: 8, height: 8)
+        Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+          .frame(width: 110, alignment: .leading)
+        status.frame(maxWidth: .infinity, alignment: .leading)
+        action
+      }
+      .frame(minHeight: 28)
+      if let progress, progress.stage == .failed, let error = progress.error {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true).padding(.leading, 18)
+      }
+      if details, saved != nil { inheritance.padding(.leading, 18) }
+    }
+    .padding(.vertical, 12)
+    .animation(Motion.ease, value: progress?.stage)
+  }
+
+  @ViewBuilder private var status: some View {
+    if let progress, checking || progress.stage == .failed {
+      ConnectionSteps(progress: progress)
+    } else if let saved {
+      Button {
+        withAnimation(Motion.ease) { details.toggle() }
+      } label: {
+        HStack(spacing: 6) {
+          Text(saved.executable).font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
+            .lineLimit(1).truncationMode(.middle)
+          if let version = progress?.cli_version {
+            Text(version).font(Typeface.mono(11.5)).foregroundStyle(Palette.faint)
+          }
+          Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(Palette.faint)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).tip("CLI 설정 상속").accessibilityLabel("\(ProviderName.text(provider)) CLI 설정 상속")
+    } else {
+      Text("연결 안 됨").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    }
+  }
+
+  @ViewBuilder private var action: some View {
+    if checking {
+      EmptyView()
+    } else if saved != nil {
+      Menu {
+        Button("다시 확인", action: connect)
+        if let path = saved?.executable {
+          Button("Finder에서 보기") {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+          }
+        }
+      } label: {
+        Image(systemName: "ellipsis").font(.system(size: 12)).frame(width: 28, height: 28).contentShape(Rectangle())
+      }
+      .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
+      .foregroundStyle(Palette.fog).disabled(elsewhere || model.busy)
+      .accessibilityLabel("\(ProviderName.text(provider)) 연결 메뉴")
+    } else {
+      SoftButton(title: progress?.stage == .failed ? "다시 시도" : "연결", action: connect)
+        .disabled(elsewhere || model.busy)
+    }
+  }
+
+  // Which CLI settings run as the user set them and which Sitta keeps apart, with the reason.
+  private var inheritance: some View {
+    let items = info?.inheritance ?? []
+    return VStack(alignment: .leading, spacing: 6) {
+      ForEach(items, id: \.item) { item in
+        HStack(spacing: 8) {
+          Image(systemName: item.state == .inherited ? "checkmark" : "minus")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.faint).frame(width: 12)
+          Text(InheritanceName.text(item.item)).font(Typeface.text(12))
+            .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.fog)
+          Text(item.state == .inherited ? "그대로 사용" : "격리").font(Typeface.text(12))
+            .foregroundStyle(Palette.faint)
+        }
+        .tip(item.reason ?? "")
+      }
+    }
+  }
+
+  private func connect() { model.beginConnection(provider) }
+}
+
+// Executable → login → models, as the host reports them. A finished step is
+// checked, the running one breathes, and a failed one turns red.
+private struct ConnectionSteps: View {
+  let progress: CLIConnectionProgress
+  private let steps: [(CLIConnectionProgress.Stage, String)] = [
+    (.findingExecutable, "실행 파일"), (.checkingLogin, "로그인"), (.loadingModels, "모델"),
+  ]
+  var body: some View {
+    HStack(spacing: 6) {
+      ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+        if index > 0 { Rectangle().fill(Palette.rule).frame(width: 12, height: 1) }
+        HStack(spacing: 5) {
+          mark(step.0)
+          Text(step.1).font(Typeface.text(12)).foregroundStyle(tone(step.0))
         }
       }
-      if let error = model.error {
-        Text(error).font(Typeface.text(11.5)).foregroundStyle(Palette.red).textSelection(.enabled)
-      }
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func state(_ stage: CLIConnectionProgress.Stage) -> Int {
+    if progress.failed_stage == stage { return 3 }
+    if progress.stage == stage { return 2 }
+    return progress.stages.contains(stage) ? 1 : 0
+  }
+  @ViewBuilder private func mark(_ stage: CLIConnectionProgress.Stage) -> some View {
+    switch state(stage) {
+    case 1: Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink).frame(width: 14)
+    case 2: WorkingDot()
+    case 3: Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.red).frame(width: 14)
+    default: Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 7, height: 7).frame(width: 14)
+    }
+  }
+  private func tone(_ stage: CLIConnectionProgress.Stage) -> Color {
+    switch state(stage) {
+    case 1, 2: Palette.ink
+    case 3: Palette.red
+    default: Palette.faint
+    }
+  }
+}
+
+private enum InheritanceName {
+  static func text(_ item: String) -> String {
+    switch item {
+    case "user_instructions": "사용자 지침"
+    case "project_instructions": "프로젝트 지침"
+    case "skills": "스킬"
+    case "plugins": "플러그인"
+    case "mcp": "MCP"
+    case "hooks": "hook"
+    default: item
     }
   }
 }
@@ -137,18 +305,16 @@ private struct LimitsTab: View {
       }
       ForEach(providers, id: \.self) { provider in
         ProviderLimits(model: model, provider: provider, first: provider == providers.first)
-        if provider == "anthropic" { CreditsRow(model: model) }
+        CreditsRow(model: model, provider: provider)
       }
-      VStack(alignment: .leading, spacing: 3) {
-        Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 9)
-        Text("끌거나 숫자를 입력하면 바로 저장돼요. 트랙 아래 표시는 지금 사용률이에요.")
-        Text("어느 구간이든 상한에 닿으면 새로 시작하기 전에 물어요. 실행 중인 작업은 다음 호출부터 새 상한을 따라요.")
-        Text("API 요금은 쓰지 않아요. 추가 크레딧은 위에서 허용했을 때만 써요.").foregroundStyle(Palette.ink)
+      VStack(alignment: .leading, spacing: 4) {
+        Rectangle().fill(Palette.rule).frame(height: 1).padding(.bottom, 8)
+        Text("상한에 닿으면 새로 시작하기 전에 물어요. API 요금은 쓰지 않아요.")
         if let error = model.error {
-          Text(error).foregroundStyle(Palette.red).textSelection(.enabled).padding(.top, 4)
+          Text(error).foregroundStyle(Palette.red).textSelection(.enabled)
         }
       }
-      .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      .font(Typeface.text(12)).foregroundStyle(Palette.fog)
     }
   }
 }
@@ -170,7 +336,7 @@ struct ProviderLimits: View {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 7) {
             Circle().fill(Palette.provider(provider)).frame(width: 8, height: 8)
-            Text(ProviderName.text(provider)).font(Typeface.text(12.5, .bold))
+            Text(ProviderName.text(provider)).font(Typeface.text(13.5, .medium))
               .foregroundStyle(Palette.black)
             if let plan = usage?.plan {
               Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
@@ -250,79 +416,39 @@ private struct LimitSlider: View {
   }
 }
 
+// Off by default for each provider. On, that provider's CLI may use credits
+// outside the subscription; API keys stay blocked and limits still apply.
 private struct CreditsRow: View {
   @ObservedObject var model: AppModel
-  var body: some View {
-    HStack(alignment: .top, spacing: 10) {
-      Toggle(
-        "", isOn: Binding(
-          get: { model.home?.policy.allow_claude_credits == true },
-          set: { model.setClaudeCredits($0) })
-      )
-      .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
-      .accessibilityLabel("Claude 추가 크레딧 사용 허용")
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Claude 추가 크레딧 사용 허용").font(Typeface.text(12, .semibold))
-          .foregroundStyle(Palette.black)
-        Text("켜면 Fast를 고를 수 있어요. Fast는 구독 밖 usage credits를 쓰고, 상한은 Anthropic 계정 설정을 따라요. 비용은 추정으로 보여 줘요.")
-          .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-          .fixedSize(horizontal: false, vertical: true)
-      }
+  let provider: String
+
+  private var client: String { ["openai": "codex", "anthropic": "claude", "google": "gemini"][provider] ?? provider }
+  private var allowed: Bool {
+    let policy = model.home?.policy
+    return switch client {
+    case "codex": policy?.allow_codex_credits == true
+    case "claude": policy?.allow_claude_credits == true
+    default: policy?.allow_gemini_credits == true
     }
-    .padding(.leading, 14).padding(.bottom, 12)
   }
-}
-
-// MARK: - Controls
-
-private struct SmallButton: View {
-  let title: String
-  var primary = false
-  let action: () -> Void
-  @Environment(\.isEnabled) private var enabled
-  var body: some View {
-    Button(action: action) {
-      Text(title).font(Typeface.text(11.5, .semibold))
-        .foregroundStyle(primary ? Palette.sheet : Palette.black)
-        .padding(.horizontal, 9).frame(height: 22)
-        .background(
-          RoundedRectangle(cornerRadius: 5).fill(primary ? Palette.black : Palette.sheet)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(primary ? Palette.black : Palette.rule))
-        .opacity(enabled ? 1 : 0.4)
+  private var tip: String {
+    switch client {
+    case "claude": "Fast는 구독 밖 usage credits를 써요. 상한은 Anthropic 계정 설정을 따르고, 비용은 추정이에요"
+    case "codex": "구독 밖 크레딧을 쓰는 speed를 고를 수 있어요"
+    default: "개인 AI 크레딧을 쓸 수 있어요"
     }
-    .buttonStyle(.tactile)
   }
-}
 
-private struct LinkButton: View {
-  let title: String
-  var muted = false
-  let action: () -> Void
-  @Environment(\.isEnabled) private var enabled
-  var body: some View {
-    Button(action: action) {
-      Text(title).font(Typeface.text(11.5)).underline(!muted)
-        .foregroundStyle(muted ? Palette.fog : Palette.black).opacity(enabled ? 1 : 0.4)
-    }
-    .buttonStyle(.tactile)
-  }
-}
-
-private struct PercentField: View {
-  let label: String
-  @Binding var value: Double
   var body: some View {
     HStack(spacing: 6) {
-      Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-      HStack(spacing: 2) {
-        TextField("", value: $value, format: .number).textFieldStyle(.plain)
-          .multilineTextAlignment(.trailing).font(Typeface.mono(12)).frame(width: 30)
-        Text("%").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
-      }
-      .padding(.horizontal, 7).frame(height: 24)
-      .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+      Text("추가 크레딧 사용").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+      Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
+        .accessibilityLabel(tip)
+      Spacer()
+      Toggle("", isOn: Binding(get: { allowed }, set: { model.setProviderCredits(client, $0) }))
+        .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
+        .accessibilityLabel("\(ProviderName.text(provider)) 추가 크레딧 사용")
     }
-    .accessibilityElement(children: .combine)
+    .padding(.leading, 162).padding(.bottom, 14)
   }
 }
