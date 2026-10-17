@@ -385,3 +385,52 @@ extension View {
       .shadow(color: .black.opacity(0.1), radius: 14, y: 8)
   }
 }
+
+// Models grouped under their provider, each marked with the provider's color,
+// so a long list reads as Claude, Codex and Antigravity at a glance.
+struct ModelMenuItems: View {
+  let capabilities: [ModelCapability]
+  var checked: ModelIdentity? = nil
+  let choose: (ModelCapability) -> Void
+
+  private var groups: [(provider: String, items: [ModelCapability])] {
+    var order: [String] = []
+    for capability in capabilities where !order.contains(capability.model.provider) {
+      order.append(capability.model.provider)
+    }
+    let rank = ["anthropic": 0, "openai": 1, "google": 2]
+    order.sort { (rank[$0] ?? 9) < (rank[$1] ?? 9) }
+    return order.map { provider in (provider, capabilities.filter { $0.model.provider == provider }) }
+  }
+
+  var body: some View {
+    ForEach(groups, id: \.provider) { group in
+      Section(ProviderName.text(group.provider)) {
+        ForEach(group.items, id: \.model) { capability in
+          Toggle(
+            isOn: Binding(get: { checked == capability.model }, set: { _ in choose(capability) })
+          ) {
+            Label { Text(capability.model.model) } icon: { ProviderDot.image(group.provider) }
+          }
+        }
+      }
+    }
+  }
+}
+
+// A colored dot as a non-template image; menus otherwise draw icons in one tone.
+@MainActor enum ProviderDot {
+  private static var cache: [String: NSImage] = [:]
+  static func image(_ provider: String) -> Image {
+    if let image = cache[provider] { return Image(nsImage: image) }
+    let color = NSColor(Palette.provider(provider))
+    let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+      color.setFill()
+      NSBezierPath(ovalIn: rect.insetBy(dx: 2.5, dy: 2.5)).fill()
+      return true
+    }
+    image.isTemplate = false
+    cache[provider] = image
+    return Image(nsImage: image)
+  }
+}

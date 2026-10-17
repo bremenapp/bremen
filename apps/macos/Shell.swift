@@ -679,7 +679,8 @@ enum UsageWindowLabel {
     text(minutes: window.duration_minutes, fallback: window.window)
   }
   static func text(minutes: Int64?, fallback: String) -> String {
-    guard let minutes, minutes > 0 else { return fallback }
+    // Claude reports its usage credits as a window without a duration.
+    guard let minutes, minutes > 0 else { return fallback == "extra_usage" ? "크레딧" : fallback }
     return minutes % 1440 == 0 ? "\(minutes / 1440)d" : "\(max(1, minutes / 60))h"
   }
 }
@@ -811,7 +812,7 @@ private struct UsagePopover: View {
             let over = (window.used_percent ?? 0) >= (cap ?? 101)
             HStack(spacing: 10) {
               Text(UsageWindowLabel.text(window)).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
-                .frame(width: 22, alignment: .leading)
+                .lineLimit(1).fixedSize().frame(minWidth: 22, alignment: .leading)
               Meter(value: window.used_percent, cap: cap, over: over).frame(height: 5)
               Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
                 .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.black)
@@ -832,10 +833,9 @@ private struct UsagePopover: View {
         Divider().overlay(Palette.rule)
       }
       HStack {
-        Text("상한을 넘은 구간은 빨강").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
         Spacer()
         Button("상한 바꾸기", action: openLimits).buttonStyle(.tactile(.ghost))
-          .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
       }
       .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -981,20 +981,6 @@ struct TaskHeader: View {
       .foregroundStyle(paneOpen && paneTab == .task ? Palette.black : Palette.fog)
       .keyboardShortcut("0", modifiers: [.command, .option])
       .help("작업 정보, ⌥⌘0").accessibilityLabel("작업 정보")
-      if model.control?.can_cancel == true {
-        Button {
-          model.action(.cancel)
-        } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "stop.fill").font(.system(size: 9))
-            Text("멈추기").font(Typeface.text(12.5, .medium))
-          }
-          .padding(.horizontal, 10).frame(height: 28)
-          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
-        }
-        .buttonStyle(.tactile(.ghost, radius: 8)).foregroundStyle(Palette.black)
-        .disabled(!model.canAct).help("멈추기")
-      }
     }
   }
 
@@ -1090,13 +1076,24 @@ struct Composer: View {
           .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.rule))
           .disabled(!model.canAct).help("저장된 작업을 지금 실행")
       }
-      Button(action: model.sendMessage) {
-        Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-          .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
-          .background(Circle().fill(sendable ? Palette.black : Palette.soft))
+      // While work runs and nothing is typed, the send button stops it.
+      if stoppable && !sendable {
+        Button { model.action(.cancel) } label: {
+          Image(systemName: "stop.fill").font(.system(size: 10))
+            .foregroundStyle(Palette.sheet).frame(width: 30, height: 30)
+            .background(Circle().fill(Palette.black))
+        }
+        .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
+        .disabled(!model.canAct).help("멈추기, ⌘.").accessibilityLabel("멈추기")
+      } else {
+        Button(action: model.sendMessage) {
+          Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+            .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
+            .background(Circle().fill(sendable ? Palette.black : Palette.soft))
+        }
+        .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
       }
-      .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-      .disabled(!sendable).help("↩ 보내기, ⇧↩ 줄바꿈").accessibilityLabel("보내기")
     }
     .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 9)
     // A question waiting for an answer: the dark edge says so; the question itself is in the thread.
@@ -1112,6 +1109,7 @@ struct Composer: View {
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
+  private var stoppable: Bool { model.control?.can_cancel == true }
   // The Lead's suggested next instruction, from the open task's latest control.
   // The core decides when there is one and trims it; it is never sent on its
   // own, so Return on an empty box still does nothing.
