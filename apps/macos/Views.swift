@@ -16,6 +16,7 @@ struct WorkspaceView: View {
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
   @State private var paneTab: PaneTab = .changes
+  @AppStorage("paneWidth") private var paneWidth = Double(ReviewPane.defaultWidth)
   // First run is shown while no provider was connected and the user has not
   // started yet; existing setups skip it.
   @AppStorage("onboarded") private var onboarded = false
@@ -68,6 +69,10 @@ struct WorkspaceView: View {
       fullScreen = false
     }
     .onReceive(commands.toggleSidebar) { if !onboarding { toggleSidebar() } }
+    .onReceive(commands.togglePane) {
+      guard !onboarding, !newTask, !crewOpen, !showingTrash, let id = model.selected else { return }
+      withAnimation(Motion.ease) { paneBinding(id).wrappedValue.toggle() }
+    }
   }
 
   private func decideOnboarding() {
@@ -82,7 +87,7 @@ struct WorkspaceView: View {
   // Below this width the sidebar, a 440pt column and the changes pane no longer
   // fit together; an open pane folds the sidebar to its rail until the user asks.
   private static let column: CGFloat = 440
-  private static let roomy: CGFloat = 256 + column + 296
+  private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth
   private var sidebarShown: Bool {
     guard !sidebarHidden else { return false }
     guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash else {
@@ -161,7 +166,7 @@ struct WorkspaceView: View {
       HStack(spacing: 0) {
         VStack(spacing: 0) {
           TaskHeader(
-            model: model, paneOpen: paneBinding(id), paneTab: $paneTab, title: title(id), project: project(id)
+            model: model, paneOpen: paneBinding(id), title: title(id), project: project(id)
           ) {
             guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
             modal.confirm(
@@ -186,7 +191,9 @@ struct WorkspaceView: View {
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .background(Palette.sheet)
         if paneBinding(id).wrappedValue {
-          TaskPane(model: model, tab: $paneTab)
+          TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
+            withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
+          }
           .transition(.move(edge: .trailing))
         }
       }
@@ -206,7 +213,7 @@ struct WorkspaceView: View {
   // The centre's width decides the column: the window less the sidebar and pane.
   private func column(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
-    let pane: CGFloat = paneBinding(id).wrappedValue ? 296 : 0
+    let pane: CGFloat = paneBinding(id).wrappedValue ? ReviewPane.clamp(paneWidth) : 0
     return TrunkView.column(for: width - side - pane - 48)
   }
   private func project(_ id: Int64) -> String {
@@ -242,53 +249,8 @@ private struct ErrorLine: View {
   }
 }
 
-// The right pane: what changed, and what the task runs with.
-struct TaskPane: View {
-  @ObservedObject var model: AppModel
-  @Binding var tab: PaneTab
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 2) {
-        tabButton(.changes, "Changes", count: model.changes?.files.count)
-        tabButton(.task, "Task", count: nil)
-        Spacer()
-        if tab == .changes, model.changes?.files.isEmpty == false {
-          Button("Full diff", action: model.diff).buttonStyle(.tactile(.ghost))
-            .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.fog)
-            .help("View all changes at once")
-        }
-      }
-      .padding(.horizontal, 12).frame(height: Toolbar.height)
-      switch tab {
-      case .changes: ChangesPane(changes: model.changes)
-      case .task: ScrollView { TaskInfo(model: model).padding(16) }
-      }
-    }
-    .frame(width: 296)
-    .frame(maxHeight: .infinity, alignment: .top)
-    .background(Palette.sheet)
-    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
-  }
-  private func tabButton(_ value: PaneTab, _ title: String, count: Int?) -> some View {
-    Button {
-      tab = value
-    } label: {
-      HStack(spacing: 5) {
-        Text(title).font(Typeface.text(12.5, tab == value ? .semibold : .regular))
-        if let count, count > 0 { Text("\(count)").font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog) }
-      }
-      .foregroundStyle(tab == value ? Palette.black : Palette.fog)
-      .padding(.horizontal, 10).frame(height: 28)
-      .background(RoundedRectangle(cornerRadius: 8).fill(tab == value ? Palette.selection : .clear))
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.tactile(.ghost, radius: 8))
-    .accessibilityAddTraits(tab == value ? .isSelected : [])
-  }
-}
-
 // Who works on the task with which model, where, and what it has used so far.
-private struct TaskInfo: View {
+struct TaskInfo: View {
   @ObservedObject var model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
@@ -425,4 +387,5 @@ private struct UsageRow: View {
   let newTask = PassthroughSubject<Void, Never>()
   let search = PassthroughSubject<Void, Never>()
   let toggleSidebar = PassthroughSubject<Void, Never>()
+  let togglePane = PassthroughSubject<Void, Never>()
 }
