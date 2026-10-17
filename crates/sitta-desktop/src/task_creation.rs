@@ -14,7 +14,7 @@ type CreatedTask = Result<(Task, Option<GitStart>)>;
 
 pub(super) struct Creation {
     pub id: String,
-    pub project: PathBuf,
+    pub project: Option<PathBuf>,
     pub request: String,
     pub crew: CrewSelection,
     pub control: GitCreationControl,
@@ -27,7 +27,7 @@ pub(super) struct Creation {
 impl Creation {
     pub fn start(
         database: PathBuf,
-        project: PathBuf,
+        project: Option<PathBuf>,
         base: String,
         request: String,
         crew: CrewSelection,
@@ -50,6 +50,15 @@ impl Creation {
             .spawn(move || {
                 let result = (|| {
                     let mut store = Store::open(&database)?;
+                    let Some(worker_project) = worker_project else {
+                        copy.check()?;
+                        let task = store.create_chat_task_notified(
+                            &worker_request,
+                            &worker_crew,
+                            |id| copy.record_task(id),
+                        )?;
+                        return Ok((task, None));
+                    };
                     let start = store.git_task_start(&worker_project, &base, &copy)?;
                     copy.check()?;
                     let task = match &start {
@@ -93,7 +102,7 @@ impl Creation {
         if self.response.is_some() {
             ensure!(
                 !self.control.snapshot().termination_uncertain,
-                "작업 공간 생성 프로세스의 종료를 확인하지 못했습니다"
+                "Could not confirm workspace creation process termination"
             );
             return Ok(None);
         }
@@ -106,16 +115,21 @@ impl Creation {
         .or(self.control.snapshot().task_id);
         ensure!(
             !self.control.snapshot().termination_uncertain,
-            "작업 공간 생성 프로세스의 종료를 확인하지 못했습니다"
+            "Could not confirm workspace creation process termination"
         );
         Ok(task_id)
     }
     pub fn join(&mut self) -> CreatedTask {
-        match self.worker.take().context("생성 결과가 없습니다")?.join() {
+        match self
+            .worker
+            .take()
+            .context("The creation result is missing")?
+            .join()
+        {
             Ok(result) => result,
             Err(_) => {
                 self.control.mark_termination_uncertain();
-                anyhow::bail!("작업 공간 생성기가 중단됐습니다")
+                anyhow::bail!("The workspace creation worker stopped unexpectedly")
             }
         }
     }

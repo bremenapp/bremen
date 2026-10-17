@@ -94,13 +94,9 @@ pub struct RoleDefinition {
 }
 
 impl RoleDefinition {
-    /// First-run recommendations include the four roles outside the saved crew.
-    /// Only discovered, supported choices are accepted; this performs no calls.
-    pub fn recommended(
-        recommendations: &[TeamRecommendation],
-        catalog: &[ModelCapabilities],
-    ) -> Result<Vec<Self>> {
-        let config = ExecutionConfig::starter("Default".into(), recommendations, catalog, true)?;
+    /// All default roles, including those outside the saved crew.
+    pub fn defaults() -> Result<Vec<Self>> {
+        let config = ExecutionConfig::starter("Default".into(), true)?;
         config
             .roles
             .iter()
@@ -159,7 +155,7 @@ pub struct RoleRevision {
 
 /// Shared with execution admission; null only means no known tool blocker.
 pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'static str> {
-    requires_computer_use.then_some("Computer Use를 실행할 수 없습니다. 현재 Sitta의 Codex·Claude·Gemini 연결에는 호출별 승인과 종료 확인을 지원하는 화면 도구가 없습니다. 화면 작업은 직접 수행하고 결과를 알려 주세요")
+    requires_computer_use.then_some("Computer Use is unavailable. Sitta's current Codex, Claude and Gemini connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
 impl Serialize for RoleRevision {
@@ -290,7 +286,7 @@ fn validate_definition(definition: &RoleDefinition) -> Result<()> {
     ensure!(!definition.name.trim().is_empty(), "role name is required");
     ensure!(
         definition.conversation.is_none() || definition.name == "Lead",
-        "대화 모델은 Lead 역할에서만 설정할 수 있습니다"
+        "Only the Lead role can have a conversation model"
     );
     let mut ids = std::collections::HashSet::new();
     for f in &definition.functions {
@@ -329,10 +325,10 @@ pub(crate) fn require_lead(config: &ExecutionConfig) -> Result<()> {
     let lead = config
         .orchestrator
         .as_deref()
-        .context("Lead 역할이 필요합니다")?;
+        .context("The Lead role is required")?;
     ensure!(
         config.role(lead)?.name == "Lead",
-        "리드는 반드시 Lead 역할이어야 합니다. 다른 역할은 리드로 지정할 수 없습니다"
+        "The lead must be the Lead role. Other roles cannot be the lead."
     );
     Ok(())
 }
@@ -343,7 +339,7 @@ pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result
 }
 
 fn insert_default_lead(db: &Connection) -> Result<ExecutionRole> {
-    let config = ExecutionConfig::recommended("Default", &[], &[])?;
+    let config = ExecutionConfig::new("Default")?;
     let lead = config
         .orchestrator
         .as_deref()
@@ -553,7 +549,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
         crate::teams::write_revision(db, reference, config)?;
     }
     if fresh {
-        for role in RoleDefinition::recommended(&[], &[])?.into_iter().skip(4) {
+        for role in RoleDefinition::defaults()?.into_iter().skip(4) {
             insert(db, role)?;
         }
     }
@@ -589,7 +585,7 @@ pub(crate) fn model_execution(
         "user role settings",
         catalog,
     )
-    .context("선택한 모델의 effort·speed를 확인하세요")?;
+    .context("Check the selected model's effort and speed")?;
     Ok(choices)
 }
 
@@ -616,7 +612,7 @@ fn binding_execution(
     ensure!(effort.is_none(), "choose a model before overriding effort");
     ensure!(
         choices.speed == Speed::Standard,
-        "모델을 고른 뒤 speed를 선택하세요"
+        "Select a model before choosing a speed"
     );
     Ok(choices)
 }
@@ -639,7 +635,7 @@ fn compose(
         planner.is_none_or(|id| selected_roles
             .iter()
             .any(|r| r.reference.id == id && r.definition.name == "Lead")),
-        "리드는 반드시 Lead 역할이어야 합니다. 다른 역할은 리드로 지정할 수 없습니다"
+        "The lead must be the Lead role. Other roles cannot be the lead."
     );
     let lead_id = if let Some(id) = planner {
         id
@@ -648,10 +644,10 @@ fn compose(
             .iter()
             .filter(|r| r.definition.name == "Lead")
             .collect();
-        ensure!(leads.len() == 1, "Lead 역할을 정확히 하나 포함해야 합니다");
+        ensure!(leads.len() == 1, "Include exactly one Lead role");
         leads[0].reference.id
     };
-    let mut config = ExecutionConfig::recommended(name, &[], &[])?;
+    let mut config = ExecutionConfig::new(name)?;
     config.roles.clear();
     config.functions.clear();
     config.orchestrator = None;
@@ -761,7 +757,7 @@ impl Store {
         );
         ensure!(
             current(&tx, expected.id)?.definition.name != "Lead",
-            "Lead 역할은 삭제할 수 없습니다"
+            "The Lead role cannot be deleted"
         );
         let in_use: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM team_roles r JOIN teams t ON t.id=r.team_id WHERE r.role_id=?1 AND t.deleted=0 AND t.ad_hoc=0)",
@@ -785,7 +781,7 @@ impl Store {
     ) -> Result<RoleRevision> {
         ensure!(
             definition.name != "Lead",
-            "Lead는 기본 역할입니다. 기존 Lead 역할을 수정해 사용하세요"
+            "Lead is a built-in role. Edit the existing Lead role."
         );
         model_execution(
             definition
@@ -813,24 +809,13 @@ impl Store {
     pub fn update_role(
         &mut self,
         expected: RoleRef,
-        definition: RoleDefinition,
-        catalog: &[ModelCapabilities],
-    ) -> Result<RoleRevision> {
-        self.update_role_when(expected, definition, catalog, |_| Ok(()))
-    }
-
-    pub(crate) fn update_role_when(
-        &mut self,
-        expected: RoleRef,
         mut definition: RoleDefinition,
         catalog: &[ModelCapabilities],
-        guard: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<RoleRevision> {
         validate_definition(&definition)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        guard(&tx)?;
         let mut role = current(&tx, expected.id)?;
         ensure!(
             role.reference == expected,
@@ -840,7 +825,7 @@ impl Store {
         definition.requires_computer_use = role.definition.requires_computer_use;
         ensure!(
             (role.definition.name == "Lead") == (definition.name == "Lead"),
-            "Lead 역할의 이름이나 다른 역할의 Lead 지정은 변경할 수 없습니다"
+            "The Lead name and other roles' lead status cannot be changed"
         );
         if definition.conversation != role.definition.conversation {
             if let Some(conversation) = &definition.conversation {
@@ -958,7 +943,9 @@ impl Store {
                                 catalog
                                     .iter()
                                     .find(|entry| &entry.model == model)
-                                    .context("speed를 확인할 모델·계정이 없습니다")?
+                                    .context(
+                                        "No model and account are available to check speed support",
+                                    )?
                                     .validate_speed(choices.speed)?;
                             }
                             model_execution(model, &choices, catalog).is_err()
@@ -1088,7 +1075,6 @@ impl Store {
             }
         }
         config.instructions = previous.instructions;
-        config.origin = previous.origin;
         let team = crate::teams::write_revision(&tx, expected, config)?;
         tx.commit()?;
         Ok(team)
@@ -1144,7 +1130,7 @@ impl Store {
         let member_id = member.id.clone();
         let choices = config.execution_preferences(&member_id, None)?;
         let Preference::Fixed(model) = &choices.model else {
-            anyhow::bail!("모델을 고른 뒤 speed를 선택하세요");
+            anyhow::bail!("Select a model before choosing a speed");
         };
         model_execution(model, &choices, catalog)?;
         // Speed is a role setting; a function cannot silently override it.
@@ -1162,7 +1148,7 @@ impl Store {
                         .execution
                         .as_ref()
                         .is_none_or(|v| v.speed.is_none()),
-                    "함수의 speed 덮어쓰기를 먼저 해제하세요"
+                    "Remove the function's speed override first"
                 );
             }
         }

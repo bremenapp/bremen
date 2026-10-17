@@ -32,17 +32,20 @@ pub(crate) fn ensure_active(db: &Connection, id: i64) -> Result<()> {
         [id],
         |r| r.get(0),
     )?;
-    ensure!(!trashed, "휴지통에 있는 작업입니다. 복구한 뒤 다시 여세요");
+    ensure!(
+        !trashed,
+        "This task is in Trash. Restore it before opening it."
+    );
     Ok(())
 }
 
 pub(crate) fn ensure_workspace_available(db: &Connection, workspace: &Path) -> Result<()> {
     // Only managed folders are retired. A current-folder task must never prevent
     // unrelated work in the user's original project after its history is trashed.
-    let conflict: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_trash d ON d.task_id=t.id JOIN git_workspaces g ON g.task_id=t.id WHERE t.workspace=?1 OR substr(t.workspace,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(t.workspace)+1)=t.workspace||'/')", [workspace.to_str()], |r| r.get(0))?;
+    let conflict: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_trash d ON d.task_id=t.id JOIN (SELECT task_id FROM git_workspaces UNION SELECT task_id FROM chat_workspaces) g ON g.task_id=t.id WHERE t.workspace=?1 OR substr(t.workspace,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(t.workspace)+1)=t.workspace||'/')", [workspace.to_str()], |r| r.get(0))?;
     ensure!(
         !conflict,
-        "휴지통의 작업 폴더입니다. 작업을 먼저 복구하세요"
+        "This workspace belongs to a trashed task. Restore the task first."
     );
     Ok(())
 }
@@ -51,7 +54,7 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
     let leased: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM leases WHERE task_id=?1 UNION ALL SELECT 1 FROM command_leases WHERE task_id=?1)", [id], |r| r.get(0))?;
     ensure!(
         !leased,
-        "작업의 실행 종료를 확인한 뒤 휴지통으로 이동하세요"
+        "Confirm execution has stopped before moving the task to Trash"
     );
     let mut q =
         db.prepare("SELECT workspace FROM leases UNION ALL SELECT workspace FROM command_leases")?;
@@ -59,7 +62,7 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
         let path = std::path::PathBuf::from(path?);
         ensure!(
             !path.starts_with(workspace) && !workspace.starts_with(path),
-            "작업 폴더에 쓰는 실행이 아직 남아 있습니다"
+            "An execution can still write to this workspace"
         );
     }
     Ok(())
@@ -88,10 +91,7 @@ impl Store {
     }
 
     pub fn trashed_tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<TrashedTask>> {
-        ensure!(
-            (1..=100).contains(&limit),
-            "휴지통 페이지 크기가 잘못됐습니다"
-        );
+        ensure!((1..=100).contains(&limit), "Invalid Trash page size");
         let tx = self.db.unchecked_transaction()?;
         let mut q = tx.prepare("SELECT task_id,deleted_ms,expires_ms,purging FROM task_trash WHERE task_id<?1 ORDER BY task_id DESC LIMIT ?2")?;
         let result = q
@@ -121,7 +121,7 @@ impl Store {
         )?;
         ensure!(
             changed == 1,
-            "복구 기간이 끝났거나 이미 정리 중인 작업입니다"
+            "The recovery period has expired or cleanup has already started"
         );
         tx.commit()?;
         Ok(())
@@ -154,7 +154,7 @@ impl Store {
             }
             match self.purge_task(id) {
                 Ok(()) => {}
-                Err(e) => errors.push(format!("작업 {id} 정리: {e:#}")),
+                Err(e) => errors.push(format!("Task {id} cleanup: {e:#}")),
             }
         }
         let reclaim: i64 =
@@ -186,7 +186,10 @@ impl Store {
                     });
                 self.db.busy_timeout(std::time::Duration::from_secs(3))?;
                 let busy = checkpoint?;
-                ensure!(busy == 0, "다른 읽기 작업이 끝난 뒤 저장 공간을 반환합니다");
+                ensure!(
+                    busy == 0,
+                    "Storage will be reclaimed after other readers finish"
+                );
                 if remaining == 0 {
                     // Preserve any purge committed since this pass began.
                     self.db.execute(
@@ -197,7 +200,7 @@ impl Store {
                 Ok(())
             })();
             if let Err(e) = result {
-                errors.push(format!("저장소 공간 반환: {e:#}"));
+                errors.push(format!("Storage reclamation: {e:#}"));
             }
         }
         Ok(errors)
@@ -229,6 +232,7 @@ impl Store {
         }
         tx.commit()?;
         self.remove_trashed_git_workspace(id)?;
+        self.remove_trashed_chat_workspace(id)?;
         self.remove_trashed_gemini_sessions(id)?;
         let tx = self
             .db
@@ -271,6 +275,7 @@ impl Store {
             "timeline_entries",
             "timeline_heads",
             "git_workspaces",
+            "chat_workspaces",
             "task_limits",
             "task_model_changes",
             "task_quota_grants",
@@ -318,6 +323,126 @@ mod tests {
             .execute("UPDATE task_trash SET expires_ms=0 WHERE task_id=?1", [id])
             .unwrap();
     }
+    #[cfg(target_os = "macos")]
+    fn chat(store: &mut Store) -> Task {
+        let crew = CrewSelection::Team {
+            team: store.default_team().unwrap().reference,
+        };
+        store
+            .create_chat_task_notified("chat", &crew, |_| {})
+            .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_expiry_removes_only_owned_workspace_and_restoration_preserves_files() {
+        let (root, mut store, external) = fixture();
+        let task = chat(&mut store);
+        fs::write(task.workspace.join("artifact"), "keep until expiry").unwrap();
+        store.trash_task(task.id).unwrap();
+        assert!(store.create_task("reuse", &task.workspace).is_err());
+        store.purge_task(task.id).unwrap();
+        assert!(task.workspace.exists());
+        store.restore_task(task.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(task.workspace.join("artifact")).unwrap(),
+            "keep until expiry"
+        );
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        drop(store);
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        store.purge_task(task.id).unwrap();
+        assert!(!task.workspace.exists());
+        assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
+        assert!(external.workspace.join("user.txt").exists());
+        // A legacy/internal task has no ownership grant, even under chats/.
+        let legacy_dir = root.path().join("chats/legacy");
+        fs::create_dir(&legacy_dir).unwrap();
+        fs::write(legacy_dir.join("keep"), "history").unwrap();
+        let legacy = store.create_task("legacy", &legacy_dir).unwrap();
+        store.trash_task(legacy.id).unwrap();
+        expire(&store, legacy.id);
+        store.purge_task(legacy.id).unwrap();
+        assert!(legacy_dir.join("keep").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_expiry_retries_after_git_lock_and_partial_cleanup_without_following_links() {
+        let (_root, mut store, external) = fixture();
+        let task = chat(&mut store);
+        std::os::unix::fs::symlink(&external.workspace, task.workspace.join("outside")).unwrap();
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        let lock = crate::git_workspace::Lock::at(&store.path.with_extension("git-lock")).unwrap();
+        assert!(store.purge_task(task.id).is_err());
+        assert!(task.workspace.exists());
+        drop(lock);
+        // Simulate a crash after file cleanup but before deleting database records.
+        store.remove_trashed_chat_workspace(task.id).unwrap();
+        assert!(!task.workspace.exists());
+        assert!(external.workspace.join("user.txt").exists());
+        store.purge_task(task.id).unwrap();
+        assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_expiry_refuses_replaced_linked_shared_and_git_workspaces() {
+        for case in [
+            "replaced",
+            "symlink",
+            "parent_link",
+            "shared",
+            "git",
+            "nested_git",
+            "bare",
+        ] {
+            let (root, mut store, external) = fixture();
+            let task = chat(&mut store);
+            fs::write(task.workspace.join("artifact"), "preserve").unwrap();
+            if case == "shared" {
+                store.create_task("borrower", &task.workspace).unwrap();
+            }
+            store.trash_task(task.id).unwrap();
+            expire(&store, task.id);
+            match case {
+                "replaced" | "symlink" => {
+                    fs::rename(&task.workspace, root.path().join("original")).unwrap();
+                    if case == "replaced" {
+                        fs::create_dir(&task.workspace).unwrap();
+                    } else {
+                        std::os::unix::fs::symlink(&external.workspace, &task.workspace).unwrap();
+                    }
+                }
+                "parent_link" => {
+                    fs::rename(root.path().join("chats"), root.path().join("moved")).unwrap();
+                    std::os::unix::fs::symlink(
+                        root.path().join("moved"),
+                        root.path().join("chats"),
+                    )
+                    .unwrap();
+                }
+                "git" => {
+                    fs::create_dir(task.workspace.join(".git")).unwrap();
+                }
+                "nested_git" => {
+                    fs::create_dir_all(task.workspace.join("nested/.git")).unwrap();
+                }
+                "bare" => {
+                    fs::write(task.workspace.join("HEAD"), "ref: refs/heads/main").unwrap();
+                    fs::create_dir(task.workspace.join("objects")).unwrap();
+                }
+                _ => {}
+            }
+            assert!(store.purge_task(task.id).is_err(), "{case}");
+            assert!(task.workspace.exists(), "{case}");
+            assert_eq!(store.trashed_tasks(None, 50).unwrap().len(), 1, "{case}");
+            assert!(external.workspace.join("user.txt").exists(), "{case}");
+        }
+    }
+
     #[test]
     fn trash_and_restore_preserve_history_and_never_resume() {
         let (root, mut store, task) = fixture();

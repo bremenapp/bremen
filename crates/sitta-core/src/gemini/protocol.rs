@@ -9,11 +9,11 @@ pub(super) fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v.get(field)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .with_context(|| format!("Gemini 필드가 없습니다: {field}"))
+        .with_context(|| format!("Missing Gemini field: {field}"))
 }
 pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
     let line = std::str::from_utf8(line)
-        .map_err(|_| anyhow::anyhow!("Gemini 진단 인코딩이 잘못됐습니다"))?;
+        .map_err(|_| anyhow::anyhow!("Invalid Gemini diagnostic encoding"))?;
     let Some((prefix, identity)) = line.split_once(" server_oauth.go:198] applyAuthResult: email=")
     else {
         return Ok(None);
@@ -27,16 +27,16 @@ pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
                 .bytes()
                 .all(|c| c.is_ascii_digit() || b":.".contains(&c))
             && fields[2].parse::<u64>().is_ok(),
-        "Gemini 인증 진단 형식이 바뀌었습니다"
+        "The Gemini authentication diagnostic format changed"
     );
     let email = identity
         .strip_suffix(", authMethod=consumer, quotaProject=")
-        .context("Gemini 개인 구독 로그인이 필요합니다")?;
+        .context("Sign in with a personal Gemini subscription")?;
     ensure!(
         email.len() <= 320
             && email.contains('@')
             && email.bytes().all(|c| c.is_ascii_graphic() && c != b','),
-        "Gemini 계정 식별자를 확인할 수 없습니다"
+        "Could not verify the Gemini account identity"
     );
     let account = format!(
         "{:x}",
@@ -51,7 +51,7 @@ pub(super) fn same_account(account: &mut Option<String>, v: &Value) -> Result<()
     let next = text(v, "account")?;
     ensure!(
         account.as_deref().is_none_or(|old| old == next),
-        "Gemini 로그인 계정이 바뀌었습니다"
+        "The signed-in Gemini account changed"
     );
     *account = Some(next.into());
     Ok(())
@@ -71,12 +71,12 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
             && c["title"].is_null()
             && c["allowNonWorkspaceAccess"].as_bool() == Some(false)
             && c["customModelsConfig"].is_null(),
-        "Gemini 구독·권한 설정이 적용되지 않았습니다"
+        "Gemini did not apply subscription or permission settings"
     );
     let deny = c
         .pointer("/permissions/deny")
         .and_then(Value::as_array)
-        .context("Gemini 권한 제한이 없습니다")?;
+        .context("Gemini permission restrictions are missing")?;
     let required = if native {
         &["read_url(*)", "mcp(*)", "execute_url(*)"][..]
     } else {
@@ -94,12 +94,12 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
             && required
                 .iter()
                 .all(|name| deny.iter().any(|v| v.as_str() == Some(name))),
-        "Gemini 권한 제한이 바뀌었습니다"
+        "Gemini permission restrictions changed"
     );
     ensure!(
         c.pointer("/permissions/allow")
             .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
-        "Gemini 추가 권한이 활성화됐습니다"
+        "Additional Gemini permissions are enabled"
     );
     Ok(())
 }
@@ -142,7 +142,7 @@ impl GeminiQuotaRejection {
 }
 impl std::fmt::Display for GeminiQuotaRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("검증하지 않은 Gemini 한도 구간입니다")
+        f.write_str("Unverified Gemini usage window")
     }
 }
 impl std::error::Error for GeminiQuotaRejection {}
@@ -169,24 +169,24 @@ impl GeminiQuota {
             assignment.model.provider == "google"
                 && assignment.model.product == "antigravity-cli"
                 && assignment.model.model.starts_with("gemini-"),
-            "Gemini 계정·제품이 일치하지 않습니다"
+            "The Gemini account or product does not match"
         );
         ensure!(
             self.blocked_until_ms.is_none_or(|v| v <= at)
                 && self.unsupported.as_ref().is_none_or(|r| !r.active(at))
                 && self.observations.len() == 1,
-            "Gemini 한도를 다시 확인해야 합니다"
+            "Refresh the Gemini usage limits"
         );
         ensure!(
             !self.credits_enabled || policy.allow_gemini_credits,
-            "Antigravity 추가 크레딧 사용이 허용되지 않았습니다"
+            "Additional Antigravity credit use is not authorized"
         );
         authorize(policy, assignment, &self.observations, at)?;
         let rule = policy
             .models
             .iter()
             .find(|r| r.model == assignment.model)
-            .context("Gemini 모델 정책이 없습니다")?;
+            .context("The Gemini model policy is missing")?;
         ensure!(
             rule.limits.len() == 1
                 && rule.limits[0].window == "gemini-weekly"
@@ -194,7 +194,7 @@ impl GeminiQuota {
                 && self.credits_checked_ms >= 0
                 && self.credits_checked_ms <= at
                 && at - self.credits_checked_ms <= rule.limits[0].max_age_ms,
-            "Gemini 실제 한도 구간·추가 과금 설정을 확인해야 합니다"
+            "Verify the actual Gemini usage windows and additional billing settings"
         );
         Ok(())
     }
@@ -278,7 +278,7 @@ pub(super) fn display_windows(value: &Value, at: i64) -> Vec<UsageWindow> {
 pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
     let groups = v["groups"]
         .as_array()
-        .context("Gemini 계정 한도가 없습니다")?;
+        .context("The Gemini account usage limit is missing")?;
     let mut observation = None;
     let mut third_party = false;
     let display_windows = display_windows(v, at);
@@ -286,7 +286,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         let (expected, relevant) = match text(group, "name")? {
             "Gemini Models" => ("gemini-weekly", true),
             "Claude and GPT models" => {
-                ensure!(!third_party, "Gemini 한도 그룹이 중복됐습니다");
+                ensure!(!third_party, "Duplicate Gemini usage limit group");
                 third_party = true;
                 ("3p-weekly", false)
             }
@@ -294,7 +294,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         };
         let buckets = group["buckets"]
             .as_array()
-            .context("Gemini 한도 구간이 없습니다")?;
+            .context("The Gemini usage window is missing")?;
         if buckets.len() != 1
             || text(&buckets[0], "id")? != expected
             || text(&buckets[0], "window")? != "weekly"
@@ -304,20 +304,20 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         if !relevant {
             continue;
         }
-        ensure!(observation.is_none(), "Gemini 주간 한도가 중복됐습니다");
+        ensure!(observation.is_none(), "Duplicate Gemini weekly usage limit");
         let b = &buckets[0];
         let remaining = b["remaining_fraction"]
             .as_f64()
-            .context("Gemini 잔여 한도가 없습니다")?;
+            .context("The remaining Gemini allowance is missing")?;
         ensure!(
             remaining.is_finite() && (0.0..=1.0).contains(&remaining),
-            "Gemini 잔여 한도가 잘못됐습니다"
+            "Invalid remaining Gemini allowance"
         );
         let reset: i64 = (OffsetDateTime::parse(text(b, "reset_time")?, &Rfc3339)?
             .unix_timestamp_nanos()
             / 1_000_000)
             .try_into()?;
-        ensure!(reset > at, "Gemini 한도가 만료됐습니다");
+        ensure!(reset > at, "The Gemini usage limit expired");
         observation = Some(QuotaObservation {
             bucket: Bucket {
                 provider: "google".into(),
@@ -333,7 +333,7 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
     }
     Ok(GeminiQuota {
         display_windows: Some(display_windows),
-        observations: vec![observation.context("Gemini 주간 한도가 없습니다")?],
+        observations: vec![observation.context("The Gemini weekly usage limit is missing")?],
         credits_checked_ms: at,
         credits_enabled: false,
         blocked_until_ms: None,
@@ -374,8 +374,8 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
     let count = |field: &str| -> Result<i64> {
         let n = v[field]
             .as_i64()
-            .context("Gemini 토큰 수가 없거나 잘못됐습니다")?;
-        ensure!(n >= 0, "Gemini 토큰 수가 음수입니다");
+            .context("The Gemini token count is missing or invalid")?;
+        ensure!(n >= 0, "The Gemini token count is negative");
         Ok(n)
     };
     let uncached = count("input_tokens")?;
@@ -384,7 +384,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
     let thinking = count("thinking_tokens")?;
     ensure!(
         uncached.checked_add(output) == Some(count("total_tokens")?) && thinking <= output,
-        "Gemini 토큰 합계가 일치하지 않습니다"
+        "Gemini token totals do not match"
     );
     // agy reports net (uncached) input; Sitta's input includes cache hits.
     Ok(Some(Usage {
@@ -393,7 +393,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         input_tokens: Some(
             uncached
                 .checked_add(cached)
-                .context("Gemini 토큰 합계가 넘쳤습니다")?,
+                .context("The Gemini token total overflowed")?,
         ),
         output_tokens: Some(output),
         cached_input_tokens: Some(cached),

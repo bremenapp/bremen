@@ -81,7 +81,7 @@ pub(super) fn save(
     if !accepted.is_empty() {
         let mut event = crate::timeline::entry(
             crate::timeline::TimelineKind::Explanation,
-            "공유 작업 노트 · 모델의 주장",
+            "Shared work notes · model claims",
         );
         event.source = Some(crate::timeline::source(db, attempt_id)?);
         event.notes = accepted;

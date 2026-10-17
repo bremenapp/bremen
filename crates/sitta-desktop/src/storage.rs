@@ -12,6 +12,19 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const MANAGED_PATHS: [&str; 10] = [
+    "settings.json",
+    "desktop.lock",
+    "tasks.sqlite",
+    "tasks.sqlite-wal",
+    "tasks.sqlite-shm",
+    "tasks.sqlite.gemini",
+    "tasks.workspaces",
+    "tasks.git-lock",
+    "tasks.process-locks",
+    "chats",
+];
+
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Status {
     bytes: Option<u64>,
@@ -39,18 +52,7 @@ impl Maintenance {
                 let result = (|| -> Result<(u64, Vec<String>)> {
                     let mut store = Store::open(&directory.join("tasks.sqlite"))?;
                     let errors = store.purge_expired_tasks_while(|| !*signal.0.lock().unwrap())?;
-                    let roots = [
-                        "settings.json",
-                        "desktop.lock",
-                        "tasks.sqlite",
-                        "tasks.sqlite-wal",
-                        "tasks.sqlite-shm",
-                        "tasks.sqlite.gemini",
-                        "tasks.workspaces",
-                        "tasks.git-lock",
-                        "tasks.process-locks",
-                    ]
-                    .map(|name| directory.join(name));
+                    let roots = MANAGED_PATHS.map(|name| directory.join(name));
                     let bytes = measure(&roots, &signal)?;
                     Ok((bytes, errors))
                 })();
@@ -64,7 +66,7 @@ impl Maintenance {
                             .map(|d| d.as_millis());
                         value.error = (!errors.is_empty()).then(|| errors.join("\n"));
                     }
-                    Err(e) => value.error = Some(format!("저장 공간 확인: {e:#}")),
+                    Err(e) => value.error = Some(format!("Storage inspection: {e:#}")),
                 }
                 drop(value);
                 changed();
@@ -108,7 +110,7 @@ fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
     let mut seen = HashSet::new();
     let mut total = 0u64;
     while let Some(path) = paths.pop() {
-        anyhow::ensure!(!*stop.0.lock().unwrap(), "저장 공간 측정을 종료했습니다");
+        anyhow::ensure!(!*stop.0.lock().unwrap(), "Storage measurement stopped");
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -119,7 +121,7 @@ fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
         }
         total = total
             .checked_add(metadata.blocks().saturating_mul(512))
-            .ok_or_else(|| anyhow::anyhow!("저장 공간 합계가 너무 큽니다"))?;
+            .ok_or_else(|| anyhow::anyhow!("The storage total is too large"))?;
         // Links account for their own bytes, never for external project contents.
         if metadata.is_dir() && !metadata.file_type().is_symlink() {
             for entry in fs::read_dir(&path)? {
@@ -133,6 +135,19 @@ fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_measurement_includes_chat_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("chats/task-one");
+        fs::create_dir_all(&workspace)?;
+        let file = workspace.join("artifact");
+        fs::write(&file, vec![1; 64 * 1024])?;
+        let roots = MANAGED_PATHS.map(|name| root.path().join(name));
+        let bytes = measure(&roots, &(Mutex::new(false), Condvar::new()))?;
+        assert!(bytes >= fs::metadata(file)?.blocks() * 512);
+        assert!(bytes > 0);
+        Ok(())
+    }
     #[test]
     fn measurement_does_not_follow_links_or_double_count_hardlinks() -> Result<()> {
         let root = tempfile::tempdir()?;

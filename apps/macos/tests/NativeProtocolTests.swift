@@ -202,6 +202,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     else { preconditionFailure("Structured timeline contract changed") }
     let receipt = try decode(MessageDelivery.self, "receipt")
     precondition(receipt.state == .delivered && receipt.attempt_id == 42)
+    precondition(receipt.text == "Pending instruction" && !receipt.editable && !receipt.deleted)
+    let pendingReceipt = try decode(MessageDelivery.self, "pending_receipt")
+    precondition(pendingReceipt.editable && pendingReceipt.text == "Edited instruction" && !pendingReceipt.deleted)
+    let deletedReceipt = try decode(MessageDelivery.self, "deleted_receipt")
+    precondition(deletedReceipt.deleted && !deletedReceipt.editable && deletedReceipt.text == "")
     let usage = try decode([ProviderUsage].self, "usage")
     precondition(usage[0].plan == nil && usage[0].observedMS == 100)
     // Rebinding a crew keeps only each member's own overrides; inherited values
@@ -225,6 +230,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let knownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"fixture","plan":"pro","windows":[]}"#.utf8))
     precondition(knownUsage.plan == "pro")
     precondition(usage[0].windows.count == 1 && usage[0].windows[0].duration_minutes == 10080 && usage[0].windows[0].resets_ms == nil)
+    let requested = try decode(TimelinePayload.self, "task_requested_payload")
+    precondition(requested == .taskRequested)
+    let resumed = try decode(TimelinePayload.self, "task_resumed_payload")
+    precondition(resumed == .taskResumed)
     try rejects(TimelinePayload.self, fixtureJSON(#"{"kind":"invented"}"#))
     let changes = try decode(CurrentFolderChangesReply.self, "changes")
     precondition(changes.baseline != nil && !changes.changes.isEmpty)
@@ -233,6 +242,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(diff.location.mode == .current && diff.files[0].additions == 1)
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     let home = try decode(HomeReply.self, "home")
+    precondition(home.chats.isEmpty)
+    try rejects(HomeReply.self, changing(fixtures["home"]!, "chats", to: nil))
+    try rejects(HomeReply.self, changing(fixtures["home"]!, "next_before", to: nil))
+    let chatHome = try decode(HomeReply.self, "home_chat")
+    precondition(!chatHome.chats.isEmpty && chatHome.tasks.allSatisfy { task in !chatHome.chats.contains { $0.id == task.id } })
     let renamedProject = try decode(HomeReply.self, "project_renamed")
     let hiddenProject = try decode(HomeReply.self, "project_hidden")
     let clearedProject = try decode(HomeReply.self, "project_name_cleared")
@@ -455,6 +469,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
           client: .init(provider: "codex", executable: "/tmp/peer"), workspace: nil,
           max_percent: 90)),
       requestJSON(NativeRequests.SetLimits(provider: "codex", limits: ["five_hour": 80])),
+      requestJSON(NativeRequests.SetLimits(provider: "codex", limits: ["five_hour": 100])),
+      requestJSON(NativeRequests.CreateCrewTask(project: nil, base: "", crew: .team(home.default_team), request: "Chat")),
+      requestJSON(NativeRequests.Action(task_id: id, action: .editPendingMessage(session: snapshot.session, id: 7, expectedText: "Original", text: "Edited"))),
+      requestJSON(NativeRequests.Action(task_id: id, action: .deletePendingMessage(session: snapshot.session, id: 7, expectedText: "Edited"))),
       requestJSON(NativeRequests.SetClaudeCredits(allowed: true)),
       requestJSON(NativeRequests.ProjectInfo(project: "/tmp")),
       requestJSON(

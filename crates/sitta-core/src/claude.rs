@@ -32,7 +32,7 @@ pub(crate) const CLI_VERSION: &str = "2.1.286";
 fn validate_version(value: &Value) -> Result<()> {
     let version = text(value, "version")?;
     ensure!(version == CLI_VERSION,
-        "Claude Code {version}의 인증·과금·권한 프로토콜은 지원하지 않습니다. 지원 버전: {CLI_VERSION}");
+        "Claude Code {version} uses an unsupported authentication, billing or permission protocol. Supported version: {CLI_VERSION}");
     Ok(())
 }
 
@@ -49,7 +49,7 @@ fn command(
 ) -> Result<ProcessCommand> {
     ensure!(
         executable.is_absolute(),
-        "Claude 실행 파일은 절대 경로여야 합니다"
+        "The Claude executable path must be absolute"
     );
     let mut s = crate::providers::launcher::command(executable)?;
     s.args = [
@@ -150,7 +150,7 @@ fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
 fn validate_fast_settings(v: &Value, model: Option<(&str, &str)>, fast: bool) -> Result<()> {
     ensure!(
         v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
-        "Claude speed 설정이 바뀌었습니다"
+        "The Claude speed setting changed"
     );
     // Reuse every existing isolation check, including the Standard default.
     let mut standard = v.clone();
@@ -190,11 +190,17 @@ fn metadata_wire(spec: ProcessCommand, workspace: &Path) -> Result<(MetadataProc
     for key in spec.env_remove {
         cmd.env_remove(key);
     }
-    let mut child = cmd.spawn().context("Claude 조회를 시작할 수 없습니다")?;
+    let mut child = cmd.spawn().context("Could not start the Claude query")?;
     let wire = Wire::new(
-        child.stdin.take().context("Claude 입력이 없습니다")?,
-        child.stdout.take().context("Claude 출력이 없습니다")?,
-        child.stderr.take().context("Claude 오류 출력이 없습니다")?,
+        child.stdin.take().context("Claude input is unavailable")?,
+        child
+            .stdout
+            .take()
+            .context("Claude output is unavailable")?,
+        child
+            .stderr
+            .take()
+            .context("Claude error output is unavailable")?,
     );
     let guard = MetadataProcess(Some(child));
     Ok((guard, wire?))
@@ -213,7 +219,7 @@ fn validate_hooks(v: &Value) -> Result<()> {
             && v.pointer("/policy/policyHookCount").and_then(Value::as_u64) == Some(0)
             && v.pointer("/policy/policyUnreadable").is_none()
             && v.get("safeMode").is_some(),
-        "Claude hook 격리를 확인할 수 없습니다"
+        "Could not verify Claude hook isolation"
     );
     Ok(())
 }
@@ -223,7 +229,7 @@ fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
             .and_then(Value::as_bool)
             == Some(true)
             && v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(false),
-        "Claude 실행별 설정이 적용되지 않았습니다"
+        "Claude did not apply the settings for this run"
     );
     ensure!(
         v.pointer("/effective/switchModelsOnFlag")
@@ -232,28 +238,28 @@ fn validate_settings(v: &Value, model: Option<(&str, &str)>) -> Result<()> {
             && v.pointer("/effective/fallbackModel")
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty),
-        "Claude 자동 모델 교체가 비활성화되지 않았습니다"
+        "Claude automatic model switching is still enabled"
     );
     ensure!(
         v.pointer("/effective/apiKeyHelper")
             .is_none_or(Value::is_null)
             && v.pointer("/effective/env")
                 .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty)),
-        "Claude 관리 설정이 인증·실행 환경을 변경합니다"
+        "Claude managed settings change the authentication or execution environment"
     );
     ensure!(
         v.pointer("/applied/advisor").is_some_and(Value::is_null),
-        "Claude advisor를 비활성화하지 못했습니다. Claude의 advisorModel 설정이나 --advisor 실행 옵션을 확인하세요"
+        "Could not disable Claude advisor. Check the advisorModel setting or --advisor option."
     );
     ensure!(
         v.pointer("/applied/ultracode").and_then(Value::as_bool) == Some(false),
-        "Claude ultracode를 비활성화하지 못했습니다. Claude의 ultracode 설정이나 --effort ultracode 실행 옵션을 확인하세요"
+        "Could not disable Claude ultracode. Check the ultracode setting or --effort ultracode option."
     );
     if let Some((model, effort)) = model {
         ensure!(
             v.pointer("/applied/model").and_then(Value::as_str) == Some(model)
                 && v.pointer("/applied/effort").and_then(Value::as_str) == Some(effort),
-            "Claude 모델 또는 추론 강도가 바뀌었습니다"
+            "The Claude model or effort changed"
         );
     }
     Ok(())
@@ -262,15 +268,15 @@ fn validate_mcp(v: &Value) -> Result<bool> {
     let servers = v
         .get("mcpServers")
         .and_then(Value::as_array)
-        .context("Claude MCP 상태가 없습니다")?;
-    ensure!(servers.len() <= 1, "Claude 외부 MCP가 활성화됐습니다");
+        .context("Claude MCP status is unavailable")?;
+    ensure!(servers.len() <= 1, "External Claude MCP tools are enabled");
     if servers.is_empty() {
         return Ok(false);
     }
     let s = &servers[0];
     ensure!(
         text(s, "name")? == "sitta" && text(s, "source")? == "sdk",
-        "Claude 외부 MCP가 활성화됐습니다"
+        "External Claude MCP tools are enabled"
     );
     if text(s, "status")? != "connected" {
         return Ok(false);
@@ -278,7 +284,7 @@ fn validate_mcp(v: &Value) -> Result<bool> {
     let names = s
         .get("tools")
         .and_then(Value::as_array)
-        .context("Claude 파일 도구 목록이 없습니다")?;
+        .context("The Claude file tool list is unavailable")?;
     ensure!(
         names.len() == 2
             && names.iter().all(|v| v
@@ -286,7 +292,7 @@ fn validate_mcp(v: &Value) -> Result<bool> {
                 .and_then(Value::as_str)
                 .is_some_and(files::known))
             && names[0].get("name") != names[1].get("name"),
-        "Claude 파일 도구 구성이 다릅니다"
+        "The Claude file tool configuration does not match"
     );
     Ok(true)
 }
@@ -408,7 +414,7 @@ fn probe_fast_model(
     validate_version(&wire.call("get_binary_version", json!({}), wire::metadata)?)?;
     ensure!(
         protocol::account(&init)?.0 == account,
-        "Claude Fast 조회 계정이 바뀌었습니다"
+        "The Claude account changed while checking Fast availability"
     );
     validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
     validate_fast_settings(
@@ -619,10 +625,10 @@ impl ClaudeAttempt {
         let a = &attempt.assignment;
         ensure!(
             a.model.provider == "anthropic" && a.model.account == d.account,
-            "Claude 연결 계정이 배정과 다릅니다"
+            "The connected Claude account does not match the assignment"
         );
         let Effort::Level(effort) = a.selected_effort(&d.capabilities())? else {
-            anyhow::bail!("Claude 추론 강도를 먼저 배정해야 합니다");
+            anyhow::bail!("Assign a Claude effort level first");
         };
         let effort = effort.clone();
         let fast = a
@@ -678,11 +684,15 @@ impl ClaudeAttempt {
         }
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
-            running.take_stdin().context("Claude 입력이 없습니다")?,
-            running.take_stdout().context("Claude 출력이 없습니다")?,
+            running
+                .take_stdin()
+                .context("Claude input is unavailable")?,
+            running
+                .take_stdout()
+                .context("Claude output is unavailable")?,
             running
                 .take_stderr()
-                .context("Claude 오류 출력이 없습니다")?,
+                .context("Claude error output is unavailable")?,
         )?;
         let mut this = Self {
             running: Some(running),
@@ -734,7 +744,7 @@ impl ClaudeAttempt {
             }
             ensure!(
                 Instant::now() < deadline,
-                "Claude 파일 도구 연결이 완료되지 않았습니다"
+                "The Claude file tool connection is incomplete"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -757,15 +767,12 @@ impl ClaudeAttempt {
             let v = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Claude 응답을 기다리다 시간이 초과됐습니다")?;
+                .context("Timed out waiting for Claude")?;
             if wire::response_id(&v) == Some(id.as_str()) {
                 return wire::response(v);
             }
             self.handle(store, v)?;
-            ensure!(
-                Instant::now() < deadline,
-                "Claude 응답을 기다리다 시간이 초과됐습니다"
-            );
+            ensure!(Instant::now() < deadline, "Timed out waiting for Claude");
         }
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
@@ -793,12 +800,12 @@ impl ClaudeAttempt {
             self.check_child_definition(&init)?;
             ensure!(
                 init.get("current_permission_mode").and_then(Value::as_str) == Some("default"),
-                "Claude 도구 승인 모드가 적용되지 않았습니다"
+                "Claude did not apply the tool approval mode"
             );
         }
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
-            "Claude 로그인 계정이 바뀌었습니다"
+            "The signed-in Claude account changed"
         );
         validate_version(&self.rpc(store, "get_binary_version", json!({}))?)?;
         if self
@@ -813,7 +820,7 @@ impl ClaudeAttempt {
                     && protocol::models(&init)?
                         .iter()
                         .any(|m| m.model == self.assignment.model.model && m.supports_fast),
-                "Claude Fast 가용 여부를 확인할 수 없습니다"
+                "Could not verify Claude Fast availability"
             );
         }
         validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
@@ -844,7 +851,7 @@ impl ClaudeAttempt {
                 && self.state.isolation_verified
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && self.pending_tools.is_empty(),
-            "Claude 턴을 시작할 수 없습니다"
+            "Could not start the Claude turn"
         );
         ensure!(
             !self.state.native_tools
@@ -856,7 +863,7 @@ impl ClaudeAttempt {
                     .as_ref()
                     .is_some_and(|t| self.state.deferred_turns.contains(t))
                     && self.native_turn_quiet()),
-            "Claude 이전 턴의 쓰기 종료를 먼저 확인해야 합니다"
+            "Confirm that the previous Claude turn has stopped writing first"
         );
         self.refresh(store)?;
         self.native = native::NativeState::default();
@@ -866,7 +873,7 @@ impl ClaudeAttempt {
             .state
             .turns_started
             .checked_add(1)
-            .context("Claude 턴 번호가 넘쳤습니다")?;
+            .context("The Claude turn counter overflowed")?;
         let hash = format!(
             "{:x}",
             Sha256::digest(format!(
@@ -914,7 +921,7 @@ impl ClaudeAttempt {
     fn emit(&mut self, e: ClaudeEvent) -> Result<()> {
         ensure!(
             self.events.len() < 64,
-            "Claude 이벤트를 먼저 소비해야 합니다"
+            "Consume the pending Claude event first"
         );
         self.events.push_back(e);
         Ok(())
@@ -993,7 +1000,7 @@ impl ClaudeAttempt {
                 ensure!(
                     wire::response_id(&value) == self.interrupt_id.as_deref()
                         && self.interrupt_id.is_some(),
-                    "예상하지 않은 Claude 제어 응답입니다"
+                    "Unexpected Claude control response"
                 );
                 let reply = wire::response(value)?;
                 self.check_receipt(&reply)?;
@@ -1005,7 +1012,7 @@ impl ClaudeAttempt {
                     &self.state.account,
                     value
                         .get("rate_limit_info")
-                        .context("Claude 한도 이벤트가 없습니다")?,
+                        .context("The Claude usage limit event is missing")?,
                     now()?,
                 )?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -1043,7 +1050,7 @@ impl ClaudeAttempt {
                         .preferences
                         .speed;
                     if observed.applied != Some(requested) {
-                        observed.reason = Some("요청과 다른 speed가 적용됐습니다. 이 사용량 보고에는 변경 사유가 없습니다.".into());
+                        observed.reason = Some("The applied speed differs from the requested speed. This usage report provides no reason for the change.".into());
                     }
                     let unauthorized =
                         observed.applied == Some(Speed::Fast) && !self.policy.allow_claude_credits;
@@ -1088,20 +1095,20 @@ impl ClaudeAttempt {
                 ensure!(
                     value.get("command_uuid").and_then(Value::as_str)
                         == self.state.turn_id.as_deref(),
-                    "Claude 대기열의 턴이 다릅니다"
+                    "The queued Claude turn does not match"
                 );
                 // Informational queue states grant no authority and are not
                 // terminal proof; only the interrupt receipt/result can close.
                 text(&value, "state")?;
             }
-            name => anyhow::bail!("검증하지 않은 Claude 이벤트입니다: {name}"),
+            name => anyhow::bail!("Unverified Claude event: {name}"),
         }
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
     fn check_session(&self, v: &Value) -> Result<()> {
         ensure!(
             v.get("session_id").and_then(Value::as_str) == Some(&self.state.session_id),
-            "Claude 이벤트의 세션이 다릅니다"
+            "The Claude event belongs to another session"
         );
         Ok(())
     }
@@ -1118,12 +1125,12 @@ impl ClaudeAttempt {
                                 "dontAsk"
                             }
                         && text(v, "apiKeySource")? == "none",
-                    "Claude 모델·권한·인증 경로가 바뀌었습니다"
+                    "The Claude model, permissions or authentication path changed"
                 );
                 let names = v
                     .get("tools")
                     .and_then(Value::as_array)
-                    .context("Claude 도구 목록이 없습니다")?;
+                    .context("The Claude tool list is unavailable")?;
                 if self.state.native_tools {
                     native::validate_tools(names)?;
                 } else {
@@ -1135,14 +1142,14 @@ impl ClaudeAttempt {
                                     "mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file"
                                 )
                             )),
-                        "Claude 네이티브·외부 도구가 활성화됐습니다"
+                        "Claude native or external tools are enabled"
                     );
                 }
                 ensure!(
                     v.get("plugins")
                         .and_then(Value::as_array)
                         .is_some_and(Vec::is_empty),
-                    "Claude 플러그인이 활성화됐습니다"
+                    "Claude plugins are enabled"
                 );
                 ensure!(
                     v.get("capabilities")
@@ -1150,7 +1157,7 @@ impl ClaudeAttempt {
                         .is_some_and(|a| a
                             .iter()
                             .any(|v| v.as_str() == Some("interrupt_cancel_queued_v1"))),
-                    "Claude 대기열 취소를 지원하지 않습니다"
+                    "Claude queue cancellation is unsupported"
                 );
             }
             "notification"
@@ -1220,7 +1227,7 @@ impl ClaudeAttempt {
         let blocks = v
             .pointer("/message/content")
             .and_then(Value::as_array)
-            .context("Claude 응답 내용이 없습니다")?;
+            .context("The Claude response has no content")?;
         // Unsafe activity is evidence even when its session/turn is stale.
         for b in blocks {
             if b.get("type").and_then(Value::as_str) == Some("tool_use") {
@@ -1240,12 +1247,12 @@ impl ClaudeAttempt {
         self.check_session(v)?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running),
-            "활성 턴 없이 Claude 응답이 도착했습니다"
+            "A Claude response arrived without an active turn"
         );
         if let Some(model) = v.pointer("/message/model").and_then(Value::as_str) {
             ensure!(
                 model == self.assignment.model.model,
-                "Claude가 다른 모델로 응답했습니다"
+                "Claude responded with a different model"
             );
         }
         self.completed_display(v)?;
@@ -1253,7 +1260,7 @@ impl ClaudeAttempt {
             if b.get("type").and_then(Value::as_str) == Some("tool_use") {
                 ensure!(
                     self.pending_tools.len() < 64,
-                    "Claude 도구 대기열이 너무 큽니다"
+                    "The Claude tool queue is too large"
                 );
                 let id = text(b, "id")?.to_owned();
                 let pair = (
@@ -1261,12 +1268,12 @@ impl ClaudeAttempt {
                         .trim_start_matches("mcp__sitta__")
                         .to_owned(),
                     b.get("input")
-                        .context("Claude 도구 인수가 없습니다")?
+                        .context("Claude tool arguments are missing")?
                         .clone(),
                 );
                 ensure!(
                     self.pending_tools.insert(id, pair).is_none(),
-                    "Claude 도구 요청이 중복됐습니다"
+                    "Duplicate Claude tool request"
                 );
             }
         }
@@ -1276,13 +1283,15 @@ impl ClaudeAttempt {
         let id = text(&v, "request_id")?.to_owned();
         ensure!(
             !self.seen_requests.contains(&id),
-            "Claude 제어 요청이 중복됐습니다"
+            "Duplicate Claude control request"
         );
         self.seen_requests.push_back(id.clone());
         if self.seen_requests.len() > 256 {
             self.seen_requests.pop_front();
         }
-        let r = v.get("request").context("Claude 제어 요청이 없습니다")?;
+        let r = v
+            .get("request")
+            .context("The Claude control request is missing")?;
         if self.state.native_tools
             && r.get("subtype").and_then(Value::as_str) == Some("can_use_tool")
         {
@@ -1293,9 +1302,11 @@ impl ClaudeAttempt {
         {
             ensure!(
                 !self.state.native_tools,
-                "Claude 네이티브 세션에서는 파일 프록시를 사용할 수 없습니다"
+                "The file proxy is unavailable in a native Claude session"
             );
-            let msg = r.get("message").context("Claude MCP 메시지가 없습니다")?;
+            let msg = r
+                .get("message")
+                .context("The Claude MCP message is missing")?;
             if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
                 return wire::metadata(&mut self.wire, v);
             }
@@ -1303,21 +1314,22 @@ impl ClaudeAttempt {
                 self.state.turn_status == Some(TurnStatus::Running)
                     && self.state.isolation_verified
                     && !self.state.protocol_failed,
-                "Claude 파일 요청을 실행할 수 없습니다"
+                "Could not execute the Claude file request"
             );
             let name = text(
-                msg.get("params").context("Claude 도구 인수가 없습니다")?,
+                msg.get("params")
+                    .context("Claude tool arguments are missing")?,
                 "name",
             )?;
             let args = msg
                 .pointer("/params/arguments")
-                .context("Claude 도구 인수가 없습니다")?;
+                .context("Claude tool arguments are missing")?;
             let key = self
                 .pending_tools
                 .iter()
                 .find(|(_, p)| p.0 == name && p.1 == *args)
                 .map(|(k, _)| k.clone())
-                .context("Claude 응답과 파일 요청이 일치하지 않습니다")?;
+                .context("The Claude response does not match the file request")?;
             self.pending_tools.remove(&key);
             if let Err(error) = self
                 .state
@@ -1333,11 +1345,11 @@ impl ClaudeAttempt {
                 return wire::mcp_reply(
                     &mut self.wire,
                     &v,
-                    json!({"content":[{"type":"text","text":format!("정책을 다시 확인해야 하므로 실행을 중단합니다: {error}")}],"isError":true}),
+                    json!({"content":[{"type":"text","text":format!("Execution stopped because the policy needs checking again: {error}")}],"isError":true}),
                 );
             }
             let result = (|| -> Result<Value> {
-                ensure!(files::known(name), "알 수 없는 Claude 파일 도구입니다");
+                ensure!(files::known(name), "Unknown Claude file tool");
                 let path = text(args, "path")?;
                 let changed = (name == "sitta_write_file").then_some(path);
                 let output =
@@ -1354,7 +1366,7 @@ impl ClaudeAttempt {
             let ok = result.is_ok();
             let output = match result {
                 Ok(v) => serde_json::to_string(&v)?,
-                Err(e) => format!("파일 요청이 거부됐습니다: {e}"),
+                Err(e) => format!("File request rejected: {e}"),
             };
             return wire::mcp_reply(
                 &mut self.wire,
@@ -1378,11 +1390,11 @@ impl ClaudeAttempt {
         }
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running),
-            "활성 턴 없이 Claude 결과가 도착했습니다"
+            "A Claude result arrived without an active turn"
         );
         ensure!(
             v.get("user_message_uuid").and_then(Value::as_str) == self.state.turn_id.as_deref(),
-            "Claude 결과의 턴이 다릅니다"
+            "The Claude result belongs to another turn"
         );
         self.last_result = Some(result_id.into());
         if self.state.native_tools {
@@ -1391,7 +1403,7 @@ impl ClaudeAttempt {
         let failed = v
             .get("is_error")
             .and_then(Value::as_bool)
-            .context("Claude 종료 상태가 없습니다")?;
+            .context("The Claude exit status is missing")?;
         let totals = protocol::usage(&self.state.session_id, v)?;
         let mut usages = Vec::new();
         for total in &totals {
@@ -1408,7 +1420,7 @@ impl ClaudeAttempt {
             usages
                 .iter()
                 .all(|u| u.model == self.assignment.model.model),
-            "Claude가 배정하지 않은 모델의 사용량을 보고했습니다"
+            "Claude reported usage for an unassigned model"
         );
         if !usages.is_empty() && !failed {
             self.state.conversation_usage = totals;
@@ -1442,7 +1454,7 @@ impl ClaudeAttempt {
                 .state
                 .turn_id
                 .clone()
-                .context("Claude 턴 번호가 없습니다")?,
+                .context("The Claude turn number is missing")?,
             status: self.state.turn_status.unwrap(),
         })?;
         Ok(())
@@ -1453,7 +1465,7 @@ impl ClaudeAttempt {
                 .and_then(Value::as_array)
                 .is_some_and(Vec::is_empty)
                 && v.get("cancelled").and_then(Value::as_array).is_some(),
-            "Claude 대기열 취소를 확인할 수 없습니다"
+            "Could not confirm Claude queue cancellation"
         );
         self.state.queue_cleared = true;
         if self.state.turn_status == Some(TurnStatus::Running)
@@ -1495,7 +1507,7 @@ impl ClaudeAttempt {
     ) -> Result<StopEvidence> {
         ensure!(
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
-            "Claude 턴이 종료된 뒤 연결을 닫아야 합니다"
+            "Wait for the Claude turn to end before closing the connection"
         );
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
@@ -1557,7 +1569,7 @@ impl ClaudeAttempt {
                     || self.state.turns_started == 0
                     || self.state.settled_turn == self.state.turn_id)
                 && self.state.deferred_turns.is_empty(),
-            detail: "Claude 도구 권한·턴 종료·대기열 취소·쓰기 종료·출력 종료를 확인했습니다"
+            detail: "Confirmed Claude tool permissions, turn completion, queue cancellation, write termination and output completion"
                 .into(),
         };
         if provider.provider_finished
@@ -1574,7 +1586,7 @@ impl ClaudeAttempt {
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.running
             .take()
-            .context("Claude 프로세스가 없습니다")?
+            .context("The Claude process is missing")?
             .finish(store, provider)
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
@@ -1582,7 +1594,7 @@ impl ClaudeAttempt {
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.running
             .as_mut()
-            .context("Claude 프로세스가 없습니다")?
+            .context("The Claude process is missing")?
             .stop(store, outcome, ProviderStop::default())
     }
 }

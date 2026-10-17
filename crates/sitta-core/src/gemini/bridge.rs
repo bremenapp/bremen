@@ -31,7 +31,8 @@ struct Peer {
 }
 impl Bridge {
     pub fn bind(path: &Path) -> Result<Self> {
-        let listener = UnixListener::bind(path).context("Gemini 승인 통로를 만들 수 없습니다")?;
+        let listener =
+            UnixListener::bind(path).context("Could not create the Gemini approval channel")?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -57,13 +58,13 @@ impl Bridge {
                 Ok((socket, _)) => {
                     ensure!(
                         self.peers.len() < MAX_PENDING,
-                        "Gemini 승인 통로가 너무 많습니다"
+                        "Too many Gemini approval channels"
                     );
                     socket.set_nonblocking(true)?;
                     self.next = self
                         .next
                         .checked_add(1)
-                        .context("Gemini 승인 번호가 넘쳤습니다")?;
+                        .context("The Gemini approval counter overflowed")?;
                     self.peers.insert(
                         self.next,
                         Peer {
@@ -89,7 +90,7 @@ impl Bridge {
             loop {
                 match peer.socket.read(&mut buffer) {
                     Ok(0) => {
-                        ensure!(peer.complete, "Gemini 훅 입력이 완성되기 전에 닫혔습니다");
+                        ensure!(peer.complete, "Gemini hook input closed before completion");
                         // macOS nc half-closes its sending side after hook stdin
                         // reaches EOF, while still waiting for the host reply.
                         peer.input_closed = true;
@@ -101,24 +102,24 @@ impl Bridge {
                                 buffer[..count]
                                     .iter()
                                     .all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')),
-                                "Gemini 승인 요청에 추가 입력이 있습니다"
+                                "The Gemini approval request contains extra input"
                             );
                             continue;
                         }
                         ensure!(
                             peer.bytes.len() + count <= MAX_INPUT,
-                            "Gemini 도구 인수가 너무 큽니다"
+                            "Gemini tool arguments are too large"
                         );
                         peer.bytes.extend_from_slice(&buffer[..count]);
                         match serde_json::from_slice::<Value>(&peer.bytes) {
                             Ok(value) => {
-                                ensure!(value.is_object(), "Gemini 훅 요청 형식이 잘못됐습니다");
+                                ensure!(value.is_object(), "Invalid Gemini hook request format");
                                 requests.push((*id, value));
                                 peer.complete = true;
                                 peer.bytes.clear();
                             }
                             Err(e) if e.is_eof() => {}
-                            Err(_) => anyhow::bail!("Gemini 훅 요청을 읽을 수 없습니다"),
+                            Err(_) => anyhow::bail!("Could not read the Gemini hook request"),
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
@@ -129,7 +130,7 @@ impl Bridge {
             // This limits only incomplete transport input, never human review.
             ensure!(
                 peer.complete || peer.since.elapsed() < Duration::from_secs(20),
-                "Gemini 훅 입력이 완성되지 않았습니다"
+                "Gemini hook input is incomplete"
             );
         }
         Ok(requests)
@@ -138,12 +139,12 @@ impl Bridge {
         let mut peer = self
             .peers
             .remove(&id)
-            .context("Gemini 승인 통로가 없습니다")?;
-        ensure!(peer.complete, "Gemini 훅 입력이 완성되지 않았습니다");
+            .context("The Gemini approval channel is missing")?;
+        ensure!(peer.complete, "Gemini hook input is incomplete");
         // Responses are fixed, at most 21 bytes. A stalled peer fails closed.
         peer.socket
             .write_all(response)
-            .context("Gemini 승인 응답을 보낼 수 없습니다")
+            .context("Could not send the Gemini approval response")
     }
     pub fn empty(&self) -> bool {
         self.peers.is_empty()
@@ -158,10 +159,10 @@ pub(super) const OBSERVED: &[u8] = b"{}";
 pub(super) fn script(socket: &Path) -> Result<String> {
     let path = socket
         .to_str()
-        .context("Gemini 승인 경로는 UTF-8이어야 합니다")?;
+        .context("The Gemini approval path must be UTF-8")?;
     ensure!(
         !path.chars().any(char::is_control),
-        "Gemini 승인 경로에 제어 문자가 있습니다"
+        "The Gemini approval path contains control characters"
     );
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
     // nc transports stdin unchanged. A disconnect, blank or malformed reply must

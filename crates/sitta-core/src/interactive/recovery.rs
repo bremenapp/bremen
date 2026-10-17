@@ -19,7 +19,7 @@ pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>>
         .transpose()?;
     ensure!(
         rows.next()?.is_none(),
-        "작업 공간의 실행 소유자가 여러 개입니다"
+        "The workspace has multiple execution owners"
     );
     Ok(owner)
 }
@@ -27,24 +27,24 @@ pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>>
 fn check(store: &Store, task_id: i64, revision: i64, expected: ProcessOwner) -> Result<()> {
     ensure!(
         owner(store, task_id)? == Some(expected),
-        "종료 확인 대상이 바뀌었습니다"
+        "The termination confirmation target changed"
     );
     ensure!(
         store
             .workflow(task_id)?
-            .context("작업 실행 정보를 찾을 수 없습니다")?
+            .context("The task execution record was not found")?
             .revision
             == revision,
-        "작업 실행 정보가 바뀌었습니다. 다시 불러오세요"
+        "The task execution record changed. Reload it."
     );
     Ok(())
 }
 
 fn reconcile(store: &mut Store, target: ProcessOwner, confirmed: bool) -> Result<StopEvidence> {
     let detail = if confirmed {
-        "사용자가 이 실행의 제공사 작업·대기열과 외부·분리 작업의 파일 쓰기가 모두 종료됐음을 확인했습니다"
+        "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped"
     } else {
-        "소유한 로컬 프로세스를 정리했습니다. 제공사 작업·대기열과 외부·분리 작업의 종료 확인이 필요합니다"
+        "Owned local processes have been cleaned up. Provider tasks, queues, and external or detached work still require termination confirmation."
     }.to_owned();
     match target {
         ProcessOwner::Attempt { attempt_id } => supervisor::recover(
@@ -67,7 +67,7 @@ fn reconcile(store: &mut Store, target: ProcessOwner, confirmed: bool) -> Result
             },
         )?
         .stop
-        .context("명령 종료 근거를 찾을 수 없습니다"),
+        .context("Command termination evidence was not found"),
     }
 }
 
@@ -79,12 +79,12 @@ impl TaskController {
         target: ProcessOwner,
     ) -> Result<()> {
         let mut state = self.execution.shared.state.lock().unwrap();
-        ensure!(!state.closed, "앱 실행기를 종료했습니다");
+        ensure!(!state.closed, "The app runtime has shut down");
         ensure!(
             state.revision == revision,
-            "작업 상태가 바뀌었습니다. 다시 불러오세요"
+            "The task state changed. Reload it."
         );
-        ensure!(!state.running, "이미 실행 중입니다");
+        ensure!(!state.running, "Already running");
         check(&self.store, self.task_id, workflow_revision, target)?;
         if let Some(worker) = self.execution.worker.lock().unwrap().take() {
             let _ = worker.join();
@@ -106,10 +106,10 @@ impl TaskController {
                 recover(&path, task_id, workflow_revision, target, shared.clone())
             }));
             let status = match result {
-                Ok(Ok(true)) => "종료를 확인했습니다. 후속 메시지를 보내거나 저장된 메시지를 실행해 재개하세요".into(),
-                Ok(Ok(false)) => "종료 확인을 마치지 못했습니다. 작업 공간 잠금을 유지합니다".into(),
-                Ok(Err(error)) => format!("종료 확인을 멈췄습니다: {error:#}"),
-                Err(_) => "종료 확인 실행기가 중단되었습니다. 종료 상태를 다시 확인하세요".into(),
+                Ok(Ok(true)) => "Termination confirmed. Send a follow-up or run the saved messages to resume.".into(),
+                Ok(Ok(false)) => "Termination confirmation is incomplete. The workspace remains locked.".into(),
+                Ok(Err(error)) => format!("Termination confirmation stopped: {error:#}"),
+                Err(_) => "The termination confirmation worker stopped unexpectedly. Check termination again.".into(),
             };
             let mut state = shared.state.lock().unwrap();
             state.running = false;
@@ -152,7 +152,7 @@ fn recover(
     }
     ensure!(
         proof.owned_processes_stopped,
-        "소유한 프로세스의 종료를 확인하지 못했습니다"
+        "Could not confirm termination of the owned processes"
     );
     check(&store, task_id, revision, target)?;
     let execution = match target {
@@ -184,6 +184,9 @@ fn recover(
     }
     check(&store, task_id, revision, target)?;
     let proof = reconcile(&mut store, target, true)?;
-    ensure!(proof.confirmed(), "파일 쓰기 종료를 확인하지 못했습니다");
+    ensure!(
+        proof.confirmed(),
+        "Could not confirm that file writes have stopped"
+    );
     Ok(true)
 }

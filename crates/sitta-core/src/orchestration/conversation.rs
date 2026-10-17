@@ -54,7 +54,7 @@ pub(super) fn queue(
         &next.source.role,
         Some(LEAD_CONVERSATION_FUNCTION),
         "Write only the user-facing prose from the accepted Lead decision.",
-        "Lead 대화",
+        "Lead conversation",
     )?;
     next.pending_conversation = Some(PendingConversation {
         decision: {
@@ -86,7 +86,10 @@ fn original(pending: &PendingConversation) -> Prose {
                     if assessment.limitations.is_empty() {
                         String::new()
                     } else {
-                        format!("\n\n미확인 범위: {}", assessment.limitations.join("; "))
+                        format!(
+                            "\n\nUnverified scope: {}",
+                            assessment.limitations.join("; ")
+                        )
                     }
                 )),
                 _ => None,

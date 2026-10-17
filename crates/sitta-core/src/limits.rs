@@ -22,8 +22,8 @@ pub struct LimitQuestion {
 }
 impl LimitQuestion {
     pub fn text(&self) -> String {
-        let window = self.window.as_deref().unwrap_or("알 수 없는 구간");
-        format!("{} 역할이 {window} 사용 한도에 닿았습니다.", self.role)
+        let window = self.window.as_deref().unwrap_or("unknown window");
+        format!("{} reached the usage limit for {window}.", self.role)
     }
     fn parse(&self, answer: &str) -> Result<LimitChoice> {
         match answer.trim() {
@@ -43,11 +43,11 @@ impl LimitQuestion {
                     .parse::<usize>()
                     .ok()
                     .and_then(|v| v.checked_sub(1))
-                    .context("기다리기, 모델 번호, 또는 멈추기로 답해주세요")?;
+                    .context("Reply with wait, continue_to_100, a model number, or stop")?;
                 let model = self
                     .models
                     .get(index)
-                    .context("현재 질문에 표시된 모델 번호를 선택하세요")?
+                    .context("Select a model number from the current question")?
                     .model
                     .clone();
                 Ok(LimitChoice::Switch { model, effort })
@@ -265,9 +265,12 @@ pub(crate) fn answer_in(
         LimitChoice::ContinueTo100 => {
             ensure!(
                 question.can_continue && question.resets_ms > now()?,
-                "현재 한도 질문에서는 100%까지 계속할 수 없습니다. 한도를 다시 확인하세요"
+                "Continuing to 100% is unavailable for this question. Refresh the usage limits."
             );
-            let window = question.window.as_ref().context("한도 구간이 없습니다")?;
+            let window = question
+                .window
+                .as_ref()
+                .context("The usage window is missing")?;
             db.execute("INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id,model,window) DO UPDATE SET resets_ms=excluded.resets_ms",
                 params![task_id, encode(&question.model)?, window, question.resets_ms])?;
             audit(db, task_id, None, "task_quota_granted", &question)?;
@@ -424,9 +427,9 @@ impl Store {
             effort: Some(request.effort.clone()),
             resets_ms: limit.resets_ms,
             reason: if limit.can_continue {
-                "Sitta에 설정한 사용량 상한에 닿았습니다."
+                "The Sitta usage cap has been reached."
             } else {
-                "제공사가 알려 준 사용 한도에 닿았습니다."
+                "The provider's usage limit has been reached."
             }
             .into(),
             models: catalog

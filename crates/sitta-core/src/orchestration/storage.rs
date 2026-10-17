@@ -1117,7 +1117,8 @@ impl Store {
         next.active = None;
         next.completed_followup = completion;
         next.verification = completion;
-        next.user_message = Some(last);
+        // Re-editing an older applied message must not hide newer unsent input.
+        next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
         if flow.team != team.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task.id])?;
         }

@@ -24,10 +24,10 @@ pub(super) struct Profile {
     pub(super) allow_credits: bool,
 }
 fn quoted(path: &Path) -> Result<String> {
-    let value = path.to_str().context("Gemini 경로는 UTF-8이어야 합니다")?;
+    let value = path.to_str().context("The Gemini path must be UTF-8")?;
     ensure!(
         !value.chars().any(char::is_control),
-        "Gemini 경로에 제어 문자가 있습니다"
+        "The Gemini path contains control characters"
     );
     Ok(serde_json::to_string(value)?)
 }
@@ -158,7 +158,7 @@ impl Profile {
         self.native = true;
         let (account, mut data) = self
             .metadata("hooks")
-            .context("Gemini 승인 훅 조회에 실패했습니다")?;
+            .context("Failed to query Gemini approval hooks")?;
         // /hooks is metadata-only, and reports the resolved actions, source and
         // enabled state rather than merely echoing a settings file.
         let mut expected = json!({"hooks":[{
@@ -180,11 +180,11 @@ impl Profile {
         }
         ensure!(
             data == expected,
-            "Gemini 승인 훅 구성이 적용되지 않았습니다"
+            "Gemini did not apply the approval hook configuration"
         );
         ensure!(
             account == expected_account,
-            "Gemini 훅 조회 계정이 바뀌었습니다"
+            "The Gemini account changed while querying hooks"
         );
         Ok(bridge)
     }
@@ -195,7 +195,7 @@ impl Profile {
     pub fn with_credits(executable: &Path, allow_credits: bool) -> Result<Self> {
         ensure!(
             executable.is_absolute(),
-            "Gemini 실행 파일은 절대 경로여야 합니다"
+            "The Gemini executable path must be absolute"
         );
         let executable = executable.canonicalize()?;
         let directory = tempfile::Builder::new().prefix("sitta-gemini-").tempdir()?;
@@ -295,7 +295,7 @@ impl Profile {
         let (_, frames) = self.read(&["--version".into()], true, false)?;
         ensure!(
             frames == vec![Value::String(CLI_VERSION.into())],
-            "Antigravity CLI {:?}의 인증·과금·권한 프로토콜은 지원하지 않습니다. 지원 버전: {CLI_VERSION}", frames
+            "Antigravity CLI {:?} uses an unsupported authentication, billing or permission protocol. Supported version: {CLI_VERSION}", frames
         );
         Ok(())
     }
@@ -310,16 +310,19 @@ impl Profile {
             false,
             true,
         )?;
-        ensure!(frames.len() == 1, "Gemini 조회 응답 수가 다릅니다");
+        ensure!(
+            frames.len() == 1,
+            "The Gemini query response count does not match"
+        );
         let value = frames.remove(0);
         ensure!(
             value["status"] == "SUCCESS"
                 && value.pointer("/command/name").and_then(Value::as_str) == Some(name)
                 && value["num_turns"] == 0,
-            "Gemini 메타데이터 조회가 실패했습니다"
+            "The Gemini metadata query failed"
         );
         Ok((
-            account.context("Gemini 조회 계정을 확인할 수 없습니다")?,
+            account.context("Could not verify the Gemini query account")?,
             value["command"]["data"].clone(),
         ))
     }
@@ -327,27 +330,27 @@ impl Profile {
         let (account, frames) = self.read(&["models".into()], true, true)?;
         let mut models = Vec::new();
         for value in frames {
-            let line = value.as_str().context("Gemini 모델 목록이 잘못됐습니다")?;
+            let line = value.as_str().context("Invalid Gemini model list")?;
             if line.is_empty() || line == "Fetching available models..." {
                 continue;
             }
             let (id, _) = line
                 .split_once('\t')
-                .context("Gemini 모델 목록 형식이 바뀌었습니다")?;
+                .context("The Gemini model list format changed")?;
             if id.starts_with("gemini-") {
                 ensure!(
                     id.bytes()
                         .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c)),
-                    "Gemini 모델 식별자가 잘못됐습니다"
+                    "Invalid Gemini model identity"
                 );
                 if !models.iter().any(|m| m == id) {
                     models.push(id.into());
                 }
             }
         }
-        ensure!(!models.is_empty(), "Gemini 모델 목록이 없습니다");
+        ensure!(!models.is_empty(), "The Gemini model list is missing");
         Ok((
-            account.context("Gemini 모델 조회 계정을 확인할 수 없습니다")?,
+            account.context("Could not verify the Gemini model query account")?,
             models,
         ))
     }
@@ -372,13 +375,19 @@ impl Profile {
         }
         let child = command
             .spawn()
-            .context("Gemini 조회를 시작할 수 없습니다")?;
+            .context("Could not start the Gemini query")?;
         let mut guard = MetadataProcess(Some(child));
         let child = guard.0.as_mut().unwrap();
         let mut wire = JsonLines::new(
-            child.stdin.take().context("Gemini 입력이 없습니다")?,
-            child.stdout.take().context("Gemini 출력이 없습니다")?,
-            child.stderr.take().context("Gemini 오류 출력이 없습니다")?,
+            child.stdin.take().context("Gemini input is unavailable")?,
+            child
+                .stdout
+                .take()
+                .context("Gemini output is unavailable")?,
+            child
+                .stderr
+                .take()
+                .context("Gemini error output is unavailable")?,
         )?;
         wire.observe_diagnostics(protocol::diagnostic);
         if text {
@@ -394,30 +403,30 @@ impl Profile {
                     protocol::same_account(&mut account, &v)?;
                 }
                 Ok(Some(v)) => {
-                    ensure!(frames.len() < 256, "Gemini 조회 응답이 너무 큽니다");
+                    ensure!(frames.len() < 256, "The Gemini query response is too large");
                     frames.push(v);
                 }
                 Ok(None) => {}
                 Err(_) if wire.output_closed() => break,
                 Err(e) => return Err(e),
             }
-            ensure!(Instant::now() < deadline, "Gemini 조회 시간이 초과됐습니다");
+            ensure!(Instant::now() < deadline, "The Gemini query timed out");
         }
         // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
         // before accepting an account snapshot (the shared transport handles it).
         ensure!(
             !account_required || account.is_some(),
-            "Gemini 조회 계정이 없습니다"
+            "The Gemini query account is missing"
         );
         let child = guard.0.as_mut().unwrap();
         loop {
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "Gemini 조회 프로세스가 실패했습니다");
+                ensure!(status.success(), "The Gemini query process failed");
                 break;
             }
             ensure!(
                 Instant::now() < deadline,
-                "Gemini 조회 종료 시간이 초과됐습니다"
+                "Timed out waiting for the Gemini query to exit"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
