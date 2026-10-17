@@ -19,7 +19,7 @@ fn private_directory(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(
                 fs::symlink_metadata(path)?.file_type().is_dir(),
-                "Gemini 저장 경로가 디렉터리가 아닙니다"
+                "The Gemini storage path is not a directory"
             );
             Ok(())
         }
@@ -34,7 +34,7 @@ fn filename(session: &str) -> Result<String> {
             && session
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-        "Gemini 대화 ID가 잘못됐습니다"
+        "Invalid Gemini conversation ID"
     );
     Ok(format!("{session}.db"))
 }
@@ -45,7 +45,7 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
     ensure!(
         source.canonicalize()? == source
             && destination.parent().unwrap().canonicalize()? == destination.parent().unwrap(),
-        "Gemini 대화 경로가 심볼릭 링크를 포함합니다"
+        "The Gemini conversation path contains a symbolic link"
     );
     let mut input = fs::OpenOptions::new()
         .read(true)
@@ -53,7 +53,7 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
         .open(source)?;
     ensure!(
         input.metadata()?.is_file(),
-        "Gemini 대화 저장 파일이 일반 파일이 아닙니다"
+        "The Gemini conversation file is not a regular file"
     );
     let mut output = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
     let mut hash = Sha256::new();
@@ -69,7 +69,7 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
     let digest = format!("{:x}", hash.finalize());
     ensure!(
         expected.is_none_or(|v| v == digest),
-        "Gemini 대화 저장 파일이 변경됐습니다"
+        "The Gemini conversation file changed"
     );
     output.as_file().sync_all()?;
     output.persist(destination)?;
@@ -98,7 +98,7 @@ pub(super) fn save(store: &Store, profile: &Profile, state: &GeminiState) -> Res
     let wal = source.with_file_name(format!("{name}-wal"));
     ensure!(
         !wal.try_exists()? || fs::symlink_metadata(&wal)?.len() == 0,
-        "Gemini 대화 데이터가 아직 확정되지 않았습니다"
+        "Gemini conversation data is not yet final"
     );
     copy(&source, &directory(store).join(name), None)
 }
@@ -150,14 +150,14 @@ pub(super) fn usage_since(total: &Usage, before: Option<&Usage>) -> Result<Usage
     };
     ensure!(
         total.model == before.model && total.meter == before.meter,
-        "Gemini 재개 사용량의 대화·모델이 바뀌었습니다"
+        "The resumed Gemini usage belongs to a different conversation or model"
     );
     let delta = |value: Option<i64>, old: Option<i64>| -> Result<Option<i64>> {
         match (value, old) {
             (Some(value), Some(old)) => {
                 ensure!(
                     value >= old,
-                    "Gemini 재개 사용량이 저장된 누적값보다 작습니다"
+                    "Resumed Gemini usage is lower than the saved cumulative usage"
                 );
                 Ok(Some(value - old))
             }
@@ -183,7 +183,7 @@ impl Store {
         }
         ensure!(
             directory.canonicalize()? == directory,
-            "Gemini 대화 저장 경로가 변경됐습니다"
+            "The Gemini conversation storage path changed"
         );
         let tx = self
             .db
@@ -193,7 +193,7 @@ impl Store {
             [task_id],
             |r| r.get(0),
         )?;
-        ensure!(purging, "작업이 영구 삭제 상태가 아닙니다");
+        ensure!(purging, "The task is not marked for permanent deletion");
         let mut q = tx.prepare("SELECT DISTINCT json_extract(p.data,'$.session_id') FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id=?1 AND json_extract(a.data,'$.assignment.model.provider')='google' AND json_extract(p.data,'$.session_id') IS NOT NULL")?;
         let sessions = q
             .query_map([task_id], |r| r.get::<_, String>(0))?
@@ -209,7 +209,7 @@ impl Store {
                 Ok(metadata) => {
                     ensure!(
                         metadata.is_file() && !metadata.file_type().is_symlink(),
-                        "Gemini 대화 파일이 변경됐습니다"
+                        "The Gemini conversation file changed"
                     );
                     fs::remove_file(path)?;
                 }

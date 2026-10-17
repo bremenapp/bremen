@@ -61,15 +61,16 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
         let client = p.fixture(provider)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let proposal = d.assignment(&client);
-        let config = ExecutionConfig::recommended(
-            format!("{} team", provider.name()),
-            &[TeamRecommendation {
-                target: RecommendationTarget::Role("implementation".into()),
-                model: proposal.model.clone(),
-                effort: proposal.selection.as_ref().unwrap().effort.clone(),
-            }],
-            &capabilities(&d),
-        )?;
+        let mut config = ExecutionConfig::new(format!("{} team", provider.name()))?;
+        let role = config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == "implementation")
+            .unwrap();
+        role.execution.model = Some(Preference::Fixed(proposal.model.clone()));
+        role.execution.effort = Some(Preference::Fixed(
+            proposal.selection.as_ref().unwrap().effort.clone(),
+        ));
         let team = p.store.create_team(config)?;
         p.pin_fixture_team(team.reference)?;
         let admitted = d.admit(&mut p.store, p.task.id, &client)?;

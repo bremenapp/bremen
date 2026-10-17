@@ -94,6 +94,17 @@ pub struct Snapshot {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    EditPendingMessage {
+        session: String,
+        message_id: i64,
+        expected_text: String,
+        text: String,
+    },
+    DeletePendingMessage {
+        session: String,
+        message_id: i64,
+        expected_text: String,
+    },
     Message {
         session: String,
         message_id: String,
@@ -138,7 +149,9 @@ pub enum Action {
 impl Action {
     fn session(&self) -> &str {
         match self {
-            Self::Message { session, .. }
+            Self::EditPendingMessage { session, .. }
+            | Self::DeletePendingMessage { session, .. }
+            | Self::Message { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
@@ -149,7 +162,9 @@ impl Action {
     }
     fn revision(&self) -> Option<u64> {
         match self {
-            Self::Message { .. } => None,
+            Self::Message { .. }
+            | Self::EditPendingMessage { .. }
+            | Self::DeletePendingMessage { .. } => None,
             Self::Run { revision, .. }
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
@@ -231,7 +246,7 @@ impl TaskController {
         let outstanding_messages = store.outstanding_messages(self.task_id)?;
         let flow = store
             .workflow(self.task_id)?
-            .context("작업 실행 정보를 찾을 수 없습니다")?;
+            .context("The task execution record was not found")?;
         let owner = recovery::owner(store, self.task_id)?;
         let publishing = task.state == TaskState::Completed
             && matches!(flow.action, flow::Action::Publish { .. });
@@ -295,15 +310,15 @@ impl TaskController {
             },
             pending: state.pending.clone(),
             status: if state.closed {
-                Some("앱 실행기를 종료했습니다".into())
+                Some("The app runtime has shut down".into())
             } else if state.cancelling && !state.running {
                 Some(
                     if task.state == TaskState::Completed && publishing {
-                        "PR 게시를 취소했습니다"
+                        "PR publication cancelled"
                     } else if task.state == TaskState::Interrupted {
-                        "작업 실행을 취소했습니다"
+                        "Task execution cancelled"
                     } else {
-                        "취소를 저장했습니다. 파일 쓰기 종료 확인이 필요합니다"
+                        "Cancellation saved. Confirm that file writes have stopped."
                     }
                     .into(),
                 )
@@ -317,19 +332,19 @@ impl TaskController {
                         }
                         let repair = flow.decision_repair.as_ref()?;
                         Some(if state.running && !repair.repeated {
-                            format!("모델 응답을 보완하고 있습니다: {}", repair.reason)
+                            format!("Repairing the model response: {}", repair.reason)
                         } else if flow.active.is_some() && !repair.repeated {
-                            "응답 보완 실행이 중단되었습니다. 진행 기록의 오류를 확인하고 후속 메시지로 재개하세요".into()
+                            "Response repair stopped. Check the error in the activity history and send a follow-up to resume.".into()
                         } else {
                             repair.status()
                         })
                     })
                     .or_else(|| match task.state {
-                        TaskState::Blocked => Some("파일 쓰기 종료 확인이 필요합니다".into()),
+                        TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
                         TaskState::Interrupted => Some(
-                            "작업이 중단되었습니다. 후속 메시지를 보내 재개할 수 있습니다".into(),
+                            "The task was interrupted. Send a follow-up to resume.".into(),
                         ),
-                        TaskState::Completed => Some("작업을 완료했습니다".into()),
+                        TaskState::Completed => Some("Task completed".into()),
                         _ => None,
                     })
             },
@@ -363,7 +378,7 @@ impl TaskController {
     pub fn apply(&mut self, action: Action) -> Result<()> {
         ensure!(
             action.session() == self.session,
-            "이전 실행기의 요청입니다. 화면을 새로고침하세요"
+            "This request belongs to an earlier runtime. Refresh the view."
         );
         if let Action::Recover {
             revision,
@@ -376,14 +391,41 @@ impl TaskController {
         }
         let store = &mut self.store;
         let mut state = self.execution.shared.state.lock().unwrap();
-        ensure!(!state.closed, "앱 실행기를 종료했습니다");
+        ensure!(!state.closed, "The app runtime has shut down");
         let is_message = matches!(&action, Action::Message { .. });
         ensure!(
             action
                 .revision()
                 .is_none_or(|revision| state.revision == revision),
-            "작업 상태가 바뀌었습니다. 갱신된 화면에서 다시 선택하세요"
+            "The task state changed. Choose again in the refreshed view."
         );
+        match &action {
+            Action::EditPendingMessage {
+                message_id,
+                expected_text,
+                text,
+                ..
+            } => {
+                store.change_pending_message(
+                    self.task_id,
+                    *message_id,
+                    expected_text,
+                    Some(text),
+                )?;
+                state.changed();
+                return Ok(());
+            }
+            Action::DeletePendingMessage {
+                message_id,
+                expected_text,
+                ..
+            } => {
+                store.change_pending_message(self.task_id, *message_id, expected_text, None)?;
+                state.changed();
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Action::Message {
             message_id,
             text,
@@ -416,7 +458,7 @@ impl TaskController {
                         || (!state.running && store.outstanding_messages(self.task_id)? != 0)
                         || pending_repair
                         || store.limit_question(self.task_id)?.is_some(),
-                    "취소할 실행이나 메시지가 없습니다"
+                    "There is no execution or message to cancel"
                 );
                 // Commit before acknowledging the click or waking the worker.
                 if !state.recovering {
@@ -434,14 +476,17 @@ impl TaskController {
             Action::Respond {
                 request_id, accept, ..
             } => {
-                let prompt = state.pending.as_ref().context("이미 처리된 요청입니다")?;
+                let prompt = state
+                    .pending
+                    .as_ref()
+                    .context("This request has already been handled")?;
                 ensure!(
                     prompt.id == request_id && state.answer.is_none(),
-                    "이미 처리됐거나 다른 실행의 요청입니다"
+                    "This request was already handled or belongs to another execution"
                 );
                 ensure!(
                     !state.cancelling || prompt.survives_cancel(),
-                    "취소한 실행은 승인할 수 없습니다"
+                    "A cancelled execution cannot be approved"
                 );
                 state.pending = None;
                 state.answer = Some(accept);
@@ -466,22 +511,25 @@ impl TaskController {
                 return Ok(());
             }
         }
-        ensure!(!state.running, "이미 실행 중입니다");
+        ensure!(!state.running, "Already running");
         ensure!(
             recovery::owner(store, self.task_id)?.is_none(),
-            "실행 전에 중단된 작업의 종료 확인이 필요합니다"
+            "Confirm the interrupted execution has stopped before running"
         );
         let mut saved = store
             .workflow(self.task_id)?
-            .context("작업 실행 정보를 찾을 수 없습니다")?;
+            .context("The task execution record was not found")?;
         match action {
             Action::Message { .. } => {}
+            Action::EditPendingMessage { .. } | Action::DeletePendingMessage { .. } => {
+                unreachable!()
+            }
             Action::Run {
                 workflow_revision, ..
             } => ensure!(
                 saved.revision == workflow_revision
                     && store.limit_question(self.task_id)?.is_none(),
-                "실행할 내용이 바뀌었습니다. 다시 불러오세요"
+                "The pending execution changed. Reload it."
             ),
             Action::Answer {
                 workflow_revision,
@@ -504,7 +552,7 @@ impl TaskController {
         if store.task(self.task_id)?.state == TaskState::Interrupted
             && store.pending_messages(self.task_id)? == 0
         {
-            state.status = Some("작업을 멈췄습니다".into());
+            state.status = Some("Task stopped".into());
             state.changed();
             return Ok(());
         }
@@ -519,7 +567,7 @@ impl TaskController {
                     ))
                 || (store.task(self.task_id)?.state == TaskState::Completed
                     && matches!(saved.action, flow::Action::Publish { .. })),
-            "실행 전에 중단된 작업의 종료 확인과 재개가 필요합니다"
+            "Confirm termination and resume the interrupted task before running"
         );
         if let Some(worker) = self.execution.worker.lock().unwrap().take() {
             let _ = worker.join();
@@ -573,19 +621,18 @@ impl TaskController {
                 };
                 let mut status = match result {
                     Ok(Ok(status)) => match status {
-                        flow::Status::Completed => "작업을 완료했습니다".into(),
-                        flow::Status::Interrupted => "작업이 중단되었습니다".into(),
-                        flow::Status::AwaitingInput(_) => "답변을 기다리고 있습니다".into(),
-                        flow::Status::Paused(error) => format!("실행을 멈췄습니다: {error}"),
+                        flow::Status::Completed => "Task completed".into(),
+                        flow::Status::Interrupted => "Task interrupted".into(),
+                        flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
+                        flow::Status::Paused(error) => format!("Execution stopped: {error}"),
                         flow::Status::QuotaWait { reason, .. } => {
-                            format!("한도 대기를 멈췄습니다: {reason}")
+                            format!("Usage limit wait stopped: {reason}")
                         }
                         flow::Status::Advanced => unreachable!(),
                     },
-                    Ok(Err(error)) => format!("실행을 멈췄습니다: {error:#}"),
+                    Ok(Err(error)) => format!("Execution stopped: {error:#}"),
                     Err(_) => {
-                        "실행기가 종료되었습니다. 작업을 재개하기 전에 종료 상태를 확인해야 합니다"
-                            .into()
+                        "The worker exited. Confirm termination before resuming the task.".into()
                     }
                 };
                 let mut state = shared.state.lock().unwrap();
@@ -611,9 +658,8 @@ impl TaskController {
                         Ok(None) => {}
                         Err(error) => {
                             result_reason = Some(TaskStatusReason::Error);
-                            status = format!(
-                                "메시지를 저장했습니다. 실행 전 확인이 필요합니다: {error:#}"
-                            )
+                            status =
+                                format!("Message saved. Execution needs checking first: {error:#}")
                         }
                     }
                 }
@@ -675,7 +721,7 @@ fn wait_for_reset(
     state.waiting_until = Some(wake);
     state.reset_ms = Some(resets_ms);
     state.status = Some(format!(
-        "선택한 대로 리셋을 기다립니다. 앱을 닫으면 대기를 끝냅니다: {reason}"
+        "Waiting for the reset as requested. Closing the app ends the wait: {reason}"
     ));
     state.changed();
     loop {
@@ -720,8 +766,11 @@ fn run(
     };
     let mut saved = store
         .workflow(task_id)?
-        .context("작업 실행 정보를 찾을 수 없습니다")?;
-    ensure!(saved.revision == revision, "작업 실행 정보가 바뀌었습니다");
+        .context("The task execution record was not found")?;
+    ensure!(
+        saved.revision == revision,
+        "The task execution record changed"
+    );
     {
         let state = host.shared.state.lock().unwrap();
         if state.closed {
@@ -777,7 +826,7 @@ fn run(
         // completion transaction. Drain it only after the old owner has stopped.
         let mut saved = store
             .workflow(task_id)?
-            .context("작업 실행 정보를 찾을 수 없습니다")?;
+            .context("The task execution record was not found")?;
         let applied = if !host.shared.state.lock().unwrap().closed {
             store.apply_pending_messages(&mut saved)?
         } else {
@@ -802,7 +851,7 @@ fn run(
         }
         revision = store
             .workflow(task_id)?
-            .context("작업 실행 정보를 찾을 수 없습니다")?
+            .context("The task execution record was not found")?
             .revision;
     }
 }
@@ -837,7 +886,7 @@ impl InteractiveHost {
                 .as_ref()
                 .and_then(|input| input.approval.as_ref())
                 .is_none_or(|pending| pending == &request),
-            "다른 실행의 승인 요청입니다"
+            "This approval request belongs to another execution"
         );
         let (kind, detail) = match &request {
             NativeApproval::Codex(r) => (
@@ -884,7 +933,7 @@ impl InteractiveHost {
                 .pending
                 .as_ref()
                 .is_none_or(|pending| pending.id == input.id && pending.kind == input.kind),
-            "해결된 승인 요청이 현재 입력과 다릅니다"
+            "The resolved approval request differs from the current input"
         );
         // A response can race the provider's cancellation. Both the displayed
         // prompt and that response belong only to this resolved permission.
@@ -898,7 +947,7 @@ impl InteractiveHost {
     fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
         ensure!(
             serde_json::to_vec(&detail)?.len() <= 256 * 1024,
-            "요청이 표시 한도를 넘었습니다. 승인하지 않고 실행을 멈춥니다"
+            "The request exceeds the display limit. Execution stopped without approval."
         );
         let mut state = self.shared.state.lock().unwrap();
         if state.closed || (state.cancelling && kind != "command_cleanup") {
@@ -906,7 +955,7 @@ impl InteractiveHost {
         }
         ensure!(
             state.pending.is_none() && state.answer.is_none(),
-            "다른 요청이 처리 중입니다"
+            "Another request is being handled"
         );
         state.next_request += 1;
         state.pending = Some(Prompt {
@@ -935,7 +984,7 @@ impl InteractiveHost {
             self.input_request
                 .as_ref()
                 .is_none_or(|request| request.kind == kind),
-            "입력 요청의 종류가 바뀌었습니다"
+            "The input request type changed"
         );
         let mut state = self.shared.state.lock().unwrap();
         let answer = if state.closed || state.cancelling {
@@ -946,7 +995,7 @@ impl InteractiveHost {
             ensure!(
                 state.pending.as_ref().map(|p| p.id)
                     == self.input_request.as_ref().map(|request| request.id),
-                "입력 요청이 바뀌었습니다"
+                "The input request changed"
             );
             return Ok(None);
         };
@@ -981,7 +1030,7 @@ impl flow::Host for InteractiveHost {
             return Ok(Some(CommandPermission {
                 policy_revision: self.policy_revision.clone(),
                 allowed: !state.closed && !state.cancelling,
-                reason: "작업에 위임된 검사 실행입니다. 현재 권한·한도·취소 상태를 실행 직전에 다시 확인합니다".into(),
+                reason: "This check is delegated by the task. Permissions, limits and cancellation are checked again immediately before execution.".into(),
             }));
         }
         let Some(allowed) = self.poll_request("command_permission", || {
@@ -994,9 +1043,9 @@ impl flow::Host for InteractiveHost {
             policy_revision: self.policy_revision.clone(),
             allowed,
             reason: if allowed {
-                "사용자가 표시된 명령 한 번의 실행을 승인했습니다"
+                "The user approved one execution of the displayed command"
             } else {
-                "사용자가 명령 실행을 허용하지 않았습니다"
+                "The user did not authorize command execution"
             }
             .into(),
         }))
@@ -1018,9 +1067,9 @@ impl flow::Host for InteractiveHost {
             command_id: Some(command.id),
             external_writers_stopped: confirmed,
             detail: if confirmed {
-                "사용자가 이 명령에서 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+                "The user confirmed that external or detached writes started by this command have stopped"
             } else {
-                "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
+                "Could not confirm that external or detached writes have stopped"
             }
             .into(),
         })
@@ -1050,9 +1099,9 @@ impl flow::Host for InteractiveHost {
             turn_id: turn.into(),
             external_writers_stopped: confirmed,
             detail: if confirmed {
-                "사용자가 확인하지 않은 턴들이 시작한 외부·분리 작업의 쓰기 종료를 확인했습니다"
+                "The user confirmed that external or detached writes started by unconfirmed turns have stopped"
             } else {
-                "외부·분리 작업의 쓰기 종료를 확인하지 못했습니다"
+                "Could not confirm that external or detached writes have stopped"
             }
             .into(),
         }))

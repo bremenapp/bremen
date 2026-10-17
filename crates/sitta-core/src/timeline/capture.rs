@@ -69,7 +69,7 @@ impl Store {
                 task_id,
                 entry(
                     TimelineKind::Gap,
-                    "이전 실행의 마지막 설명이나 출력이 덜 저장되었을 수 있습니다.",
+                    "The last commentary or output from the previous execution may not have been fully saved.",
                 ),
             )?;
         }
@@ -293,7 +293,7 @@ impl Store {
     pub(crate) fn capture_activity(&mut self, activity: &Activity<'_>) -> Result<()> {
         match activity {
             Activity::Preparing { task_id, request } => {
-                let mut e = entry(TimelineKind::Task, "실행 준비");
+                let mut e = entry(TimelineKind::Task, "Preparing execution");
                 e.detail = format!(
                     "{} · {} · {}",
                     request.role, request.model.provider, request.model.model
@@ -301,7 +301,10 @@ impl Store {
                 self.observe_timeline(*task_id, e)?;
             }
             Activity::Settling(a) => {
-                let mut e = entry(TimelineKind::Cleanup, "도구와 쓰기 종료 확인 중");
+                let mut e = entry(
+                    TimelineKind::Cleanup,
+                    "Confirming tool and write termination",
+                );
                 e.source = Some(source(&self.db, a.id)?);
                 self.observe_timeline(a.task_id, e)?;
             }
@@ -309,7 +312,7 @@ impl Store {
                 task_id,
                 status: Status::QuotaWait { reason, .. },
             } => {
-                let mut e = entry(TimelineKind::Waiting, "사용 한도 리셋 대기");
+                let mut e = entry(TimelineKind::Waiting, "Waiting for usage limit reset");
                 e.detail = reason.clone();
                 self.observe_timeline(*task_id, e)?;
             }
@@ -317,7 +320,7 @@ impl Store {
                 task_id,
                 status: Status::Paused(reason),
             } => {
-                let mut e = entry(TimelineKind::Error, "작업 일시 중지");
+                let mut e = entry(TimelineKind::Error, "Task paused");
                 e.detail = reason.clone();
                 self.observe_timeline(*task_id, e)?;
             }
@@ -330,7 +333,7 @@ impl Store {
                         self.capture_content(a, content)?;
                     }
                     ProviderEvent::Codex(C::Plan(plan)) => {
-                        let mut e = entry(TimelineKind::Explanation, "에이전트 작업 계획");
+                        let mut e = entry(TimelineKind::Explanation, "Agent work plan");
                         e.detail = plan
                             .iter()
                             .take(16)
@@ -343,7 +346,7 @@ impl Store {
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Claude(crate::claude::ClaudeEvent::Approval(request)) => {
-                        let mut e = entry(TimelineKind::Approval, "Claude 도구 승인 응답 대기");
+                        let mut e = entry(TimelineKind::Approval, "Awaiting Claude tool approval");
                         e.detail = request.params.to_string();
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
@@ -352,7 +355,7 @@ impl Store {
                         run_id,
                         text,
                     }) => {
-                        let mut e = entry(TimelineKind::Tool, "하위 에이전트 진행");
+                        let mut e = entry(TimelineKind::Tool, "Subagent progress");
                         e.detail = text.clone();
                         e.source = Some(source(&self.db, a.id)?);
                         e.reference = Some(TimelineReference::Tool(*run_id));
@@ -366,12 +369,12 @@ impl Store {
                             TimelineKind::Approval,
                             match decision {
                                 Some(crate::providers::ApprovalDecision::Approve) => {
-                                    "Claude 승인 전달"
+                                    "Claude approval sent"
                                 }
                                 Some(crate::providers::ApprovalDecision::Decline) => {
-                                    "Claude 거절 전달"
+                                    "Claude denial sent"
                                 }
-                                _ => "Claude 승인 요청 취소",
+                                _ => "Claude approval request cancelled",
                             },
                         );
                         e.source = Some(source(&self.db, a.id)?);
@@ -379,7 +382,7 @@ impl Store {
                     }
                     ProviderEvent::Gemini(crate::gemini::GeminiEvent::Approval(request)) => {
                         let mut e =
-                            entry(TimelineKind::Approval, "Antigravity 도구 승인 응답 대기");
+                            entry(TimelineKind::Approval, "Awaiting Antigravity tool approval");
                         e.detail = request.params.to_string();
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
@@ -392,19 +395,19 @@ impl Store {
                             TimelineKind::Approval,
                             match decision {
                                 Some(crate::providers::ApprovalDecision::Approve) => {
-                                    "Antigravity 승인 전달"
+                                    "Antigravity approval sent"
                                 }
                                 Some(crate::providers::ApprovalDecision::Decline) => {
-                                    "Antigravity 거절 전달"
+                                    "Antigravity denial sent"
                                 }
-                                _ => "Antigravity 승인 요청 취소",
+                                _ => "Antigravity approval request cancelled",
                             },
                         );
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::Approval(request)) => {
-                        let mut e = entry(TimelineKind::Approval, "승인 응답 대기");
+                        let mut e = entry(TimelineKind::Approval, "Awaiting approval");
                         e.detail = request
                             .params
                             .get("command")
@@ -420,9 +423,9 @@ impl Store {
                         let mut e = entry(
                             TimelineKind::Approval,
                             match decision {
-                                ApprovalDecision::Approve => "승인 전달",
-                                ApprovalDecision::Decline => "거절 전달",
-                                ApprovalDecision::Cancel => "승인 요청 취소",
+                                ApprovalDecision::Approve => "Approval sent",
+                                ApprovalDecision::Decline => "Denial sent",
+                                ApprovalDecision::Cancel => "Approval request cancelled",
                             },
                         );
                         e.source = Some(source(&self.db, a.id)?);
@@ -430,8 +433,10 @@ impl Store {
                     }
                     ProviderEvent::Claude(crate::claude::ClaudeEvent::FileChange { paths })
                     | ProviderEvent::Gemini(crate::gemini::GeminiEvent::FileChange { paths }) => {
-                        let mut e =
-                            entry(TimelineKind::Tool, format!("파일 변경 · {}개", paths.len()));
+                        let mut e = entry(
+                            TimelineKind::Tool,
+                            format!("File changes · {}", paths.len()),
+                        );
                         e.detail = paths
                             .iter()
                             .take(16)

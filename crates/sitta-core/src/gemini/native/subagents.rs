@@ -32,7 +32,7 @@ pub(in crate::gemini) fn child_instructions(
             .roles
             .iter()
             .find(|r| r.id == assignment.role)
-            .context("Gemini 위임 역할이 팀에 없습니다")?;
+            .context("The delegated Gemini role is not in the team")?;
         instructions.push_str(&format!(
             "\nTeam instructions:\n{}\nRole {}:\n{}",
             team.instructions, role.name, role.instructions
@@ -46,7 +46,7 @@ pub(in crate::gemini) fn child_instructions(
                 .functions
                 .iter()
                 .find(|f| &f.id == id)
-                .context("Gemini 위임 기능이 팀에 없습니다")?;
+                .context("The delegated Gemini function is not in the team")?;
             instructions.push_str(&format!(
                 "\nFunction {}:\n{}",
                 function.name, function.instructions
@@ -92,7 +92,7 @@ pub(super) fn tool(assignment: &Assignment, input: &Value) -> AgentTool {
         effort: "model-defined".into(),
         description: child["Role"]
             .as_str()
-            .unwrap_or("지원하지 않는 위임")
+            .unwrap_or("Unsupported delegation")
             .chars()
             .take(512)
             .collect(),
@@ -127,29 +127,29 @@ impl GeminiAttempt {
         let native = self.native.as_mut().unwrap();
         ensure!(
             !native.stop_seen,
-            "Gemini 종료 훅 뒤 위임 결과가 도착했습니다"
+            "A Gemini delegation result arrived after the termination hook"
         );
         let tool = native
             .tools
             .remove(&index)
-            .context("Gemini 위임 결과에 해당하는 시작이 없습니다")?;
+            .context("The Gemini delegation result has no matching start")?;
         ensure!(
             tool.name == "invoke_subagent",
-            "Gemini 위임 결과 이름이 바뀌었습니다"
+            "The Gemini delegation result name changed"
         );
         let failed = step["state"] == "ERROR";
         ensure!(
             failed || step["state"] == "DONE",
-            "Gemini 위임 결과 상태가 잘못됐습니다"
+            "Invalid Gemini delegation result status"
         );
         let children = step
             .pointer("/subagent_info/subagents")
             .and_then(Value::as_array)
-            .context("Gemini 위임 결과에 하위 실행 목록이 없습니다")?;
+            .context("The Gemini delegation result has no child execution list")?;
         if failed {
             ensure!(
                 children.is_empty(),
-                "실패한 Gemini 위임에 하위 실행이 남아 있습니다"
+                "Child executions remain after failed Gemini delegation"
             );
             if let Some(i) = native
                 .approvals
@@ -173,10 +173,12 @@ impl GeminiAttempt {
             }
             return Ok(());
         }
-        let input = tool.input.context("Gemini 위임 승인 인수가 없습니다")?;
+        let input = tool
+            .input
+            .context("Gemini delegation approval arguments are missing")?;
         ensure!(
             tool.permission == Some(true) && valid_request(&input) && children.len() == 1,
-            "승인한 Gemini 위임과 하위 실행 수가 다릅니다"
+            "The Gemini child execution count differs from the approved delegation"
         );
         let child = &children[0];
         let requested = &input["Subagents"][0];
@@ -190,15 +192,17 @@ impl GeminiAttempt {
                 && child["initial_prompt"] == requested["Prompt"]
                 && child["workspace_uris"]
                     == json!([format!("file://{}", self.profile.cwd.display())]),
-            "Gemini 하위 실행의 요청·작업 공간이 다릅니다"
+            "The Gemini child execution request or workspace does not match"
         );
         ensure!(
             native.children.len() < 64,
-            "Gemini 미종료 하위 실행이 너무 많습니다"
+            "Too many unfinished Gemini child executions"
         );
-        let mut run = tool.run.context("Gemini 위임 기록이 없습니다")?;
+        let mut run = tool
+            .run
+            .context("The Gemini delegation record is missing")?;
         let AgentTool::Subagent { provider_id, .. } = &mut run.tool else {
-            anyhow::bail!("Gemini 위임 기록 종류가 다릅니다")
+            anyhow::bail!("The Gemini delegation record type does not match")
         };
         *provider_id = Some(id.into());
         let run = store.record_agent_tool(run)?;
@@ -238,7 +242,7 @@ impl GeminiAttempt {
         post: bool,
     ) -> Result<bool> {
         let id = text(value, "conversationId")?;
-        ensure!(valid_id(id), "Gemini 하위 실행 번호가 잘못됐습니다");
+        ensure!(valid_id(id), "Invalid Gemini child execution number");
         let native = self.native.as_mut().unwrap();
         let Some(child) = native.children.get_mut(id) else {
             ensure!(
@@ -246,7 +250,7 @@ impl GeminiAttempt {
                     .tools
                     .values()
                     .any(|t| t.name == "invoke_subagent" && t.permission == Some(true)),
-                "승인한 Gemini 위임에 속하지 않는 하위 실행입니다"
+                "The child execution is not part of the approved Gemini delegation"
             );
             // The socket can arrive before the spawn result on stdout.
             return Ok(false);
@@ -258,7 +262,7 @@ impl GeminiAttempt {
                 && value["artifactDirectoryPath"] == json!(brain)
                 && value["transcriptPath"]
                     == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
-            "Gemini 하위 실행의 모델·작업 경로가 다릅니다"
+            "The Gemini child execution model or workspace does not match"
         );
         if value.get("toolCall").is_none() {
             ensure!(
@@ -271,7 +275,7 @@ impl GeminiAttempt {
                         .approvals
                         .iter()
                         .any(|r| r.child.as_deref() == Some(id)),
-                "Gemini 하위 도구 종료를 확인할 수 없습니다"
+                "Could not confirm Gemini child tool termination"
             );
             let mut child = native.children.remove(id).unwrap();
             let failed = value
@@ -307,25 +311,25 @@ impl GeminiAttempt {
         let input = call
             .get("args")
             .filter(|v| v.is_object())
-            .context("Gemini 하위 도구 인수가 없습니다")?;
+            .context("Gemini child tool arguments are missing")?;
         let step = value["stepIdx"]
             .as_u64()
-            .context("Gemini 하위 도구 단계 번호가 없습니다")?;
+            .context("The Gemini child tool step number is missing")?;
         if post {
             let tool = child
                 .tools
                 .remove(&step)
-                .context("Gemini 하위 도구 결과에 해당하는 승인이 없습니다")?;
+                .context("The Gemini child tool result has no matching approval")?;
             ensure!(
                 tool.permission && tool.name == name && tool.input == *input,
-                "Gemini 하위 도구 결과가 승인과 다릅니다"
+                "The Gemini child tool result differs from the approval"
             );
             native.bridge.reply(channel, bridge::OBSERVED)?;
             return Ok(true);
         }
         ensure!(
             child.tools.len() < 64 && child.last_step.is_none_or(|old| step > old),
-            "Gemini 하위 도구가 중복됐거나 보관 한도를 넘었습니다"
+            "Duplicate Gemini child tool or tool retention limit exceeded"
         );
         ensure!(
             READS.contains(&name)
@@ -335,7 +339,7 @@ impl GeminiAttempt {
                     && input["Message"]
                         .as_str()
                         .is_some_and(|s| !s.is_empty() && s.len() <= 64 * 1024)),
-            "허용하지 않은 Gemini 하위 도구입니다: {name}"
+            "Unauthorized Gemini child tool: {name}"
         );
         child.last_step = Some(step);
         let internal = matches!(name, "finish" | "send_message");
@@ -385,12 +389,12 @@ impl GeminiAttempt {
             .approvals
             .iter()
             .position(|r| r == request)
-            .context("Gemini 하위 승인이 현재 요청과 다릅니다")?;
+            .context("The Gemini child approval does not match the current request")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.state.turn_id.as_deref() == Some(&request.turn_id)
                 && !self.state.protocol_failed,
-            "Gemini 하위 승인 턴이 종료됐습니다"
+            "The Gemini child approval turn has ended"
         );
         let stopping = store.attempt(self.state.attempt_id)?.stop_requested;
         if stopping.is_some() {
@@ -399,17 +403,17 @@ impl GeminiAttempt {
         let child = native
             .children
             .get_mut(request.child.as_ref().unwrap())
-            .context("Gemini 하위 실행이 없습니다")?;
+            .context("The Gemini child execution is missing")?;
         let tool = child
             .tools
             .get_mut(&request.step)
-            .context("Gemini 하위 승인 도구가 없습니다")?;
+            .context("The Gemini child approval tool is missing")?;
         let field = match tool.name.as_str() {
             "view_file" => "AbsolutePath",
             "list_dir" => "DirectoryPath",
             "find_by_name" => "SearchDirectory",
             "grep_search" => "SearchPath",
-            _ => anyhow::bail!("Gemini 하위 읽기 승인이 아닙니다"),
+            _ => anyhow::bail!("This is not a Gemini child read approval"),
         };
         if decision == ApprovalDecision::Approve {
             let path = Path::new(text(&tool.input, field)?);

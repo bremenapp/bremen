@@ -546,7 +546,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                 page.entries
                     .iter()
                     .filter(|e| e.kind == timeline::TimelineKind::Approval
-                        && e.text == "Antigravity 승인 전달")
+                        && e.text == "Antigravity approval sent")
                     .count(),
                 2
             );
@@ -1235,7 +1235,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        32
+        33
     );
     Ok(())
 }
@@ -2338,6 +2338,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
         db: std::path::PathBuf,
         task: i64,
         receipts: Vec<usize>,
+        delete_pending: bool,
     }
     impl flow::Host for MessageHost {
         fn codex_approval(
@@ -2387,6 +2388,12 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             turn: &str,
             tools: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
+            if self.delete_pending {
+                let mut store = Store::open(&self.db)?;
+                let message = store.user_messages(self.task, 0, 10)?[0].id;
+                store.change_pending_message(self.task, message, "Stop and ask me", None)?;
+                self.delete_pending = false;
+            }
             self.receipts.push(
                 tools
                     .iter()
@@ -2401,7 +2408,11 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             }))
         }
     }
-    for which in PROVIDERS {
+    for (which, delete) in PROVIDERS
+        .map(|provider| (provider, false))
+        .into_iter()
+        .chain([(Provider::Codex, true)])
+    {
         let mut p = Project::new()?;
         p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[which])?;
@@ -2413,6 +2424,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             db: p.db.clone(),
             task: p.task.id,
             receipts: Vec::new(),
+            delete_pending: delete,
         };
         assert_eq!(
             models.advance(&mut p, &mut host)?,
@@ -2423,7 +2435,32 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
         assert_eq!(provider_turns(&p, which)?, 1, "{which:?}");
         let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
         assert!(attempt.stop.as_ref().unwrap().confirmed(), "{which:?}");
-        assert!(p.store.workflow(p.task.id)?.unwrap().user_message.is_some());
+        assert_eq!(
+            p.store.workflow(p.task.id)?.unwrap().user_message.is_some(),
+            !delete
+        );
+        if delete {
+            response(
+                &p,
+                which,
+                &decision(
+                    &p,
+                    flow::Action::Ask {
+                        question: "Original request continued".into(),
+                    },
+                ),
+                None,
+            )?;
+            assert_eq!(
+                models.advance(&mut p, &mut host)?,
+                flow::Status::AwaitingInput("Original request continued".into())
+            );
+            let next = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
+            assert!(!next.contains("Stop and ask me"));
+            assert!(next.contains("queued follow-up was withdrawn"));
+            assert!(next.contains(&p.store.task(p.task.id)?.request));
+            assert!(next.contains("/usr/bin/true"));
+        }
     }
     Ok(())
 }
@@ -2925,6 +2962,16 @@ fn approval_metadata_tail_preserves_the_host_decision_and_delivers_progress() ->
 
 #[test]
 fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> Result<()> {
+    const ORIGINAL: &str = "Do not run the next command. Inspect the completed command instead.";
+    const EDITED: &str = "Explain the completed command and its artifacts before making changes.";
+    #[derive(Clone, Copy, PartialEq)]
+    enum MessageChange {
+        Keep,
+        Edit,
+        Delete,
+        DeleteWhileRunning,
+        DeleteBackgroundOnly,
+    }
     struct FollowupHost {
         base: Host,
         db: std::path::PathBuf,
@@ -2935,8 +2982,52 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
         parallel: bool,
         finish_after_turn: bool,
         boundary_polls: usize,
+        change: MessageChange,
+        changed: bool,
+        changed_boundary_polls: usize,
+    }
+    impl FollowupHost {
+        fn change_message(&mut self) -> Result<()> {
+            if self.changed || self.change == MessageChange::Keep {
+                return Ok(());
+            }
+            let mut store = Store::open(&self.db)?;
+            let message = store.user_messages(self.task, 0, 10)?[0].id;
+            store.change_pending_message(
+                self.task,
+                message,
+                ORIGINAL,
+                (self.change == MessageChange::Edit).then_some(EDITED),
+            )?;
+            self.changed = true;
+            Ok(())
+        }
     }
     impl flow::Host for FollowupHost {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            let interrupted = matches!(
+                event,
+                flow::Activity::Provider {
+                    event: flow::ProviderEvent::Codex(codex::CodexEvent::Turn {
+                        status: codex::TurnStatus::Interrupted,
+                        ..
+                    }),
+                    ..
+                }
+            );
+            let declined = matches!(
+                event,
+                flow::Activity::Provider {
+                    event: flow::ProviderEvent::Codex(codex::CodexEvent::Tool(run)),
+                    ..
+                } if run.status == AgentToolStatus::Declined
+            );
+            if interrupted || (declined && self.change == MessageChange::DeleteWhileRunning) {
+                // This message is still editable after the old turn has been
+                // interrupted, because no subsequent turn received it yet.
+                self.change_message().unwrap();
+            }
+        }
         fn codex_approval(
             &mut self,
             _: &codex::CodexApproval,
@@ -2946,19 +3037,25 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
         }
         fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
             if !self.queued && self.workspace.join("current-started").exists() {
-                Store::open(&self.db)?.send_message(
-                    self.task,
-                    "while-command-runs",
-                    "Do not run the next command. Inspect the completed command instead.",
-                )?;
+                Store::open(&self.db)?.send_message(self.task, "while-command-runs", ORIGINAL)?;
                 self.queued = true;
                 fs::write(self.workspace.join("finish-current"), "release")?;
             }
-            if self.parallel && self.workspace.join("next-approval-ready").exists() {
+            if self.parallel
+                && (self.workspace.join("next-approval-ready").exists()
+                    || self.change == MessageChange::DeleteBackgroundOnly)
+            {
                 self.boundary_polls += 1;
+                if self.workspace.join("background-observed").exists() {
+                    self.change_message()?;
+                    if self.changed {
+                        self.changed_boundary_polls += 1;
+                    }
+                }
                 if self.boundary_polls >= 2
                     && (!self.finish_after_turn
                         || self.workspace.join("background-observed").exists())
+                    && (!self.changed || self.changed_boundary_polls >= 2)
                 {
                     fs::write(self.workspace.join("let-current-finish"), "release")?;
                 }
@@ -2987,11 +3084,16 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             self.base.agent_stop(attempt, turn, tools)
         }
     }
-    for (parallel, finish_after_turn, delay_background_result) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
+    for (parallel, finish_after_turn, delay_background_result, change) in [
+        (false, false, false, MessageChange::Keep),
+        (true, false, false, MessageChange::Keep),
+        (true, true, false, MessageChange::Keep),
+        (true, true, true, MessageChange::Keep),
+        (false, false, false, MessageChange::Delete),
+        (true, true, true, MessageChange::Edit),
+        (true, true, true, MessageChange::Delete),
+        (true, true, true, MessageChange::DeleteWhileRunning),
+        (true, true, true, MessageChange::DeleteBackgroundOnly),
     ] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
@@ -3008,19 +3110,24 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             command.push_str("while not Path('let-current-finish').exists():\n if time.monotonic()>deadline: raise RuntimeError('current command was not allowed to finish')\n time.sleep(.005)\n");
         }
         command.push_str("Path('current-finished').touch()");
+        let background_only = change == MessageChange::DeleteBackgroundOnly;
+        let mut native_commands = vec![json!(["/usr/bin/python3", "-c", command])];
+        if !background_only {
+            native_commands.push(json!(["/usr/bin/touch", "stale-next.txt"]));
+        }
+        if change == MessageChange::DeleteWhileRunning {
+            native_commands.push(json!(["/usr/bin/touch", "stale-after-deletion.txt"]));
+        }
         fs::write(
             p.root.path().join("codex/workflow.json"),
             serde_json::to_vec(&json!({
-                "text":decision(&p, flow::Action::Ask { question:"Obsolete question".into() }),
+                "text":decision(&p, flow::Action::Ask { question:if background_only { "Original request handled" } else { "Obsolete question" }.into() }),
                 // No fixture-only approval flag: ordinary commands must be gated by
                 // the policy the adapter actually sends to the CLI.
                 "parallel_commands": parallel,
                 "finish_after_turn": finish_after_turn,
                 "delay_background_result": delay_background_result,
-                "native_commands":[
-                    ["/usr/bin/python3", "-c", command],
-                    ["/usr/bin/touch", "stale-next.txt"]
-                ]
+                "native_commands":native_commands
             }))?,
         )?;
         let mut host = FollowupHost {
@@ -3033,9 +3140,20 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             parallel,
             finish_after_turn,
             boundary_polls: 0,
+            change,
+            changed: false,
+            changed_boundary_polls: 0,
         };
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            if background_only {
+                flow::Status::AwaitingInput("Original request handled".into())
+            } else {
+                flow::Status::Advanced
+            }
+        );
         assert!(host.queued);
+        assert_eq!(host.changed, change != MessageChange::Keep);
         assert!(p.workspace.join("current-finished").exists());
         assert!(!p.workspace.join("background-killed").exists());
         if delay_background_result {
@@ -3045,6 +3163,7 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             assert!(p.workspace.join("background-observed").exists());
         }
         assert!(!p.workspace.join("stale-next.txt").exists());
+        assert!(!p.workspace.join("stale-after-deletion.txt").exists());
         assert_eq!(host.approvals, 1, "superseded command reached the host");
         assert_eq!(p.store.pending_messages(p.task.id)?, 0);
         let report = p.store.report(p.task.id)?;
@@ -3055,11 +3174,23 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             .as_ref()
             .unwrap()
             .confirmed());
-        assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
+        assert_eq!(
+            report.attempts[0].attempt.outcome,
+            Some(if background_only {
+                Outcome::Succeeded
+            } else {
+                Outcome::Fallback
+            })
+        );
         let tools = p.store.agent_tools(p.task.id, 0, 100)?;
-        assert_eq!(tools.len(), 2);
+        assert_eq!(tools.len(), native_commands.len());
         assert_eq!(tools[0].status, AgentToolStatus::Completed);
-        assert_eq!(tools[1].status, AgentToolStatus::Declined);
+        assert!(tools[1..]
+            .iter()
+            .all(|tool| tool.status == AgentToolStatus::Declined));
+        if background_only {
+            continue;
+        }
         response(
             &p,
             Provider::Codex,
@@ -3076,7 +3207,21 @@ fn codex_followup_finishes_the_running_command_and_blocks_the_next_command() -> 
             flow::Status::AwaitingInput("Follow-up handled".into())
         );
         let next = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
-        assert!(next.contains("Do not run the next command"));
+        match change {
+            MessageChange::Keep => assert!(next.contains(ORIGINAL)),
+            MessageChange::Edit => {
+                assert!(!next.contains(ORIGINAL));
+                assert!(next.contains(EDITED));
+            }
+            MessageChange::Delete
+            | MessageChange::DeleteWhileRunning
+            | MessageChange::DeleteBackgroundOnly => {
+                assert!(!next.contains(ORIGINAL));
+                assert!(!next.contains(EDITED));
+                assert!(next.contains(&p.store.task(p.task.id)?.request));
+                assert!(next.contains("queued follow-up was withdrawn"));
+            }
+        }
         assert!(next.contains("current-finished"));
     }
     Ok(())
@@ -3862,7 +4007,7 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.resets_ms > now);
-    assert_eq!(question.reason, "Sitta에 설정한 사용량 상한에 닿았습니다.");
+    assert_eq!(question.reason, "The Sitta usage cap has been reached.");
     assert!(!question.waiting);
     assert!(!question.models.is_empty());
     let page = p.store.timeline(p.task.id, None, 100)?;
@@ -4831,7 +4976,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
     ));
     let next = p.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(next.window, question.window);
-    assert_eq!(next.reason, "제공사가 알려 준 사용 한도에 닿았습니다.");
+    assert_eq!(next.reason, "The provider's usage limit has been reached.");
     assert!(!next.can_continue);
     let flow = p.store.workflow(p.task.id)?.unwrap();
     assert!(p

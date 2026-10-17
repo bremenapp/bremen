@@ -873,7 +873,7 @@ impl CodexAttempt {
                 &plan,
             ) && self.policy.allow_codex_credits
                 && self.state.quota.credits_ready()),
-            "Codex speed의 구독 포함 사용량 또는 허용된 추가 크레딧 경로를 확인할 수 없습니다"
+            "Could not verify included Codex usage or an authorized additional-credit path for this speed"
         );
         self.state
             .quota
@@ -1520,7 +1520,7 @@ impl CodexAttempt {
             self.interrupt(store, Outcome::Fallback)?;
             self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
             return self.wire.send(&json!({"id":id,"result":{"success":false,"contentItems":[{
-                "type":"inputText","text":format!("정책을 다시 확인해야 하므로 실행을 중단합니다: {error}")}]}}));
+                "type":"inputText","text":format!("Execution stopped because the policy needs checking again: {error}")}]}}));
         }
         let name = text(params, "tool")?;
         let args = params

@@ -35,8 +35,11 @@ fn now() -> Result<i64> {
 fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<GeminiQuota> {
     let (observed, settings) = profile
         .metadata("config")
-        .context("Gemini 구독 설정 조회에 실패했습니다")?;
-    ensure!(observed == account, "Gemini 설정 조회 계정이 바뀌었습니다");
+        .context("Failed to read Gemini subscription settings")?;
+    ensure!(
+        observed == account,
+        "The Gemini account changed while reading settings"
+    );
     protocol::settings_with_credits(&settings, profile.native, profile.allow_credits)?;
     read_usage(store, profile, account, now()?)
 }
@@ -48,8 +51,11 @@ fn read_usage(
 ) -> Result<GeminiQuota> {
     let (observed, value) = profile
         .metadata("usage")
-        .context("Gemini 한도 조회에 실패했습니다")?;
-    ensure!(observed == account, "Gemini 한도 조회 계정이 바뀌었습니다");
+        .context("Failed to read Gemini usage limits")?;
+    ensure!(
+        observed == account,
+        "The Gemini account changed while reading usage limits"
+    );
     observe_quota_with_credits(
         store,
         account,
@@ -141,7 +147,7 @@ fn file_results(mut replies: Vec<Value>) -> Result<String> {
             .iter_mut()
             .rev()
             .find(|r| r.pointer("/result/content").is_some_and(Value::is_string))
-            .context("Gemini 파일 결과가 전송 한도를 넘었습니다")?;
+            .context("The Gemini file result exceeds the transport limit")?;
         *reply = json!({"action":reply["action"],"error":"Read content omitted because the combined reply exceeds the transport limit. Request this file again in a smaller batch."});
     }
 }
@@ -191,7 +197,7 @@ impl GeminiDiscovery {
         let (model_account, models) = profile.models()?;
         ensure!(
             model_account == account,
-            "Antigravity 모델 조회 계정이 바뀌었습니다"
+            "The Antigravity account changed while querying models"
         );
         let quota = read_usage(store, &profile, &account, settings_at)?;
         Ok(Self {
@@ -248,7 +254,7 @@ impl GeminiAttempt {
         ensure!(
             assignment.model.account == discovery.account
                 && discovery.models.contains(&assignment.model.model),
-            "Gemini 배정 계정·모델이 조회 결과와 다릅니다"
+            "The assigned Gemini account or model differs from discovery"
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
@@ -312,11 +318,15 @@ impl GeminiAttempt {
         }
         let mut running = RunningProcess::spawn(store, id, profile.command(&args))?;
         let mut wire = JsonLines::new(
-            running.take_stdin().context("Gemini 입력이 없습니다")?,
-            running.take_stdout().context("Gemini 출력이 없습니다")?,
+            running
+                .take_stdin()
+                .context("Gemini input is unavailable")?,
+            running
+                .take_stdout()
+                .context("Gemini output is unavailable")?,
             running
                 .take_stderr()
-                .context("Gemini 오류 출력이 없습니다")?,
+                .context("Gemini error output is unavailable")?,
         )?;
         wire.observe_diagnostics(protocol::diagnostic);
         let mut this = Self {
@@ -368,13 +378,13 @@ impl GeminiAttempt {
             let v = this
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Gemini 초기화를 기다리다 시간이 초과됐습니다")?;
+                .context("Timed out waiting for Gemini initialization")?;
             match text(&v, "event")? {
                 "sitta_account" => {
                     protocol::same_account(&mut account, &v)?;
                     ensure!(
                         account.as_deref() == Some(this.state.account.as_str()),
-                        "Gemini 실행 계정이 배정과 다릅니다"
+                        "The running Gemini account differs from the assignment"
                     );
                 }
                 "init" => {
@@ -392,24 +402,21 @@ impl GeminiAttempt {
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
                             && v.pointer("/init/json_schema") == Some(&protocol::schema()),
-                        "Gemini 실행 설정이 적용되지 않았습니다"
+                        "Gemini did not apply the execution settings"
                     );
                     this.state.session_id = text(&v, "conversation_id")?.into();
                     ensure!(
                         previous
                             .as_ref()
                             .is_none_or(|s| s.session_id == this.state.session_id),
-                        "Gemini가 요청한 대화를 재개하지 않았습니다"
+                        "Gemini did not resume the requested conversation"
                     );
                 }
                 _ => {
-                    anyhow::bail!("Gemini 초기화 전에 모델 실행이 감지됐습니다")
+                    anyhow::bail!("Model execution was detected before Gemini initialization")
                 }
             }
-            ensure!(
-                Instant::now() < deadline,
-                "Gemini 초기화 시간이 초과됐습니다"
-            );
+            ensure!(Instant::now() < deadline, "Gemini initialization timed out");
         }
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
@@ -432,10 +439,10 @@ impl GeminiAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<u64> {
-        ensure!(!input.trim().is_empty(), "Gemini 요청이 비어 있습니다");
+        ensure!(!input.trim().is_empty(), "The Gemini request is empty");
         ensure!(
             self.continuation.is_none(),
-            "Gemini 파일 요청 결과를 먼저 전달해야 합니다"
+            "Send the Gemini file request result first"
         );
         let prompt = if self.native.is_some() {
             format!(
@@ -456,7 +463,7 @@ impl GeminiAttempt {
         let input = self
             .continuation
             .as_ref()
-            .context("Gemini에 전달할 파일 결과가 없습니다")?
+            .context("There is no file result to send to Gemini")?
             .clone();
         let result = self.submit(store, &input);
         if result.is_ok() {
@@ -472,7 +479,7 @@ impl GeminiAttempt {
                 && !self.state.protocol_failed
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && self.events.is_empty(),
-            "Gemini 턴을 시작할 수 없습니다"
+            "Could not start the Gemini turn"
         );
         let message = user_message(input);
         JsonLines::validate_request(&message)?;
@@ -489,7 +496,7 @@ impl GeminiAttempt {
                 self.state.turns_started == 0
                     || self.state.settled_turn == self.state.turn_id
                     || deferred,
-                "Gemini 이전 턴의 쓰기 종료를 확인해야 합니다"
+                "Confirm that the previous Gemini turn has stopped writing"
             );
             native.clear_turn()?;
         }
@@ -504,7 +511,7 @@ impl GeminiAttempt {
             .state
             .turns_started
             .checked_add(1)
-            .context("Gemini 턴 번호가 넘쳤습니다")?;
+            .context("The Gemini turn counter overflowed")?;
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_current = false;
         self.state.turn_id = Some(format!(
@@ -540,7 +547,7 @@ impl GeminiAttempt {
     fn emit(&mut self, event: GeminiEvent) -> Result<()> {
         ensure!(
             self.events.len() < 64,
-            "Gemini 이벤트를 먼저 소비해야 합니다"
+            "Consume the pending Gemini event first"
         );
         self.events.push_back(event);
         Ok(())
@@ -610,7 +617,7 @@ impl GeminiAttempt {
                 ensure!(
                     self.state.turn_status == Some(TurnStatus::Running)
                         && text(step, "conversation_id")? == self.state.session_id,
-                    "Gemini 이벤트가 현재 턴과 다릅니다"
+                    "The Gemini event belongs to another turn"
                 );
                 if self.native.is_some()
                     && matches!(text(step, "step_type")?, "tool" | "finish" | "subagent")
@@ -628,7 +635,7 @@ impl GeminiAttempt {
                         step.get("tool_name").is_none()
                             && step.get("tool_info").is_none()
                             && matches!(text(step, "state")?, "ACTIVE" | "DONE"),
-                        "Gemini 내부 상태 이벤트가 잘못됐습니다"
+                        "Invalid internal Gemini state event"
                     );
                     return Ok(());
                 }
@@ -643,7 +650,7 @@ impl GeminiAttempt {
                             && step
                                 .pointer("/tool_info/name")
                                 .is_none_or(|v| v.as_str() == Some("finish")))),
-                    "Gemini가 허용하지 않은 단계를 보냈습니다: {} / {}",
+                    "Gemini sent an unauthorized step: {} / {}",
                     text(step, "step_type")?
                         .chars()
                         .take(64)
@@ -664,7 +671,7 @@ impl GeminiAttempt {
                 }
             }
             "result" => self.result(store, &v["result"])?,
-            _ => anyhow::bail!("검증하지 않은 Gemini 이벤트입니다"),
+            _ => anyhow::bail!("Unverified Gemini event"),
         }
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
@@ -672,7 +679,7 @@ impl GeminiAttempt {
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && text(v, "conversation_id")? == self.state.session_id,
-            "Gemini 종료 응답이 현재 턴과 다릅니다"
+            "The Gemini termination response belongs to another turn"
         );
         let status = text(v, "status")?;
         ensure!(
@@ -680,15 +687,15 @@ impl GeminiAttempt {
                 status,
                 "SUCCESS" | "ERROR" | "CANCELED" | "INTERRUPTED" | "INVALID"
             ),
-            "Gemini 종료를 확인할 수 없습니다"
+            "Could not confirm Gemini termination"
         );
         let turns = v["num_turns"]
             .as_u64()
-            .context("Gemini 누적 턴 수가 없습니다")?;
+            .context("The cumulative Gemini turn count is missing")?;
         ensure!(
             turns >= self.state.reported_turns
                 && (status != "SUCCESS" || turns > self.state.reported_turns),
-            "Gemini 종료 응답이 중복되거나 역행했습니다"
+            "The Gemini termination response was duplicated or regressed"
         );
         self.state.reported_turns = turns;
         for mut content in self.transcript.read(
@@ -739,20 +746,20 @@ impl GeminiAttempt {
         if status == "SUCCESS" && !stopping {
             ensure!(
                 v.get("json_schema") == Some(&protocol::schema()),
-                "Gemini 응답 스키마가 바뀌었습니다"
+                "The Gemini response schema changed"
             );
             let proposal: protocol::Proposal = serde_json::from_value(
                 v.get("structured_output")
-                    .context("Gemini 파일 요청이 없습니다")?
+                    .context("The Gemini file request is missing")?
                     .clone(),
             )?;
             ensure!(
                 proposal.actions.len() <= 16,
-                "Gemini 파일 요청 묶음이 너무 큽니다"
+                "The Gemini file request batch is too large"
             );
             ensure!(
                 !self.state.native_tools || proposal.actions.is_empty(),
-                "Gemini native 응답에 파일 대행 요청이 있습니다"
+                "A native Gemini response contains a proxied file request"
             );
             summary = proposal.summary;
             if !proposal.actions.is_empty() {
@@ -761,16 +768,13 @@ impl GeminiAttempt {
                     return self.emit(GeminiEvent::Turn {
                         number: self.state.turns_started,
                         status: TurnStatus::Completed,
-                        summary: "한도 조회 또는 정책 검사 실패로 파일 작업을 중단했습니다".into(),
+                        summary: "File operations stopped because usage discovery or policy validation failed".into(),
                         needs_continuation: false,
                     });
                 }
                 let mut replies = Vec::new();
                 for (index, action) in proposal.actions.into_iter().enumerate() {
-                    ensure!(
-                        files::known(&action.name),
-                        "알 수 없는 Gemini 파일 요청입니다"
-                    );
+                    ensure!(files::known(&action.name), "Unknown Gemini file request");
                     if self
                         .state
                         .quota
@@ -828,7 +832,7 @@ impl GeminiAttempt {
         if self.state.turn_status == Some(TurnStatus::Running) {
             self.running
                 .as_mut()
-                .context("Gemini 프로세스가 없습니다")?
+                .context("The Gemini process is missing")?
                 .interrupt(store, outcome)?;
         } else {
             store.request_stop(self.state.attempt_id, outcome)?;
@@ -863,7 +867,7 @@ impl GeminiAttempt {
             self.running.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && self.continuation.is_none(),
-            "Gemini 턴과 파일 요청이 종료된 뒤 연결을 닫아야 합니다"
+            "Wait for the Gemini turn and file requests to finish before closing the connection"
         );
         if self.state.turn_status != Some(TurnStatus::Completed)
             && store
@@ -920,7 +924,7 @@ impl GeminiAttempt {
                     || self.state.turns_started == 0
                     || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id))
                 && self.state.deferred_turns.is_empty(),
-            detail: "Gemini 제한된 에이전트·격리·턴 종료·입출력 종료를 확인했습니다".into(),
+            detail: "Confirmed restricted Gemini agents, isolation, turn completion and input/output completion".into(),
         };
         if provider.provider_finished
             && provider.external_writers_stopped
@@ -962,7 +966,7 @@ impl GeminiAttempt {
         let evidence = self
             .running
             .as_mut()
-            .context("Gemini 프로세스가 없습니다")?
+            .context("The Gemini process is missing")?
             .stop(store, outcome, ProviderStop::default())?;
         Ok(evidence)
     }

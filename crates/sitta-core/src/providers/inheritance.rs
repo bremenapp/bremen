@@ -24,10 +24,10 @@ impl Provider {
             .map(|item| {
                 let inherited = matches!(item, "user_instructions" | "project_instructions" | "skills");
                 let reason = match (self, item) {
-                    (Self::Claude, "skills") => Some("연결할 때 확인한 사용자·작업 경로의 지침형 스킬을 상속합니다. 중첩 경로의 자동 탐색과 모델·effort·권한 변경, 별도 실행, hook·명령 치환은 허용하지 않습니다."),
+                    (Self::Claude, "skills") => Some("Inherits instruction skills from user and workspace sources verified at connection. Nested discovery, model, effort or permission changes, separate executions, hooks and command substitution are not supported."),
                     (_, "user_instructions" | "project_instructions" | "skills") => None,
-                    (_, "hooks") => Some("사용자 hook이 Sitta의 승인보다 먼저 실행을 허용하거나 추적할 수 없는 프로세스를 만들 수 있어 비활성화합니다."),
-                    (_, _) => Some("외부 도구의 과금·권한·종료 확인을 집행할 수 없어 플러그인과 MCP를 비활성화합니다."),
+                    (_, "hooks") => Some("User hooks are disabled because they can approve actions before Sitta responds or start processes Sitta cannot track."),
+                    (_, _) => Some("Plugins and MCP are disabled because Sitta cannot enforce billing, permissions and termination confirmation for external tools."),
                 };
                 InheritanceItem {
                     item: item.into(),
@@ -50,6 +50,10 @@ mod tests {
                 if item.state == InheritanceState::Isolated {
                     assert!(item.reason.is_some());
                 }
+                assert!(item
+                    .reason
+                    .as_ref()
+                    .is_none_or(|reason| reason.is_ascii() && !reason.is_empty()));
                 assert_eq!(
                     item.state == InheritanceState::Inherited,
                     matches!(

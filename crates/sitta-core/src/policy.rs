@@ -107,7 +107,7 @@ pub fn authorize(
     {
         ensure!(
             policy.allow_claude_credits,
-            "Claude Fast는 추가 크레딧 사용 허용이 필요합니다"
+            "Claude Fast requires permission to use additional credits"
         );
     }
     ensure!(!assignment.role.trim().is_empty(), "role is required");
@@ -294,6 +294,34 @@ mod tests {
             })
         );
         assert_eq!(error.to_string(), "five_hour: quota limit reached");
+        let mut no_cap = policy.clone();
+        no_cap.models[0].limits[0].max_percent = 100.0;
+        assert!(authorize(
+            &no_cap,
+            &assignment,
+            std::slice::from_ref(&observation),
+            2_000
+        )
+        .is_ok());
+        let mut full = observation.clone();
+        full.used_percent = 100.0;
+        assert!(
+            !authorize(&no_cap, &assignment, &[full], 2_000)
+                .unwrap_err()
+                .downcast_ref::<QuotaLimitReached>()
+                .unwrap()
+                .can_continue
+        );
+        let mut stale = observation.clone();
+        stale.observed_ms = -1;
+        assert!(authorize(&no_cap, &assignment, &[stale], 2_000).is_err());
+        assert!(authorize(&no_cap, &assignment, &[], 2_000).is_err());
+        let mut api = assignment.clone();
+        api.billing = Billing::Api;
+        assert!(authorize(&no_cap, &api, std::slice::from_ref(&observation), 2_000).is_err());
+        let mut next_window = observation.clone();
+        next_window.resets_ms += 1;
+        assert!(authorize(&no_cap, &assignment, &[next_window], 2_000).is_ok());
         let mut granted = policy.clone();
         granted.models[0].limits[0].continue_until_reset = Some(9_000);
         assert!(authorize(

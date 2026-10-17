@@ -77,12 +77,21 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
 
 @main struct TrunkTests {
   static func main() {
+    var structured = TimelineModel()
+    structured.apply(page([
+      row(1, attempt: nil, kind: "task", text: "Any resume caption", payload: #"{"kind":"task_resumed"}"#),
+      row(2, attempt: nil, kind: "task", text: "작업 요청", detail: "Not a request event"),
+      row(3, attempt: nil, kind: "task", text: "작업 재개"),
+    ], seq: 3))
+    let structuredItems = build(structured, lead: nil, running: false)
+    precondition(structuredItems.count == 1)
+    guard case .notice(_, "Any resume caption") = structuredItems[0] else { fatalError("structured event required") }
     let handoff = #"{"from":"orchestrator","to":"implementation","reason":"원인이 맞음"}"#
     var timeline = TimelineModel()
     timeline.apply(
       page(
         [
-          row(1, attempt: nil, kind: "task", text: "작업 요청", detail: "중복 청구를 막아 주세요"),
+          row(1, attempt: nil, kind: "task", text: "Any request caption", detail: "중복 청구를 막아 주세요", payload: #"{"kind":"task_requested"}"#),
           row(2, attempt: 1, role: "orchestrator", kind: "answer", text: "계획을 세웠습니다"),
           row(3, attempt: 2, kind: "tool",
             payload: tool("a", status: "Running", kind: "modify", path: "src/retry.ts")),
@@ -107,6 +116,17 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
         checks: [check(5, after: 2, state: "failed")],
         messages: [fixtureJSON(#"{"message_id":7,"state":"pending","delivered_ms":null,"attempt_id":null}"#)]
       ))
+
+    var receipts = TimelineModel()
+    receipts.apply(page([
+      row(1, attempt: nil, kind: "task", text: "Message", detail: "original",
+        reference: #"{"kind":"message","id":7}"#)
+    ], seq: 1, messages: [fixtureJSON(#"{"message_id":7,"state":"delivered","text":"edited","delivered_ms":null,"attempt_id":null}"#)]))
+    guard case .user(_, "edited", _) = build(receipts, lead: nil)[0] else {
+      fatalError("receipt text must replace cached original text")
+    }
+    receipts.apply(page([], seq: 2, messages: [fixtureJSON(#"{"message_id":7,"state":"cancelled","text":"","deleted":true,"delivered_ms":null,"attempt_id":null}"#)]))
+    precondition(build(receipts, lead: nil).isEmpty)
 
     // The Lead is known only from the execution snapshot, never from the role name.
     let unknownLead = build(timeline, lead: nil)

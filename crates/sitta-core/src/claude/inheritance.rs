@@ -18,7 +18,7 @@ impl Skills {
         let rows = metadata
             .get("skills")
             .and_then(Value::as_array)
-            .context("Claude 스킬 목록이 없습니다")?;
+            .context("The Claude skill list is unavailable")?;
         self.1.clear();
         for row in rows {
             if row["state"] == "on" && matches!(row["source"].as_str(), Some("user" | "project")) {
@@ -183,10 +183,10 @@ fn safe_skill(bytes: &[u8]) -> Option<Option<String>> {
 fn quote(path: &Path) -> Result<String> {
     let path = path
         .to_str()
-        .context("Claude 지침 경로는 UTF-8이어야 합니다")?;
+        .context("Claude instruction paths must be UTF-8")?;
     ensure!(
         !path.chars().any(char::is_control),
-        "Claude 지침 경로에 제어 문자가 있습니다"
+        "The Claude instruction path contains control characters"
     );
     Ok(serde_json::to_string(path)?)
 }
@@ -260,7 +260,8 @@ pub(super) fn configure(
     workspace: &Path,
     writes: bool,
 ) -> Result<Skills> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("사용자 홈 경로가 없습니다")?);
+    let home =
+        PathBuf::from(std::env::var_os("HOME").context("The user home path is unavailable")?);
     let mut skills = configure_from(spec, workspace, &home)?;
     if !writes {
         let runtime = tempfile::Builder::new().prefix("sitta-claude-").tempdir()?;

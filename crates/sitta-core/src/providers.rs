@@ -95,18 +95,21 @@ impl Client {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.executable.is_absolute(),
-            "실행 파일은 절대 경로여야 합니다"
+            "The executable path must be absolute"
         );
         if let Some(profile) = &self.profile {
             ensure!(
                 matches!(self.provider, Provider::Codex | Provider::Claude),
-                "이 제공사는 여러 계정의 등록을 지원하지 않습니다"
+                "This provider does not support multiple registered accounts"
             );
-            ensure!(profile.is_absolute(), "계정 프로필 폴더를 찾을 수 없습니다");
+            ensure!(
+                profile.is_absolute(),
+                "The account profile folder was not found"
+            );
         }
         ensure!(
             self.account.as_ref().is_none_or(|s| !s.is_empty()),
-            "계정 식별자가 비어 있습니다"
+            "The account identity is empty"
         );
         Ok(())
     }
@@ -114,7 +117,10 @@ impl Client {
     /// Official login only; the CLI owns OAuth, credential storage and refresh.
     pub fn login_command(&self) -> Result<crate::supervisor::ProcessCommand> {
         self.validate()?;
-        ensure!(self.profile.is_some(), "별도 계정 프로필이 필요합니다");
+        ensure!(
+            self.profile.is_some(),
+            "A separate account profile is required"
+        );
         match self.provider {
             Provider::Codex => {
                 crate::codex::login_command(&self.executable, self.profile.as_deref())
@@ -122,7 +128,7 @@ impl Client {
             Provider::Claude => {
                 crate::claude::login_command(&self.executable, self.profile.as_deref())
             }
-            Provider::Gemini => anyhow::bail!("이 제공사는 계정 추가를 지원하지 않습니다"),
+            Provider::Gemini => anyhow::bail!("This provider does not support adding accounts"),
         }
     }
 
@@ -134,7 +140,7 @@ impl Client {
         };
         ensure!(
             version.split_whitespace().any(|v| supported.contains(&v)),
-            "이 CLI 버전의 계정 등록은 지원하지 않습니다. 지원 버전: {}",
+            "Account registration is unsupported in this CLI version. Supported version: {}",
             supported.join(", ")
         );
         Ok(())
@@ -161,7 +167,7 @@ impl Client {
     ) -> Result<Discovery> {
         self.validate()?;
         if let Some(profile) = &self.profile {
-            ensure!(profile.is_dir(), "계정 프로필 폴더를 찾을 수 없습니다");
+            ensure!(profile.is_dir(), "The account profile folder was not found");
         }
         progress(ConnectionStage::CheckingLogin);
         let discovery = match self.provider {
@@ -195,7 +201,7 @@ impl Client {
             self.account
                 .as_deref()
                 .is_none_or(|id| id == discovery.account()),
-            "로그인 계정이 등록한 계정과 다릅니다. 연결을 확인하세요"
+            "The signed-in account differs from the registered account. Check the connection."
         );
         Ok(discovery)
     }

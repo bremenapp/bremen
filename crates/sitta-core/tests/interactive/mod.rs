@@ -26,7 +26,7 @@ fn model_decision_repair_survives_controller_restart_and_accepts_new_direction()
         let stopped = wait(&c, &p, |s| !s.running)?;
         assert!(!stopped.can_run);
         assert!(stopped.can_cancel);
-        assert!(stopped.status.as_deref().unwrap().contains("반복"));
+        assert!(stopped.status.as_deref().unwrap().contains("recurr"));
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
         drop(c);
         p.reopen()?;
@@ -35,7 +35,7 @@ fn model_decision_repair_survives_controller_restart_and_accepts_new_direction()
         assert!(!restored.can_run);
         assert!(restored.can_cancel);
         let status = restored.status.as_deref().unwrap();
-        assert!(status.contains("반복") && status.contains("assign responsibilities"));
+        assert!(status.contains("recurr") && status.contains("assign responsibilities"));
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
         if cancel {
             c.apply(Action::Cancel {
@@ -535,7 +535,7 @@ fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
         if outcome == "cancel" {
             assert_eq!(
                 c.snapshot()?.status.as_deref(),
-                Some("작업 실행을 취소했습니다")
+                Some("Task execution cancelled")
             );
         }
         if matches!(outcome, "cancel" | "cancel_store" | "decline") {
@@ -979,7 +979,7 @@ fn all_actions_require_the_controller_instance_that_displayed_them() -> Result<(
             .apply(action)
             .unwrap_err()
             .to_string()
-            .contains("이전 실행기"));
+            .contains("earlier runtime"));
     }
     assert_eq!(fresh.snapshot()?.revision, current.revision);
     assert!(p.store.report(p.task.id)?.attempts.is_empty());

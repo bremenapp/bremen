@@ -37,7 +37,7 @@ impl ClaudeAttempt {
                 .roles
                 .iter()
                 .find(|r| r.id == self.assignment.role)
-                .context("Claude 위임 역할이 팀에 없습니다")?;
+                .context("The delegated Claude role is not in the team")?;
             instructions.push_str(&format!(
                 "\nTeam instructions:\n{}\nRole {}:\n{}",
                 team.instructions, role.name, role.instructions
@@ -51,7 +51,7 @@ impl ClaudeAttempt {
                     .functions
                     .iter()
                     .find(|f| &f.id == id)
-                    .context("Claude 위임 기능이 팀에 없습니다")?;
+                    .context("The delegated Claude function is not in the team")?;
                 instructions.push_str(&format!(
                     "\nFunction {}:\n{}",
                     function.name, function.instructions
@@ -71,12 +71,12 @@ impl ClaudeAttempt {
         let agents = init
             .get("agents")
             .and_then(Value::as_array)
-            .context("Claude 하위 에이전트 구성이 없습니다")?;
+            .context("The Claude subagent configuration is missing")?;
         ensure!(
             agents.len() == 1
                 && agents[0]["name"] == NAME
                 && agents[0]["model"] == self.assignment.model.model,
-            "Claude 하위 에이전트 또는 모델 구성이 바뀌었습니다"
+            "The Claude subagent or model configuration changed"
         );
         Ok(())
     }
@@ -91,7 +91,7 @@ impl ClaudeAttempt {
                 .unwrap_or_else(|| "model-defined".into()),
             description: input["description"]
                 .as_str()
-                .unwrap_or("지원하지 않는 위임")
+                .unwrap_or("Unsupported delegation")
                 .chars()
                 .take(512)
                 .collect(),
@@ -114,13 +114,13 @@ impl ClaudeAttempt {
         };
         let id = id
             .as_str()
-            .context("Claude 하위 실행의 부모 번호가 잘못됐습니다")?;
+            .context("Invalid Claude child execution parent ID")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.native.tools.get(id).is_some_and(|t| is_tool(&t.name)
                     && t.permission == Some(true)
                     && valid_request(&t.input)),
-            "승인된 Claude 위임에 속하지 않는 하위 실행입니다"
+            "The child execution is not part of the approved Claude delegation"
         );
         Ok(Some(id.into()))
     }
@@ -130,17 +130,17 @@ impl ClaudeAttempt {
             .native
             .tools
             .get(key)
-            .context("Claude 승인에 해당하는 도구가 없습니다")?;
+            .context("The Claude approval has no matching tool")?;
         let agent = params.get("agent_id").and_then(Value::as_str);
         match &tool.parent {
             Some(parent) => ensure!(
                 agent.is_some_and(|id| self.native.children.get(id) == Some(parent))
                     && READ_TOOLS.contains(&tool.name.as_str()),
-                "Claude 하위 도구의 실행 번호 또는 권한이 다릅니다"
+                "The Claude child tool execution ID or permissions do not match"
             ),
             None => ensure!(
                 agent.is_none(),
-                "Claude 주 도구에 하위 실행 번호가 있습니다"
+                "The primary Claude tool has a child execution ID"
             ),
         }
         Ok(())
@@ -152,7 +152,7 @@ impl ClaudeAttempt {
             .tools
             .get(parent)
             .and_then(|t| t.run.as_ref())
-            .context("Claude 위임 기록이 없습니다")?;
+            .context("The Claude delegation record is missing")?;
         self.emit(ClaudeEvent::SubagentProgress {
             run_id: run.id,
             text,
@@ -161,7 +161,10 @@ impl ClaudeAttempt {
 
     pub(super) fn child_system(&mut self, store: &mut Store, value: &Value) -> Result<()> {
         let id = text(value, "task_id")?;
-        ensure!(id.len() <= 1024, "Claude 하위 실행 번호가 너무 깁니다");
+        ensure!(
+            id.len() <= 1024,
+            "The Claude child execution ID is too long"
+        );
         match text(value, "subtype")? {
             "task_started" => {
                 let parent = text(value, "tool_use_id")?;
@@ -169,7 +172,7 @@ impl ClaudeAttempt {
                     .native
                     .tools
                     .get_mut(parent)
-                    .context("Claude 하위 실행에 해당하는 위임이 없습니다")?;
+                    .context("The Claude child execution has no matching delegation")?;
                 ensure!(
                     is_tool(&tool.name)
                         && tool.permission == Some(true)
@@ -178,13 +181,16 @@ impl ClaudeAttempt {
                         && value["is_backgrounded"] == false
                         && value["spawn_depth"] == 1
                         && !self.native.children.contains_key(id),
-                    "Claude 하위 실행 구성이 승인과 다릅니다"
+                    "The Claude child execution configuration differs from the approval"
                 );
-                let run = tool.run.as_mut().context("Claude 위임 기록이 없습니다")?;
+                let run = tool
+                    .run
+                    .as_mut()
+                    .context("The Claude delegation record is missing")?;
                 let AgentTool::Subagent { provider_id, .. } = &mut run.tool else {
-                    anyhow::bail!("Claude 위임 종류가 다릅니다")
+                    anyhow::bail!("The Claude delegation type does not match")
                 };
-                ensure!(provider_id.is_none(), "Claude 위임이 두 번 시작됐습니다");
+                ensure!(provider_id.is_none(), "The Claude delegation started twice");
                 *provider_id = Some(id.into());
                 *run = store.record_agent_tool(run.clone())?;
                 self.native.children.insert(id.into(), parent.into());
@@ -201,7 +207,7 @@ impl ClaudeAttempt {
                     ensure!(
                         matches!(status, Some("completed" | "failed" | "killed" | "stopped"))
                             && value.pointer("/patch/is_backgrounded") != Some(&json!(true)),
-                        "종료된 Claude 하위 실행이 다시 활성화됐습니다"
+                        "A finished Claude child execution became active again"
                     );
                     return Ok(());
                 }
@@ -209,28 +215,28 @@ impl ClaudeAttempt {
                     .native
                     .children
                     .get(id)
-                    .context("알 수 없는 Claude 하위 실행 상태입니다")?
+                    .context("Unknown Claude child execution status")?
                     .clone();
                 ensure!(
                     value
                         .get("tool_use_id")
                         .is_none_or(|v| v.as_str() == Some(&parent)),
-                    "Claude 하위 상태의 위임 번호가 다릅니다"
+                    "The Claude child status has a different delegation ID"
                 );
                 ensure!(
                     value
                         .pointer("/patch/is_backgrounded")
                         .and_then(Value::as_bool)
                         != Some(true),
-                    "Claude 하위 실행이 배경으로 전환됐습니다"
+                    "The Claude child execution moved to the background"
                 );
                 if let Some(status) = status {
-                    self.child_progress(&parent, format!("하위 실행 상태 · {status}"))?;
+                    self.child_progress(&parent, format!("Child execution status · {status}"))?;
                 } else if value["subtype"] == "task_progress" {
-                    self.child_progress(&parent, "하위 실행 진행".into())?;
+                    self.child_progress(&parent, "Child execution progress".into())?;
                 }
             }
-            _ => anyhow::bail!("지원하지 않는 Claude 하위 실행 이벤트입니다"),
+            _ => anyhow::bail!("Unsupported Claude child execution event"),
         }
         Ok(())
     }
@@ -261,7 +267,7 @@ impl ClaudeAttempt {
                 .tools
                 .values()
                 .any(|t| t.parent.as_deref() == Some(key)),
-            "Claude 하위 도구가 종료되지 않았습니다"
+            "The Claude child tool has not stopped"
         );
         let output = value.get("tool_use_result");
         if let Some(output) = output {
@@ -274,13 +280,13 @@ impl ClaudeAttempt {
                         .is_none_or(|models| models.as_array().is_some_and(|models| models
                             .iter()
                             .all(|m| m.as_str() == Some(&self.assignment.model.model)))),
-                "Claude 하위 실행이 다른 모델을 사용했습니다"
+                "The Claude child execution used a different model"
             );
         }
         if allowed && block["is_error"] != true {
             ensure!(
                 output.and_then(|v| v.get("status")).and_then(Value::as_str) == Some("completed"),
-                "Claude 위임의 완료를 확인할 수 없습니다"
+                "Could not confirm Claude delegation completion"
             );
         }
         let run = self
@@ -290,7 +296,7 @@ impl ClaudeAttempt {
             .unwrap()
             .run
             .as_mut()
-            .context("Claude 위임 기록이 없습니다")?;
+            .context("The Claude delegation record is missing")?;
         let AgentTool::Subagent {
             provider_id,
             result,
@@ -304,7 +310,7 @@ impl ClaudeAttempt {
         if allowed && block["is_error"] != true {
             ensure!(
                 provider_id.is_some(),
-                "Claude 하위 실행의 시작을 확인할 수 없습니다"
+                "Could not confirm the Claude child execution start"
             );
         }
         if let Some(actual) = output
@@ -313,7 +319,7 @@ impl ClaudeAttempt {
         {
             ensure!(
                 provider_id.as_deref() == Some(actual),
-                "Claude 위임 결과의 실행 번호가 다릅니다"
+                "The Claude delegation result has a different execution ID"
             );
         }
         let content = &block["content"];

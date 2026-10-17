@@ -45,10 +45,13 @@ pub(crate) fn audit(
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
-        "quota_stop" => entry(TimelineKind::Waiting, "사용 한도에 도달해 응답 대기"),
+        "quota_stop" => entry(
+            TimelineKind::Waiting,
+            "Usage limit reached · awaiting response",
+        ),
         "limit_question" => {
             let question: crate::LimitQuestion = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Waiting, "사용 한도 · 응답 필요");
+            let mut e = entry(TimelineKind::Waiting, "Usage limit · response needed");
             e.detail = question.text();
             e
         }
@@ -58,26 +61,26 @@ pub(crate) fn audit(
                 TimelineKind::Task,
                 match choice {
                     crate::LimitChoice::ContinueTo100 => {
-                        "이 작업만 현재 구간의 100%까지 계속하기로 했습니다"
+                        "Authorized this task to continue to 100% of the current window"
                     }
-                    crate::LimitChoice::Wait => "리셋까지 기다리기를 선택했습니다",
-                    crate::LimitChoice::Switch { .. } => "다른 모델로 이어 가기를 선택했습니다",
-                    crate::LimitChoice::Stop => "한도 질문에서 멈추기를 선택했습니다",
+                    crate::LimitChoice::Wait => "Selected waiting until the usage reset",
+                    crate::LimitChoice::Switch { .. } => "Selected continuing with another model",
+                    crate::LimitChoice::Stop => "Selected stopping at the usage limit",
                 },
             )
         }
         "task_model_changed" => {
             let change: crate::TaskModelChange = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Handoff, "작업 모델 변경");
+            let mut e = entry(TimelineKind::Handoff, "Task model changed");
             e.payload = Some(TimelinePayload::TaskModelChanged);
             e.detail = format!(
-                "{}: {} → {}. 시작 구성은 유지합니다.",
+                "{}: {} → {}. The starting configuration is preserved.",
                 change.role, change.previous.model, change.model.model
             );
             e
         }
         "user_message" => {
-            let mut e = entry(TimelineKind::Task, "사용자 메시지");
+            let mut e = entry(TimelineKind::Task, "User message");
             let id = raw["id"].as_i64().context("missing message ID")?;
             e.detail = db.query_row(
                 "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
@@ -87,15 +90,17 @@ pub(crate) fn audit(
             e.reference = Some(TimelineReference::Message(id));
             e
         }
-        "user_messages_applied" => entry(TimelineKind::Task, "후속 메시지 반영"),
+        "user_messages_applied" => entry(TimelineKind::Task, "Follow-up messages applied"),
         "git_workspace_preparing" => {
-            let mut e = entry(TimelineKind::Task, "작업 요청 · 작업 공간 준비");
+            let mut e = entry(TimelineKind::Task, "Task request · preparing workspace");
+            e.payload = Some(TimelinePayload::TaskRequested);
             e.detail = store::task(db, task_id)?.request;
             e
         }
-        "git_workspace_ready" => entry(TimelineKind::Task, "작업 공간 준비 완료"),
+        "git_workspace_ready" => entry(TimelineKind::Task, "Workspace ready"),
         "created" => {
-            let mut e = entry(TimelineKind::Task, "작업 요청");
+            let mut e = entry(TimelineKind::Task, "Task request");
+            e.payload = Some(TimelinePayload::TaskRequested);
             e.detail = raw
                 .get("request")
                 .and_then(Value::as_str)
@@ -104,21 +109,25 @@ pub(crate) fn audit(
             e
         }
         "admitted" => {
-            let mut e = entry(TimelineKind::Assignment, "담당 에이전트 배정");
+            let mut e = entry(TimelineKind::Assignment, "Agent assigned");
             if attempt_id
                 .map(|id| source(db, id))
                 .transpose()?
                 .is_some_and(|s| s.provider == "google")
             {
-                e.detail = "Gemini 사고 기록은 각 모델 응답이 끝난 뒤 표시합니다. 파일 작업의 진행 설명과 최종 응답도 표시합니다.".into();
+                e.detail = "Gemini thought summaries appear after each model response ends. File operation progress and final responses are also shown.".into();
             }
             e
         }
         "stop_requested" | "command_stop_requested" | "user_cancelled" => {
-            entry(TimelineKind::Cleanup, "중단 요청 저장")
+            entry(TimelineKind::Cleanup, "Stop request saved")
         }
-        "user_resumed" => entry(TimelineKind::Task, "작업 재개"),
-        "workspace_reconciled" => entry(TimelineKind::Task, "현재 파일 상태 확인"),
+        "user_resumed" => {
+            let mut e = entry(TimelineKind::Task, "Task resumed");
+            e.payload = Some(TimelinePayload::TaskResumed);
+            e
+        }
+        "workspace_reconciled" => entry(TimelineKind::Task, "Current files checked"),
         "ended" => {
             let evidence: StopEvidence = serde_json::from_value(raw[1].clone())?;
             let mut e = entry(
@@ -128,22 +137,24 @@ pub(crate) fn audit(
                     TimelineKind::Error
                 },
                 if evidence.confirmed() {
-                    "실행 종료 확인"
+                    "Execution termination confirmed"
                 } else {
-                    "쓰기 종료 확인 필요"
+                    "Write termination confirmation needed"
                 },
             );
             let outcome: Outcome = serde_json::from_value(raw[0].clone())?;
             e.detail = match outcome {
-                Outcome::Succeeded => "에이전트 실행이 정상 종료되었습니다.",
-                Outcome::Failed => "에이전트 실행이 실패했습니다.",
-                Outcome::Fallback => "다음 실행으로 이어가기 위해 현재 실행을 종료했습니다.",
-                Outcome::Cancelled => "실행이 취소되었습니다.",
+                Outcome::Succeeded => "The agent execution completed successfully.",
+                Outcome::Failed => "The agent execution failed.",
+                Outcome::Fallback => {
+                    "The current execution ended to continue with the next execution."
+                }
+                Outcome::Cancelled => "Execution cancelled.",
             }
             .into();
             if !evidence.confirmed() {
                 e.detail.push_str(
-                    " 파일 쓰기가 모두 멈췄는지 확인할 때까지 다음 실행을 시작할 수 없습니다.",
+                    " The next execution cannot start until all file writes are confirmed stopped.",
                 );
             }
             e
@@ -157,14 +168,14 @@ pub(crate) fn audit(
                     TimelineKind::Error
                 },
                 if evidence.confirmed() {
-                    "종료 상태 재확인"
+                    "Recheck termination"
                 } else {
-                    "종료 확인 필요"
+                    "Termination confirmation needed"
                 },
             )
         }
         "completed" => {
-            let mut e = entry(TimelineKind::Result, "작업 완료");
+            let mut e = entry(TimelineKind::Result, "Task complete");
             e.reference = Some(TimelineReference::Verification(
                 raw.as_i64().context("missing verification identity")?,
             ));
@@ -184,9 +195,9 @@ pub(crate) fn audit(
                 |r| r.get(0),
             )?)?;
             let mut e = if run.publication.is_some() {
-                entry(TimelineKind::Tool, "게시 명령 시작")
+                entry(TimelineKind::Tool, "Publication command started")
             } else {
-                entry(TimelineKind::Check, "검사 시작")
+                entry(TimelineKind::Check, "Check started")
             };
             e.reference = Some(TimelineReference::Command(command_id));
             e
@@ -201,22 +212,22 @@ pub(crate) fn audit(
                 },
                 if run.publication.is_some() {
                     if kind == "command_admitted" {
-                        "게시 명령 준비"
+                        "Preparing publication command"
                     } else if run.outcome == Some(Outcome::Succeeded)
                         && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
                     {
-                        "게시 명령 정상 종료"
+                        "Publication command completed"
                     } else {
-                        "게시 명령 실패 또는 중단"
+                        "Publication command failed or stopped"
                     }
                 } else if kind == "command_admitted" {
-                    "검사 준비"
+                    "Preparing check"
                 } else if run.outcome == Some(Outcome::Succeeded)
                     && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
                 {
-                    "검사 명령 정상 종료"
+                    "Check command completed"
                 } else {
-                    "검사 실패 또는 중단"
+                    "Check failed or stopped"
                 },
             );
             e.reference = Some(TimelineReference::Command(run.id));
@@ -225,7 +236,7 @@ pub(crate) fn audit(
         }
         "pull_request_observed" => {
             let value: PullRequestObservation = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Task, "PR 상태 확인");
+            let mut e = entry(TimelineKind::Task, "PR status checked");
             e.detail = format!("{} · {}", value.pr.state, value.pr.url);
             e.reference = Some(TimelineReference::Tool(value.tool_id));
             e
@@ -233,28 +244,28 @@ pub(crate) fn audit(
         "publication" => {
             let value: GitPublication = serde_json::from_value(raw.clone())?;
             let mut e = if let Some(error) = &value.last_error {
-                let mut e = entry(TimelineKind::Error, "게시 확인 필요");
+                let mut e = entry(TimelineKind::Error, "Publication confirmation needed");
                 e.detail = error.clone();
                 e
             } else if value.cancelled {
-                entry(TimelineKind::Waiting, "게시 취소")
+                entry(TimelineKind::Waiting, "Publication cancelled")
             } else if let Some(pr) = &value.pull_request {
                 let mut e = entry(
                     TimelineKind::Result,
                     match pr.state.as_str() {
-                        "merged" => "PR 머지 확인",
-                        "closed" => "닫힌 PR 확인",
-                        _ => "PR 게시 확인",
+                        "merged" => "PR merge confirmed",
+                        "closed" => "Closed PR confirmed",
+                        _ => "PR publication confirmed",
                     },
                 );
                 e.detail = pr.url.clone();
                 e
             } else if let Some(commit) = &value.commit {
-                let mut e = entry(TimelineKind::Tool, "게시 커밋 확인");
+                let mut e = entry(TimelineKind::Tool, "Publication commit confirmed");
                 e.detail = commit.clone();
                 e
             } else {
-                entry(TimelineKind::Tool, "게시 준비")
+                entry(TimelineKind::Tool, "Preparing publication")
             };
             e.reference = Some(TimelineReference::Publication(value.id));
             e
@@ -262,19 +273,19 @@ pub(crate) fn audit(
         "agent_tool" => {
             let run: AgentToolRun = serde_json::from_value(raw.clone())?;
             let label = match run.status {
-                AgentToolStatus::Running => "실행 중",
-                AgentToolStatus::Completed => "완료",
-                AgentToolStatus::Failed => "실패",
-                AgentToolStatus::Declined => "거절",
+                AgentToolStatus::Running => "Running",
+                AgentToolStatus::Completed => "Complete",
+                AgentToolStatus::Failed => "Failed",
+                AgentToolStatus::Declined => "Denied",
             };
             let mut e = entry(
                 TimelineKind::Tool,
                 format!(
                     "{} · {label}",
                     match run.tool {
-                        AgentTool::Command { .. } => "명령",
-                        AgentTool::FileChange { .. } => "파일 변경",
-                        AgentTool::Subagent { .. } => "읽기 전용 하위 에이전트",
+                        AgentTool::Command { .. } => "Command",
+                        AgentTool::FileChange { .. } => "File changes",
+                        AgentTool::Subagent { .. } => "Read-only subagent",
                     }
                 ),
             );
@@ -296,9 +307,9 @@ pub(crate) fn audit(
             let mut e = entry(
                 TimelineKind::Error,
                 if raw["repeated"].as_bool() == Some(true) {
-                    "응답 오류 반복 · 후속 지시 대기"
+                    "Repeated response error · awaiting follow-up"
                 } else {
-                    "응답 보완 요청 · 같은 담당 모델이 계속"
+                    "Response repair requested · same assigned model continues"
                 },
             );
             e.detail = raw["reason"].as_str().unwrap_or_default().into();
@@ -308,10 +319,10 @@ pub(crate) fn audit(
             let mut e = if let Some(question) = raw["question"].as_str() {
                 entry(TimelineKind::Waiting, question)
             } else {
-                entry(TimelineKind::Handoff, "Lead 대화 작성 완료")
+                entry(TimelineKind::Handoff, "Lead conversation written")
             };
             if let Some(failure) = raw["failure"].as_str() {
-                e.detail = format!("대화 호출 실패로 Lead 원문을 사용했습니다: {failure}");
+                e.detail = format!("Used the Lead's original response because the conversation call failed: {failure}");
             }
             e
         }
@@ -322,9 +333,9 @@ pub(crate) fn audit(
                     let mut e = entry(
                         TimelineKind::Handoff,
                         if raw["continuing"].as_bool() == Some(true) {
-                            "같은 에이전트가 계속 작업"
+                            "The same agent continues"
                         } else {
-                            "다음 역할로 인계"
+                            "Handoff to the next role"
                         },
                     );
                     e.detail = format!(
@@ -337,17 +348,25 @@ pub(crate) fn audit(
                 Some("ask") => entry(
                     TimelineKind::Waiting,
                     if raw["response_pending"] == true {
-                        "사용자 질문 문장 작성 중"
+                        "Writing the user question"
                     } else {
-                        action["question"].as_str().unwrap_or("사용자 답변 대기")
+                        action["question"]
+                            .as_str()
+                            .unwrap_or("Awaiting user response")
                     },
                 ),
-                Some("publish") => entry(TimelineKind::Handoff, "검증된 결과의 PR 게시 요청 수락"),
-                Some("reply") => entry(TimelineKind::Handoff, "완료 결과에 대한 답변 수락"),
-                Some("check") => entry(TimelineKind::Handoff, "검사 실행 요청 수락"),
+                Some("publish") => entry(
+                    TimelineKind::Handoff,
+                    "Accepted PR publication request for verified results",
+                ),
+                Some("reply") => entry(
+                    TimelineKind::Handoff,
+                    "Accepted response for completed results",
+                ),
+                Some("check") => entry(TimelineKind::Handoff, "Accepted check execution request"),
                 Some("complete") => entry(
                     TimelineKind::Handoff,
-                    "완료 판단 수락 · 최종 상태 확인 대기",
+                    "Accepted completion assessment · awaiting final state confirmation",
                 ),
                 _ => anyhow::bail!("unknown accepted timeline action"),
             }
@@ -438,7 +457,10 @@ pub(crate) fn audit(
                 if assessment.limitations.is_empty() {
                     String::new()
                 } else {
-                    format!("\n\n미확인 범위: {}", assessment.limitations.join("; "))
+                    format!(
+                        "\n\nUnverified scope: {}",
+                        assessment.limitations.join("; ")
+                    )
                 }
             ))
         } else {

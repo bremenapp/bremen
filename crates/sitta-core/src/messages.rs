@@ -14,7 +14,7 @@ pub struct StaleMessageQuestion;
 
 impl std::fmt::Display for StaleMessageQuestion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("질문이 바뀌었습니다. 현재 질문을 확인한 뒤 다시 보내세요")
+        f.write_str("The question changed. Check the current question and send your answer again.")
     }
 }
 
@@ -85,8 +85,10 @@ pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
     let initial = db.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','cancelled')
         WHERE id=?1 AND (json_extract(initial_delivery,'$.state')='pending' OR json_type(initial_delivery,'$.state')='null')", [task_id])? != 0;
     if initial || !ids.is_empty() {
-        let mut e =
-            crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 취소");
+        let mut e = crate::timeline::entry(
+            crate::timeline::TimelineKind::Task,
+            "User message cancelled",
+        );
         e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
         crate::timeline::append(db, task_id, e)?;
     }
@@ -112,6 +114,86 @@ pub(crate) struct SendingMessages {
 }
 
 impl Store {
+    /// Compare the displayed text and queue state in the same write transaction
+    /// used by workflow delivery. Admission freezes already-applied input until
+    /// its writer has stopped; a stale prompt cannot cross the changed revision.
+    pub fn change_pending_message(
+        &mut self,
+        task_id: i64,
+        message_id: i64,
+        expected_text: &str,
+        text: Option<&str>,
+    ) -> Result<()> {
+        if let Some(text) = text {
+            ensure!(
+                !text.trim().is_empty() && text.len() <= MESSAGE_LIMIT,
+                "Message is empty or exceeds 16 KiB"
+            );
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_active(&tx, task_id)?;
+        let (client_id, old, reply_to, question, old_bytes, status): (String, String, Option<i64>, Option<String>, i64, String) = tx.query_row(
+            "SELECT client_id,text,reply_to,question,context_bytes,status FROM user_messages WHERE task_id=?1 AND id=?2 AND status IN ('pending','applied') AND context_bytes>0 AND delivery='pending' AND deleted=0",
+            params![task_id, message_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))
+            .optional()?.context("This message is no longer pending. Reload the task.")?;
+        ensure!(
+            old == expected_text,
+            "The message changed. Reload it before editing or deleting."
+        );
+        if status == "applied" {
+            let current = task(&tx, task_id)?;
+            ensure!(
+                current.state != crate::TaskState::Running,
+                "This message is being prepared for delivery. Try again after execution stops."
+            );
+            workspace_free(&tx, &current.workspace)?;
+            // Preparation may have read the old text before admission. Changing
+            // the same revision checked by admission makes that prompt unusable.
+            let mut flow = crate::orchestration::storage::read(&tx, task_id)?
+                .context("missing message workflow")?;
+            if matches!(
+                flow.active,
+                Some(crate::orchestration::ActiveStep::Dispatching)
+            ) {
+                flow.active = None;
+            }
+            crate::orchestration::storage::update(&tx, &mut flow)?;
+        }
+        let bytes = text
+            .map(|text| {
+                serde_json::to_vec(&(&client_id, text, reply_to, &question)).map(|v| v.len() + 192)
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let queued: i64 = tx.query_row("SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND (status='pending' OR (status='applied' AND id>?2))", params![task_id, consumed(&tx, task_id)?], |r|r.get(0))?;
+        ensure!(
+            queued - old_bytes + bytes as i64 <= CONTEXT_LIMIT as i64,
+            "Unconsumed messages exceed 64 KiB of context"
+        );
+        tx.execute("UPDATE user_messages SET text=?3,context_bytes=?4,status=?5,deleted=?6 WHERE task_id=?1 AND id=?2",
+            params![task_id,message_id,text.unwrap_or(""),bytes as i64,if text.is_some() { "pending" } else { "cancelled" },text.is_none()])?;
+        // Retained journal rows show current text after reload; the new receipt
+        // refreshes a cached earlier row without replaying it as a new message.
+        tx.execute("UPDATE timeline_entries SET data=json_set(data,'$.detail',?3) WHERE task_id=?1 AND json_extract(data,'$.reference.kind')='message' AND json_extract(data,'$.reference.id')=?2",
+            params![task_id,message_id,text.unwrap_or("")])?;
+        let mut entry = crate::timeline::entry(
+            crate::timeline::TimelineKind::Task,
+            if text.is_some() {
+                "Pending message edited"
+            } else {
+                "Pending message deleted"
+            },
+        );
+        entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery {
+            ids: vec![message_id],
+        });
+        crate::timeline::append(&tx, task_id, entry)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn record_message_sending(
         &mut self,
@@ -132,7 +214,7 @@ impl Store {
         if initial || !changed.is_empty() {
             let mut entry = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "사용자 메시지 전달 준비",
+                "Preparing user message delivery",
             );
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
             entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery {
@@ -173,7 +255,7 @@ impl Store {
         if initial || !ids.is_empty() {
             let mut e = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "사용자 메시지 전달 대기",
+                "User message pending delivery",
             );
             e.source = Some(crate::timeline::source(&tx, attempt_id)?);
             e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
@@ -202,8 +284,10 @@ impl Store {
                 params![task_id, id, attempt_id, at])? != 0 { changed.push(*id); }
         }
         if initial || !changed.is_empty() {
-            let mut entry =
-                crate::timeline::entry(crate::timeline::TimelineKind::Task, "사용자 메시지 전달");
+            let mut entry = crate::timeline::entry(
+                crate::timeline::TimelineKind::Task,
+                "User message delivered",
+            );
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
             entry.payload =
                 Some(crate::timeline::TimelinePayload::MessageDelivery { ids: changed });

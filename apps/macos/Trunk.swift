@@ -523,11 +523,11 @@ enum TrunkBuilder {
       if let reference = row.reference, reference.kind == .message {
         let id = reference.id
         // Queued follow-ups wait above the message box until delivered.
-        if input.messages[id]?.state == .pending { return nil }
+        if input.messages[id]?.state == .pending || input.messages[id]?.deleted == true { return nil }
         return .user(
-          id: row.id, text: row.detail, delivery: deliveryLabel(input.messages[id]?.state))
+          id: row.id, text: input.messages[id]?.text ?? row.detail, delivery: deliveryLabel(input.messages[id]?.state))
       }
-      if row.text == "작업 요청" || row.text.hasPrefix("작업 요청 ·") {
+      if row.payload == .taskRequested {
         let text = row.detail.isEmpty ? (input.task?.request ?? "") : row.detail
         return text.isEmpty
           ? nil
@@ -536,7 +536,7 @@ enum TrunkBuilder {
             delivery: input.task?.initial_delivery?.state == .pending
               ? "Not started" : deliveryLabel(input.task?.initial_delivery?.state))
       }
-      return row.text == "작업 재개" ? .notice(id: row.id, text: row.text) : nil
+      return row.payload == .taskResumed ? .notice(id: row.id, text: row.text) : nil
     case "waiting":
       return .notice(id: row.id, text: row.detail.isEmpty ? row.text : row.detail)
     case "error":

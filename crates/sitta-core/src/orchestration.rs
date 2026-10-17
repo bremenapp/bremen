@@ -52,7 +52,7 @@ fn candidate_failed(
 ) -> Result<()> {
     let mut event = crate::timeline::entry(
         crate::timeline::TimelineKind::Error,
-        "현재 후보로 작업을 이어갈 수 없음",
+        "Cannot continue with the current candidate",
     );
     event.detail = format!("{model}: {error:#}");
     if let Some(attempt) = attempt {
@@ -772,14 +772,14 @@ fn model_step(
             let client = clients
                 .iter()
                 .find(|c| c.matches(&candidate.model))
-                .context("선택한 계정이 연결되지 않았습니다")?;
+                .context("The selected account is not connected")?;
             ensure!(
                 clients
                     .iter()
                     .filter(|c| c.matches(&candidate.model))
                     .count()
                     == 1,
-                "선택한 계정의 연결이 중복되어 있습니다"
+                "The selected account has duplicate connections"
             );
             store.refresh_policy(flow.task_id, &mut current_policy)?;
             let discovery = client.discover_with_credits(
@@ -889,11 +889,18 @@ fn model_step(
                             },
                         )?;
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
-                        return Ok(if store.apply_pending_messages(flow)? {
-                            Status::Advanced
-                        } else {
-                            Status::Interrupted
-                        });
+                        if store.apply_pending_messages(flow)? {
+                            return Ok(Status::Advanced);
+                        }
+                        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                            return Ok(Status::Interrupted);
+                        }
+                        if let Some(limit) = store.quota_stop(attempt.id)? {
+                            flow.active = Some(ActiveStep::Dispatching);
+                            store.save_workflow(flow)?;
+                            return store.ask_limit(flow, catalog, &limit);
+                        }
+                        return continue_after_withdrawn_message(store, flow);
                     }
                     if session.between_turns() || (is_conversation && session.turns_started() == 0)
                     {
@@ -1100,6 +1107,16 @@ fn model_step(
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 return Ok(Status::Interrupted);
             }
+            if session.message_handoff_requested()
+                && store.attempt(attempt.id)?.stop_requested == Some(Outcome::Fallback)
+                && store.quota_stop(attempt.id)?.is_none()
+                && terminal != Terminal::Failed
+            {
+                // A queued follow-up can be deleted after it has already stopped
+                // further tool admission. Keep the old decision discarded and let
+                // the same assignment inspect the completed work before continuing.
+                return continue_after_withdrawn_message(store, flow);
+            }
             let decision = match decision {
                 Ok(value) => value,
                 Err(error) => {
@@ -1154,6 +1171,13 @@ fn model_step(
         return conversation::finish(store, flow, None, Err(error));
     }
     Err(error)
+}
+
+fn continue_after_withdrawn_message(store: &mut Store, flow: &mut Workflow) -> Result<Status> {
+    flow.active = None;
+    flow.feedback = "The queued follow-up was withdrawn after interrupting further execution. Continue the existing request from the saved artifacts and actual tool results. Some proposed actions may not have run; do not replay completed actions or reuse an interrupted decision.".into();
+    store.save_workflow(flow)?;
+    Ok(Status::Advanced)
 }
 
 fn run_model(
@@ -1372,11 +1396,9 @@ fn prompt(
         .map(|id| store.verification(flow.task_id, id))
         .transpose()?;
     let snapshot = handoff.team.as_ref().context("task team is missing")?;
-    let recommendation = crate::recommendations::prompt_input(&handoff.task, snapshot)?
-        .map(|(instructions, input)| (instructions.to_owned(), input));
-    let instructions = prompt::instructions(flow, request, snapshot, recommendation.is_some())?;
+    let instructions = prompt::instructions(flow, request, snapshot)?;
     let mut entries = Vec::new();
-    if recommendation.is_none() {
+    {
         for entry in std::fs::read_dir(&handoff.task.workspace)?.take(256) {
             let entry = entry?;
             entries.push(entry.file_name().to_string_lossy().into_owned());
@@ -1392,10 +1414,7 @@ fn prompt(
         .collect();
     // Keep task evidence intact; project execution settings instead of sending
     // the discovery catalog, policy and historical configuration to the model.
-    let mut team = prompt_team(snapshot);
-    if let Some((instructions, _)) = &recommendation {
-        team["instructions"] = json!(format!("{instructions}\nUse recommendation.roles and recommendation.catalog as the recommendation input; handoff.team.roles is only the execution team."));
-    }
+    let team = prompt_team(snapshot);
     let handoff = json!({"task":handoff.task,"checkpoint":handoff.checkpoint,
         "previous_attempt":handoff.previous_attempt,"team":team});
     let execution = json!({"role":request.role,"function":request.function,
@@ -1424,32 +1443,6 @@ fn prompt(
         } else {
             json!({"reason":repair.reason, "rejected_response":repair.rejected_response})
         };
-    }
-    if let Some((_, input)) = recommendation {
-        context["recommendation"] = input;
-        let fields = context.as_object_mut().unwrap();
-        fields.remove("workspace_root_entries");
-        fields.remove("root_listing_may_be_partial");
-        for key in [
-            "previous_response",
-            "responsibilities",
-            "verified_checks",
-            "completed_followup",
-            "pull_request",
-            "historical_publication",
-            "last_command",
-        ] {
-            if fields.get(key).is_some_and(serde_json::Value::is_null) {
-                fields.remove(key);
-            }
-        }
-        if fields["recent_native_tools"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        {
-            fields.remove("recent_native_tools");
-            fields.remove("native_tool_context_is_partial");
-        }
     }
     let context = serde_json::to_string(&context)?;
     check_context_size(&context)?;

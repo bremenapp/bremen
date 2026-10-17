@@ -192,7 +192,7 @@ fn recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow() -> Result<()
     wait(&live, &p, |s| !s.running)?;
     respond(&mut second, &mut p, &prompt, true)?;
     let lost = wait(&second, &p, |s| !s.running)?;
-    assert!(lost.status.unwrap().contains("대상이 바뀌었습니다"));
+    assert!(lost.status.unwrap().contains("target changed"));
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
     Ok(())
 }

@@ -30,8 +30,8 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .map(|(_, version)| version);
     ensure!(
         version.is_some_and(|v| CLI_VERSIONS.contains(&v)),
-        "Codex {}의 인증·과금·권한 프로토콜은 지원하지 않습니다. 지원 버전: {}",
-        version.unwrap_or("버전 확인 불가"),
+        "Codex {} uses an unsupported authentication, billing or permission protocol. Supported version: {}",
+        version.unwrap_or("version unavailable"),
         CLI_VERSIONS.join(", ")
     );
     // Query the server's PID, not the launcher's: npm and shell wrappers may

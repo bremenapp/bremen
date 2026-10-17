@@ -51,7 +51,7 @@ pub(super) fn usage_since(total: &Usage, baseline: &[Usage]) -> Result<Usage> {
             (Some(value), Some(old)) => {
                 ensure!(
                     value >= old,
-                    "Claude 재개 사용량이 저장된 누적값보다 작습니다"
+                    "Resumed Claude usage is lower than the saved cumulative usage"
                 );
                 Ok(Some(value - old))
             }
@@ -76,7 +76,7 @@ pub(super) fn usage_since(total: &Usage, baseline: &[Usage]) -> Result<Usage> {
                 total.currency == before.currency
                     && total.basis == before.basis
                     && total.micros >= before.micros,
-                "Claude 재개 비용의 누적값이나 기준이 바뀌었습니다"
+                "The cumulative Claude cost or its baseline changed after resuming"
             );
             Some(Cost {
                 micros: total.micros - before.micros,

@@ -9,23 +9,25 @@ pub(super) fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .with_context(|| format!("Claude 필드가 없습니다: {key}"))
+        .with_context(|| format!("Missing Claude field: {key}"))
 }
 pub(super) fn account(v: &Value) -> Result<(String, String)> {
-    let a = v.get("account").context("Claude 계정 정보가 없습니다")?;
+    let a = v
+        .get("account")
+        .context("Claude account information is missing")?;
     ensure!(
         text(a, "apiProvider")? == "firstParty",
-        "Claude 구독 로그인이 필요합니다"
+        "Sign in with a Claude subscription"
     );
     ensure!(
         a.get("apiKeySource")
             .is_none_or(|v| v.is_null() || v.as_str() == Some("none")),
-        "Claude API 과금 경로는 지원하지 않습니다"
+        "Claude API billing is unsupported"
     );
     let plan = text(a, "subscriptionType")?;
     ensure!(
         matches!(plan, "Claude Pro" | "Claude Max"),
-        "검증하지 않은 Claude 구독 유형입니다"
+        "Unverified Claude subscription type"
     );
     // The SDK exposes email and organization, not a stable opaque user ID.
     // Keep only a namespaced digest; never persist the identifying fields.
@@ -49,31 +51,31 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
     let items = v
         .get("models")
         .and_then(Value::as_array)
-        .context("Claude 모델 목록이 없습니다")?;
+        .context("The Claude model list is missing")?;
     ensure!(
         !items.is_empty() && items.len() <= 256,
-        "Claude 모델 목록의 크기가 잘못됐습니다"
+        "Invalid Claude model list size"
     );
     items
         .iter()
         .map(|m| {
             let supports_effort = m
                 .get("supportsEffort")
-                .map(|value| value.as_bool().context("Claude 추론 강도가 잘못됐습니다"))
+                .map(|value| value.as_bool().context("Invalid Claude effort"))
                 .transpose()?;
             let efforts = m
                 .get("supportedEffortLevels")
                 .map(|value| {
                     value
                         .as_array()
-                        .context("Claude 추론 강도가 잘못됐습니다")?
+                        .context("Invalid Claude effort")?
                         .iter()
                         .map(|value| {
                             value
                                 .as_str()
                                 .filter(|level| !level.trim().is_empty())
                                 .map(String::from)
-                                .context("Claude 추론 강도가 잘못됐습니다")
+                                .context("Invalid Claude effort")
                         })
                         .collect::<Result<Vec<_>>>()
                 })
@@ -95,7 +97,7 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
                             .len()
                             == efforts.len()
                 },
-                "Claude 추론 강도가 잘못됐습니다"
+                "Invalid Claude effort"
             );
             Ok(ClaudeModel {
                 supports_fast: m.get("supportsFastMode").and_then(Value::as_bool) == Some(true),
@@ -182,21 +184,21 @@ impl ClaudeQuota {
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
-            "Claude 계정·제품이 일치하지 않습니다"
+            "The Claude account or product does not match"
         );
         ensure!(
             (!self.blocked || self.exhaustion_only) && self.unsupported.is_empty(),
-            "Claude 한도가 차단됐거나 해석할 수 없는 구간이 있습니다"
+            "Claude usage is blocked or a usage window could not be interpreted"
         );
         let rule = p
             .models
             .iter()
             .find(|m| m.model == a.model)
-            .context("Claude 모델 정책이 없습니다")?;
+            .context("The Claude model policy is missing")?;
         for name in ["300m", "10080m"] {
             ensure!(
                 rule.limits.iter().any(|l| l.window == name),
-                "Claude 5시간·주간 상한이 모두 필요합니다"
+                "Both the Claude five-hour and weekly usage caps are required"
             );
         }
         ensure!(
@@ -206,7 +208,7 @@ impl ClaudeQuota {
                     && o.bucket.provider == a.model.provider
                     && o.bucket.product == a.model.product
                     && rule.limits.iter().any(|l| l.window == o.bucket.window)),
-            "Claude 한도에 대응하는 정책이 없습니다"
+            "The Claude usage limit has no matching policy"
         );
         if a.selection
             .as_ref()
@@ -214,13 +216,13 @@ impl ClaudeQuota {
         {
             ensure!(
                 p.allow_claude_credits && self.credits_enabled == Some(true),
-                "Claude Fast의 usage credits 가용 여부를 확인할 수 없습니다"
+                "Could not verify usage credit availability for Claude Fast"
             );
         }
         let extra = self
             .overage
             .as_ref()
-            .context("Claude 추가 과금 상태를 확인할 수 없습니다")?;
+            .context("Could not verify Claude additional billing status")?;
         ensure!(
             (extra.disabled || (p.allow_claude_credits && self.credits_enabled == Some(true)))
                 && extra.observed_ms <= now
@@ -229,7 +231,7 @@ impl ClaudeQuota {
                     .limits
                     .iter()
                     .all(|l| now - extra.observed_ms <= l.max_age_ms),
-            "Claude 추가 과금이 켜졌거나 상태 갱신이 필요합니다"
+            "Claude additional billing is enabled or its status needs refreshing"
         );
         let admission = authorize(p, a, &self.observations, now);
         if self.blocked {
@@ -246,7 +248,7 @@ impl ClaudeQuota {
             });
             ensure!(
                 exhausted,
-                "Claude 한도가 차단됐거나 해석할 수 없는 구간이 있습니다"
+                "Claude usage is blocked or a usage window could not be interpreted"
             );
         }
         admission?;
@@ -361,7 +363,7 @@ fn observation(
 ) -> Result<QuotaObservation> {
     ensure!(
         used.is_finite() && (0.0..=100.0).contains(&used) && reset > 0,
-        "Claude 한도 값이 잘못됐습니다"
+        "Invalid Claude usage limit value"
     );
     Ok(QuotaObservation {
         bucket: Bucket {
@@ -379,17 +381,17 @@ fn observation(
 pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     ensure!(
         v.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
-        "Claude 구독 한도를 조회할 수 없습니다"
+        "Could not query Claude subscription limits"
     );
     ensure!(
         matches!(
             v.get("subscription_type").and_then(Value::as_str),
             Some("pro" | "max")
         ),
-        "Claude 구독 과금 경로가 아닙니다"
+        "This is not a Claude subscription billing path"
     );
     let q = v.get("rate_limits").and_then(Value::as_object).context(
-        "Claude 구독 한도 조회 결과가 없습니다. 사용률과 리셋 시각을 다시 조회해야 합니다",
+        "Claude subscription limit results are missing. Refresh usage percentages and reset times.",
     )?;
     let mut result = ClaudeQuota {
         plan: v
@@ -399,11 +401,13 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         ..ClaudeQuota::default()
     };
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
-        let w = q.get(name).context("Claude 필수 한도 구간이 없습니다")?;
+        let w = q
+            .get(name)
+            .context("A required Claude usage window is missing")?;
         let used = w
             .get("utilization")
             .and_then(Value::as_f64)
-            .context("Claude 사용률이 없습니다")?;
+            .context("The Claude usage percentage is missing")?;
         let dormant = name == "five_hour"
             && used == 0.0
             && w.get("resets_at") == Some(&Value::Null)
@@ -462,7 +466,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                 // rows equivalent to the two supported account-wide meters.
                 let rows = value
                     .as_array()
-                    .context("Claude 한도 행 형식이 잘못됐습니다")?;
+                    .context("Invalid Claude usage limit row format")?;
                 let mut seen = std::collections::BTreeSet::new();
                 for row in rows {
                     let kind = text(row, "kind")?;
@@ -474,7 +478,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                             continue;
                         }
                     };
-                    ensure!(seen.insert(key), "Claude 한도 행이 중복됐습니다");
+                    ensure!(seen.insert(key), "Duplicate Claude usage limit row");
                     if !row.get("scope").is_none_or(Value::is_null)
                         || row.get("group").and_then(Value::as_str) != Some(group)
                     {
@@ -484,7 +488,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                     let percent = row
                         .get("percent")
                         .and_then(Value::as_f64)
-                        .context("Claude 한도 행에 사용률이 없습니다")?;
+                        .context("The Claude usage limit row has no usage percentage")?;
                     if result
                         .observations
                         .iter()
@@ -505,7 +509,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                         .expect("required meter parsed above");
                     ensure!(
                         legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
-                        "Claude 한도 행과 구간의 리셋 시각이 다릅니다"
+                        "The Claude usage limit row and window have different reset times"
                     );
                     legacy.used_percent = legacy.used_percent.max(observed.used_percent);
                     legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
@@ -687,21 +691,21 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
     let windows = v
         .get("unifiedWindows")
         .and_then(Value::as_object)
-        .context("Claude 복합 한도 이벤트가 없습니다")?;
+        .context("The combined Claude usage limit event is missing")?;
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
         let w = windows
             .get(name)
-            .context("Claude 이벤트에 필수 구간이 없습니다")?;
+            .context("A required usage window is missing from the Claude event")?;
         let used = w
             .get("utilization")
             .and_then(Value::as_f64)
             .filter(|n| (0.0..=1.0).contains(n))
-            .context("Claude 이벤트 사용률 단위가 잘못됐습니다")?;
+            .context("Invalid Claude event usage unit")?;
         let reset = w
             .get("resetsAt")
             .and_then(Value::as_i64)
             .and_then(|s| s.checked_mul(1000))
-            .context("Claude 이벤트 리셋이 없습니다")?;
+            .context("The Claude event reset time is missing")?;
         result
             .observations
             .push(observation(account, key, used * 100.0, reset, now)?);
@@ -742,29 +746,29 @@ pub(super) fn usage(session: &str, v: &Value) -> Result<Vec<Usage>> {
     let data = v
         .get("modelUsage")
         .and_then(Value::as_object)
-        .context("Claude 모델별 사용량이 없습니다")?;
-    ensure!(data.len() <= 256, "Claude 사용량 모델 수가 잘못됐습니다");
+        .context("Per-model Claude usage is missing")?;
+    ensure!(data.len() <= 256, "Invalid Claude usage model count");
     data.iter()
         .map(|(model, m)| {
             let num = |key| {
                 m.get(key)
                     .and_then(Value::as_i64)
                     .filter(|n| *n >= 0)
-                    .with_context(|| format!("Claude 토큰 값이 없습니다: {key}"))
+                    .with_context(|| format!("Missing Claude token value: {key}"))
             };
             let cached = num("cacheReadInputTokens")?;
             let created = num("cacheCreationInputTokens")?;
             let input = num("inputTokens")?
                 .checked_add(cached)
                 .and_then(|n| n.checked_add(created))
-                .context("Claude 입력 토큰 값이 잘못됐습니다")?;
+                .context("Invalid Claude input token value")?;
             let cost = match m.get("costUSD").filter(|v| !v.is_null()) {
                 None => None,
                 Some(v) => {
                     let n = v
                         .as_f64()
                         .filter(|n| n.is_finite() && *n >= 0.0 && *n < (i64::MAX as f64) / 1e6)
-                        .context("Claude 비용 추정값이 잘못됐습니다")?;
+                        .context("Invalid Claude cost estimate")?;
                     Some(Cost {
                         currency: "USD".into(),
                         micros: (n * 1e6).round() as i64,

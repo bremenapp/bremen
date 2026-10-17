@@ -1874,7 +1874,9 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     p.mode("version-0.159.3");
     let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
     assert!(error.to_string().contains("0.159.3"));
-    assert!(error.to_string().contains("지원 버전: 0.159.0, 0.159.2"));
+    assert!(error
+        .to_string()
+        .contains("Supported version: 0.159.0, 0.159.2"));
 }
 
 #[test]

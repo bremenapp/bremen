@@ -169,7 +169,7 @@ fn model_decision_repair_preserves_artifacts_and_execution_across_reopen() -> Re
         assert!(page
             .entries
             .iter()
-            .any(|e| e.text.contains("응답 보완 요청")));
+            .any(|e| e.text.contains("Response repair requested")));
         assert!(!page
             .entries
             .iter()
@@ -260,7 +260,7 @@ fn model_decision_repair_stops_repeated_categories_even_when_errors_cycle() -> R
         if i < 2 {
             assert_eq!(status, flow::Status::Advanced);
         } else {
-            assert!(matches!(status, flow::Status::Paused(ref s) if s.contains("반복")));
+            assert!(matches!(status, flow::Status::Paused(ref s) if s.contains("recurr")));
         }
     }
     p.reopen()?;
@@ -371,6 +371,6 @@ fn model_decision_repair_save_failure_does_not_release_dispatch_or_publish_respo
         .timeline(p.task.id, None, 200)?
         .entries
         .iter()
-        .any(|e| e.text.contains("응답 보완 요청")));
+        .any(|e| e.text.contains("Response repair requested")));
     Ok(())
 }

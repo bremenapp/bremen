@@ -69,7 +69,7 @@ impl NativeState {
                 && self.approvals.is_empty()
                 && self.waiting.is_empty()
                 && self.bridge.empty(),
-            "Gemini 이전 도구가 종료되지 않았습니다"
+            "The previous Gemini tool has not stopped"
         );
         self.stop_seen = false;
         self.command_seen = false;
@@ -131,13 +131,13 @@ impl GeminiAttempt {
             .models
             .iter()
             .find(|r| r.model == self.assignment.model)
-            .context("Gemini 모델 정책이 없습니다")?;
+            .context("The Gemini model policy is missing")?;
         let age = rule
             .limits
             .iter()
             .map(|l| l.max_age_ms)
             .min()
-            .context("Gemini 한도 정책이 없습니다")?;
+            .context("The Gemini usage limit policy is missing")?;
         let stale = self
             .state
             .quota
@@ -163,45 +163,45 @@ impl GeminiAttempt {
     pub(super) fn native_step(&mut self, store: &mut Store, step: &Value) -> Result<()> {
         let index = step["step_index"]
             .as_u64()
-            .context("Gemini 도구 단계 번호가 없습니다")?;
+            .context("The Gemini tool step number is missing")?;
         let name = if step["step_type"] == "finish" {
             "finish"
         } else {
             text(step, "tool_name")?
         };
-        ensure!(
-            TOOLS.contains(&name),
-            "허용하지 않은 Gemini 도구입니다: {name}"
-        );
+        ensure!(TOOLS.contains(&name), "Unauthorized Gemini tool: {name}");
         ensure!(
             !self.turn_closed(),
-            "종료 확인 뒤 Gemini 도구가 도착했습니다"
+            "A Gemini tool arrived after termination confirmation"
         );
         if let Some(info) = step.get("tool_info") {
-            ensure!(info["name"] == name, "Gemini 도구 이름이 바뀌었습니다");
+            ensure!(info["name"] == name, "The Gemini tool name changed");
         }
         if name == "invoke_subagent" && step["state"] != "ACTIVE" {
             return self.finish_spawn(store, index, step);
         }
         let native = self.native.as_mut().unwrap();
-        ensure!(!native.stop_seen, "Gemini 종료 훅 뒤 도구가 도착했습니다");
+        ensure!(
+            !native.stop_seen,
+            "A Gemini tool arrived after the termination hook"
+        );
         match text(step, "state")? {
             "ACTIVE" => {
                 let parameters = step
                     .pointer("/tool_info/parameters")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                ensure!(parameters.is_object(), "Gemini 도구 인수가 잘못됐습니다");
+                ensure!(parameters.is_object(), "Invalid Gemini tool arguments");
                 if let Some(previous) = native.tools.get(&index) {
                     ensure!(
                         previous.name == name && previous.parameters == parameters,
-                        "Gemini 실행 중 도구가 바뀌었습니다"
+                        "The Gemini tool changed during execution"
                     );
                     return Ok(());
                 }
                 ensure!(
                     native.tools.len() < 64 && native.last_started.is_none_or(|last| index > last),
-                    "Gemini 도구가 중복됐거나 보관 한도를 넘었습니다"
+                    "Duplicate Gemini tool or tool retention limit exceeded"
                 );
                 native.last_started = Some(index);
                 native.tools.insert(
@@ -219,18 +219,18 @@ impl GeminiAttempt {
                 let mut tool = native
                     .tools
                     .remove(&index)
-                    .context("Gemini 도구 결과에 해당하는 시작이 없습니다")?;
-                ensure!(tool.name == name, "Gemini 도구 결과 이름이 바뀌었습니다");
+                    .context("The Gemini tool result has no matching start")?;
+                ensure!(tool.name == name, "The Gemini tool result name changed");
                 if name != "finish" {
                     ensure!(
                         step.pointer("/tool_info/parameters") == Some(&tool.parameters),
-                        "Gemini 도구 결과의 인수가 바뀌었습니다"
+                        "The Gemini tool result arguments changed"
                     );
                 }
                 let failed = step["state"] == "ERROR";
                 ensure!(
                     tool.permission == Some(true) || failed,
-                    "승인 없이 Gemini 도구가 실행됐습니다"
+                    "A Gemini tool ran without approval"
                 );
                 if let Some(i) = native
                     .approvals
@@ -299,7 +299,7 @@ impl GeminiAttempt {
                     self.emit(GeminiEvent::Tool(run))?;
                 }
             }
-            _ => anyhow::bail!("검증하지 않은 Gemini 도구 상태입니다"),
+            _ => anyhow::bail!("Unverified Gemini tool status"),
         }
         Ok(())
     }
@@ -315,7 +315,7 @@ impl GeminiAttempt {
                 self.state.turn_status == Some(TurnStatus::Running)
                     && !self.state.protocol_failed
                     && !self.turn_closed(),
-                "Gemini 훅이 실행 중인 턴에 속하지 않습니다"
+                "The Gemini hook does not belong to the active turn"
             );
             let post = value.get("postToolUse");
             let hook = post.unwrap_or(&value);
@@ -337,7 +337,7 @@ impl GeminiAttempt {
                     && hook["artifactDirectoryPath"] == json!(brain)
                     && hook["transcriptPath"]
                         == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
-                "Gemini 훅의 계정 실행·모델·작업 경로가 다릅니다"
+                "The Gemini hook account, execution, model or workspace does not match"
             );
             if post.is_some() {
                 // Parent completion is already supplied by the stream. Only
@@ -356,7 +356,7 @@ impl GeminiAttempt {
                     value["executionNum"].as_u64() == Some(0)
                         && value["fullyIdle"].is_boolean()
                         && value["terminationReason"].is_string(),
-                    "Gemini 종료 훅을 확인할 수 없습니다"
+                    "Could not verify the Gemini termination hook"
                 );
                 let native = self.native.as_mut().unwrap();
                 // Pipe and socket delivery may be reordered. Wait until all
@@ -374,7 +374,7 @@ impl GeminiAttempt {
                 }
                 ensure!(
                     !native.stop_seen && native.approvals.is_empty(),
-                    "Gemini 종료 훅이 중복됐거나 승인이 남아 있습니다"
+                    "Duplicate Gemini termination hook or outstanding approval"
                 );
                 native.stop_seen = true;
                 self.state.fully_idle = value["fullyIdle"] == true;
@@ -384,17 +384,17 @@ impl GeminiAttempt {
             }
             let index = value["stepIdx"]
                 .as_u64()
-                .context("Gemini 승인 단계 번호가 없습니다")?;
+                .context("The Gemini approval step number is missing")?;
             let name = text(&value["toolCall"], "name")?;
             ensure!(
                 TOOLS.contains(&name),
-                "허용하지 않은 Gemini 훅 도구입니다: {name}"
+                "Unauthorized Gemini hook tool: {name}"
             );
             let native = self.native.as_mut().unwrap();
             let Some(tool) = native.tools.get_mut(&index) else {
                 ensure!(
                     native.last_started.is_none_or(|last| index > last),
-                    "Gemini 훅이 종료된 도구를 가리킵니다"
+                    "The Gemini hook refers to a finished tool"
                 );
                 native.waiting.push((channel, value));
                 continue;
@@ -402,7 +402,7 @@ impl GeminiAttempt {
             let input = value
                 .pointer("/toolCall/args")
                 .filter(|v| v.is_object())
-                .context("Gemini 승인 인수가 없습니다")?;
+                .context("Gemini approval arguments are missing")?;
             ensure!(
                 tool.name == name
                     && tool.input.is_none()
@@ -412,7 +412,7 @@ impl GeminiAttempt {
                         .unwrap()
                         .iter()
                         .all(|(k, v)| input.get(k).is_some_and(|full| parameter_matches(v, full))),
-                "Gemini 도구와 승인 인수가 다르거나 중복됐습니다"
+                "Gemini tool and approval arguments differ or are duplicated"
             );
             tool.input = Some(input.clone());
             if name == "finish" {
@@ -499,17 +499,17 @@ impl GeminiAttempt {
         let native = self
             .native
             .as_mut()
-            .context("Gemini native 실행이 아닙니다")?;
+            .context("This is not a native Gemini execution")?;
         let index = native
             .approvals
             .iter()
             .position(|r| r == request)
-            .context("Gemini 승인이 현재 요청과 일치하지 않습니다")?;
+            .context("The Gemini approval does not match the current request")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.state.turn_id.as_deref() == Some(&request.turn_id)
                 && !self.state.protocol_failed,
-            "Gemini 승인 턴이 종료됐습니다"
+            "The Gemini approval turn has ended"
         );
         let stopping = store.attempt(self.state.attempt_id)?.stop_requested;
         if stopping.is_some() {
@@ -518,8 +518,11 @@ impl GeminiAttempt {
         let tool = native
             .tools
             .get(&request.step)
-            .context("Gemini 승인 도구가 없습니다")?;
-        let input = tool.input.as_ref().context("Gemini 승인 인수가 없습니다")?;
+            .context("The Gemini approval tool is missing")?;
+        let input = tool
+            .input
+            .as_ref()
+            .context("Gemini approval arguments are missing")?;
         let writes = matches!(
             tool.name.as_str(),
             "write_to_file" | "replace_file_content" | "multi_replace_file_content"
@@ -658,17 +661,20 @@ impl GeminiAttempt {
     }
 
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
-        ensure!(self.native.is_some(), "Gemini native 실행이 아닙니다");
+        ensure!(
+            self.native.is_some(),
+            "This is not a native Gemini execution"
+        );
         ensure!(
             self.native_turn_quiet(),
-            "Gemini native 도구 종료를 확인할 수 없습니다"
+            "Could not confirm native Gemini tool termination"
         );
         store.agent_turn_tools(
             self.state.attempt_id,
             self.state
                 .turn_id
                 .as_deref()
-                .context("Gemini 턴 번호가 없습니다")?,
+                .context("The Gemini turn number is missing")?,
         )
     }
     /// After `settle_native`, lets the same attempt start another turn. The
@@ -679,7 +685,7 @@ impl GeminiAttempt {
             .state
             .turn_id
             .clone()
-            .context("Gemini 턴 번호가 없습니다")?;
+            .context("The Gemini turn number is missing")?;
         if !self.state.deferred_turns.contains(&turn) {
             self.state.deferred_turns.push(turn);
         }
@@ -693,7 +699,7 @@ impl GeminiAttempt {
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
                 && receipt.external_writers_stopped
                 && !receipt.detail.trim().is_empty(),
-            "Gemini 외부 쓰기 종료를 확인할 수 없습니다"
+            "Could not confirm that Gemini external writes have stopped"
         );
         self.state.settled_turn = self.state.turn_id.clone();
         self.state.deferred_turns.clear();

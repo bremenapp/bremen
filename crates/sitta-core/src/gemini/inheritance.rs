@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub(super) fn settings(workspace: &Path, profile: &Path, reader: bool) -> Result<String> {
-    let home = PathBuf::from(std::env::var_os("HOME").context("사용자 홈 경로가 없습니다")?);
+    let home =
+        PathBuf::from(std::env::var_os("HOME").context("The user home directory is unavailable")?);
     let (rules, skills) = sources(workspace, &home);
     Ok(format!(
         "inheritCustomizations: false\ninheritMcp: false\nrules: {}\nskills: {}\nhooks: {}\nagents: {}\nplugins: []\nmcpServers: []\n",

@@ -125,7 +125,7 @@ fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage(
     assert!(timeline
         .entries
         .iter()
-        .any(|e| e.text.contains("하위 에이전트")));
+        .any(|e| e.text.to_lowercase().contains("subagent")));
 }
 
 #[test]

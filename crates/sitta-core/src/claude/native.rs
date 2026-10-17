@@ -67,11 +67,13 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
 }
 
 pub(super) fn validate_rules(value: &Value) -> Result<()> {
-    let state = value.get("state").context("Claude 권한 규칙이 없습니다")?;
+    let state = value
+        .get("state")
+        .context("Claude permission rules are missing")?;
     let rules = state
         .get("rules")
         .and_then(Value::as_array)
-        .context("Claude 권한 규칙이 없습니다")?;
+        .context("Claude permission rules are missing")?;
     ensure!(
         state
             .get("errors")
@@ -83,7 +85,7 @@ pub(super) fn validate_rules(value: &Value) -> Result<()> {
                 && r.get("source").and_then(Value::as_str) == Some("flagSettings")
                 && r.get("rule").and_then(Value::as_str) == Some(name)
                 && r.get("notInEffect").and_then(Value::as_bool) != Some(true))),
-        "Claude 도구별 승인 규칙이 적용되지 않았습니다"
+        "Claude did not apply the per-tool approval rules"
     );
     Ok(())
 }
@@ -113,7 +115,7 @@ pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == names.len(),
-        "Claude 도구 구성이 승인 범위를 벗어났습니다: {:?}",
+        "The Claude tool configuration exceeds the approved scope: {:?}",
         names
             .iter()
             .take(32)
@@ -129,7 +131,7 @@ pub(super) fn validate_mcp(value: &Value) -> Result<bool> {
             .get("mcpServers")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty),
-        "Claude 외부 MCP가 활성화됐습니다"
+        "External Claude MCP tools are enabled"
     );
     Ok(true)
 }
@@ -195,19 +197,19 @@ impl ClaudeAttempt {
         let parent = self.child_parent(value)?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running),
-            "Claude 응답이 현재 실행에 속하지 않습니다"
+            "The Claude response does not belong to the current execution"
         );
         if let Some(model) = value.pointer("/message/model").and_then(Value::as_str) {
             ensure!(
                 model == self.assignment.model.model,
-                "Claude가 다른 모델로 응답했습니다"
+                "Claude responded with a different model"
             );
         }
         self.completed_display(value)?;
         let blocks = value
             .pointer("/message/content")
             .and_then(Value::as_array)
-            .context("Claude 응답 내용이 없습니다")?;
+            .context("The Claude response has no content")?;
         for block in blocks {
             if block.get("type").and_then(Value::as_str) != Some("tool_use") {
                 if let (Some(parent), Some(text)) =
@@ -219,7 +221,7 @@ impl ClaudeAttempt {
             }
             ensure!(
                 !self.turn_closed(),
-                "종료 확인 뒤 Claude 도구가 도착했습니다"
+                "A Claude tool arrived after termination confirmation"
             );
             let name = text(block, "name")?;
             if !(TOOLS.contains(&name) || subagents::is_tool(name))
@@ -228,22 +230,22 @@ impl ClaudeAttempt {
                 self.state.external_writers_possible = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.interrupt(store, Outcome::Fallback)?;
-                anyhow::bail!("허용하지 않은 Claude 도구입니다: {name}");
+                anyhow::bail!("Unauthorized Claude tool: {name}");
             }
             let id = text(block, "id")?;
             let input = block
                 .get("input")
                 .filter(|v| v.is_object())
-                .context("Claude 도구 인수가 없습니다")?;
+                .context("Claude tool arguments are missing")?;
             ensure!(
                 serde_json::to_vec(input)?.len() <= 256 * 1024,
-                "Claude 도구 인수가 너무 큽니다"
+                "Claude tool arguments are too large"
             );
             ensure!(
                 id.len() <= 1024
                     && self.native.tools.len() < 64
                     && !self.native.tools.contains_key(id),
-                "Claude 도구 요청이 중복됐거나 보관 한도를 넘었습니다"
+                "Duplicate Claude tool request or tool retention limit exceeded"
             );
             let workspace = store
                 .task(store.attempt(self.state.attempt_id)?.task_id)?
@@ -251,7 +253,10 @@ impl ClaudeAttempt {
             let tool = match name {
                 "Bash" => {
                     let command = text(input, "command")?;
-                    ensure!(command.len() <= 64 * 1024, "Claude 명령이 너무 큽니다");
+                    ensure!(
+                        command.len() <= 64 * 1024,
+                        "The Claude command is too large"
+                    );
                     Some(AgentTool::Command {
                         command: command.into(),
                         directory: workspace.to_string_lossy().into(),
@@ -286,7 +291,7 @@ impl ClaudeAttempt {
                             .state
                             .turn_id
                             .clone()
-                            .context("Claude 턴 번호가 없습니다")?,
+                            .context("The Claude turn number is missing")?,
                         item_id: id.into(),
                         status: AgentToolStatus::Running,
                         tool,
@@ -333,7 +338,7 @@ impl ClaudeAttempt {
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.state.isolation_verified
                 && !self.state.protocol_failed,
-            "Claude 도구 요청이 현재 주 실행에 속하지 않습니다"
+            "The Claude tool request does not belong to the current primary execution"
         );
         let key = text(params, "tool_use_id")?;
         self.check_child_permission(key, params)?;
@@ -341,7 +346,7 @@ impl ClaudeAttempt {
             .native
             .tools
             .get(key)
-            .context("Claude 응답과 승인 요청이 일치하지 않습니다")?;
+            .context("The Claude response does not match the approval request")?;
         ensure!(
             tool.name == text(params, "tool_name")?
                 && params.get("input") == Some(&tool.input)
@@ -352,7 +357,7 @@ impl ClaudeAttempt {
                     .and_then(Value::as_str)
                     == Some(key))
                 && self.native.approvals.len() < 64,
-            "Claude 승인 요청이 바뀌었거나 중복됐습니다"
+            "The Claude approval request changed or was duplicated"
         );
         let request = ClaudeApproval {
             identity: crate::identity::fresh()?,
@@ -362,7 +367,7 @@ impl ClaudeAttempt {
                 .state
                 .turn_id
                 .clone()
-                .context("Claude 턴 번호가 없습니다")?,
+                .context("The Claude turn number is missing")?,
             params: params.clone(),
         };
         self.native.approvals.push(request.clone());
@@ -405,12 +410,12 @@ impl ClaudeAttempt {
             .approvals
             .iter()
             .position(|p| p == request)
-            .context("Claude 승인이 현재 요청과 일치하지 않습니다")?;
+            .context("The Claude approval does not match the current request")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.state.turn_id.as_deref() == Some(&request.turn_id)
                 && !self.state.protocol_failed,
-            "Claude 승인 턴이 종료됐습니다"
+            "The Claude approval turn has ended"
         );
         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
             self.interrupt(store, outcome)?;
@@ -423,7 +428,7 @@ impl ClaudeAttempt {
             .native
             .tools
             .get(key)
-            .context("Claude 도구가 없습니다")?;
+            .context("The Claude tool is missing")?;
         // The launch profile confines read-only shell calls to private runtime
         // writes. File edits and background execution remain unavailable.
         if (!self.assignment.writes_workspace && matches!(tool.name.as_str(), "Write" | "Edit"))
@@ -440,9 +445,9 @@ impl ClaudeAttempt {
         }
         let allow = decision == ApprovalDecision::Approve;
         let denial = if tool.name == "Skill" {
-            "Sitta에서 이 스킬의 안전한 실행 구성을 확인하지 못했습니다. 모델·권한·별도 실행 설정이 없는 사용자·프로젝트 스킬만 호출할 수 있습니다."
+            "Sitta could not verify a safe execution configuration for this skill. Only user and project skills without model overrides, permission grants or separate execution settings can run."
         } else {
-            "Sitta에서 이 도구 실행을 허용하지 않았습니다"
+            "Sitta did not authorize this tool execution"
         };
         let response = if allow {
             json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
@@ -521,10 +526,10 @@ impl ClaudeAttempt {
             .native
             .tools
             .get_mut(text(value, "tool_use_id")?)
-            .context("Claude 거절에 해당하는 도구가 없습니다")?;
+            .context("The Claude denial has no matching tool")?;
         ensure!(
             tool.name == text(value, "tool_name")? && tool.permission != Some(true),
-            "Claude 도구 거절이 기존 승인과 다릅니다"
+            "The Claude tool denial differs from the existing approval"
         );
         tool.permission = Some(false);
         Ok(())
@@ -540,7 +545,7 @@ impl ClaudeAttempt {
                     .get(text(value, "tool_use_id")?)
                     .is_some_and(|tool| tool.parent.as_deref()
                         == value.get("parent_tool_use_id").and_then(Value::as_str)),
-            "Claude 진행 이벤트에 해당하는 실행 중 도구가 없습니다"
+            "The Claude progress event has no matching active tool"
         );
         Ok(())
     }
@@ -556,7 +561,7 @@ impl ClaudeAttempt {
             }
             ensure!(
                 !self.turn_closed(),
-                "종료 확인 뒤 Claude 도구 결과가 도착했습니다"
+                "A Claude tool result arrived after termination confirmation"
             );
             let key = text(block, "tool_use_id")?;
             self.finish_subagent(key, value, block)?;
@@ -564,15 +569,18 @@ impl ClaudeAttempt {
                 .native
                 .tools
                 .remove(key)
-                .context("Claude 도구 결과에 해당하는 요청이 없습니다")?;
-            ensure!(tool.parent == parent, "Claude 도구 결과의 부모가 다릅니다");
+                .context("The Claude tool result has no matching request")?;
+            ensure!(
+                tool.parent == parent,
+                "The Claude tool result has a different parent"
+            );
             let failed = block
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             ensure!(
                 tool.permission == Some(true) || (tool.permission == Some(false) && failed),
-                "승인 없이 Claude 도구가 실행됐습니다"
+                "A Claude tool ran without approval"
             );
             if tool.run.is_none() {
                 let status = if tool.permission != Some(true) {
@@ -595,7 +603,7 @@ impl ClaudeAttempt {
             if output.is_some_and(|o| o.get("backgroundTaskId").is_some_and(|v| !v.is_null())) {
                 self.state.external_writers_possible = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
-                anyhow::bail!("Claude 배경 명령의 종료를 확인할 수 없습니다");
+                anyhow::bail!("Could not confirm Claude background command termination");
             }
             if let Some(run) = &mut tool.run {
                 run.status = if tool.permission != Some(true) {
@@ -643,7 +651,7 @@ impl ClaudeAttempt {
             self.state.native_tools
                 && self.state.turn_status.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running),
-            "Claude 턴이 아직 종료되지 않았습니다"
+            "The Claude turn has not ended"
         );
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
@@ -654,14 +662,14 @@ impl ClaudeAttempt {
                 && self.native.tools.is_empty()
                 && self.native.children.is_empty()
                 && self.native.stop_requests.is_empty(),
-            "Claude 도구 종료를 확인할 수 없습니다"
+            "Could not confirm Claude tool termination"
         );
         store.agent_turn_tools(
             self.state.attempt_id,
             self.state
                 .turn_id
                 .as_deref()
-                .context("Claude 턴 번호가 없습니다")?,
+                .context("The Claude turn number is missing")?,
         )
     }
     /// A settled or deferred turn accepts no further tool activity.
@@ -693,13 +701,13 @@ impl ClaudeAttempt {
     pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
         ensure!(
             self.native_turn_quiet(),
-            "Claude 턴 종료를 확인할 수 없습니다"
+            "Could not confirm Claude turn termination"
         );
         let turn = self
             .state
             .turn_id
             .clone()
-            .context("Claude 턴 번호가 없습니다")?;
+            .context("The Claude turn number is missing")?;
         if !self.state.deferred_turns.contains(&turn) {
             self.state.deferred_turns.push(turn);
         }
@@ -722,7 +730,7 @@ impl ClaudeAttempt {
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
                 && receipt.external_writers_stopped
                 && !receipt.detail.trim().is_empty(),
-            "Claude 외부 쓰기 종료를 확인할 수 없습니다"
+            "Could not confirm that Claude external writes have stopped"
         );
         self.state.settled_turn = self.state.turn_id.clone();
         self.state.deferred_turns.clear();
