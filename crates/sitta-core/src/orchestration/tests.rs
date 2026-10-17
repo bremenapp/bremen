@@ -10,7 +10,7 @@ fn parse_action(action: serde_json::Value, team: &ExecutionSnapshot) -> Result<D
 
 #[test]
 fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Result<()> {
-    let mut config = ExecutionConfig::recommended("Proposals", &[], &[])?;
+    let mut config = ExecutionConfig::new("Proposals")?;
     config.preferences = ExecutionPreferences {
         speed: Default::default(),
         model: Preference::Fixed(ModelId {
@@ -126,7 +126,7 @@ fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Resu
 
 #[test]
 fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<()> {
-    let mut config = ExecutionConfig::recommended("Prompt team", &[], &[])?;
+    let mut config = ExecutionConfig::new("Prompt team")?;
     let model = ModelId {
         provider: "fixture".into(),
         account: "local".into(),
@@ -230,7 +230,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
 
 #[test]
 fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() -> Result<()> {
-    let mut config = ExecutionConfig::recommended("Legacy team", &[], &[])?;
+    let mut config = ExecutionConfig::new("Legacy team")?;
     config.roles[0].required = true;
     config.roles[0].functions = vec!["legacy".into()];
     config.functions = vec![ExecutionFunction {
@@ -542,136 +542,6 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
     let (followup, _, _) = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?;
     assert!(followup.contains("including Git and GitHub tools"));
     assert!(followup.contains("Existing user instructions authorize their scope"));
-    Ok(())
-}
-
-#[test]
-fn recommendation_prompt_keeps_constraints_without_development_context() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir(&workspace)?;
-    std::fs::write(
-        workspace.join("unrelated-project-file"),
-        "not recommendation input",
-    )?;
-    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
-    let model = ModelId {
-        provider: "openai".into(),
-        account: "fixture".into(),
-        product: "codex".into(),
-        model: "fixture-model".into(),
-    };
-    let catalog = vec![ModelCapabilities {
-        model: model.clone(),
-        effort: EffortSupport::Levels(vec!["high".into()]),
-        speeds: vec![Speed::Standard],
-        unavailable_efforts: vec![],
-        unavailable_speeds: vec![],
-    }];
-    let task = store.create_role_recommendation_task(&workspace, model, "high".into(), &catalog)?;
-    let team = store.task_execution_snapshot(task.id)?;
-    let request =
-        ModelRequest::configured(&team, "orchestrator", None, &task.request, "recommend")?;
-    let mut flow = store.start_workflow(task.id, request)?;
-    store.send_message(task.id, "preference", "Keep each role's current speed.")?;
-    store.apply_pending_messages(&mut flow)?;
-    let (text, command, ids) = prompt(&store, &flow, &flow.source)?;
-    let (instructions, data) = text.split_once("Task data:\n").unwrap();
-    let data: serde_json::Value = serde_json::from_str(data)?;
-    assert!(command.is_none());
-    assert_eq!(ids, vec![flow.user_message.unwrap()]);
-    assert_eq!(
-        data["recommendation"]["catalog"],
-        serde_json::to_value(&catalog)?
-    );
-    let roles = store.roles()?;
-    for (received, saved) in data["recommendation"]["roles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(&roles)
-    {
-        assert_eq!(
-            received["reference"],
-            serde_json::to_value(saved.reference)?
-        );
-        for field in [
-            "name",
-            "instructions",
-            "model",
-            "effort",
-            "speed",
-            "requires_computer_use",
-            "functions",
-        ] {
-            assert_eq!(
-                received["definition"][field],
-                serde_json::to_value(&saved.definition)?[field]
-            );
-        }
-        assert_eq!(
-            received["tool_unavailability"],
-            serde_json::to_value(saved)?["tool_unavailability"]
-        );
-        assert!(received["definition"].get("symbol").is_none());
-    }
-    assert_eq!(
-        data["recommendation"]["roles"].as_array().unwrap().len(),
-        roles.len()
-    );
-    assert!(data.get("workspace_root_entries").is_none());
-    assert!(!text.contains("unrelated-project-file"));
-    assert!(!instructions.contains("gh pr view"));
-    assert!(!instructions.contains("native development tools"));
-    assert!(!instructions.contains("structured_output"));
-    assert!(instructions.contains("Only its structured user-choice flow"));
-    assert!(instructions.contains("execution cleanup"));
-    assert!(instructions.contains("requires_review"));
-    assert!(text.contains("Keep each role's current speed."));
-    assert!(!data["handoff"]["team"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("Sitta role recommendation input:"));
-    assert!(data["handoff"]["team"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("Never apply settings yourself"));
-    let mut gemini = flow.source.clone();
-    gemini.model.provider = "google".into();
-    gemini.model.product = "antigravity-cli".into();
-    let (gemini_prompt, _, _) = prompt(&store, &flow, &gemini)?;
-    assert!(gemini_prompt.contains("structured_output.summary"));
-    assert!(!gemini_prompt.contains("run_command"));
-
-    // Projection preserves the saved availability claim rather than replacing
-    // it with the current adapter's computed availability.
-    let mut snapshot = team.clone();
-    let marker = "\nSitta role recommendation input:\n";
-    let (instructions, saved) = snapshot.config.instructions.split_once(marker).unwrap();
-    let mut saved: serde_json::Value = serde_json::from_str(saved)?;
-    saved["roles"][0]["tool_unavailability"] = json!("saved capability restriction");
-    snapshot.config.instructions = format!("{instructions}{marker}{saved}");
-    let (_, projected) = crate::recommendations::prompt_input(&task, &snapshot)?.unwrap();
-    assert_eq!(
-        projected["roles"][0]["tool_unavailability"],
-        "saved capability restriction"
-    );
-    snapshot.config.instructions = "An ordinary task with the same display name.".into();
-    assert!(crate::recommendations::prompt_input(&task, &snapshot)?.is_none());
-
-    // A rejected proposal and its reason must survive the reduced input too.
-    flow.decision_repair = Some(DecisionRepair::new(
-        None,
-        1,
-        &crate::proposal::Rejected {
-            issue: crate::proposal::Issue::MissingPlan,
-            reason: "Missing role".into(),
-        },
-        "rejected recommendation",
-    ));
-    let (repair, _, _) = prompt(&store, &flow, &flow.source)?;
-    assert!(repair.contains("Missing role"));
-    assert!(repair.contains("rejected recommendation"));
     Ok(())
 }
 
@@ -2048,7 +1918,7 @@ mod shared_notes;
 
 #[test]
 fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
-    let mut config = ExecutionConfig::starter("All roles".into(), &[], &[], true)?;
+    let mut config = ExecutionConfig::starter("All roles".into(), true)?;
     assert_eq!(config.roles[4].id, "computer_use");
     assert_eq!(config.roles[4].symbol, RoleSymbol::Cursor);
     config.preferences.effort = Preference::Fixed("high".into());
@@ -2128,5 +1998,56 @@ fn next_instruction_is_cleared_when_a_new_execution_is_claimed() -> Result<()> {
         .unwrap()
         .next_instruction
         .is_none());
+    Ok(())
+}
+
+#[test]
+fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let id = f.flow.task_id;
+    f.store.send_message(id, "editable", "old instruction")?;
+    f.store
+        .send_message(id, "newer", "preserve newer instruction")?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    let messages = f.store.user_messages(id, 0, 10)?;
+    let message = messages[0].id;
+    let newer = messages[1].id;
+    f.store.claim_workflow(&mut f.flow)?;
+    let stale = f.flow.clone();
+    f.store
+        .change_pending_message(id, message, "old instruction", Some("new instruction"))?;
+    let mut current = f.store.workflow(id)?.unwrap();
+    assert!(current.revision > stale.revision && current.active.is_none());
+    assert_eq!(f.store.pending_messages(id)?, 1);
+    assert!(f.store.claim_workflow(&mut stale.clone()).is_err());
+    f.store.apply_pending_messages(&mut current)?;
+    let Action::Model { request } = &current.action else {
+        unreachable!()
+    };
+    let (input, _, ids) = prompt(&f.store, &current, request)?;
+    assert!(input.contains("new instruction") && !input.contains("old instruction"));
+    assert_eq!(ids, vec![message, newer]);
+    assert!(input.contains("preserve newer instruction"));
+    // Admission freezes captured text even before the provider has received it.
+    f.store.db.execute(
+        "INSERT INTO leases(workspace,task_id,attempt_id) SELECT ?1,?2,max(id) FROM attempts WHERE task_id=?2",
+        rusqlite::params![f.store.task(id)?.workspace.to_str(), id],
+    )?;
+    assert!(f
+        .store
+        .change_pending_message(id, message, "new instruction", None)
+        .is_err());
+    // A new queued message was never in that prompt, so remains editable.
+    f.store.send_message(id, "later", "queued later")?;
+    let later = f.store.user_messages(id, newer, 10)?[0].id;
+    f.store
+        .change_pending_message(id, later, "queued later", Some("changed later"))?;
+    f.store
+        .db
+        .execute("DELETE FROM leases WHERE task_id=?1", [id])?;
+    f.store
+        .change_pending_message(id, message, "new instruction", None)?;
+    let (input, _, ids) = prompt(&f.store, &f.store.workflow(id)?.unwrap(), request)?;
+    assert!(!input.contains("new instruction") && !ids.contains(&message));
     Ok(())
 }

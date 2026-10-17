@@ -1057,7 +1057,7 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
         task.id,
         entry(
             TimelineKind::Handoff,
-            "완료 판단 수락 · 최종 상태 확인 대기",
+            "Accepted completion assessment · awaiting final state confirmation",
         ),
     )
     .unwrap();
@@ -1084,7 +1084,7 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        33
+        34
     );
     let reader = TimelineReader::open(&path).unwrap();
     let after = reader.page(task.id, None, 100).unwrap();
@@ -1096,6 +1096,52 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
     let reopened = Store::open(&path).unwrap();
     assert_eq!(
         serde_json::to_value(reopened.timeline(task.id, None, 100).unwrap()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn request_and_resume_events_have_stable_kinds_and_upgrade_preserves_text() {
+    let (root, store, task) = project();
+    for event in ["git_workspace_preparing", "user_resumed"] {
+        store::audit(&store.db, task.id, None, event, &()).unwrap();
+    }
+    let page = store.timeline(task.id, None, 100).unwrap();
+    assert!(matches!(
+        page.entries[0].payload,
+        Some(TimelinePayload::TaskRequested)
+    ));
+    assert!(matches!(
+        page.entries[1].payload,
+        Some(TimelinePayload::TaskRequested)
+    ));
+    assert!(matches!(
+        page.entries[2].payload,
+        Some(TimelinePayload::TaskResumed)
+    ));
+    for caption in ["작업 요청", "작업 요청 · 작업 공간 준비", "작업 재개"] {
+        append(&store.db, task.id, entry(TimelineKind::Task, caption)).unwrap();
+    }
+    let mut provider = entry(TimelineKind::Task, "작업 요청");
+    provider.source = Some(TimelineSource {
+        attempt_id: 1,
+        role: "orchestrator".into(),
+        function: None,
+        provider: "openai".into(),
+        model: "model".into(),
+    });
+    append(&store.db, task.id, provider).unwrap();
+    let before = serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap();
+    store.db.pragma_update(None, "user_version", 32).unwrap();
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let mut expected = before;
+    for i in [3, 4] {
+        expected["entries"][i]["payload"] = serde_json::json!({"kind":"task_requested"});
+    }
+    expected["entries"][5]["payload"] = serde_json::json!({"kind":"task_resumed"});
+    assert_eq!(
+        serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap(),
         expected
     );
 }

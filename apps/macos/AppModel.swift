@@ -14,9 +14,6 @@ final class AppModel: ObservableObject {
   private var refreshScheduled = false
   @Published var home: HomeReply?
   @Published var cliConnectionErrors: [String: String] = [:]
-  @Published var roleRecommendation: RoleRecommendationPreview?
-  @Published var roleRecommendationTask: Int64?
-  @Published private(set) var recommendationReadyTask: Int64?
   @Published var control: ControlSnapshot?
   @Published var report: TaskUsageReport?
   private var reportRevision: Int64?
@@ -303,19 +300,10 @@ final class AppModel: ObservableObject {
       guard row.kind == "task", let reference = row.reference, reference.kind == .message,
         timeline.messages[reference.id]?.state == .pending
       else { return nil }
-      return (row.id, row.detail)
+      return (row.id, timeline.messages[reference.id]?.text ?? row.detail)
     }
-    if waiting.map(\.id) != queued.map(\.id) { queued = waiting }
-    var rows = timeline.rows
-    if timeline.task?.request.hasPrefix("역할별 모델 추천\n") == true {
-      struct Draft: Decodable { let roles: [RoleRecommendationPreview.Choice] }
-      for index in rows.indices where rows[index].kind == "answer" {
-        if let data = rows[index].text.data(using: .utf8),
-          let draft = try? JSONDecoder().decode(Draft.self, from: data), !draft.roles.isEmpty {
-          rows[index].text = "역할별 모델 추천안을 작성했습니다. ‘역할 추천 확인’에서 추천 이유를 읽고 원하는 항목을 적용하세요."
-        }
-      }
-    }
+    if !waiting.elementsEqual(queued, by: { $0.id == $1.id && $0.text == $1.text }) { queued = waiting }
+    let rows = timeline.rows
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
       checks: timeline.checks, messages: timeline.messages)
@@ -379,8 +367,6 @@ final class AppModel: ObservableObject {
     }
     if page.capture_unfinished { historyNotice = "The end of the last run may not have been saved." }
     timeline.apply(page)
-    recommendationReadyTask = page.task.state == "Completed"
-      && page.task.request.hasPrefix("역할별 모델 추천\n") ? page.task.id : nil
     if events != timeline.rows { events = timeline.rows }
     rebuildTrunk()
     if let selected { loadExecution(selected, session: value.control.session) }
@@ -553,47 +539,30 @@ final class AppModel: ObservableObject {
   }
   /// Save per-window ceilings keyed by policy provider (openai, anthropic,
   /// google). One request runs at a time, so providers are saved in sequence.
-  func setLimits(_ changes: [(provider: String, limits: [String: Double])]) {
+  func setLimits(_ changes: [(provider: String, account: String?, limits: [String: Double])]) {
     guard let first = changes.first else { return }
     let client =
       ["openai": "codex", "anthropic": "claude", "google": "gemini"][first.provider] ?? first.provider
-    submit(NativeRequests.SetLimits(provider: client, limits: first.limits)) {
+    submit(NativeRequests.SetLimits(provider: client, account: first.account, limits: first.limits)) {
       self.updateHome($0)
       self.setLimits(Array(changes.dropFirst()))
     }
   }
-  func recommendRoles(identity: JSON, effort: JSON, done: @escaping @MainActor @Sendable () -> Void) {
-    do {
-      let identity = try JSONDecoder().decode(ModelIdentity.self, from: JSONEncoder().encode(identity))
-      let effort = try JSONDecoder().decode(Effort.self, from: JSONEncoder().encode(effort))
-      submit(NativeRequests.RecommendRoles(model: identity, effort: effort)) { value in
-        self.roleRecommendation = nil
-        self.roleRecommendationTask = nil
-        self.adoptCreated(value, request: "", done: {})
-        done()
-      }
-    } catch { self.error = error.localizedDescription }
-  }
-  func previewRoleRecommendations(_ task: Int64) {
-    roleRecommendation = nil
-    roleRecommendationTask = nil
-    submit(NativeRequests.RoleRecommendations(task_id: task)) { value in
-      self.roleRecommendationTask = task
-      self.roleRecommendation = value
-      self.loadCrews()
-    }
-  }
-  func applyRoleRecommendation(_ choice: RoleRecommendationPreview.Choice) {
-    guard let task = roleRecommendationTask, let preview = roleRecommendation else { return }
-    submit(NativeRequests.ApplyRoleRecommendation(task_id: task, revision: preview.revision, role: choice.role)) { _ in
-      self.loadCrews()
-      self.refreshHome()
-    }
-  }
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
-  func beginConnection(_ provider: String) {
-    submit(NativeRequests.BeginConnection(provider: provider, max_percent: 90)) { self.updateHome($0) }
+  func beginConnection(_ provider: String, account: String? = nil) {
+    submit(NativeRequests.BeginConnection(provider: provider, account: account, max_percent: 90)) {
+      self.updateHome($0)
+    }
+  }
+  // Registers another account under its own CLI profile; retrying passes that profile.
+  func beginAccountLogin(_ provider: String, label: String, profile: String? = nil) {
+    submit(NativeRequests.BeginAccountLogin(provider: provider, label: label, profile: profile)) {
+      self.updateHome($0)
+    }
+  }
+  func cancelConnection() {
+    submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
   }
   func setProviderCredits(_ provider: String, _ allowed: Bool) {
     submit(NativeRequests.SetProviderCredits(provider: provider, allowed: allowed)) { self.updateHome($0) }

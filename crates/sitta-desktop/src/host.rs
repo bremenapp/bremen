@@ -100,18 +100,6 @@ pub(super) enum Request {
     },
     Crews {},
     Roles {},
-    RecommendRoles {
-        model: ModelId,
-        effort: Effort,
-    },
-    RoleRecommendations {
-        task_id: i64,
-    },
-    ApplyRoleRecommendation {
-        task_id: i64,
-        revision: i64,
-        role: RoleRef,
-    },
     Teams {},
     CreateRole {
         definition: RoleDefinition,
@@ -171,7 +159,7 @@ pub(super) enum Request {
         id: i64,
     },
     CreateTask {
-        project: PathBuf,
+        project: Option<PathBuf>,
         #[serde(default)]
         mode: WorkspaceMode,
         #[serde(default)]
@@ -180,7 +168,7 @@ pub(super) enum Request {
         request: String,
     },
     CreateCrewTask {
-        project: PathBuf,
+        project: Option<PathBuf>,
         #[serde(default)]
         mode: WorkspaceMode,
         #[serde(default)]
@@ -189,7 +177,7 @@ pub(super) enum Request {
         request: String,
     },
     CreateTaskWithRoles {
-        project: PathBuf,
+        project: Option<PathBuf>,
         #[serde(default)]
         mode: WorkspaceMode,
         #[serde(default)]
@@ -331,7 +319,7 @@ impl AppHost {
     pub(super) fn open(directory: &Path) -> Result<Self> {
         ensure!(
             directory.is_absolute(),
-            "앱 저장 위치는 절대 경로여야 합니다"
+            "The app storage path must be absolute"
         );
         fs::DirBuilder::new()
             .recursive(true)
@@ -349,19 +337,19 @@ impl AppHost {
         // protect individual writers from other tools opening the same database.
         ensure!(
             unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "이 저장소를 사용하는 Sitta 앱이 이미 실행 중입니다"
+            "Another Sitta instance is already using this store"
         );
         let config_path = directory.join("settings.json");
         let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {
             ensure!(
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
-                "앱 설정 파일이 너무 큽니다"
+                "The app settings file is too large"
             );
             let mut value: Value = serde_json::from_slice(&fs::read(config_path)?)?;
             // Retire rollback metadata without rewriting saved clients or tasks.
             let legacy_clients = value
                 .as_object_mut()
-                .context("앱 설정 형식이 잘못됐습니다")?
+                .context("Invalid app settings format")?
                 .remove("previous_clients")
                 .is_some();
             let new_credit_fields = value
@@ -379,7 +367,7 @@ impl AppHost {
         };
         ensure!(
             settings.version == 1,
-            "앱 설정에 더 새로운 Sitta 버전이 필요합니다"
+            "These app settings require a newer Sitta version"
         );
         // Bind historical provider-only clients from their saved catalog without
         // touching logins, model selections or task snapshots.
@@ -391,10 +379,13 @@ impl AppHost {
                     .filter(|m| m.model.provider == client.provider.identity().0)
                     .map(|m| m.model.account.clone())
                     .collect();
-                ensure!(accounts.len() <= 1, "기존 연결의 계정을 확인할 수 없습니다");
+                ensure!(
+                    accounts.len() <= 1,
+                    "Could not verify the existing connection's account"
+                );
                 if let Some(account) = accounts.into_iter().next() {
                     client.account = Some(account);
-                    client.label = Some("기존 계정".into());
+                    client.label = Some("Existing account".into());
                     migrated = true;
                 }
             }
@@ -439,7 +430,7 @@ impl AppHost {
                 &host.directory,
                 &host.settings.runtime.clients,
             ) {
-                eprintln!("이전 CLI 저장 데이터를 정리하지 못했습니다: {error:#}");
+                eprintln!("Could not clean up legacy CLI data: {error:#}");
             }
         }
         Ok(host)
@@ -447,7 +438,10 @@ impl AppHost {
 
     fn save_settings(&self, settings: &Settings) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(settings)?;
-        ensure!(bytes.len() <= 1024 * 1024, "앱 설정 파일이 너무 큽니다");
+        ensure!(
+            bytes.len() <= 1024 * 1024,
+            "The app settings file is too large"
+        );
         let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
@@ -456,17 +450,46 @@ impl AppHost {
         Ok(())
     }
 
+    fn internal_workspace(&self, path: &Path) -> bool {
+        ["chats", "role-recommendations", "discovery"]
+            .iter()
+            .any(|name| path.starts_with(self.directory.join(name)))
+    }
+
     fn home(&self, before: Option<i64>) -> Result<Value> {
         let overview = self.runtime.overview(before, 50)?;
+        let next_before = overview.tasks.last().map(|task| task.id);
+        let (chats, tasks): (Vec<_>, Vec<_>) = overview
+            .tasks
+            .into_iter()
+            .partition(|task| self.internal_workspace(&task.project));
+        let projects: Vec<_> = self
+            .settings
+            .projects
+            .iter()
+            .filter(|path| !self.internal_workspace(path))
+            .collect();
+        let project_modes: BTreeMap<_, _> = self
+            .settings
+            .project_modes
+            .iter()
+            .filter(|(path, _)| !self.internal_workspace(path))
+            .collect();
+        let project_preferences: BTreeMap<_, _> = self
+            .settings
+            .project_preferences
+            .iter()
+            .filter(|(path, _)| !self.internal_workspace(path))
+            .collect();
         let usage = self.store.usage_windows()?;
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
-            json!({ "tasks": overview.tasks, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
-            "projects": self.settings.projects, "project_modes": self.settings.project_modes,
-            "project_preferences": self.settings.project_preferences,
+            "projects": projects, "project_modes": project_modes,
+            "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
             "connections": ([Provider::Codex, Provider::Claude, Provider::Gemini].map(|provider| json!({
@@ -487,7 +510,11 @@ impl AppHost {
         // Preferences outlive the bounded recent-project menu and task pages.
         ensure!(
             project.is_absolute(),
-            "프로젝트의 전체 폴더 경로를 지정하세요"
+            "Specify the full project folder path"
+        );
+        ensure!(
+            !self.internal_workspace(project),
+            "Internal workspaces have no project preferences"
         );
         let current = self.settings.project_preferences.get(project);
         let mut preferences = current.cloned().unwrap_or_default();
@@ -543,11 +570,11 @@ impl AppHost {
     ) -> Result<Value> {
         ensure!(
             !self.connection.busy(),
-            "CLI 연결 확인이 끝난 뒤 설정을 바꾸세요"
+            "Wait for CLI connection verification before changing settings"
         );
         ensure!(
             !self.runtime.has_active_work(),
-            "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+            "Finish or cancel running tasks before changing connection settings"
         );
         crate::connections::find_executable(client.provider, Some(&client.executable))?;
         for value in std::iter::once(&max_percent).chain(overrides.values()) {
@@ -566,7 +593,7 @@ impl AppHost {
                 path.canonicalize()?
             }
         };
-        ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
+        ensure!(workspace.is_dir(), "Select a project folder");
         let discovery = client.discover_with_credits(
             &mut self.store,
             &workspace,
@@ -584,13 +611,13 @@ impl AppHost {
     ) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
-            "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+            "Finish or cancel running tasks before changing connection settings"
         );
         let catalog = discovery.capabilities();
         let observations = discovery.observations();
         ensure!(
             !catalog.is_empty(),
-            "연결된 계정에서 지원 모델을 확인하지 못했습니다"
+            "Could not find supported models for the connected account"
         );
         let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
@@ -659,7 +686,7 @@ impl AppHost {
         let account = discovery.account();
         ensure!(
             client.account.as_deref().is_none_or(|id| id == account),
-            "로그인 계정이 등록한 계정과 다릅니다. 기존 계정으로 다시 로그인하세요"
+            "The signed-in account differs from the registered account. Sign in with the original account."
         );
         for saved in self
             .settings
@@ -671,7 +698,7 @@ impl AppHost {
             if saved.profile == client.profile {
                 ensure!(
                     saved.account.as_deref().is_none_or(|id| id == account),
-                    "이 연결의 로그인 계정이 바뀌었습니다. 다른 계정은 계정 추가로 등록하세요"
+                    "This connection's account changed. Use Add Account to register a different account."
                 );
                 if client.label.is_none() {
                     client.label = saved.label.clone();
@@ -679,17 +706,17 @@ impl AppHost {
             } else {
                 ensure!(
                     saved.account.as_deref() != Some(account),
-                    "이미 등록한 계정입니다. 다른 계정으로 로그인하세요"
+                    "This account is already registered. Sign in with a different account."
                 );
                 ensure!(
                     client.provider != Provider::Gemini,
-                    "이 제공사는 여러 계정의 등록을 지원하지 않습니다"
+                    "This provider does not support multiple registered accounts"
                 );
             }
         }
         client.account = Some(account.to_owned());
         if client.label.is_none() {
-            client.label = Some("기존 계정".into());
+            client.label = Some("Existing account".into());
         }
         Ok(client)
     }
@@ -697,11 +724,11 @@ impl AppHost {
     fn switch_cli(&mut self, client: Client) -> Result<()> {
         ensure!(
             !self.connection.busy(),
-            "CLI 연결 확인이 끝난 뒤 다시 확인하세요"
+            "Wait for CLI connection verification to finish, then check again"
         );
         ensure!(
             !self.runtime.has_active_work(),
-            "실행 중인 작업을 마친 뒤 CLI를 적용하세요"
+            "Finish running tasks before applying the CLI"
         );
         let workspace = self.directory.join("discovery");
         fs::create_dir_all(&workspace)?;
@@ -720,7 +747,7 @@ impl AppHost {
     ) -> Result<()> {
         ensure!(
             !self.runtime.has_active_work(),
-            "실행 중인 작업을 마친 뒤 CLI를 연결하세요"
+            "Finish running tasks before connecting the CLI"
         );
         let catalog = discovery.capabilities();
         let client = self.bind_client(client, discovery)?;
@@ -737,7 +764,7 @@ impl AppHost {
                 && catalog.iter().all(|m| existing
                     .iter()
                     .any(|old| old.model.account == m.model.account)),
-            "로그인 계정이 달라 기존 연결을 유지합니다. 설정에서 계정을 확인하세요"
+            "The signed-in account differs. The existing connection is preserved. Check the account in Settings."
         );
         let mut next = self.settings.clone();
         next.runtime
@@ -759,7 +786,7 @@ impl AppHost {
             next.catalog
                 .iter()
                 .any(|m| m.model.provider == provider && m.model.account == account),
-            "기존 한도 설정으로 사용할 모델이 없습니다. 기존 연결을 유지합니다"
+            "No models support the saved usage limits. The existing connection is preserved."
         );
         let replacement =
             TaskRuntime::new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
@@ -781,7 +808,7 @@ impl AppHost {
     ) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
-            "연결 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+            "Finish or cancel running tasks before changing connection settings"
         );
         for percent in std::iter::once(&max_percent).chain(limits.values()) {
             ensure_percent(*percent)?;
@@ -795,7 +822,7 @@ impl AppHost {
             }
         };
         let workspace = workspace.canonicalize()?;
-        ensure!(workspace.is_dir(), "프로젝트 폴더를 선택하세요");
+        ensure!(workspace.is_dir(), "Select a project folder");
         let saved = self.settings.runtime.clients.iter().find(|c| {
             c.provider == provider
                 && match account.as_deref() {
@@ -805,7 +832,7 @@ impl AppHost {
         });
         ensure!(
             account.is_none() || saved.is_some(),
-            "등록한 계정을 찾을 수 없습니다"
+            "The registered account was not found"
         );
         self.connection.start(
             crate::connections::Pending {
@@ -836,26 +863,26 @@ impl AppHost {
     ) -> Result<Value> {
         ensure!(
             matches!(provider, Provider::Codex | Provider::Claude),
-            "계정 추가는 GPT와 Claude에서 지원합니다"
+            "GPT and Claude support adding accounts"
         );
         ensure!(
             !self.runtime.has_active_work(),
-            "실행 중인 작업을 마친 뒤 계정을 등록하세요"
+            "Finish running tasks before registering an account"
         );
         ensure!(
             !self.connection.busy(),
-            "진행 중인 계정 연결을 마치거나 취소하세요"
+            "Finish or cancel the current account connection"
         );
         ensure!(
             self.creation.as_ref().is_none_or(|c| c.response.is_some()),
-            "작업 공간 생성이 끝난 뒤 계정을 등록하세요"
+            "Wait for workspace creation to finish before registering an account"
         );
         let label = label.trim().to_owned();
         ensure!(
             !label.is_empty()
                 && label.chars().count() <= 40
                 && !label.chars().any(char::is_control),
-            "계정 이름은 1~40자로 입력하세요"
+            "Enter an account name of 1–40 characters"
         );
         let saved = if let Some(profile) = &profile {
             Some(
@@ -865,7 +892,7 @@ impl AppHost {
                     .iter()
                     .find(|c| c.provider == provider && c.profile.as_ref() == Some(profile))
                     .cloned()
-                    .context("등록한 계정 프로필을 찾을 수 없습니다")?,
+                    .context("The registered account profile was not found")?,
             )
         } else {
             None
@@ -879,7 +906,7 @@ impl AppHost {
                 .any(|c| c.provider == provider
                     && (saved.is_none() || c.profile != profile)
                     && c.label.as_deref() == Some(&label)),
-            "이미 사용 중인 계정 이름입니다"
+            "This account name is already in use"
         );
         if saved.is_none() {
             ensure!(
@@ -889,7 +916,7 @@ impl AppHost {
                     .clients
                     .iter()
                     .any(|c| c.provider == provider && c.profile.is_some() && c.account.is_none()),
-                "먼저 등록 중인 계정의 로그인을 완료하세요"
+                "Finish signing in to the pending account first"
             );
         }
         let executable = crate::connections::find_executable(
@@ -968,11 +995,11 @@ impl AppHost {
         };
         let mut version = None;
         let result = result.and_then(|connected| {
-            ensure!(!self.connection.cancelled(), "계정 연결을 취소했습니다");
+            ensure!(!self.connection.cancelled(), "Account connection cancelled");
             version = Some(connected.discovery.cli_version().to_owned());
             ensure!(
                 connected.pending.policy_revision == self.settings.runtime.policy.revision,
-                "확인 중 사용량·과금 설정이 바뀌었습니다. 다시 연결하세요"
+                "Usage or billing settings changed during verification. Connect again."
             );
             if connected.pending.preserve_policy {
                 self.accept_reconnection(connected.client, &connected.discovery)
@@ -992,7 +1019,7 @@ impl AppHost {
     fn set_provider_credits(&mut self, provider: Provider, allowed: bool) -> Result<Value> {
         ensure!(
             !self.runtime.has_active_work(),
-            "추가 크레딧 설정을 바꾸기 전에 실행 중인 작업을 끝내거나 취소하세요"
+            "Finish or cancel running tasks before changing additional-credit settings"
         );
         let mut next = self.settings.clone();
         if !allowed && provider == Provider::Codex {
@@ -1025,7 +1052,7 @@ impl AppHost {
         } else if allowed {
             ensure!(
                 !self.connection.login_active(),
-                "계정 로그인을 마친 뒤 크레딧 설정을 바꾸세요"
+                "Finish signing in before changing credit settings"
             );
             let workspace = self.directory.join("discovery");
             fs::create_dir_all(&workspace)?;
@@ -1080,7 +1107,7 @@ impl AppHost {
         }
         ensure!(
             limits.keys().all(|window| found.contains(window)),
-            "이 계정이 보고하지 않은 한도 구간입니다"
+            "This account has not reported that usage window"
         );
         next.runtime.policy.revision = format!(
             "desktop-{}",
@@ -1094,7 +1121,7 @@ impl AppHost {
 
     fn create_task(
         &mut self,
-        project: PathBuf,
+        project: Option<PathBuf>,
         mode: WorkspaceMode,
         base: String,
         request: String,
@@ -1102,14 +1129,14 @@ impl AppHost {
     ) -> Result<Value> {
         ensure!(
             !request.trim().is_empty() && request.len() <= 16 * 1024,
-            "작업 요청은 1–16,384바이트로 입력하세요"
+            "Enter a task request of 1–16,384 bytes"
         );
-        ensure!(base.len() <= 1024, "시작 브랜치 이름이 너무 깁니다");
+        ensure!(base.len() <= 1024, "The starting branch name is too long");
         ensure!(
             self.creation
                 .as_ref()
                 .is_none_or(|c| c.response.is_some() && !c.control.snapshot().termination_uncertain),
-            "작업 공간 생성이 진행 중입니다"
+            "Workspace creation is in progress"
         );
         if let CrewSelection::Team { team } = &selection {
             let selected = self
@@ -1117,30 +1144,39 @@ impl AppHost {
                 .teams()?
                 .into_iter()
                 .find(|t| t.reference == *team)
-                .context("팀 구성이 바뀌었습니다. 다시 선택하세요")?;
+                .context("The team configuration changed. Select it again.")?;
             let role = selected
                 .config
                 .orchestrator
                 .as_deref()
-                .context("팀의 오케스트레이션 역할을 선택하세요")?;
-            flow::ModelRequest::configured(&selected, role, None, &request, "사용자의 새 작업")?;
+                .context("Select the team's orchestration role")?;
+            flow::ModelRequest::configured(&selected, role, None, &request, "New user task")?;
         }
-        let project = project.canonicalize()?;
-        ensure!(project.is_dir(), "프로젝트 폴더를 선택하세요");
-        let mut next = self.settings.clone();
-        next.projects.retain(|p| p != &project);
-        next.projects.insert(0, project.clone());
-        next.projects.truncate(20);
-        let placement = if project.join(".git").exists() {
-            WorkspaceMode::GitWorktree
+        let project = if let Some(project) = project {
+            let project = project.canonicalize()?;
+            ensure!(project.is_dir(), "Select a project folder");
+            ensure!(
+                !self.internal_workspace(&project),
+                "Start a chat without selecting an internal workspace"
+            );
+            let mut next = self.settings.clone();
+            next.projects.retain(|p| p != &project);
+            next.projects.insert(0, project.clone());
+            next.projects.truncate(20);
+            let placement = if project.join(".git").exists() {
+                WorkspaceMode::GitWorktree
+            } else {
+                WorkspaceMode::Current
+            };
+            next.project_modes.insert(project.clone(), placement);
+            next.project_modes
+                .retain(|path, _| next.projects.contains(path));
+            self.save_settings(&next)?;
+            self.settings = next;
+            Some(project)
         } else {
-            WorkspaceMode::Current
+            None
         };
-        next.project_modes.insert(project.clone(), placement);
-        next.project_modes
-            .retain(|path, _| next.projects.contains(path));
-        self.save_settings(&next)?;
-        self.settings = next;
         self.creation = Some(crate::task_creation::Creation::start(
             self.directory.join("tasks.sqlite"),
             project,
@@ -1165,7 +1201,7 @@ impl AppHost {
                 "{}",
                 response["error"]
                     .as_str()
-                    .unwrap_or("작업 공간을 만들지 못했습니다")
+                    .unwrap_or("Could not create the workspace")
             )
         }
     }
@@ -1174,11 +1210,17 @@ impl AppHost {
         &mut self,
         task: Task,
         start: Option<GitStart>,
-        project: &Path,
+        project: Option<&Path>,
     ) -> Result<Value> {
-        self.update_project_preferences(project, |preferences| preferences.hidden = false)?;
-        self.prepare(task.id)
-            .with_context(|| format!("작업 {}은 저장됐지만 실행 준비에 실패했습니다", task.id))?;
+        if let Some(project) = project {
+            self.update_project_preferences(project, |preferences| preferences.hidden = false)?;
+        }
+        self.prepare(task.id).with_context(|| {
+            format!(
+                "Task {} was saved, but execution preparation failed",
+                task.id
+            )
+        })?;
         self.open_task(task.id)?;
         // Sending a new request runs it. A failed start keeps the saved task;
         // reopening a task never runs it.
@@ -1194,11 +1236,18 @@ impl AppHost {
             .creation
             .as_mut()
             .filter(|c| c.id == id)
-            .context("작업 공간 생성 요청을 다시 확인하세요")?;
-        ensure!(creation.response.is_none(), "이미 끝난 생성 요청입니다");
+            .context("Check the workspace creation request again")?;
+        ensure!(
+            creation.response.is_none(),
+            "This creation request has already finished"
+        );
         ensure!(
             !creation.cancelled && !creation.fallback,
-            "이미 중단을 요청했습니다"
+            "A stop has already been requested"
+        );
+        ensure!(
+            !fallback || creation.project.is_some(),
+            "A chat has no project worktree to bypass"
         );
         creation.cancelled = !fallback;
         creation.fallback = fallback;
@@ -1215,7 +1264,7 @@ impl AppHost {
             .creation
             .as_ref()
             .filter(|c| c.id == id)
-            .context("작업 공간 생성 요청을 다시 확인하세요")?;
+            .context("Check the workspace creation request again")?;
         if let Some(response) = &creation.response {
             return Ok(response.clone());
         }
@@ -1235,7 +1284,7 @@ impl AppHost {
         let result = (|| -> Result<Value> {
             ensure!(
                 !snapshot.termination_uncertain,
-                "생성 프로세스의 종료를 확인하지 못했습니다. 현재 폴더에서 시작할 수 없습니다"
+                "Could not confirm creation process termination. Starting in the current folder is blocked."
             );
             if creation.cancelled || creation.fallback {
                 let task_id = outcome
@@ -1247,14 +1296,18 @@ impl AppHost {
                     self.store.trash_task(task_id)?;
                 }
                 if creation.fallback {
-                    let summary = self.store.git_source_summary(&creation.project)?;
+                    let project = creation
+                        .project
+                        .as_deref()
+                        .context("A chat has no project worktree")?;
+                    let summary = self.store.git_source_summary(project)?;
                     let task = self.store.create_task_with_crew(
                         &creation.request,
-                        &creation.project,
+                        project,
                         &creation.crew,
                     )?;
                     retained_task_id = Some(task.id);
-                    let mut response = self.activate_created(task, None, &creation.project)?;
+                    let mut response = self.activate_created(task, None, Some(project))?;
                     response["source_uncommitted"] = json!(summary.map(|s| s.uncommitted));
                     response["without_worktree"] = json!(true);
                     Ok(json!({"operation_id": id, "state": "ready", "result": response}))
@@ -1266,7 +1319,7 @@ impl AppHost {
             } else {
                 let (task, start) = outcome?;
                 Ok(
-                    json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, &creation.project)?}),
+                    json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, creation.project.as_deref())?}),
                 )
             }
         })();
@@ -1291,7 +1344,7 @@ impl AppHost {
                 progress.task_id != Some(task_id)
                     || (creation.response.is_some() && !progress.termination_uncertain)
             }),
-            "작업 공간 생성 결과를 먼저 확인하세요"
+            "Check the workspace creation result first"
         );
         Ok(())
     }
@@ -1301,22 +1354,22 @@ impl AppHost {
         let task = self.store.task(task_id)?;
         ensure!(
             self.store.workflow(task_id)?.is_none(),
-            "이미 실행이 준비된 작업입니다"
+            "This task is already prepared for execution"
         );
         let team = self
             .store
-            .execution_snapshot(task.team.context("작업의 팀이 없습니다")?)?;
+            .execution_snapshot(task.team.context("The task has no team")?)?;
         let role = team
             .config
             .orchestrator
             .as_deref()
-            .context("팀의 오케스트레이션 역할을 선택하세요")?;
+            .context("Select the team's orchestration role")?;
         let bootstrap = flow::ModelRequest::configured(
             &team,
             role,
             None,
             task.request,
-            "사용자가 선택한 팀 구성으로 작업을 준비했습니다",
+            "Prepared the task with the user's selected team",
         )?;
         self.store.start_workflow(task_id, bootstrap)?;
         Ok(())
@@ -1334,7 +1387,7 @@ impl AppHost {
                 let revision = self
                     .store
                     .workflow(task_id)?
-                    .context("작업 실행 정보를 찾을 수 없습니다")?
+                    .context("The task execution record was not found")?
                     .revision;
                 self.store
                     .refresh_limit_models(task_id, revision, &self.settings.catalog)?;
@@ -1346,7 +1399,7 @@ impl AppHost {
     }
 
     fn run_current(&mut self) -> Result<()> {
-        let (_, controller) = self.view.as_mut().context("작업을 선택하세요")?;
+        let (_, controller) = self.view.as_mut().context("Select a task")?;
         let snapshot = controller.snapshot()?;
         controller.apply(interactive::Action::Run {
             session: snapshot.session,
@@ -1356,7 +1409,7 @@ impl AppHost {
     }
 
     fn current(&self, cursor: Option<&TimelineCursor>, known_report: Option<i64>) -> Result<Value> {
-        let (task_id, controller) = self.view.as_ref().context("작업을 선택하세요")?;
+        let (task_id, controller) = self.view.as_ref().context("Select a task")?;
         let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
         Ok(
             json!({ "control": controller.snapshot()?, "report": report, "report_revision": report_revision, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
@@ -1364,10 +1417,10 @@ impl AppHost {
     }
 
     fn check_view(&self, task_id: i64, session: &str) -> Result<()> {
-        let (id, controller) = self.view.as_ref().context("작업 화면을 다시 여세요")?;
+        let (id, controller) = self.view.as_ref().context("Reopen the task view")?;
         ensure!(
             *id == task_id && controller.session() == session,
-            "작업 화면이 바뀌었습니다. 다시 불러오세요"
+            "The task view changed. Reload it."
         );
         Ok(())
     }
@@ -1400,7 +1453,7 @@ impl AppHost {
         }
         ensure!(
             !self.closing,
-            "앱 종료가 진행 중입니다. 종료를 다시 시도하세요"
+            "App shutdown is in progress. Try shutting down again."
         );
         if matches!(request, Request::CancelConnection {}) {
             self.connection.cancel();
@@ -1411,16 +1464,15 @@ impl AppHost {
             Request::CreateTask { .. }
                 | Request::CreateCrewTask { .. }
                 | Request::CreateTaskWithRoles { .. }
-                | Request::RecommendRoles { .. }
                 | Request::Action { .. }
         ) {
             ensure!(
                 !self.connection.login_active(),
-                "계정 로그인을 마치거나 취소한 뒤 작업을 실행하세요"
+                "Finish or cancel account sign-in before running a task"
             );
         }
         match request {
-            Request::Open { .. } | Request::Shutdown {} => bail!("앱이 이미 열려 있습니다"),
+            Request::Open { .. } | Request::Shutdown {} => bail!("The app is already open"),
             Request::Home { before } => self.home(before),
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
@@ -1495,7 +1547,7 @@ impl AppHost {
                             }
                     })
                     .cloned()
-                    .context("먼저 제공사를 연결하세요")?;
+                    .context("Connect a provider first")?;
                 self.switch_cli(client)?;
                 self.home(None)
             }
@@ -1532,38 +1584,6 @@ impl AppHost {
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.catalog_value()? }))
             }
-            Request::RecommendRoles { model, effort } => {
-                let workspace = self.directory.join("role-recommendations");
-                fs::create_dir_all(&workspace)?;
-                let task = self.store.create_role_recommendation_task(
-                    &workspace,
-                    model,
-                    effort,
-                    &self.settings.catalog,
-                )?;
-                self.prepare(task.id)?;
-                self.open_task(task.id)?;
-                let run_error = self.run_current().err().map(|e| format!("{e:#}"));
-                Ok(
-                    json!({ "task_id": task.id, "view": self.current(None, None)?, "home": self.home(None)?, "run_error": run_error }),
-                )
-            }
-            Request::RoleRecommendations { task_id } => Ok(serde_json::to_value(
-                self.store
-                    .role_recommendations(task_id, &self.settings.catalog)?,
-            )?),
-            Request::ApplyRoleRecommendation {
-                task_id,
-                revision,
-                role,
-            } => Ok(serde_json::to_value(
-                self.store.apply_role_recommendation(
-                    task_id,
-                    revision,
-                    role,
-                    &self.settings.catalog,
-                )?,
-            )?),
             Request::Teams {} => Ok(serde_json::to_value(
                 self.store
                     .teams()?
@@ -1606,7 +1626,7 @@ impl AppHost {
                 bindings,
                 planner,
             } => {
-                ensure!(name.len() <= 256, "팀 이름은 256바이트 이내로 입력하세요");
+                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store
                     .create_role_team(name, &bindings, planner, &self.settings.catalog)?
                     .display_value()
@@ -1661,7 +1681,7 @@ impl AppHost {
                     },
                     &model,
                     effort.clone(),
-                    "사용자의 팀 모델 선택",
+                    "User-selected team model",
                     &self.settings.catalog,
                 )?;
                 let mut team = self.store.execution_snapshot(expected)?;
@@ -1689,7 +1709,7 @@ impl AppHost {
                         team.config.execution_preferences(&role.id, None)?,
                         &model,
                         effort,
-                        "사용자의 크루 실행값",
+                        "User-selected crew execution settings",
                         &self.settings.catalog,
                     )?;
                 }
@@ -1697,7 +1717,7 @@ impl AppHost {
                 self.home(None)
             }
             Request::CopyTeam { source, name } => {
-                ensure!(name.len() <= 256, "팀 이름은 256바이트 이내로 입력하세요");
+                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store.copy_team(source, name)?;
                 self.home(None)
             }
@@ -1761,15 +1781,15 @@ impl AppHost {
                     let (report_revision, report) =
                         self.store.report_update(task_id, report_revision)?;
                     Ok(
-                        json!({"control": self.view.as_ref().context("작업을 선택하세요")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
+                        json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
                     self.current(cursor.as_ref(), report_revision)
                 }
             }
             Request::Action { task_id, action } => {
-                let (id, controller) = self.view.as_mut().context("작업을 선택하세요")?;
-                ensure!(*id == task_id, "작업 화면이 바뀌었습니다");
+                let (id, controller) = self.view.as_mut().context("Select a task")?;
+                ensure!(*id == task_id, "The task view changed");
                 controller.apply(action)?;
                 Ok(json!({ "control": controller.snapshot()? }))
             }
@@ -1802,7 +1822,7 @@ impl AppHost {
 fn ensure_percent(value: f64) -> Result<()> {
     ensure!(
         value.is_finite() && value > 0.0 && value <= 100.0,
-        "사용률 상한은 0보다 크고 100 이하여야 합니다"
+        "The usage cap must be greater than 0 and at most 100"
     );
     Ok(())
 }

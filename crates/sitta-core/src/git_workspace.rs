@@ -436,7 +436,7 @@ fn git_in(
     };
     let confirmation = (|| -> Result<()> {
         if let Err(error) = &status {
-            bail!("Git 종료 확인 실패: {error}");
+            bail!("Git termination confirmation failed: {error}");
         }
         if let Some(writers) = &writers {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -446,7 +446,7 @@ fn git_in(
                 }
                 ensure!(
                     std::time::Instant::now() < deadline,
-                    "Git 전송 뒤 출처를 확인할 수 없는 프로세스가 남아 있습니다"
+                    "Processes of unknown origin remain after the Git transfer"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -1505,7 +1505,7 @@ mod tests;
 
 // A nested repository can own history used by checkouts outside this store.
 // Walk one directory at a time, without following links or retaining all paths.
-fn ensure_no_nested_git(root: &Path) -> Result<()> {
+pub(crate) fn ensure_no_nested_git(root: &Path) -> Result<()> {
     fn ensure_not_bare(path: &Path) -> Result<()> {
         let metadata = |name: &str| -> Result<Option<fs::Metadata>> {
             match fs::symlink_metadata(path.join(name)) {
@@ -1520,7 +1520,7 @@ fn ensure_no_nested_git(root: &Path) -> Result<()> {
             && metadata("objects")?.is_some_and(|m| m.is_dir() || m.is_symlink());
         ensure!(
             !bare,
-            "작업 폴더 안에 별도 Git 저장소가 있어 자동 정리할 수 없습니다"
+            "The workspace contains a separate Git repository and cannot be cleaned up automatically"
         );
         Ok(())
     }
@@ -1537,7 +1537,7 @@ fn ensure_no_nested_git(root: &Path) -> Result<()> {
         if entry.file_name().eq_ignore_ascii_case(".git") {
             ensure!(
                 directories.len() == 1 && entry.file_name() == ".git",
-                "작업 폴더 안에 별도 Git 저장소가 있어 자동 정리할 수 없습니다"
+                "The workspace contains a separate Git repository and cannot be cleaned up automatically"
             );
             continue; // The managed checkout's own .git pointer was validated.
         }
@@ -1548,7 +1548,7 @@ fn ensure_no_nested_git(root: &Path) -> Result<()> {
         ensure_not_bare(&path)?;
         ensure!(
             directories.len() < 128,
-            "작업 폴더가 너무 깊어 Git 저장소를 안전하게 확인할 수 없습니다"
+            "The workspace is too deeply nested to inspect Git repositories safely"
         );
         directories.push(fs::read_dir(path)?);
     }
@@ -1571,7 +1571,7 @@ fn validate_removal_registration(value: &GitWorkspace) -> Result<()> {
             )? == worktree.common_directory
             && admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
                 == value.owner_token.as_bytes(),
-        "정리 중인 Git 작업 폴더의 소유권이 바뀌었습니다"
+        "Ownership of the Git workspace changed during cleanup"
     );
     Ok(())
 }
@@ -1590,19 +1590,19 @@ impl Store {
             [id],
             |r| r.get(0),
         )?;
-        ensure!(purging, "작업이 영구 삭제 상태가 아닙니다");
+        ensure!(purging, "The task is not marked for permanent deletion");
         let manager = self.path.with_extension("workspaces");
         ensure!(
             manager.canonicalize()? == manager
                 && value.directory.parent() == Some(manager.as_path()),
-            "Sitta 전용 작업 폴더가 아닙니다"
+            "This is not a Sitta-managed workspace"
         );
         let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
-        ensure!(!shared, "다른 작업이 이 폴더를 사용하고 있습니다");
+        ensure!(!shared, "Another task is using this folder");
         let shared_git: bool = tx.query_row("WITH paths(path) AS (SELECT json_extract(data,'$.worktree.common_directory') FROM git_workspaces WHERE task_id<>?1 UNION ALL SELECT json_extract(data,'$.worktree.git_directory') FROM git_workspaces WHERE task_id<>?1) SELECT EXISTS(SELECT 1 FROM paths WHERE path=?2 OR substr(path,1,length(?2)+1)=?2||'/')", params![id,value.directory.to_str()], |r| r.get(0))?;
         ensure!(
             !shared_git,
-            "작업 폴더 안에 다른 작업의 Git 저장소가 있어 자동 정리할 수 없습니다"
+            "The workspace contains another task's Git repository and cannot be cleaned up automatically"
         );
         // The durable purging marker blocks restore and direct workspace reuse;
         // the Git lock also excludes creating another managed reference. Release
@@ -1611,7 +1611,7 @@ impl Store {
         let worktree = value
             .worktree
             .as_ref()
-            .context("이전 형식의 작업 폴더는 자동 정리할 수 없습니다")?;
+            .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             return Ok(()); // Git removal succeeded before a database/crash failure.
         }
@@ -1619,7 +1619,7 @@ impl Store {
             Ok(_) => {
                 ensure!(
                     identity(&value.directory)? == value.directory_identity,
-                    "정리 중인 작업 폴더가 다른 폴더로 바뀌었습니다"
+                    "The workspace was replaced with a different folder during cleanup"
                 );
                 let partial = match fs::symlink_metadata(value.directory.join(".git")) {
                     Ok(_) => {

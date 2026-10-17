@@ -85,12 +85,12 @@ final class FakeNative: NativeCalling {
     precondition(model.closing && !model.canAct)
     model.shutdown { success in precondition(success) }
     native.reply("shutdown", .object(["stopped": .bool(true)]))
-    checkRoleRecommendationCompletion()
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkSidebarRefresh()
     checkNewDraft()
     checkTrunkWaitsForExecution()
+    checkQueuedMessageEdits()
     checkCrewDeletion()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
@@ -142,53 +142,7 @@ private func checkUsageAccountSelection() {
   precondition(model.activeUsage.isEmpty && model.usage(for: old)?.windows.first?.used_percent == 20)
 }
 
-@MainActor
-private func checkRoleRecommendationCompletion() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.newRequest = "Keep my unsent project request"
-  let identity = fixtureJSON(#"{"provider":"fixture","account":"a","product":"subscription","model":"m"}"#)
-  let effort = fixtureJSON(#"{"kind":"level","value":"high"}"#)
-  func recommendationView(_ state: String) -> JSON {
-    guard case .object(var fields) = view("recommendation"),
-      case .object(var page) = fixturePage(state: state),
-      case .object(var task) = page["task"] else { preconditionFailure() }
-    task["request"] = .string("역할별 모델 추천\n연결된 모델로 추천해 주세요")
-    page["task"] = .object(task)
-    fields["timeline"] = .object(page)
-    return .object(fields)
-  }
-  var started = false
-  model.recommendRoles(identity: identity, effort: effort) { started = true }
-  native.reply("recommend_roles", .object([
-    "task_id": .integer(1), "view": recommendationView("Running"),
-    "home": fixtureHome(), "run_error": .null,
-  ]))
-  precondition(started && model.selected == 1 && model.recommendationReadyTask == nil)
-  precondition(model.newRequest == "Keep my unsent project request")
-  model.poll()
-  native.reply("poll", recommendationView("Completed"))
-  precondition(model.taskRows.isEmpty && model.recommendationReadyTask == 1)
-  model.previewRoleRecommendations(1)
-  let choice: JSON = .object(["role": fixtureJSON(#"{"id":7,"revision":2}"#),
-    "model": identity, "effort": effort, "reason": .string("역할 지침과 지원 범위를 비교했습니다")])
-  native.reply("role_recommendations", .object(["revision": .integer(9), "roles": .array([choice])]))
-  precondition(model.roleRecommendationTask == 1 && model.roleRecommendation?.revision == 9)
-  native.reply("crews", .object(["crews": .array([]), "models": .array([]),
-    "default_team": fixtureHome()["default_team"]]))
-  model.applyRoleRecommendation(model.roleRecommendation!.roles[0])
-  let applied = native.request("apply_role_recommendation")
-  precondition(applied["task_id"].int == 1 && applied["revision"].int == 9)
-  precondition(applied["role"]["revision"].int == 2)
-  native.reply("apply_role_recommendation", error: "역할 설정이 바뀌었습니다")
-  precondition(model.error != nil && model.roleRecommendation?.roles.count == 1)
-}
-
-// A limit answer goes back as the user's structured choice against the current
-// control revision; switching models carries the effort the user picked.
+// A limit answer carries the current question revision and selected effort.
 @MainActor
 private func checkLimitAnswer() {
   let native = FakeNative()
@@ -274,7 +228,9 @@ private func checkTrunkWaitsForExecution() {
   native.reply("open", fixtureHome())
   func opened(_ session: String) -> JSON {
     guard case .object(var fields) = view(session) else { preconditionFailure() }
-    fields["timeline"] = fixturePage([fixtureEntry(1, text: "작업 요청")], seq: 1)
+    guard case .object(var request) = fixtureEntry(1, text: "Task request") else { preconditionFailure() }
+    request["payload"] = fixtureJSON(#"{"kind":"task_requested"}"#)
+    fields["timeline"] = fixturePage([.object(request)], seq: 1)
     return .object(fields)
   }
   model.openTask(1)
@@ -672,7 +628,7 @@ private func checkNativeBridge() async throws {
   precondition(changes.count == detached)
   let duplicate = await call(request)
   if case .failure(let failure) = duplicate {
-    precondition(failure.message.contains("이미"))
+    precondition(failure.message == "The app is already open")
   } else {
     preconditionFailure("Duplicate native host was accepted")
   }
@@ -801,4 +757,38 @@ private func checkReportRevisions() {
   native.reply("poll", view("two"))
   model.shutdown { _ in }
   native.reply("shutdown", .object(["stopped": .bool(true)]))
+}
+
+@MainActor
+private func checkQueuedMessageEdits() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  func received(_ text: String, seq: Int64, deleted: Bool = false) -> JSON {
+    guard case .object(var fields) = view("messages"),
+      case .object(var row) = fixtureEntry(1, text: "Message"),
+      case .object(var page) = fixturePage([], seq: seq) else { preconditionFailure() }
+    row["detail"] = .string("original")
+    row["reference"] = fixtureJSON(#"{"kind":"message","id":7}"#)
+    page["entries"] = .array(seq == 1 ? [.object(row)] : [])
+    page["messages"] = .array([.object([
+      "message_id": .number(7), "state": .string(deleted ? "cancelled" : "pending"),
+      "text": .string(text), "deleted": .bool(deleted), "editable": .bool(!deleted),
+      "delivered_ms": .null, "attempt_id": .null
+    ])])
+    fields["timeline"] = .object(page)
+    return .object(fields)
+  }
+  native.reply("open_task", received("original", seq: 1))
+  native.reply("task_execution", error: "fixture")
+  precondition(model.queued.first?.text == "original")
+  model.poll()
+  native.reply("poll", received("edited", seq: 2))
+  precondition(model.queued.first?.text == "edited")
+  model.poll()
+  native.reply("poll", received("", seq: 3, deleted: true))
+  precondition(model.queued.isEmpty && model.trunk.isEmpty)
 }

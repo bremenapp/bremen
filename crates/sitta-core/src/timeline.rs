@@ -342,8 +342,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=33).contains(&version),
-            "timeline requires a Sitta schema v14 through v33 database"
+            app == 0x53495454 && (14..=34).contains(&version),
+            "timeline requires a Sitta schema v14 through v34 database"
         );
         Ok(Self { db })
     }
@@ -397,18 +397,18 @@ impl TimelineReader {
                         "{command}\n{directory}\nexit: {exit_code:?}\n{}{}",
                         output.unwrap_or_default(),
                         if output_truncated {
-                            "\n[출력 일부 생략]"
+                            "\n[Output truncated]"
                         } else {
                             ""
                         }
                     ),
                     AgentTool::FileChange { paths } => paths.join("\n"),
                     AgentTool::Subagent { role, model, effort, description, prompt, provider_id, result, result_truncated, reported_tokens } => format!(
-                        "{description}\n부모 실행: {} · 턴: {} · 위임: {}\n역할: {role} · {model} · {effort}\n하위 실행: {}\n읽기 전용 · 하위 토큰: {} (참고값, 사용량 집계는 제공사 기록을 따름)\n\n{prompt}\n\n{}{}",
+                        "{description}\nParent execution: {} · Turn: {} · Delegation: {}\nRole: {role} · {model} · {effort}\nChild execution: {}\nRead-only · Child tokens: {} (reference only; usage totals follow provider records)\n\n{prompt}\n\n{}{}",
                         run.attempt_id, run.turn_id, run.item_id,
-                        provider_id.as_deref().unwrap_or("미보고"),
-                        reported_tokens.map(|v| v.to_string()).unwrap_or_else(|| "미보고".into()),
-                        result.unwrap_or_default(), if result_truncated { "\n[결과 일부 생략]" } else { "" }
+                        provider_id.as_deref().unwrap_or("not reported"),
+                        reported_tokens.map(|v| v.to_string()).unwrap_or_else(|| "not reported".into()),
+                        result.unwrap_or_default(), if result_truncated { "\n[Result truncated]" } else { "" }
                     ),
                 })
             }
@@ -437,7 +437,7 @@ impl TimelineReader {
                     output.push_str(&format!(
                         "\n{stream}:\n{text}{}",
                         if cut || total > bytes.len() as i64 {
-                            "\n[출력 일부 생략]"
+                            "\n[Output truncated]"
                         } else {
                             ""
                         }
@@ -474,7 +474,7 @@ impl TimelineReader {
         .map(|text| {
             let (text, cut) = clip(&text, 32 * 1024);
             if cut {
-                format!("{text}\n[일부 생략]")
+                format!("{text}\n[Truncated]")
             } else {
                 text
             }

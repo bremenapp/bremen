@@ -49,24 +49,6 @@ struct RequestEnvelope<Request: NativeRequest>: Encodable {
 }
 
 enum NativeRequests {
-  struct RecommendRoles: NativeRequest {
-    static let operation = "recommend_roles"
-    typealias Reply = CreatedTaskReply
-    let model: ModelIdentity
-    let effort: Effort
-  }
-  struct RoleRecommendations: NativeRequest {
-    static let operation = "role_recommendations"
-    typealias Reply = RoleRecommendationPreview
-    let task_id: Int64
-  }
-  struct ApplyRoleRecommendation: NativeRequest {
-    static let operation = "apply_role_recommendation"
-    typealias Reply = RoleRevision
-    let task_id: Int64
-    let revision: Int64
-    let role: RoleReference
-  }
   struct Open: NativeRequest {
     static let operation = "open"
     typealias Reply = HomeReply
@@ -203,7 +185,8 @@ enum NativeRequests {
   struct CreateCrewTask: NativeRequest {
     static let operation = "create_crew_task"
     typealias Reply = TaskCreation
-    let project: String
+    // Omitted/null starts a chat in a new Sitta workspace. A project keeps Git isolation.
+    let project: String?
     let base: String
     let crew: CrewSelection
     let request: String
@@ -358,10 +341,12 @@ enum TaskAction: Encodable, Sendable {
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
+  case editPendingMessage(session: String, id: Int64, expectedText: String, text: String)
+  case deletePendingMessage(session: String, id: Int64, expectedText: String)
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text,
-      reply_to, choice
+      reply_to, choice, expected_text
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
@@ -393,6 +378,17 @@ enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(request, forKey: .request_id)
       try fields.encode(accept, forKey: .accept)
+    case .editPendingMessage(let session, let id, let expectedText, let text):
+      try fields.encode("edit_pending_message", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(id, forKey: .message_id)
+      try fields.encode(expectedText, forKey: .expected_text)
+      try fields.encode(text, forKey: .text)
+    case .deletePendingMessage(let session, let id, let expectedText):
+      try fields.encode("delete_pending_message", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(id, forKey: .message_id)
+      try fields.encode(expectedText, forKey: .expected_text)
     case .message(let session, let id, let text, let reply):
       try fields.encode("message", forKey: .action)
       try fields.encode(session, forKey: .session)

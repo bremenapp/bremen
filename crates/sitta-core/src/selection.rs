@@ -219,7 +219,7 @@ impl ExecutionSelection {
                     .unavailable_efforts
                     .iter()
                     .any(|v| &v.value == level),
-                "이 effort는 Sitta가 하위 에이전트 위임을 통제할 수 없어 사용할 수 없습니다"
+                "This effort is unavailable because Sitta cannot control subagent delegation at this level"
             );
         }
         match (&capability.effort, &self.effort) {

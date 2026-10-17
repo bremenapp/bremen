@@ -39,7 +39,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
                 END;"))?;
         }
     }
-    db.pragma_update(None, "user_version", 33)?;
+    db.pragma_update(None, "user_version", 34)?;
     Ok(())
 }
 
@@ -291,7 +291,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn version_32_reports_survive_migration_and_initialize_revisions() -> Result<()> {
+    fn version_33_reports_survive_migration_and_initialize_revisions() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("tasks.sqlite");
         let workspace = root.path().join("workspace");
@@ -311,7 +311,7 @@ mod tests {
         }
         store
             .db
-            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=32;")?;
+            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=33;")?;
         drop(store);
         let store = Store::open(&path)?;
         let (revision, report) = store.report_update(task.id, None)?;

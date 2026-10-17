@@ -518,21 +518,9 @@ mod tests {
             product: "fixture".into(),
             model: "fixture".into(),
         };
-        let mut team = ExecutionConfig::recommended(
-            "Fixture",
-            &[TeamRecommendation {
-                target: RecommendationTarget::Team,
-                model: model.clone(),
-                effort: Effort::ModelDefined,
-            }],
-            &[ModelCapabilities {
-                speeds: Default::default(),
-                unavailable_speeds: Default::default(),
-                unavailable_efforts: Vec::new(),
-                model,
-                effort: EffortSupport::ModelDefined,
-            }],
-        )?;
+        let mut team = ExecutionConfig::new("Fixture")?;
+        team.preferences.model = Preference::Fixed(model);
+        team.preferences.effort = Preference::Fixed(Effort::ModelDefined);
         team.roles.push(ExecutionRole {
             requires_computer_use: false,
             conversation: None,

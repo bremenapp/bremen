@@ -64,7 +64,7 @@ pub(super) fn agent(tools: &[AgentToolRun]) -> Value {
 pub(super) fn command(run: &CommandRun) -> Value {
     // JSON preserves argument boundaries instead of inventing a shell command.
     let invocation = format!(
-        "{}\n인수: {}",
+        "{}\nArguments: {}",
         run.request.program.display(),
         json!(run.request.args)
     );

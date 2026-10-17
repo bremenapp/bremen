@@ -1421,7 +1421,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        33
+        34
     );
     assert!(p
         .store
@@ -1670,11 +1670,15 @@ fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
             .store
             .create_git_task("retired source", source)
             .unwrap_err();
-        assert!(error.to_string().contains("휴지통의 작업 폴더"));
+        assert!(error
+            .to_string()
+            .contains("workspace belongs to a trashed task"));
     }
     expire_trash(&p.store, parent.id);
     let errors = p.store.purge_expired_tasks().unwrap();
-    assert!(errors.iter().any(|e| e.contains("다른 작업의 Git 저장소")));
+    assert!(errors
+        .iter()
+        .any(|e| e.contains("another task's Git repository")));
     p.store.recover_git_workspace(child.id).unwrap();
     p.git(&["-C", external.to_str().unwrap(), "status", "--porcelain"]);
 
@@ -1685,7 +1689,7 @@ fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
     p.store.purge_expired_tasks().unwrap();
     assert!(!child.workspace.exists());
     let errors = p.store.purge_expired_tasks().unwrap();
-    assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+    assert!(errors.iter().any(|e| e.contains("separate Git repository")));
     assert!(parent.workspace.exists());
     p.git(&["rev-parse", "--verify", &child_branch]);
     p.git(&["-C", external.to_str().unwrap(), "status", "--porcelain"]);
@@ -1706,7 +1710,7 @@ fn trash_retains_nested_git_pointer_and_bare_repository() {
         p.store.trash_task(task.id).unwrap();
         expire_trash(&p.store, task.id);
         let errors = p.store.purge_expired_tasks().unwrap();
-        assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+        assert!(errors.iter().any(|e| e.contains("separate Git repository")));
         p.git(&[
             "-C",
             nested.to_str().unwrap(),
@@ -1797,7 +1801,7 @@ fn trash_retains_original_directory_converted_to_shared_bare_repository() {
     ]);
     assert_eq!(identity(&task.workspace).unwrap(), original);
     let errors = p.store.purge_expired_tasks().unwrap();
-    assert!(errors.iter().any(|e| e.contains("별도 Git 저장소")));
+    assert!(errors.iter().any(|e| e.contains("separate Git repository")));
     p.git(&[
         "-C",
         external.to_str().unwrap(),

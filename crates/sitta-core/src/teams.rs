@@ -165,10 +165,6 @@ pub struct ExecutionConfig {
     pub preferences: ExecutionPreferences,
     pub roles: Vec<ExecutionRole>,
     pub functions: Vec<ExecutionFunction>,
-    /// The recommendation this configuration was filled from. A target whose
-    /// saved value still equals the applied value follows the recommendation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<RecommendationOrigin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,178 +180,6 @@ pub struct ExecutionSnapshot {
 pub struct ExecutionBinding {
     pub team: ExecutionRef,
     pub function: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
-pub enum RecommendationTarget {
-    Team,
-    Role(String),
-    Function(String),
-}
-
-/// A concrete recommendation from the caller, checked against discovered models.
-/// The core does not rank models or infer equivalent effort levels.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamRecommendation {
-    pub target: RecommendationTarget,
-    pub model: ModelId,
-    pub effort: Effort,
-}
-
-/// What the user wants a team to favour. A goal selects candidates from a
-/// recommendation set when the team is filled; it never selects at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TeamGoal {
-    Quality,
-    Balanced,
-    Economy,
-}
-
-/// Shared recommendation data names no account. The account comes from the
-/// user's own discovered catalog when the set is resolved.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecommendedModel {
-    pub provider: String,
-    pub product: String,
-    pub model: String,
-    pub effort: Effort,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecommendedTarget {
-    pub target: RecommendationTarget,
-    /// Preference order. Only candidates the connected accounts support are used.
-    pub candidates: Vec<RecommendedModel>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalRecommendation {
-    pub goal: TeamGoal,
-    pub targets: Vec<RecommendedTarget>,
-}
-
-/// A versioned set chosen by evaluating result quality and usage on the same
-/// tasks. The core ships no concrete set; hosts supply an evaluated one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecommendationSet {
-    pub id: String,
-    pub version: String,
-    pub goals: Vec<GoalRecommendation>,
-}
-
-/// The set and values a team was filled from, kept per target so a later set
-/// can be compared without overwriting values the user changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecommendationOrigin {
-    pub set: String,
-    pub version: String,
-    pub goal: TeamGoal,
-    pub applied: Vec<TeamRecommendation>,
-}
-
-/// Targets without a supported candidate stay unset; they are never filled
-/// with an unrecommended model.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedRecommendation {
-    pub recommendations: Vec<TeamRecommendation>,
-    pub unavailable: Vec<RecommendationTarget>,
-}
-
-/// One target whose recommended value differs between the team's origin and a
-/// newer resolution. `follows` reports whether the saved value is still the
-/// previously applied recommendation, so a host can preselect only those.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RecommendationChange {
-    pub target: RecommendationTarget,
-    pub previous: Option<TeamRecommendation>,
-    pub next: Option<TeamRecommendation>,
-    pub follows: bool,
-}
-
-impl RecommendationSet {
-    pub fn validate(&self) -> Result<()> {
-        nonempty(&self.id, "recommendation set ID")?;
-        nonempty(&self.version, "recommendation set version")?;
-        let mut goals = Vec::new();
-        for goal in &self.goals {
-            ensure!(!goals.contains(&goal.goal), "duplicate recommendation goal");
-            goals.push(goal.goal);
-            let mut targets = Vec::new();
-            for target in &goal.targets {
-                ensure!(
-                    !targets.contains(&&target.target),
-                    "duplicate recommendation target"
-                );
-                targets.push(&target.target);
-                ensure!(
-                    !target.candidates.is_empty(),
-                    "a recommendation target needs a candidate"
-                );
-                for candidate in &target.candidates {
-                    for value in [&candidate.provider, &candidate.product, &candidate.model] {
-                        nonempty(value, "recommended model")?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Pick the first candidate per target that a connected account supports.
-    /// This reads supplied discovery data and makes no provider call.
-    pub fn resolve(
-        &self,
-        goal: TeamGoal,
-        catalog: &[ModelCapabilities],
-    ) -> Result<ResolvedRecommendation> {
-        self.validate()?;
-        let goal = self
-            .goals
-            .iter()
-            .find(|value| value.goal == goal)
-            .context("the recommendation set has no entry for this goal")?;
-        let mut resolved = ResolvedRecommendation {
-            recommendations: vec![],
-            unavailable: vec![],
-        };
-        for target in &goal.targets {
-            let found = target.candidates.iter().find_map(|candidate| {
-                catalog
-                    .iter()
-                    .filter(|entry| {
-                        entry.model.provider == candidate.provider
-                            && entry.model.product == candidate.product
-                            && entry.model.model == candidate.model
-                    })
-                    .find(|entry| {
-                        ExecutionSelection::resolve(
-                            ExecutionPreferences {
-                                speed: Default::default(),
-                                model: Preference::Fixed(entry.model.clone()),
-                                effort: Preference::Fixed(candidate.effort.clone()),
-                            },
-                            &entry.model,
-                            candidate.effort.clone(),
-                            "recommendation",
-                            catalog,
-                        )
-                        .is_ok()
-                    })
-                    .map(|entry| TeamRecommendation {
-                        target: target.target.clone(),
-                        model: entry.model.clone(),
-                        effort: candidate.effort.clone(),
-                    })
-            });
-            match found {
-                Some(value) => resolved.recommendations.push(value),
-                None => resolved.unavailable.push(target.target.clone()),
-            }
-        }
-        Ok(resolved)
-    }
 }
 
 fn nonempty(value: &str, field: &str) -> Result<()> {
@@ -424,24 +248,13 @@ impl ExecutionConfig {
         })
     }
 
-    /// Editable starter roles/functions, with automatic model and effort defaults
-    /// when no concrete recommendation is supplied. Discovery is supplied data:
-    /// this function does not contact providers or open their processes.
-    pub fn recommended(
-        name: impl Into<String>,
-        recommendations: &[TeamRecommendation],
-        catalog: &[ModelCapabilities],
-    ) -> Result<Self> {
-        Self::starter(name.into(), recommendations, catalog, false)
+    /// Default roles with unset model choices. Makes no provider calls.
+    pub fn new(name: impl Into<String>) -> Result<Self> {
+        Self::starter(name.into(), false)
     }
 
-    pub(crate) fn starter(
-        name: String,
-        recommendations: &[TeamRecommendation],
-        catalog: &[ModelCapabilities],
-        all_roles: bool,
-    ) -> Result<Self> {
-        let mut value = Self {
+    pub(crate) fn starter(name: String, all_roles: bool) -> Result<Self> {
+        let value = Self {
             permission_contract: PermissionContract::PerCall,
             runtime_models: Default::default(),
             composition: CompositionKind::SavedTeam,
@@ -481,202 +294,7 @@ impl ExecutionConfig {
                 functions: vec![],
             }).collect(),
             functions: vec![],
-            origin: None,
         };
-        let mut targets = Vec::new();
-        for recommendation in recommendations {
-            ensure!(
-                !targets.contains(&recommendation.target),
-                "duplicate recommendation target"
-            );
-            targets.push(recommendation.target.clone());
-            value.set_recommended(recommendation, catalog)?;
-        }
-        value.validate()?;
-        Ok(value)
-    }
-
-    /// Write one checked recommendation into its target's saved settings.
-    fn set_recommended(
-        &mut self,
-        recommendation: &TeamRecommendation,
-        catalog: &[ModelCapabilities],
-    ) -> Result<()> {
-        let choices = ExecutionPreferences {
-            speed: Default::default(),
-            model: Preference::Fixed(recommendation.model.clone()),
-            effort: Preference::Fixed(recommendation.effort.clone()),
-        };
-        ExecutionSelection::resolve(
-            choices.clone(),
-            &recommendation.model,
-            recommendation.effort.clone(),
-            "team creation recommendation",
-            catalog,
-        )?;
-        let overrides = match &recommendation.target {
-            RecommendationTarget::Team => {
-                self.preferences = choices;
-                return Ok(());
-            }
-            RecommendationTarget::Role(id) => {
-                &mut self
-                    .roles
-                    .iter_mut()
-                    .find(|role| &role.id == id)
-                    .context("unknown recommended role")?
-                    .execution
-            }
-            RecommendationTarget::Function(id) => self
-                .functions
-                .iter_mut()
-                .find(|function| &function.id == id)
-                .context("unknown recommended function")?
-                .execution
-                .as_mut()
-                .context("function does not call a model")?,
-        };
-        overrides.model = Some(choices.model);
-        overrides.effort = Some(choices.effort);
-        Ok(())
-    }
-
-    /// Fill the starter roles from a recommendation set for the connected
-    /// accounts and remember the applied values. Unavailable targets are
-    /// returned so the host can show them instead of substituting a model.
-    pub fn from_recommendation(
-        name: impl Into<String>,
-        set: &RecommendationSet,
-        goal: TeamGoal,
-        catalog: &[ModelCapabilities],
-    ) -> Result<(Self, Vec<RecommendationTarget>)> {
-        let resolved = set.resolve(goal, catalog)?;
-        let mut value = Self::recommended(name, &resolved.recommendations, catalog)?;
-        value.origin = Some(RecommendationOrigin {
-            set: set.id.clone(),
-            version: set.version.clone(),
-            goal,
-            applied: resolved.recommendations,
-        });
-        Ok((value, resolved.unavailable))
-    }
-
-    fn saved_choice(
-        &self,
-        target: &RecommendationTarget,
-    ) -> Option<(Preference<ModelId>, Preference<Effort>)> {
-        let overrides = match target {
-            RecommendationTarget::Team => {
-                return Some((
-                    self.preferences.model.clone(),
-                    self.preferences.effort.clone(),
-                ));
-            }
-            RecommendationTarget::Role(id) => &self.roles.iter().find(|r| &r.id == id)?.execution,
-            RecommendationTarget::Function(id) => self
-                .functions
-                .iter()
-                .find(|f| &f.id == id)?
-                .execution
-                .as_ref()?,
-        };
-        Some((overrides.model.clone()?, overrides.effort.clone()?))
-    }
-
-    /// Whether the saved value for a target is still the applied recommendation.
-    pub fn follows_recommendation(&self, target: &RecommendationTarget) -> bool {
-        let Some(applied) = self
-            .origin
-            .as_ref()
-            .and_then(|o| o.applied.iter().find(|a| &a.target == target))
-        else {
-            return false;
-        };
-        self.saved_choice(target)
-            == Some((
-                Preference::Fixed(applied.model.clone()),
-                Preference::Fixed(applied.effort.clone()),
-            ))
-    }
-
-    /// Compare the applied recommendation with another set or goal. Nothing is
-    /// changed; the host shows the differences and applies selected targets.
-    pub fn recommendation_changes(
-        &self,
-        set: &RecommendationSet,
-        goal: TeamGoal,
-        catalog: &[ModelCapabilities],
-    ) -> Result<Vec<RecommendationChange>> {
-        let resolved = set.resolve(goal, catalog)?;
-        let applied = self
-            .origin
-            .as_ref()
-            .map(|o| o.applied.as_slice())
-            .unwrap_or(&[]);
-        let mut targets: Vec<RecommendationTarget> =
-            applied.iter().map(|a| a.target.clone()).collect();
-        for value in resolved
-            .recommendations
-            .iter()
-            .map(|r| &r.target)
-            .chain(&resolved.unavailable)
-        {
-            if !targets.contains(value) {
-                targets.push(value.clone());
-            }
-        }
-        Ok(targets
-            .into_iter()
-            .filter_map(|target| {
-                let previous = applied.iter().find(|a| a.target == target).cloned();
-                let next = resolved
-                    .recommendations
-                    .iter()
-                    .find(|r| r.target == target)
-                    .cloned();
-                (previous != next).then(|| RecommendationChange {
-                    follows: self.follows_recommendation(&target),
-                    target,
-                    previous,
-                    next,
-                })
-            })
-            .collect())
-    }
-
-    /// Apply only the chosen targets from a set and goal. Other saved values,
-    /// including user edits, stay as they are; the result is a new revision for
-    /// `Store::update_team`, so existing tasks keep their pinned configuration.
-    pub fn apply_recommendation(
-        &self,
-        set: &RecommendationSet,
-        goal: TeamGoal,
-        catalog: &[ModelCapabilities],
-        targets: &[RecommendationTarget],
-    ) -> Result<Self> {
-        let resolved = set.resolve(goal, catalog)?;
-        let mut value = self.clone();
-        let mut applied = self
-            .origin
-            .as_ref()
-            .map(|o| o.applied.clone())
-            .unwrap_or_default();
-        for target in targets {
-            let recommendation = resolved
-                .recommendations
-                .iter()
-                .find(|r| &r.target == target)
-                .context("no supported recommendation for this target")?;
-            value.set_recommended(recommendation, catalog)?;
-            applied.retain(|a| &a.target != target);
-            applied.push(recommendation.clone());
-        }
-        value.origin = Some(RecommendationOrigin {
-            set: set.id.clone(),
-            version: set.version.clone(),
-            goal,
-            applied,
-        });
         value.validate()?;
         Ok(value)
     }
@@ -807,7 +425,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE TABLE team_revisions(team_id INTEGER NOT NULL REFERENCES teams(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(team_id,revision));
         CREATE TABLE team_default(singleton INTEGER PRIMARY KEY CHECK(singleton=1),team_id INTEGER NOT NULL REFERENCES teams(id));
         CREATE TABLE task_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),team_id INTEGER NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(team_id,revision) REFERENCES team_revisions(team_id,revision));")?;
-    let team = insert(db, ExecutionConfig::recommended("Default", &[], &[])?)?;
+    let team = insert(db, ExecutionConfig::new("Default")?)?;
     db.execute("INSERT INTO team_default VALUES(1,?1)", [team.reference.id])?;
     db.pragma_update(None, "user_version", 9)?;
     Ok(())

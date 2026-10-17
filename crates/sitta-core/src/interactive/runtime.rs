@@ -44,7 +44,7 @@ impl TaskRuntime {
     /// their next model call or command under the new limits; a call already in
     /// progress keeps the policy it was admitted with.
     pub fn set_policy(&mut self, policy: Policy) -> Result<()> {
-        ensure!(!self.closed, "앱 실행기를 종료했습니다");
+        ensure!(!self.closed, "The app runtime has shut down");
         *self.config.policy.write().unwrap() = policy;
         for task in self.tasks.values() {
             let mut state = task.execution.shared.state.lock().unwrap();
@@ -57,12 +57,12 @@ impl TaskRuntime {
     /// Attach a fresh view to the same worker and live request, without starting
     /// a provider or restoring a previously submitted approval.
     pub fn open_task(&mut self, task_id: i64) -> Result<TaskController> {
-        ensure!(!self.closed, "앱 실행기를 종료했습니다");
+        ensure!(!self.closed, "The app runtime has shut down");
         let store = Store::open(&self.store.path)?;
         store.task(task_id)?;
         store
             .workflow(task_id)?
-            .context("실행할 작업이 준비되지 않았습니다")?;
+            .context("No task is prepared to run")?;
         // A failed close may have joined its worker without saving cancellation.
         // Finish that close before returning a usable, fresh execution to a view.
         if self
@@ -131,7 +131,7 @@ impl TaskRuntime {
             if let Some(worker) = task.execution.worker.lock().unwrap().take() {
                 worker
                     .join()
-                    .map_err(|_| anyhow::anyhow!("작업 실행기가 예기치 않게 종료됐습니다"))?;
+                    .map_err(|_| anyhow::anyhow!("The task worker exited unexpectedly"))?;
             }
             saved?;
             self.tasks.remove(&task_id);
@@ -166,14 +166,16 @@ impl TaskRuntime {
             if task.cancel_pending {
                 match self.store.cancel_task_on_shutdown(task_id) {
                     Ok(()) => task.cancel_pending = false,
-                    Err(error) => errors.push(format!("작업 {task_id} 취소 저장: {error:#}")),
+                    Err(error) => {
+                        errors.push(format!("Saving cancellation for task {task_id}: {error:#}"))
+                    }
                 }
             }
         }
         for (&task_id, task) in &self.tasks {
             if let Some(worker) = task.execution.worker.lock().unwrap().take() {
                 if worker.join().is_err() {
-                    errors.push(format!("작업 {task_id} 실행기가 예기치 않게 종료됐습니다"));
+                    errors.push(format!("The worker for task {task_id} exited unexpectedly"));
                 }
             }
         }
