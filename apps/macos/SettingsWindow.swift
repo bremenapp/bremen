@@ -120,7 +120,7 @@ private struct ProviderAccounts: View {
   // One connection runs at a time, across providers.
   private var busyElsewhere: Bool {
     guard let current = model.home?.connection else { return false }
-    return current.stage != .connected && current.stage != .failed
+    return current.running
   }
   // Google accounts can't be added yet; Antigravity keeps the CLI's own login.
   private var multiple: Bool { provider != "gemini" }
@@ -137,13 +137,15 @@ private struct ProviderAccounts: View {
         Text(ProviderName.text(provider)).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         if accounts.isEmpty {
-          if let progress, progress.account == nil, progress.profile == nil {
+          if let progress, progress.stage == .cancelled {
+            Text("Cancelled by you").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          } else if let progress, progress.account == nil, progress.profile == nil {
             ConnectionSteps(progress: progress)
           } else {
             Text("Not connected").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
           }
           // A first connection can wait on the browser indefinitely; it must be stoppable here.
-          if let progress, progress.stage != .connected, progress.stage != .failed {
+          if let progress, progress.running {
             SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
           } else {
             SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
@@ -227,7 +229,7 @@ private struct AccountRow: View {
     if client.account == nil, client.profile == nil, progress.account == nil, progress.profile == nil { return progress }
     return nil
   }
-  private var running: Bool { mine.map { $0.stage != .connected && $0.stage != .failed } ?? false }
+  private var running: Bool { mine?.running ?? false }
   private var usage: ProviderUsage? {
     client.account.flatMap { account in
       model.activeUsage.first { $0.provider == usageProvider && $0.account == account }
@@ -281,6 +283,8 @@ private struct AccountRow: View {
   @ViewBuilder private var subtitle: some View {
     if let mine, running || mine.stage == .failed {
       ConnectionSteps(progress: mine)
+    } else if mine?.stage == .cancelled {
+      Text("Cancelled by you").font(Typeface.text(12)).foregroundStyle(Palette.fog)
     } else {
       Button {
         withAnimation(Motion.ease) { details.toggle() }
@@ -444,6 +448,11 @@ private struct InheritanceList: View {
 
 // Executable → login → models, as the host reports them. A finished step is
 // checked, the running one breathes, and a failed one turns red.
+extension CLIConnectionProgress {
+  // Connected, failed and cancelled are the ends; anything else is still running.
+  var running: Bool { ![.connected, .failed, .cancelled].contains(stage) }
+}
+
 private struct ConnectionSteps: View {
   let progress: CLIConnectionProgress
   private var steps: [(CLIConnectionProgress.Stage, String)] {
