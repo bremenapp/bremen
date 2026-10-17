@@ -652,11 +652,13 @@ final class AppModel: ObservableObject {
       self.poll()
     }
   }
-  func sendMessage() {
+  func sendMessage() { send(draft) }
+  // A chosen option answers exactly like typing its label; the draft stays as it is.
+  func answer(_ option: QuestionOption) { send(option.label) }
+  private func send(_ text: String) {
     guard canAct, let selected, let control,
-      !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return }
-    let text = draft
     let reply = control.question == nil && control.limit_question == nil ? nil : control.workflow_revision
     // A failed response may follow a committed answer. Keep its original
     // question and identity even after a refresh shows the next workflow state.

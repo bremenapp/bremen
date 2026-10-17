@@ -1017,6 +1017,9 @@ struct Composer: View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
     let replying = !(question ?? "").isEmpty
     VStack(spacing: 0) {
+      if replying, let options = model.control?.question_options, !options.isEmpty {
+        QuestionCard(model: model, question: question ?? "", options: options)
+      }
       if !model.queued.isEmpty { QueueTray(model: model) }
       field(replying: replying)
     }
@@ -1106,11 +1109,81 @@ struct Composer: View {
   // Tab takes it only while the app can act on the task.
   private var acceptable: Bool { suggestion != nil && model.canAct }
   private var placeholder: String {
-    if !(model.control?.question ?? "").isEmpty { return "Reply" }
+    if !(model.control?.question ?? "").isEmpty {
+      return model.control?.question_options?.isEmpty == false ? "Or type your own answer" : "Reply"
+    }
     switch model.control?.running {
     case true: return "Add to queue"
     default: return "What's next"
     }
+  }
+}
+
+// The Lead's question with its choices, on the message box (canvas board 30).
+// A choice answers at once with its label; the box below stays the free answer.
+private struct QuestionCard: View {
+  @ObservedObject var model: AppModel
+  let question: String
+  let options: [QuestionOption]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("Question").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
+        Text(question).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      }
+      .padding(.leading, 2).padding(.bottom, 4)
+      ForEach(Array(options.prefix(4).enumerated()), id: \.offset) { index, option in
+        OptionRow(index: index + 1, option: option) { model.answer(option) }
+          .disabled(!model.canAct)
+      }
+    }
+    .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 22)
+    .background(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16).fill(Palette.soft))
+    .padding(.horizontal, 6).padding(.bottom, -12)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("Question: \(question)")
+  }
+}
+
+private struct OptionRow: View {
+  let index: Int
+  let option: QuestionOption
+  let choose: () -> Void
+  @State private var hover = false
+  var body: some View {
+    Button(action: choose) {
+      HStack(alignment: .top, spacing: 10) {
+        Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
+          .foregroundStyle(option.recommended ? Palette.sheet : Palette.fog)
+          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.black : Palette.soft))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(option.label).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
+          if !option.description.isEmpty {
+            Text(option.description).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if option.recommended {
+          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onLime)
+            .padding(.horizontal, 6).frame(height: 17)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.lime))
+        }
+      }
+      .padding(.horizontal, 10).padding(.vertical, 9)
+      .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Palette.selection : Palette.sheet))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(option.recommended ? Palette.black : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
+      .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+    .help("Answer \"\(option.label)\", ⌘\(index)")
+    .accessibilityLabel(option.label + (option.recommended ? ", recommended" : ""))
+    .accessibilityHint(option.description)
   }
 }
 
