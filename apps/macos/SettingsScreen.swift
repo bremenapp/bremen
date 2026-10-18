@@ -6,23 +6,46 @@ import UserNotifications
 // each account carries its connection, usage caps and its own extra
 // credits, then how task notifications arrive. First run shows the same
 // provider list. Crews and roles live on the crew screen.
+// The settings list in the sidebar, in order: providers first, since roles
+// need models, and roles before the crews built from them.
+enum SettingsPage: String, CaseIterable {
+  case providers, roles, notifications, trash
+  var title: String {
+    switch self {
+    case .providers: "Providers"
+    case .roles: "Roles & crews"
+    case .notifications: "Notifications"
+    case .trash: "Trash"
+    }
+  }
+  var symbol: String {
+    switch self {
+    case .providers: "link"
+    case .roles: "person.2"
+    case .notifications: "bell"
+    case .trash: "trash"
+    }
+  }
+}
+
 struct SettingsScreen: View {
   @ObservedObject var model: AppModel
+  var page: SettingsPage = .providers
   var body: some View {
     VStack(spacing: 0) {
       ScreenBar {
-        Text("Settings").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text(page.title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-          Text("Providers").font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
-          ProvidersList(model: model)
-          Text("At a cap, Sitta asks before starting new work. API billing is never used.")
-            .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
-          if let notifications = model.home?.notifications {
-            Text("Notifications").font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
-              .padding(.top, 18)
-            NotificationSettings(model: model, preferences: notifications)
+          if page == .notifications {
+            if let notifications = model.home?.notifications {
+              NotificationSettings(model: model, preferences: notifications)
+            }
+          } else {
+            ProvidersList(model: model)
+            Text("At a cap, Sitta asks before starting new work. API billing is never used.")
+              .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
           }
         }
         .frame(maxWidth: 680, alignment: .leading)

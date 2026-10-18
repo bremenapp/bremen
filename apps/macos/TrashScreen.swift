@@ -66,7 +66,7 @@ struct TrashScreen: View {
           Text("Task").frame(maxWidth: .infinity, alignment: .leading)
           Text("Deleted").frame(width: 96, alignment: .leading)
           Text("Remaining").frame(width: 72, alignment: .trailing)
-          Color.clear.frame(width: 64)
+          Color.clear.frame(width: 80)
         }
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 8).frame(height: 30)
@@ -120,7 +120,7 @@ private struct TrashRow: View {
         Text("Restore").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
           .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
       }
-      .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 64, alignment: .trailing)
+      .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 80, alignment: .trailing)
       .disabled(model.busy || model.closing || row.purging || expired)
       .opacity(row.purging || expired ? 0.4 : 1)
     }

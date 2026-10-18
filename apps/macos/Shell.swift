@@ -7,15 +7,13 @@ import SwiftUI
 
 struct Sidebar: View {
   @ObservedObject var model: AppModel
-  var crewOpen = false
-  var trashOpen = false
   var settingsOpen = false
+  var settingsPage: SettingsPage = .providers
   // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
   @Binding var searchRequested: Bool
   let newTask: () -> Void
-  let openCrew: () -> Void
-  let openTrash: () -> Void
-  let openSettings: () -> Void
+  let openSettings: (SettingsPage) -> Void
+  var closeSettings: () -> Void = {}
   var opened: () -> Void = {}
   // Collapsed, the sidebar keeps a rail wide enough for the traffic lights and the gap before the sheet.
   var compact = false
@@ -51,108 +49,128 @@ struct Sidebar: View {
   }
   static let railWidth: CGFloat = 84
 
+  // Settings in the top row, beside the sidebar toggle. A storage problem marks it.
+  private var settingsButton: some View {
+    FootButton(
+      symbol: "gearshape", label: "Settings",
+      help: model.storage?.error == nil ? "Settings, ⌘," : "Settings, ⌘,\n" + model.storageHelp,
+      selected: settingsOpen, alert: model.storage?.error != nil
+    ) {
+      if settingsOpen { closeSettings() } else { openSettings(.providers) }
+    }
+  }
+
+  // The settings list that replaces the tasks while settings are open.
+  private var settingsNav: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      NavRow(symbol: "chevron.left", title: "Back", action: closeSettings)
+      Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6)
+      ForEach(SettingsPage.allCases, id: \.self) { page in
+        NavRow(symbol: page.symbol, title: page.title, selected: settingsPage == page) { openSettings(page) }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
+  }
+
   private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         if fullScreen {
           SidebarToggle(hidden: false, toggle: toggle)
+          settingsButton
           Spacer()
         } else {
           Spacer()  // traffic lights on the left
+          settingsButton
           SidebarToggle(hidden: false, toggle: toggle)
         }
       }
       .padding(.horizontal, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
-      VStack(alignment: .leading, spacing: 1) {
-        NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
-          .disabled(!model.opened || model.closing)
-        if searching {
-          searchField
-        } else {
-          NavRow(symbol: "magnifyingglass", title: "Search", key: "⌘K") { startSearch() }
-        }
-        NavRow(symbol: "person.2", title: "Crews", selected: crewOpen, action: openCrew)
-      }
-      .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
-      if !model.activeUsage.isEmpty {
-        Button {
-          usageOpen.toggle()
-        } label: {
-          UsageMeters(model: model).contentShape(Rectangle())
-        }
-        .buttonStyle(.tactile(.row, radius: 10))
-        .help("Each provider's most-used window. Click for all windows and resets")
-        .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
-          UsagePopover(model: model) {
-            usageOpen = false
-            openSettings()
+      if settingsOpen {
+        settingsNav
+      } else {
+        VStack(alignment: .leading, spacing: 1) {
+          NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
+            .disabled(!model.opened || model.closing)
+          if searching {
+            searchField
+          } else {
+            NavRow(symbol: "magnifyingglass", title: "Search", key: "⌘K") { startSearch() }
           }
         }
-        .padding(.horizontal, 8).padding(.top, 4)
-      }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 1) {
-          ForEach(projects, id: \.self) { project in
-            let tasks = rows.filter { $0.project == project }
-            ProjectHeader(
-              path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
-              fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
-              rename: { model.renameProject(project, to: $0) },
-              hide: { model.setProjectHidden(project, true) }
-            )
-            .disabled(model.closing || model.busy)
-            ForEach(folded(project) ? [] : tasks) { task in
-              TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                live: model.selected == task.id ? running : nil, selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
-              }
-              .disabled(model.busy || model.closing)
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
+        if !model.activeUsage.isEmpty {
+          Button {
+            usageOpen.toggle()
+          } label: {
+            UsageMeters(model: model).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile(.row, radius: 10))
+          .help("Each provider's most-used window. Click for all windows and resets")
+          .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+            UsagePopover(model: model) {
+              usageOpen = false
+              openSettings(.providers)
             }
           }
-          if !chats.isEmpty {
-            ProjectHeader(
-              path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
-              fold: { toggleFold(Self.chatsKey) }, newTask: newChat
-            )
-            .disabled(model.closing || model.busy)
-            ForEach(folded(Self.chatsKey) ? [] : chats) { task in
-              TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                live: model.selected == task.id ? running : nil, selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
+          .padding(.horizontal, 8).padding(.top, 4)
+        }
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(projects, id: \.self) { project in
+              let tasks = rows.filter { $0.project == project }
+              ProjectHeader(
+                path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
+                fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
+                rename: { model.renameProject(project, to: $0) },
+                hide: { model.setProjectHidden(project, true) }
+              )
+              .disabled(model.closing || model.busy)
+              ForEach(folded(project) ? [] : tasks) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil, selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
               }
-              .disabled(model.busy || model.closing)
+            }
+            if !chats.isEmpty {
+              ProjectHeader(
+                path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
+                fold: { toggleFold(Self.chatsKey) }, newTask: newChat
+              )
+              .disabled(model.closing || model.busy)
+              ForEach(folded(Self.chatsKey) ? [] : chats) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil, selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
+              }
+            }
+            hiddenRow
+            olderRow
+            if searching && !query.isEmpty && rows.isEmpty {
+              Text("No tasks match ‘\(query)’")
+                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+                .padding(.horizontal, 18).padding(.top, 12)
             }
           }
-          hiddenRow
-          olderRow
-          if searching && !query.isEmpty && rows.isEmpty {
-            Text("No tasks match ‘\(query)’")
-              .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .padding(.horizontal, 18).padding(.top, 12)
-          }
+          // The selection slides to the row the user picked.
+          .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
+          .padding(.bottom, 8)
         }
-        // The selection slides to the row the user picked.
-        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
-        .padding(.bottom, 8)
       }
-      HStack(spacing: 2) {
-        FootButton(
-          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
-        FootButton(
-          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
-          alert: model.storage?.error != nil, action: openTrash)
-        Spacer()
-      }
-      .padding(8)
     }
   }
 
@@ -167,18 +185,12 @@ struct Sidebar: View {
       RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
         .disabled(!model.opened || model.closing)
       RailButton(symbol: "magnifyingglass", label: "Search", key: "⌘K", action: search)
-      RailButton(symbol: "person.2", label: "Crews", selected: crewOpen, action: openCrew)
+      RailButton(symbol: "gearshape", label: "Settings", key: "⌘,", selected: settingsOpen) {
+        if settingsOpen { closeSettings() } else { openSettings(.providers) }
+      }
       if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
       // Status marks alone can't tell tasks apart; the full sidebar and ⌘K do that.
       Spacer(minLength: 0)
-      VStack(spacing: 2) {
-        FootButton(
-          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
-        FootButton(
-          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
-          alert: model.storage?.error != nil, action: openTrash)
-      }
-      .padding(.bottom, 8)
     }
     .frame(maxWidth: .infinity)
   }
@@ -208,7 +220,7 @@ struct Sidebar: View {
     .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
       UsagePopover(model: model) {
         usageOpen = false
-        openSettings()
+        openSettings(.providers)
       }
     }
   }
@@ -314,12 +326,6 @@ struct Sidebar: View {
       }
     }
     return nil
-  }
-  private var trashHelp: String {
-    guard let bytes = model.storage?.bytes else { return "Trash\n" + model.storageHelp }
-    return "Trash, "
-      + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-      + "\n" + model.storageHelp
   }
   // Folded projects show only their header; a search shows every match.
   private func folded(_ project: String) -> Bool {

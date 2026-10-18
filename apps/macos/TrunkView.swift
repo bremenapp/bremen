@@ -897,7 +897,7 @@ private struct RunModel: View {
   var account: String? = nil
   var body: some View {
     HStack(spacing: 5) {
-      ProviderMark(provider: provider, size: 6)
+      ProviderMark(provider: provider, size: 7)
       Text([model, EffortText.text(effort), account].compactMap { $0 }.joined(separator: " · "))
         .lineLimit(1).truncationMode(.middle)
     }
