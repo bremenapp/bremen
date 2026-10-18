@@ -507,3 +507,123 @@ fn platform_background_child_waits_for_terminal_notification() {
         .iter()
         .all(|run| run.status == AgentToolStatus::Completed));
 }
+
+#[test]
+fn native_background_inventory_can_precede_task_registration() {
+    let mut p = Project::new();
+    p.mode("native-child-inventory");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    for _ in 0..2 {
+        let approval = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    completed(&mut s, &mut p.store);
+    assert!(p
+        .store
+        .attempt(p.attempt.id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn foreground_shell_task_registration_retires_with_its_tool_result() {
+    let mut p = Project::new();
+    p.mode("native-foreground-shell");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "run the shell task").unwrap();
+    let approval = request(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+        .unwrap();
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn an_unlinked_inventory_task_requires_terminal_evidence() {
+    let mut p = Project::new();
+    p.mode("native-child-stop-ack");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    let _approval = request(&mut s, &mut p.store);
+    for tasks in [
+        json!([{"task_id":"unlinked","task_type":"local_agent"}]),
+        json!([]),
+    ] {
+        let event = json!({"type":"system","subtype":"background_tasks_changed","session_id":s.state.session_id,"tasks":tasks});
+        s.handle(&mut p.store, event).unwrap();
+    }
+    assert!(s.native.unlinked_tasks.contains("unlinked"));
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    completed(&mut s, &mut p.store);
+    assert!(s.settle_native(&mut p.store).is_err());
+    let stop: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("child-stop-request")).unwrap())
+            .unwrap();
+    assert_eq!(stop["task_id"], "unlinked");
+    assert!(!s
+        .abort(&mut p.store, Outcome::Cancelled)
+        .unwrap()
+        .confirmed());
+}
+
+#[test]
+fn terminal_parent_stops_and_drains_its_background_child() {
+    for mode in [
+        "native-child-background-late",
+        "native-child-background-late-ack",
+        "native-child-background-late-tool",
+    ] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut s =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "delegate in background")
+            .unwrap();
+        for _ in 0..2 {
+            let approval = request(&mut s, &mut p.store);
+            s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+                .unwrap();
+        }
+        completed(&mut s, &mut p.store);
+        assert!(!s.native.children.is_empty());
+        if mode.ends_with("-ack") || mode.ends_with("-tool") {
+            let error = s.settle_native(&mut p.store).unwrap_err();
+            if mode.ends_with("-tool") {
+                assert!(error.to_string().contains("parent turn ended"));
+                assert!(s.state.protocol_failed);
+                assert!(!p.task.workspace.join("late.txt").exists());
+            }
+            assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
+        } else {
+            settle(&mut s, &mut p.store);
+            assert!(s.close(&mut p.store).unwrap().confirmed());
+        }
+        assert!(p.root.path().join("child-stop-request").exists());
+    }
+}
+
+#[test]
+fn a_resumed_child_can_reuse_a_retired_task_id() {
+    let mut p = Project::new();
+    p.mode("native-child");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "resume the child").unwrap();
+    let spawn = request(&mut s, &mut p.store);
+    // A resumed platform task retains its ID; the new tool call must supersede
+    // the remembered terminal state of the previous execution.
+    s.native.retired_children.push_back("child-1".into());
+    s.answer_approval(&mut p.store, &spawn, ApprovalDecision::Approve)
+        .unwrap();
+    let read = request(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &read, ApprovalDecision::Approve)
+        .unwrap();
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}

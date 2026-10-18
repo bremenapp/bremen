@@ -754,13 +754,19 @@ impl CodexAttempt {
             "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."});
         if native {
             params["ephemeral"] = json!(false);
-            for key in ["approvalPolicy", "sandbox", "dynamicTools"] {
+            // The workflow supplies Sitta's task instructions in the turn input.
+            // Leave the platform's configured developer instructions intact.
+            for key in [
+                "approvalPolicy",
+                "sandbox",
+                "dynamicTools",
+                "developerInstructions",
+            ] {
                 params.as_object_mut().unwrap().remove(key);
             }
             if let Some(policy) = &this.native_policy {
                 params["permissions"] = json!(policy.name);
             }
-            params["developerInstructions"] = json!("Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills and integrations within the assigned role and user authorization. Follow the platform's permission settings and approval flow. Report actual results separately from your assessment. A review or read-only role must remain read-only.");
         }
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);

@@ -343,6 +343,11 @@ for line in sys.stdin:
         reply(i, {'config':config})
     elif method in ['thread/start', 'thread/resume']:
         thread_params = dict(p, approvalPolicy=p.get("approvalPolicy", "untrusted"))
+        # Codex ConfigOverrides replaces configured developer instructions when supplied.
+        instructions_file = root/'configured-developer-instructions'
+        instructions = p.get('developerInstructions')
+        if instructions is None and instructions_file.exists(): instructions = instructions_file.read_text()
+        (root/'effective-developer-instructions').write_text(json.dumps(instructions))
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = 'dynamicTools' not in p
