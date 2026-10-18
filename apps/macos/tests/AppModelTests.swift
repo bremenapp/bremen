@@ -1512,6 +1512,9 @@ private func checkRecommendationUndo() {
   precondition(restored.reference.revision == 4 && restored.definition == edited)
   model.undoRecommendations()
   let retry = native.reply("update_role", role(4, 4, applied: false))
-  precondition(retry["expected"] == after[1]["reference"] && retry["definition"] == before[1]["definition"])
+  precondition(retry["expected"] == after[1]["reference"])
+  let restoredDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(retry["definition"]))
+  let previousDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(before[1]["definition"]))
+  precondition(restoredDefinition == previousDefinition)
   precondition(model.recommendationUndo == nil && native.count("update_role") == 0)
 }
