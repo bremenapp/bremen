@@ -4,7 +4,9 @@ mod cleanup;
 mod overview;
 mod recovery;
 mod runtime;
-pub use overview::{TaskListItem, TaskOverview, TaskStatus, TaskStatusKind, TaskStatusReason};
+pub use overview::{
+    TaskListItem, TaskNotificationState, TaskOverview, TaskStatus, TaskStatusKind, TaskStatusReason,
+};
 #[cfg(test)]
 mod tests;
 pub use runtime::TaskRuntime;

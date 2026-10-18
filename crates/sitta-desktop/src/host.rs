@@ -20,6 +20,8 @@ use std::{
 };
 
 mod accounts;
+mod notifications;
+use notifications::NotificationPreferences;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,6 +31,9 @@ pub(super) enum Request {
     },
     Home {
         before: Option<i64>,
+    },
+    SetNotifications {
+        notifications: NotificationPreferences,
     },
     Trash {
         before: Option<i64>,
@@ -263,6 +268,8 @@ struct Settings {
     /// Legacy settings remain readable; new task placement ignores them.
     #[serde(default)]
     project_modes: BTreeMap<PathBuf, WorkspaceMode>,
+    #[serde(default)]
+    notifications: NotificationPreferences,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -280,6 +287,7 @@ impl Default for Settings {
             projects: vec![],
             project_preferences: BTreeMap::new(),
             project_modes: BTreeMap::new(),
+            notifications: NotificationPreferences::default(),
         }
     }
 }
@@ -534,7 +542,7 @@ impl AppHost {
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "projects": projects, "project_modes": project_modes,
@@ -1585,6 +1593,16 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::SetNotifications { notifications } => {
+                if notifications != self.settings.notifications {
+                    let mut next = self.settings.clone();
+                    next.notifications = notifications;
+                    // Notification preferences have no effect on accounts or execution.
+                    Self::write_settings(&self.directory, &next)?;
+                    self.settings = next;
+                }
+                self.home(None)
+            }
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
             )?),

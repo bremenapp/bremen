@@ -101,6 +101,8 @@ final class FakeNative: NativeCalling {
     checkOlderTaskPages()
     checkQuestionOptionAnswer()
     checkTaskAlerts()
+    checkNotificationPreferences()
+    try await checkNotificationNavigation()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkHistoryBoundary()
@@ -120,6 +122,86 @@ final class FakeNative: NativeCalling {
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
   }
+}
+
+@MainActor
+private func checkNotificationNavigation() async throws {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", view("one"))
+  model.displayedTask = 1
+  model.detached()
+  precondition(model.displayedTask == nil)
+  // A click queued before reopening must open its target, not reattach task 1.
+  model.openNotificationTask(99)
+  precondition(native.count("open_task") == 0)
+  model.shown()
+  precondition(native.request("open_task")["task_id"].int == 99)
+  native.reply("open_task", view("notification"))
+  precondition(model.selected == 99 && model.control?.session == "notification")
+  // A click during another request survives until that request finishes.
+  model.openTask(2)
+  model.openNotificationTask(100)
+  native.reply("open_task", view("stale-two"))
+  try await waitForRequest(native, "open_task")
+  precondition(model.selected == 100 && model.busy && model.control == nil)
+  precondition(native.request("open_task")["task_id"].int == 100)
+  native.reply("open_task", view("hundred"))
+  // Same-task clicks still emit selection so another screen can close.
+  var selections = 0
+  let observation = model.$selected.sink { if $0 == 100 { selections += 1 } }
+  model.openNotificationTask(100)
+  precondition(selections == 2)
+  native.reply("open_task", view("hundred-again"))
+  withExtendedLifetime(observation) {}
+  // A click must wait for chained writes, such as adding a new role to a team.
+  let teamJSON = fixtureJSON(#"""
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
+     "composition":"saved_team","runtime_models":null}}
+    """#)
+  let definition = RoleDefinition(model: nil, name: "New role", instructions: "")
+  let definitionJSON = try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(definition))
+  var created = false
+  model.createRole(definition, into: [fixtureDecode(ExecutionSnapshot.self, teamJSON)]) { _ in created = true }
+  model.openNotificationTask(101)
+  native.reply("create_role", .object([
+    "reference": fixtureJSON(#"{"id":3,"revision":1}"#), "definition": definitionJSON]))
+  precondition(created && native.count("update_role_team") == 1 && native.count("open_task") == 0)
+  try await Task.sleep(for: .milliseconds(20))
+  precondition(native.count("open_task") == 0)
+  native.reply("update_role_team", teamJSON)
+  try await waitForRequest(native, "open_task")
+  precondition(native.request("open_task")["task_id"].int == 101)
+  native.reply("open_task", view("after-writes"))
+  // Startup delivery can arrive before the native host is ready.
+  let startupNative = FakeNative()
+  let startup = AppModel(native: startupNative)
+  startup.open()
+  startup.openNotificationTask(77)
+  startup.shown()
+  startupNative.reply("open", fixtureHome())
+  precondition(startupNative.request("open_task")["task_id"].int == 77)
+  startupNative.reply("open_task", view("startup"))
+}
+
+@MainActor
+private func checkNotificationPreferences() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.open()
+  native.reply("open", fixtureHome())
+  let preferences = NotificationPreferences(response_needed: .off, completed: .sound, failed: .silent)
+  model.setNotifications(preferences)
+  precondition(native.request("set_notifications")["notifications"]["completed"].text == "sound")
+  guard case .object(var saved) = fixtureHome() else { preconditionFailure() }
+  saved["notifications"] = fixtureJSON(#"{"response_needed":"off","completed":"sound","failed":"silent"}"#)
+  native.reply("set_notifications", .object(saved))
+  precondition(model.home?.notifications == preferences)
 }
 
 @MainActor
@@ -280,26 +362,56 @@ private func checkNewDraft() {
   precondition(model.base == "refs/heads/dev" && model.previousDraft == nil)
 }
 
-// Deleting the default with several crews left sends the user's replacement;
-// the reply alone updates the crew list and the default.
 private func checkTaskAlerts() {
-  func row(_ id: Int, _ status: String) -> TaskRow {
-    fixtureDecode(TaskRow.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","state":"Ready","prepared":true,"workspace":"/w","project":"/w","status":\#(status),"last_activity_ms":null}"#))
+  func row(_ id: Int, _ status: String) -> TaskNotificationState {
+    fixtureDecode(TaskNotificationState.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","status":\#(status)}"#))
   }
-  let running = #"{"kind":"running","reason":null,"detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let running = "null"
   let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null,"pull_request_url":null}"#
   let done = #"{"kind":"done","reason":"completed","detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let defaults = NotificationPreferences(response_needed: .sound, completed: .silent, failed: .silent)
   var alerts = TaskAlerts()
-  // The first look at a task never notifies, whatever its state.
-  precondition(alerts.update([row(1, running), row(2, question)], showing: nil, active: false).isEmpty)
-  // A task that starts waiting on the user notifies, with a sound and its first line as the title.
-  let asked = alerts.update([row(1, question), row(2, question)], showing: nil, active: false)
-  precondition(asked == [TaskAlerts.Alert(task: 1, title: "Task 1", body: "Question: Keep the label?", urgent: true)])
-  // The task on screen in an active app stays quiet; finishing elsewhere notifies without sound.
-  precondition(alerts.update([row(1, done), row(2, done)], showing: 1, active: true)
-    == [TaskAlerts.Alert(task: 2, title: "Task 2", body: "Finished", urgent: false)])
-  // The same state again is not news.
-  precondition(alerts.update([row(1, done), row(2, done)], showing: nil, active: false).isEmpty)
+  func update(_ rows: [TaskNotificationState], _ preferences: NotificationPreferences? = nil,
+              showing: Int64? = nil, active: Bool = false) -> [TaskAlerts.Alert] {
+    alerts.update(rows, preferences: preferences ?? defaults, showing: showing, active: active)
+  }
+  // Global snapshots include the oldest task even after 50 newer rows exist.
+  let newer = (2...55).map { row($0, running) }
+  precondition(update([row(1, running)] + newer).isEmpty)
+  let asked = update([row(1, question)] + newer)
+  precondition(asked == [TaskAlerts.Alert(task: 1, title: "Task 1", body: "Question: Keep the label?", sound: true)])
+  precondition(update([row(1, question)] + newer).isEmpty)
+  precondition(update([row(1, done), row(2, done)], showing: 1, active: true)
+    == [TaskAlerts.Alert(task: 2, title: "Task 2", body: "Finished", sound: false)])
+  precondition(update([row(1, done), row(2, done)]).isEmpty)
+  // Every category supports each delivery mode; muted transitions are consumed.
+  for mode in [NotificationPreferences.Delivery.off, .silent, .sound] {
+    let preferences = NotificationPreferences(response_needed: mode, completed: mode, failed: mode)
+    for state in [question, done, error] {
+      _ = update([row(1, running)], preferences)
+      let result = update([row(1, state)], preferences)
+      precondition(result.count == (mode == .off ? 0 : 1))
+      if let alert = result.first { precondition(alert.sound == (mode == .sound)) }
+      precondition(update([row(1, state)], defaults).isEmpty)
+    }
+  }
+  // A disabled completion must not silence attention/error categories.
+  let mixed = NotificationPreferences(response_needed: .sound, completed: .off, failed: .silent)
+  _ = update([row(1, running), row(2, running), row(3, running)], mixed)
+  let result = update([row(1, question), row(2, done), row(3, error)], mixed)
+  precondition(result.map(\.task) == [1, 3] && result.map(\.sound) == [true, false])
+  // Enabling must also consume a transition whose muted Home update was coalesced.
+  let muted = NotificationPreferences(response_needed: .off, completed: .off, failed: .off)
+  _ = update([row(1, running)], muted)
+  precondition(update([row(1, question)], defaults).isEmpty)
+  _ = update([row(1, running)])
+  precondition(update([row(1, question)]).count == 1)
+  // Trash/removal forgets the baseline; restoration and restart do not replay history.
+  precondition(update([]).isEmpty)
+  precondition(update([row(1, done)]).isEmpty)
+  var restarted = TaskAlerts()
+  precondition(restarted.update([row(1, error)], preferences: defaults, showing: nil, active: false).isEmpty)
 }
 
 @MainActor

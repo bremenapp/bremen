@@ -44,7 +44,7 @@ struct WorkspaceView: View {
     .ignoresSafeArea(.container, edges: .top)
     .onAppear(perform: decideOnboarding)
     .onChange(of: model.home?.clients.isEmpty) { _, _ in decideOnboarding() }
-    .onChange(of: model.selected) { _, value in
+    .onReceive(model.$selected) { value in
       if value != nil {
         newTask = false
         crewOpen = false
@@ -52,6 +52,8 @@ struct WorkspaceView: View {
         settingsOpen = false
       }
     }
+    .onChange(of: displayedTask, initial: true) { _, value in model.displayedTask = value }
+    .onDisappear { model.displayedTask = nil }
     .onChange(of: model.showDetail) { _, shown in
       guard shown else { return }
       modal.present(onDismiss: { model.showDetail = false }) {
@@ -76,6 +78,10 @@ struct WorkspaceView: View {
       guard !onboarding, !newTask, !crewOpen, !showingTrash, !settingsOpen, let id = model.selected else { return }
       withAnimation(Motion.ease) { paneBinding(id).wrappedValue.toggle() }
     }
+  }
+
+  private var displayedTask: Int64? {
+    onboarding || newTask || crewOpen || showingTrash || settingsOpen ? nil : model.selected
   }
 
   private func decideOnboarding() {

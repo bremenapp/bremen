@@ -6,6 +6,8 @@ use support::{Project, Provider as FixtureProvider};
 
 #[path = "account_tests.rs"]
 mod accounts;
+#[path = "notification_tests.rs"]
+mod notifications;
 
 fn fixture() -> Result<(Project, AppHost)> {
     let mut p = Project::new()?;
@@ -981,6 +983,14 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     replies.insert("home".into(), host.home(None)?);
+    replies.insert(
+        "notification_settings".into(),
+        host.dispatch(Request::SetNotifications {
+            notifications: serde_json::from_value(json!({
+                "response_needed": "off", "completed": "sound", "failed": "silent"
+            }))?,
+        })?,
+    );
     let (_connection_fixture, mut connection_host) = fixture()?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
@@ -1178,7 +1188,11 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 84);
+    assert_eq!(requests.len(), 85);
+    assert!(requests.iter().any(|r| matches!(r,
+        Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
+            == json!({"response_needed":"off","completed":"sound","failed":"silent"})
+    )));
     assert!(requests.iter().any(|r| matches!(r,
         Request::Action { action: Action::Message { message_id, text, reply_to, .. }, .. }
         if message_id == "option-reply" && text == "Inspect"
