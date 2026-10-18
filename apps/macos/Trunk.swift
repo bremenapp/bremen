@@ -138,6 +138,9 @@ struct TrunkBranch: Equatable {
 struct TrunkLead: Equatable {
   enum Kind: Equatable { case plan, check, final, conversation }
   let attemptID: Int64
+  // The model this Lead attempt ran on.
+  var model = ""
+  var provider = ""
   let kind: Kind
   let startedMs: Int64?
   let endedMs: Int64?
@@ -280,7 +283,8 @@ enum TrunkBuilder {
       }
       return .lead(
         TrunkLead(
-          attemptID: chapter.attempt_id, kind: kind, startedMs: chapter.started_ms,
+          attemptID: chapter.attempt_id, model: chapter.source.model, provider: chapter.source.provider,
+          kind: kind, startedMs: chapter.started_ms,
           endedMs: chapter.ended_ms, handoff: chapter.handoff,
           handoffName: target?.roleName ?? chapter.handoff?.to, handoffSymbol: target?.roleSymbol,
           handoffLive: input.running && nextChapter(after: chapter, input)?.ended == false
@@ -351,7 +355,8 @@ enum TrunkBuilder {
       }
       items[index] = .lead(
         TrunkLead(
-          attemptID: lead.attemptID, kind: lead.kind, startedMs: lead.startedMs,
+          attemptID: lead.attemptID, model: lead.model, provider: lead.provider, kind: lead.kind,
+          startedMs: lead.startedMs,
           endedMs: lead.endedMs, handoff: lead.handoff, handoffName: lead.handoffName,
           handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
           handoffNotes: lead.handoffNotes,

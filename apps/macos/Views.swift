@@ -209,7 +209,8 @@ struct WorkspaceView: View {
           }
           TrunkView(
             items: model.trunk, inspect: model.inspect, usage: model.report,
-            account: { attempt in model.taskAccountLabel(attempt: attempt) }, column: column(id))
+            account: { attempt in model.taskAccountLabel(attempt: attempt) },
+            effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id))
             .id(id)
           VStack(alignment: .leading, spacing: 10) {
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
