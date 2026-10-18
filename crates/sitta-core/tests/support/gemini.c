@@ -82,13 +82,13 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--gemini_dir=", 13)) root = argv[i] + 13;
-        if (!strcmp(argv[i], "--version")) { puts("1.2.14"); return 0; }
+        if (!strcmp(argv[i], "--version")) { puts(!strncmp(mode, "version-", 8) ? mode + 8 : "1.2.14"); return 0; }
         if (!strcmp(argv[i], "--json-schema") && i + 1 < argc) schema = argv[++i];
         if (!strcmp(argv[i], "-p") && i + 1 < argc) prompt = argv[++i];
     }
     if (!root) return 2;
     snprintf(marker, sizeof(marker), "%s/quota-high", root);
-    fputs("I1001 00:00:00.000001 123 server_oauth.go:198] applyAuthResult: email=fixture@example.test, authMethod=consumer, quotaProject=\n", stderr);
+    fprintf(stderr, "I1001 00:00:00.000001 123 server_oauth.go:%d] applyAuthResult: email=fixture@example.test, authMethod=%s, quotaProject=\n", !strcmp(mode, "version-1.4.0") ? 224 : 198, !strcmp(mode, "api-auth") ? "api" : "consumer");
     if (!strcmp(argv[argc - 1], "models")) {
         puts("gemini-fixture\tOffline fixture");
         if (!strcmp(mode, "duplicate-models")) puts("gemini-fixture\tSame model, another display label");

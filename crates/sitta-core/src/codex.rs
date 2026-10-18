@@ -1,9 +1,10 @@
-//! Managed ChatGPT app-server adapter for validated Codex 0.159.0 and 0.159.2.
+//! ChatGPT app-server adapter with model-free protocol checks.
 //!
 //! One connection serves sequential turns of an admitted attempt. Orchestration
 //! uses native file/search/command tools and resumes a work role's saved thread.
 //! The legacy file-tool entry point remains available for existing callers.
 use crate::file_tools as files;
+mod compatibility;
 mod isolation;
 mod native;
 mod protocol;
@@ -178,6 +179,13 @@ fn metadata_event(wire: &mut Wire, value: Value) -> Result<()> {
 /// Metadata connections never start a provider thread or model turn. Their owned
 /// child is killed on every exit path, with its unreaped PID as ownership anchor.
 struct MetadataProcess(Option<Child>);
+impl MetadataProcess {
+    fn stop(mut self) -> Result<()> {
+        supervisor::stop_utility_child(self.0.as_mut().context("missing metadata process")?)?;
+        self.0.take();
+        Ok(())
+    }
+}
 impl Drop for MetadataProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
@@ -439,6 +447,12 @@ impl CodexDiscovery {
     ) -> Result<Self> {
         let mut spec = command(executable, &[], false)?;
         apply_profile(&mut spec, profile);
+        let check = crate::providers::compatibility::Check::version(
+            crate::providers::Provider::Codex,
+            spec.clone(),
+            workspace,
+        )?;
+        compatibility::check(executable, workspace, &check)?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
             .envs(spec.env)
@@ -450,54 +464,98 @@ impl CodexDiscovery {
         for name in spec.env_remove {
             cmd.env_remove(name);
         }
-        let mut child = cmd.spawn().context("cannot start Codex discovery")?;
+        let mut child = check.require(
+            "app-server metadata process",
+            cmd.spawn().map_err(Into::into),
+        )?;
         let wire = Wire::new(
             child.stdin.take().context("missing Codex stdin")?,
             child.stdout.take().context("missing Codex stdout")?,
             child.stderr.take().context("missing Codex stderr")?,
         );
-        let _guard = MetadataProcess(Some(child));
-        let mut wire = wire?;
-        let initialized = initialize(&mut wire)?;
-        let cli_version = runtime::check(&mut wire, &initialized, workspace)?;
-        let account_value = wire.call(
-            "account/read",
-            json!({"refreshToken":false}),
-            metadata_event,
+        let guard = MetadataProcess(Some(child));
+        let mut wire = check.require("app-server metadata stream", wire)?;
+        let initialized = check.require(
+            "app-server initialization with Sitta isolation settings",
+            initialize(&mut wire),
         )?;
-        let (account, plan) = protocol::account(&account_value)?;
-        let quota = read_quota_snapshot(
-            store,
-            &account,
-            &wire.call("account/rateLimits/read", json!({}), metadata_event)?,
-            Some(&plan),
+        let cli_version = check.require(
+            "code-mode host handshake and runtime identity",
+            runtime::check(&mut wire, &initialized, workspace),
         )?;
-        quota.check_usage(allow_credits)?;
+        check.require(
+            "stable CLI version metadata",
+            if cli_version == check.version {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("CLI changed"))
+            },
+        )?;
+        let account_value = check.require(
+            "subscription account identity",
+            wire.call(
+                "account/read",
+                json!({"refreshToken":false}),
+                metadata_event,
+            ),
+        )?;
+        let (account, plan) = check.require(
+            "subscription account identity and API-key exclusion",
+            protocol::account(&account_value),
+        )?;
+        let usage = check.require(
+            "account usage and billing evidence",
+            wire.call("account/rateLimits/read", json!({}), metadata_event),
+        )?;
+        let quota = check.require(
+            "account usage and billing evidence",
+            read_quota_snapshot(store, &account, &usage, Some(&plan)),
+        )?;
+        check.require(
+            "allowed subscription billing",
+            quota.check_usage(allow_credits),
+        )?;
         progress(crate::providers::ConnectionStage::LoadingModels);
         let mut models = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursors = std::collections::HashSet::new();
         loop {
-            let page = wire.call(
-                "model/list",
-                json!({"cursor":cursor, "limit":100}),
-                metadata_event,
+            let page = check.require(
+                "model catalog",
+                wire.call(
+                    "model/list",
+                    json!({"cursor":cursor, "limit":100}),
+                    metadata_event,
+                ),
             )?;
-            models.extend(protocol::models(&page)?);
+            models.extend(check.require("model catalog", protocol::models(&page))?);
             cursor = page
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(String::from);
             let Some(ref cursor) = cursor else { break };
-            ensure!(
-                cursors.insert(cursor.clone()) && models.len() < 10_000,
-                "invalid Codex model pagination"
-            );
+            check.require(
+                "model catalog pagination",
+                (|| {
+                    ensure!(
+                        cursors.insert(cursor.clone()) && models.len() < 10_000,
+                        "invalid model pagination"
+                    );
+                    Ok(())
+                })(),
+            )?;
         }
-        let config = wire.call(
-            "config/read",
-            json!({"includeLayers":false}),
-            metadata_event,
+        let config = check.require(
+            "effective settings and feature isolation",
+            wire.call(
+                "config/read",
+                json!({"includeLayers":false}),
+                metadata_event,
+            ),
+        )?;
+        check.require(
+            "effective settings and feature isolation",
+            runtime::settings(&config["config"], false, false),
         )?;
         let mcp_names = config
             .get("config")
@@ -505,18 +563,20 @@ impl CodexDiscovery {
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
-        Ok(Self {
+        let discovery = Self {
             allow_credits,
             cli_version,
             executable: executable.into(),
-            codex_home: runtime::home(&initialized)?,
+            codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
             mcp_names,
             account,
             plan,
             models,
             quota,
-        })
+        };
+        check.require("metadata process termination", guard.stop())?;
+        Ok(discovery)
     }
 }
 
@@ -655,48 +715,17 @@ impl CodexAttempt {
             "Codex home changed after discovery"
         );
         let workspace = store.task(attempt.task_id)?.workspace;
-        runtime::check(&mut this.wire, &initialized, &workspace)?;
+        let running_version = runtime::check(&mut this.wire, &initialized, &workspace)?;
+        ensure!(
+            running_version == discovery.cli_version,
+            "Codex changed after capability verification; reconnect the CLI"
+        );
         this.refresh_quota(store)?;
         let config = this.rpc(store, "config/read", json!({"includeLayers":false}))?;
         let config = config
             .get("config")
             .context("Codex effective configuration is unavailable")?;
-        ensure!(
-            config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
-            "Codex subagent isolation was not applied"
-        );
-        for feature in DISABLED {
-            ensure!(
-                config
-                    .get("features")
-                    .and_then(|v| v.get(*feature))
-                    .and_then(Value::as_bool)
-                    == Some(native && NATIVE_FEATURES.contains(feature)),
-                "Codex feature isolation was not applied: {feature}"
-            );
-        }
-        ensure!(
-            config
-                .pointer("/features/code_mode_host")
-                .and_then(Value::as_bool)
-                == Some(true),
-            "Codex dynamic tool host is unavailable"
-        );
-        ensure!(
-            config
-                .get("notify")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty),
-            "Codex external notification command is still enabled"
-        );
-        if let Some(servers) = config.get("mcp_servers").and_then(Value::as_object) {
-            ensure!(
-                servers
-                    .values()
-                    .all(|v| v.get("enabled").and_then(Value::as_bool) == Some(false)),
-                "Codex MCP servers are still enabled"
-            );
-        }
+        runtime::settings(config, native, true)?;
         if let Some(policy) = &this.native_policy {
             policy.verify(config)?;
         }
@@ -760,6 +789,7 @@ impl CodexAttempt {
         if native {
             ensure!(
                 response.get("approvalPolicy").and_then(Value::as_str) == Some("untrusted")
+                    && response.get("approvalsReviewer").and_then(Value::as_str) == Some("user")
                     && response
                         .pointer("/activePermissionProfile/id")
                         .and_then(Value::as_str)
@@ -796,8 +826,8 @@ impl CodexAttempt {
         }
         let cli_version = text(thread, "cliVersion")?;
         ensure!(
-            CLI_VERSIONS.contains(&cli_version),
-            "unsupported Codex CLI version; protocol validation required"
+            cli_version == running_version,
+            "Codex version changed after capability verification"
         );
         this.state.cli_version = cli_version.into();
         this.bind_thread(text(thread, "id")?)?;

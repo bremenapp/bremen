@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<ClaudeState>> {
+pub(super) fn previous(
+    store: &Store,
+    owner: &Attempt,
+    cli_version: &str,
+) -> Result<Option<ClaudeState>> {
     if !owner.assignment.writes_workspace {
         return Ok(None);
     }
@@ -25,7 +29,7 @@ pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<ClaudeSt
         return Ok(state.filter(|s| {
             s.native_tools
                 && s.session_persisted
-                && s.cli_version == CLI_VERSION
+                && s.cli_version == cli_version
                 && s.account == owner.assignment.model.account
                 && !s.protocol_failed
                 && !s.external_writers_possible

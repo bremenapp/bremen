@@ -1269,10 +1269,20 @@ private func checkNativeBridge() async throws {
   } else {
     preconditionFailure("Duplicate native host was accepted")
   }
+  // Reuse the protocol fixture for model-free version/schema checks so this
+  // peer still reaches the closed-input boundary under the new preflight.
+  let metadataPeer = directory.appendingPathComponent("codex-metadata.py")
+  try FileManager.default.copyItem(
+    at: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+      .appendingPathComponent("crates/sitta-core/tests/support/codex.py"),
+    to: metadataPeer)
   let peer = directory.appendingPathComponent("closed-input.py")
   try """
   #!/usr/bin/python3
   import json, os, pathlib, sys, time
+  if '--version' in sys.argv or 'generate-json-schema' in sys.argv:
+      metadata = pathlib.Path(__file__).with_name('codex-metadata.py')
+      os.execv(sys.executable, [sys.executable, str(metadata), *sys.argv[1:]])
   message = json.loads(sys.stdin.readline())
   pathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))
   os.close(0)
@@ -1287,7 +1297,7 @@ private func checkNativeBridge() async throws {
       client: .init(provider: "codex", executable: peer.path), workspace: directory.path,
       max_percent: 90))
   if case .failure(let failure) = closedInput {
-    precondition(failure.message.contains("cannot send provider request"))
+    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with Sitta isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
   } else {
     preconditionFailure("Closed provider input did not return an error")
   }

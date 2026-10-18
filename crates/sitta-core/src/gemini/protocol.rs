@@ -14,10 +14,18 @@ pub(super) fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
 pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
     let line = std::str::from_utf8(line)
         .map_err(|_| anyhow::anyhow!("Invalid Gemini diagnostic encoding"))?;
-    let Some((prefix, identity)) = line.split_once(" server_oauth.go:198] applyAuthResult: email=")
-    else {
+    let Some((prefix, rest)) = line.split_once(" server_oauth.go:") else {
         return Ok(None);
     };
+    // Source line numbers move between builds; authentication fields carry the
+    // evidence. Do not accept a different diagnostic or weaken consumer checks.
+    let Some((source_line, identity)) = rest.split_once("] applyAuthResult: email=") else {
+        return Ok(None);
+    };
+    ensure!(
+        !source_line.is_empty() && source_line.bytes().all(|b| b.is_ascii_digit()),
+        "The Gemini authentication diagnostic location is invalid"
+    );
     let fields: Vec<_> = prefix.split_whitespace().collect();
     ensure!(
         fields.len() == 3

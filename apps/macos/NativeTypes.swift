@@ -877,6 +877,23 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // Reconnection targets an account and preserves its caps/model permissions.
 // signing_in runs the official CLI login for a separately registered profile.
 // Cancellation leaves that registration available for retry; it grants no model access.
+// compatibility is present only for a successful connection after every required
+// model-free check passes; a tested version never skips these checks.
+// tested_version: display "Tested version"; capabilities_verified: display
+// "Untested version; required capabilities verified" next to cli_version.
+// tested_versions is an explicit list, not a promise about intervening releases.
+// A failure includes the installed version when readable and a one-sentence
+// English error naming the unverified capability and tested versions.
+// Older hosts omit compatibility; do not infer verification from cli_version.
+// Swift presentation is owned by the UI implementation, not this wire contract.
+struct CLICompatibility: Decodable, Sendable {
+  enum Status: String, Decodable, Sendable {
+    case testedVersion = "tested_version"
+    case capabilitiesVerified = "capabilities_verified"
+  }
+  let status: Status
+  let tested_versions: [String]
+}
 struct CLIConnectionProgress: Decodable, Sendable {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
@@ -894,6 +911,7 @@ struct CLIConnectionProgress: Decodable, Sendable {
   let failed_stage: Stage?
   let executable: String?
   let cli_version: String?
+  var compatibility: CLICompatibility? = nil
   let error: String?
   let inheritance: [CLIInheritance]
 }
@@ -1084,7 +1102,12 @@ struct TaskCreation: Decodable, Sendable {
   var stop_confirmed: Bool? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
 }
-struct ConnectionReply: Decodable, Sendable { let home: HomeReply }
+struct ConnectionReply: Decodable, Sendable {
+  let home: HomeReply
+  // Synchronous Connect returns the same verified evidence as BeginConnection.
+  let cli_version: String?
+  let compatibility: CLICompatibility?
+}
 struct ShutdownReply: Decodable, Sendable {
   let stopped: Bool
   private enum Key: String, CodingKey { case stopped }

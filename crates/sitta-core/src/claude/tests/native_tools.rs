@@ -922,7 +922,9 @@ fn resume_does_not_skip_a_failed_attempt_or_reinterpret_old_saved_state() {
     let mut latest = p.store.attempt(p.attempt.id).unwrap();
     let mut owner = latest.clone();
     owner.id += 1;
-    let state = session::previous(&p.store, &owner).unwrap().unwrap();
+    let state = session::previous(&p.store, &owner, &p.discovery.cli_version)
+        .unwrap()
+        .unwrap();
     latest.outcome = Some(Outcome::Cancelled);
     p.store
         .db
@@ -931,7 +933,11 @@ fn resume_does_not_skip_a_failed_attempt_or_reinterpret_old_saved_state() {
             rusqlite::params![serde_json::to_string(&latest).unwrap(), latest.id],
         )
         .unwrap();
-    assert!(session::previous(&p.store, &owner).unwrap().is_none());
+    assert!(
+        session::previous(&p.store, &owner, &p.discovery.cli_version)
+            .unwrap()
+            .is_none()
+    );
     let mut old = serde_json::to_value(state).unwrap();
     old.as_object_mut().unwrap().remove("session_persisted");
     old.as_object_mut().unwrap().remove("conversation_usage");

@@ -1,4 +1,4 @@
-//! Local, model-free startup checks for the pinned Codex releases.
+//! Local, model-free startup checks for the selected Codex executable.
 use super::*;
 use std::{
     ffi::OsString,
@@ -29,10 +29,8 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .and_then(|s| s.rsplit_once('/'))
         .map(|(_, version)| version);
     ensure!(
-        version.is_some_and(|v| CLI_VERSIONS.contains(&v)),
-        "Codex {} uses an unsupported authentication, billing or permission protocol. Supported version: {}",
-        version.unwrap_or("version unavailable"),
-        CLI_VERSIONS.join(", ")
+        version.is_some_and(|v| !v.is_empty()),
+        "Codex version metadata is unavailable"
     );
     // Query the server's PID, not the launcher's: npm and shell wrappers may
     // start a binary from an entirely different installation directory.
@@ -129,7 +127,7 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
     let mut child = cmd.spawn().context("cannot start codex-code-mode-host")?;
     let mut stdin = child.stdin.take().context("missing host input")?;
     let mut stdout = child.stdout.take().context("missing host output")?;
-    let _guard = MetadataProcess(Some(child));
+    let guard = MetadataProcess(Some(child));
     let hello = serde_json::to_vec(&json!({"type":"connection/hello", "supportedVersions":[1],
         "requiredCapabilities":[], "optionalCapabilities":[]}))?;
     // This fixed, small message fits in a fresh pipe even if the host never reads.
@@ -155,7 +153,7 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
                 .is_some(),
         "code-mode host did not accept the supported protocol"
     );
-    Ok(())
+    guard.stop()
 }
 
 fn read_frame_bytes(
@@ -205,3 +203,52 @@ fn read_frame_bytes(
 
 #[cfg(test)]
 mod tests;
+
+/// Metadata discovery has no thread and cannot execute configured MCP tools.
+/// Execution additionally verifies every MCP server is disabled.
+pub(super) fn settings(config: &Value, native: bool, executing: bool) -> Result<()> {
+    ensure!(
+        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
+        "Codex subagent isolation was not applied"
+    );
+    ensure!(
+        config.get("forced_login_method").and_then(Value::as_str) == Some("chatgpt")
+            && config.get("model_provider").and_then(Value::as_str) == Some("openai"),
+        "Codex subscription authentication isolation was not applied"
+    );
+    for feature in DISABLED {
+        ensure!(
+            config
+                .get("features")
+                .and_then(|v| v.get(*feature))
+                .and_then(Value::as_bool)
+                == Some(native && NATIVE_FEATURES.contains(feature)),
+            "Codex feature isolation was not applied: {feature}"
+        );
+    }
+    ensure!(
+        config
+            .pointer("/features/code_mode_host")
+            .and_then(Value::as_bool)
+            == Some(true),
+        "Codex dynamic tool host is unavailable"
+    );
+    ensure!(
+        config
+            .get("notify")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        "Codex external notification command is still enabled"
+    );
+    if executing {
+        if let Some(servers) = config.get("mcp_servers").and_then(Value::as_object) {
+            ensure!(
+                servers
+                    .values()
+                    .all(|v| v.get("enabled").and_then(Value::as_bool) == Some(false)),
+                "Codex MCP servers are still enabled"
+            );
+        }
+    }
+    Ok(())
+}

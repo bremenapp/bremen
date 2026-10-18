@@ -3,8 +3,42 @@ import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re
 from pathlib import Path
 root = Path(__file__).parent
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
+fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
+fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
+fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '0.159.2'
 if '--version' in sys.argv:
- print('codex-cli 0.159.2');sys.exit(0)
+ print('codex-cli '+fixture_version);sys.exit(0)
+if '--help' in sys.argv:
+ print('login --config');sys.exit(0)
+if 'generate-json-schema' in sys.argv:
+ out = Path(sys.argv[sys.argv.index('--out')+1])
+ def schema(methods, definitions={}):
+  return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
+ fields=['approvalPolicy','approvalsReviewer','permissions','allowProviderModelFallback','runtimeWorkspaceRoots']
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
+ events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
+ if fixture_mode=='missing-approval-protocol': approvals['oneOf'].pop()
+ if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
+ if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
+ if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
+ if fixture_mode=='missing-resume-fallback': del requests['definitions']['ThreadResumeParams']['properties']['allowProviderModelFallback']
+ if fixture_mode=='changed-approval-enum': requests['definitions']['ThreadStartParams']['properties']['approvalPolicy']={'enum':['never']}
+ if fixture_mode=='changed-request-params':
+  next(v for v in requests['oneOf'] if v['properties']['method']['enum']==['thread/resume'])['properties']['params']['$ref']='#/definitions/ThreadStartParams'
+ if fixture_mode=='unknown-fallback-constraint': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']['not']={'const':False}
+ if fixture_mode=='changed-fallback-type': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'type':'string'}
+ if fixture_mode=='conflicting-fallback-constraints': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'type':'string','enum':[False]}
+ if fixture_mode=='ambiguous-fallback-oneof': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'oneOf':[{'type':'boolean'},{'enum':[False]}]}
+ if fixture_mode=='unknown-fallback-oneof': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'oneOf':[{'type':'boolean'},{'not':{'const':True}}]}
+ if fixture_mode=='unconstrained-fallback-oneof': requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'oneOf':[{'type':'boolean'},{}]}
+ if fixture_mode=='unknown-referenced-fallback-oneof':
+  requests['definitions']['UnknownFallback']={'anyOf':[{'type':'string'},{'not':{'const':True}}]}
+  requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']={'oneOf':[{'type':'boolean'},{'$ref':'#/definitions/UnknownFallback'}]}
+ if fixture_mode=='missing-usage-protocol': events['oneOf'].pop()
+ if fixture_mode=='missing-account-protocol': requests['oneOf'].pop(0)
+ for name,value in [('ClientRequest',requests),('ServerRequest',approvals),('ServerNotification',events)]: (out/(name+'.json')).write_text(json.dumps(value))
+ sys.exit(0)
 if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
  assert profile is not None
  (root/'login-profile').write_text(str(profile))
@@ -275,6 +309,8 @@ for line in sys.stdin:
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         config = {'permissions':permissions,'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}
+        config['forced_login_method'] = 'chatgpt'
+        config['model_provider'] = 'openai'
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
@@ -301,12 +337,12 @@ for line in sys.stdin:
             with (root/'thread-requests').open('a') as log:
                 log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral')})+'\n')
         (root/'thread-params').write_text(json.dumps(p))
-        version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.0')
+        version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.2')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})
         reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
-          'approvalPolicy':p['approvalPolicy'], 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
+          'approvalPolicy':p['approvalPolicy'], 'approvalsReviewer':'auto_review' if mode()=='changed-reviewer' else p.get('approvalsReviewer','user'), 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
           'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
         (root/'turn-params').write_text(json.dumps(p))

@@ -991,7 +991,7 @@ fn native_contract_matches_swift() -> Result<()> {
             }))?,
         })?,
     );
-    let (_connection_fixture, mut connection_host) = fixture()?;
+    let (connection_fixture, mut connection_host) = fixture()?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
         provider: Provider::Codex,
@@ -1002,6 +1002,32 @@ fn native_contract_matches_swift() -> Result<()> {
     })?;
     replies.insert(
         "home_connected".into(),
+        connection_result(&mut connection_host)?,
+    );
+    connection_fixture.mode(FixtureProvider::Codex, "version-0.153.4")?;
+    connection_host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_capabilities_verified".into(),
+        connection_result(&mut connection_host)?,
+    );
+    connection_fixture.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
+    connection_host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_capability_missing".into(),
         connection_result(&mut connection_host)?,
     );
     connection_host.dispatch(Request::BeginConnection {
@@ -3930,7 +3956,7 @@ fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason()
     assert!(failed["connection"]["error"]
         .as_str()
         .unwrap()
-        .contains("provider event stream closed"));
+        .contains("code-mode host handshake and runtime identity"));
     Ok(())
 }
 
@@ -4009,6 +4035,10 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
     let done = connection_result(&mut host)?;
     assert_eq!(done["connection"]["stage"], "connected");
     assert_eq!(done["connection"]["cli_version"], "0.159.2");
+    assert_eq!(
+        done["connection"]["compatibility"]["status"],
+        "tested_version"
+    );
     assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
     assert_eq!(
         done["connections"][0]["inheritance"],

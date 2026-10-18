@@ -2,7 +2,11 @@
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use sitta_core::{
-    providers::{Client, ConnectionStage, Discovery, InheritanceItem, Provider},
+    providers::{
+        CLICompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
+        Provider,
+    },
+    supervisor::stop_utility_child,
     Store,
 };
 use std::{
@@ -32,6 +36,7 @@ pub(super) struct Snapshot {
     pub failed_stage: Option<ConnectionStage>,
     pub executable: Option<PathBuf>,
     pub cli_version: Option<String>,
+    pub compatibility: Option<CLICompatibility>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
 }
@@ -47,6 +52,7 @@ impl Snapshot {
             failed_stage: None,
             executable: None,
             cli_version: None,
+            compatibility: None,
             error: None,
             inheritance: provider.inheritance(),
         }
@@ -200,10 +206,26 @@ impl Connection {
         }
         Some(result)
     }
-    pub fn finish(&mut self, result: &Result<()>, version: Option<String>) {
+    pub fn finish(
+        &mut self,
+        result: &Result<()>,
+        version: Option<String>,
+        compatibility: Option<CLICompatibility>,
+    ) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(snapshot) = guard.as_mut() {
-            snapshot.cli_version = version;
+            snapshot.cli_version = version.or_else(|| {
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<CompatibilityError>())
+                    .map(|e| e.version.clone())
+            });
+            snapshot.compatibility = if result.is_ok() && !self.cancelled() {
+                compatibility
+            } else {
+                None
+            };
             match result {
                 // Cancellation owns the outcome even if the worker reports a
                 // process/pipe error. Cleanup ownership is tracked separately.
@@ -244,7 +266,7 @@ impl Connection {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(child) = pending.as_mut() {
-            stop_login_child(child)?;
+            stop_utility_child(child)?;
             *pending = None;
         }
         Ok(())
@@ -265,7 +287,7 @@ struct LoginChild {
 impl LoginChild {
     fn stop(&mut self) -> Result<()> {
         if let Some(child) = &mut self.child {
-            stop_login_child(child)?;
+            stop_utility_child(child)?;
             self.child = None;
         }
         Ok(())
@@ -283,41 +305,13 @@ impl Drop for LoginChild {
         }
     }
 }
-fn stop_login_child(child: &mut Child) -> Result<()> {
-    if !sitta_core::supervisor::utility_group_stopped(child)? {
-        let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-        if result != 0 {
-            let error = std::io::Error::last_os_error();
-            // XNU may return EPERM when the last live group member just exited.
-            // Only a fresh stopped observation can make that error harmless.
-            if error.raw_os_error() != Some(libc::ESRCH)
-                && !sitta_core::supervisor::utility_group_stopped(child)?
-            {
-                return Err(error).context("Could not stop the sign-in process");
-            }
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !sitta_core::supervisor::utility_group_stopped(child)? {
-            ensure!(
-                Instant::now() < deadline,
-                "Could not confirm sign-in process group termination"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    child.wait().context("Could not reap the sign-in process")?;
-    Ok(())
-}
 fn login_process(
-    mut spec: sitta_core::supervisor::ProcessCommand,
+    spec: sitta_core::supervisor::ProcessCommand,
     workspace: &Path,
     cancelled: &AtomicBool,
-    version: bool,
+    output_limit: Option<u64>,
     cleanup_pending: &Arc<Mutex<Option<Child>>>,
 ) -> Result<Option<String>> {
-    if version {
-        spec.args = vec!["--version".into()];
-    }
     let mut output = tempfile::tempfile()?;
     let mut command = Command::new(&spec.program);
     command
@@ -330,7 +324,7 @@ fn login_process(
     for name in spec.env_remove {
         command.env_remove(name);
     }
-    command.stdout(if version {
+    command.stdout(if output_limit.is_some() {
         Stdio::from(output.try_clone()?)
     } else {
         Stdio::null()
@@ -340,7 +334,8 @@ fn login_process(
         cleanup_pending: cleanup_pending.clone(),
     };
     let result = (|| {
-        let deadline = Instant::now() + Duration::from_secs(if version { 20 } else { 600 });
+        let deadline =
+            Instant::now() + Duration::from_secs(if output_limit.is_some() { 20 } else { 600 });
         loop {
             ensure!(
                 !cancelled.load(Ordering::Acquire),
@@ -350,6 +345,12 @@ fn login_process(
                 Instant::now() < deadline,
                 "Sign-in timed out. Sign in again."
             );
+            if let Some(limit) = output_limit {
+                ensure!(
+                    output.metadata()?.len() <= limit,
+                    "The CLI metadata response is too large"
+                );
+            }
             // waitid WNOWAIT keeps the process ID owned until the group is cleaned up.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let result = unsafe {
@@ -371,10 +372,10 @@ fn login_process(
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if version {
+        if let Some(limit) = output_limit {
             ensure!(
-                output.metadata()?.len() <= 4096,
-                "The CLI version response is too large"
+                output.metadata()?.len() <= limit,
+                "The CLI metadata response is too large"
             );
             output.seek(SeekFrom::Start(0))?;
             let mut text = String::new();
@@ -394,20 +395,36 @@ fn login(
     cancelled: &AtomicBool,
     cleanup_pending: &Arc<Mutex<Option<Child>>>,
 ) -> Result<()> {
+    let mut version_command = client.login_command()?;
+    version_command.args = vec!["--version".into()];
     let version = login_process(
-        client.login_command()?,
+        version_command,
         workspace,
         cancelled,
-        true,
+        Some(4096),
         cleanup_pending,
     )?
     .context("Could not verify the CLI version")?;
-    client.validate_login_version(&version)?;
+    let mut help_command = client.login_command()?;
+    help_command.args.push("--help".into());
+    let help = login_process(
+        help_command,
+        workspace,
+        cancelled,
+        Some(64 * 1024),
+        cleanup_pending,
+    )
+    .and_then(|text| text.context("Could not read sign-in options"));
+    client.validate_login_support(&version, help)?;
+    ensure!(
+        !cancelled.load(Ordering::Acquire),
+        "Account connection cancelled"
+    );
     login_process(
         client.login_command()?,
         workspace,
         cancelled,
-        false,
+        None,
         cleanup_pending,
     )?;
     Ok(())
@@ -541,12 +558,72 @@ mod tests {
             let mut connection = Connection::default();
             *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
             connection.cancel();
-            connection.finish(&result, None);
+            connection.finish(&result, None, None);
             let snapshot = connection.snapshot().unwrap();
             assert_eq!(snapshot.stage, ConnectionStage::Cancelled);
             assert!(snapshot.failed_stage.is_none());
             assert!(snapshot.error.is_none());
         }
+    }
+
+    #[test]
+    fn cancelling_login_help_stops_its_writers_without_starting_signin() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let workspace = directory.path().canonicalize()?;
+        let executable = workspace.join("cli.py");
+        fs::write(
+            &executable,
+            r#"#!/usr/bin/python3
+import os, pathlib, subprocess, sys, time
+if '--version' in sys.argv:
+    print('codex-cli 0.159.2')
+    sys.exit(0)
+if '--help' in sys.argv:
+    subprocess.Popen([sys.executable, '-c', "import pathlib,time;\nwhile True:pathlib.Path('help-writes').write_text(str(time.time_ns()));time.sleep(.002)"])
+    pathlib.Path('help-ready').write_text(str(os.getpid()))
+    while True: time.sleep(.01)
+pathlib.Path('signin-started').touch()
+"#,
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let mut client = Client::new(Provider::Codex, executable);
+        let profile = workspace.join("profile");
+        fs::create_dir(&profile)?;
+        client.profile = Some(profile);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cleanup_pending = Arc::new(Mutex::new(None));
+        let worker_cancelled = cancelled.clone();
+        let worker_pending = cleanup_pending.clone();
+        let worker_workspace = workspace.clone();
+        let worker = thread::spawn(move || {
+            login(
+                &client,
+                &worker_workspace,
+                &worker_cancelled,
+                &worker_pending,
+            )
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while (!workspace.join("help-ready").exists() || !workspace.join("help-writes").exists())
+            && Instant::now() < until
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = workspace.join("help-writes").exists();
+        cancelled.store(true, Ordering::Release);
+        let cancelled_at = Instant::now();
+        let result = worker.join().expect("login worker panicked");
+        assert!(started, "help never started: {result:?}");
+        assert!(result.is_err());
+        assert!(cancelled_at.elapsed() < Duration::from_secs(3));
+        assert!(cleanup_pending.lock().unwrap().is_none());
+        let pid: i32 = fs::read_to_string(workspace.join("help-ready"))?.parse()?;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        let last_write = fs::read(workspace.join("help-writes"))?;
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(fs::read(workspace.join("help-writes"))?, last_write);
+        assert!(!workspace.join("signin-started").exists());
+        Ok(())
     }
 
     #[test]
@@ -566,6 +643,7 @@ mod tests {
         *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
         connection.finish(
             &Err(anyhow::anyhow!("Could not stop the sign-in process")),
+            None,
             None,
         );
         let snapshot = connection.snapshot().unwrap();

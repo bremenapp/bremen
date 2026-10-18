@@ -1430,6 +1430,58 @@ fn first_snapshot_also_requires_baseline_ancestry() {
 }
 
 #[test]
+fn utility_stop_confirms_descendants_before_reaping_leader() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("descendant");
+    let mut child = Command::new("/usr/bin/python3")
+        .arg("-c")
+        .arg("import subprocess,sys; from pathlib import Path; p=subprocess.Popen(['/bin/sleep','60']); Path(sys.argv[1]).write_text(str(p.pid))")
+        .arg(&marker)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| marker.exists() && peek_exit(&child).unwrap().is_some());
+    let descendant: i32 = fs::read_to_string(marker).unwrap().parse().unwrap();
+    assert!(!observe(descendant).unwrap().unwrap().zombie);
+    let result = stop_utility_child(&mut child);
+    if result.is_err() {
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.wait();
+    }
+    result.unwrap();
+    assert!(observe(descendant).unwrap().is_none_or(|p| p.zombie));
+    assert!(
+        peek_exit(&child).is_err(),
+        "successful cleanup must reap the leader"
+    );
+}
+
+#[test]
+fn utility_stop_retains_child_when_group_inspection_fails() {
+    let mut child = HostGuard(
+        Command::new("/bin/sleep")
+            .arg("0.01")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    until(|| peek_exit(&child.0).unwrap().is_some());
+    let denied = ObservationFailure::install(child.0.id() as i32);
+    assert!(stop_utility_child(&mut child.0).is_err());
+    assert!(
+        peek_exit(&child.0).unwrap().is_some(),
+        "failure must not reap the leader"
+    );
+    drop(denied);
+    stop_utility_child(&mut child.0).unwrap();
+}
+
+#[test]
 fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
     let mut child = Command::new("/bin/sleep").arg("0.1").spawn().unwrap();
     let pid = child.id() as i32;

@@ -1,4 +1,4 @@
-use super::{protocol, CLI_VERSION};
+use super::protocol;
 use crate::{
     provider_io::{JsonLines, RPC_WAIT},
     supervisor::ProcessCommand,
@@ -297,11 +297,60 @@ impl Profile {
         }
         command
     }
-    pub fn verify_version(&self) -> Result<()> {
+    pub fn version(&self) -> Result<String> {
         let (_, frames) = self.read(&["--version".into()], true, false)?;
+        ensure!(frames.len() == 1, "Invalid Antigravity version metadata");
+        let value = frames[0].as_str().context("Missing Antigravity version")?;
+        Ok(crate::providers::compatibility::version_token(value)
+            .context("Invalid Antigravity version")?
+            .to_owned())
+    }
+
+    /// The stream opens and closes without a user frame or a model turn.
+    pub fn verify_stream(&self, model: &str, expected_account: &str) -> Result<()> {
+        let (account, frames) = self.read(
+            &[
+                "--agent".into(),
+                "sitta".into(),
+                "--model".into(),
+                model.into(),
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--print-timeout".into(),
+                "0".into(),
+                "--disable-slash-commands".into(),
+                "--json-schema".into(),
+                serde_json::to_string(&protocol::schema())?,
+                "--dangerously-skip-permissions".into(),
+                "-p".into(),
+                "".into(),
+            ],
+            false,
+            true,
+        )?;
         ensure!(
-            frames == vec![Value::String(CLI_VERSION.into())],
-            "Antigravity CLI {:?} uses an unsupported authentication, billing or permission protocol. Supported version: {CLI_VERSION}", frames
+            account.as_deref() == Some(expected_account),
+            "Antigravity stream account changed"
+        );
+        ensure!(frames.len() == 1, "Unexpected Antigravity startup events");
+        let init = &frames[0];
+        ensure!(
+            init["event"] == "init"
+                && init.pointer("/init/model").and_then(Value::as_str) == Some(model)
+                && init.pointer("/init/agent").and_then(Value::as_str) == Some("sitta")
+                && init
+                    .pointer("/init/permission_mode")
+                    .and_then(Value::as_str)
+                    == Some("always-proceed")
+                && init.pointer("/init/cwd").and_then(Value::as_str) == self.cwd.to_str()
+                && init.pointer("/init/json_schema") == Some(&protocol::schema())
+                && init
+                    .get("conversation_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty()),
+            "Antigravity stream settings were not applied"
         );
         Ok(())
     }
@@ -426,9 +475,12 @@ impl Profile {
         );
         let child = guard.0.as_mut().unwrap();
         loop {
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = crate::supervisor::peek_exit(child)? {
                 ensure!(status.success(), "The Gemini query process failed");
-                break;
+                if crate::supervisor::utility_group_stopped(child)? {
+                    child.wait()?;
+                    break;
+                }
             }
             ensure!(
                 Instant::now() < deadline,
@@ -444,7 +496,9 @@ struct MetadataProcess(Option<Child>);
 impl Drop for MetadataProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            if child.try_wait().is_ok_and(|v| v.is_none()) {
+            // Keep the leader unreaped until its group has been signalled;
+            // a failed metadata process can leave children after it exits.
+            if crate::supervisor::peek_exit(&child).is_ok() {
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }

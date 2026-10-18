@@ -1,4 +1,4 @@
-//! Claude Code subscription adapter. The pinned official CLI owns authentication
+//! Claude Code subscription adapter. The selected official CLI owns authentication
 //! and native tools; Sitta owns admission, permission replies and stop evidence.
 mod display;
 mod inheritance;
@@ -30,10 +30,24 @@ use std::{
 };
 use wire::{Wire, RPC_WAIT};
 pub(crate) const CLI_VERSION: &str = "2.1.286";
-fn validate_version(value: &Value) -> Result<()> {
-    let version = text(value, "version")?;
-    ensure!(version == CLI_VERSION,
-        "Claude Code {version} uses an unsupported authentication, billing or permission protocol. Supported version: {CLI_VERSION}");
+fn validate_version(value: &Value, expected: &str) -> Result<()> {
+    ensure!(
+        text(value, "version")? == expected,
+        "Claude changed after capability verification; reconnect the CLI"
+    );
+    Ok(())
+}
+
+fn validate_receipt(v: &Value) -> Result<()> {
+    ensure!(
+        v.get("still_queued")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+            && v.get("cancelled")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().all(Value::is_string)),
+        "Could not confirm Claude queue cancellation"
+    );
     Ok(())
 }
 
@@ -167,6 +181,15 @@ fn fast_ready(init: &Value) -> bool {
             .is_none_or(Value::is_null)
 }
 struct MetadataProcess(Option<Child>);
+impl MetadataProcess {
+    fn stop(mut self) -> Result<()> {
+        supervisor::stop_utility_child(
+            self.0.as_mut().context("Missing Claude metadata process")?,
+        )?;
+        self.0.take();
+        Ok(())
+    }
+}
 impl Drop for MetadataProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
@@ -412,32 +435,42 @@ fn probe_fast_model(
     model: &str,
     effort: Option<&str>,
     profile: Option<&Path>,
+    cli_version: &str,
 ) -> Result<FastAvailability> {
     let mut spec = command(executable, Some((model, effort)), None)?;
     apply_profile(&mut spec, profile);
     configure_speed(&mut spec, true)?;
-    let (_guard, mut wire) = metadata_wire(spec, workspace)?;
-    let init = initialize(&mut wire)?;
-    validate_version(&wire.call("get_binary_version", json!({}), wire::metadata)?)?;
-    ensure!(
-        protocol::account(&init)?.0 == account,
-        "The Claude account changed while checking Fast availability"
-    );
-    validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
-    validate_fast_settings(
-        &wire.call("get_settings", json!({}), wire::metadata)?,
-        Some((model, effort)),
-        true,
-    )?;
-    let mut available = FastAvailability::from_init(&init);
-    available.ready &= protocol::models(&init)?
-        .iter()
-        .any(|m| m.model == model && m.supports_fast);
-    Ok(available)
+    let (guard, mut wire) = metadata_wire(spec, workspace)?;
+    let result = (|| {
+        let init = initialize(&mut wire)?;
+        validate_version(
+            &wire.call("get_binary_version", json!({}), wire::metadata)?,
+            cli_version,
+        )?;
+        ensure!(
+            protocol::account(&init)?.0 == account,
+            "The Claude account changed while checking Fast availability"
+        );
+        validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
+        validate_fast_settings(
+            &wire.call("get_settings", json!({}), wire::metadata)?,
+            Some((model, effort)),
+            true,
+        )?;
+        let mut available = FastAvailability::from_init(&init);
+        available.ready &= protocol::models(&init)?
+            .iter()
+            .any(|m| m.model == model && m.supports_fast);
+        Ok(available)
+    })();
+    crate::providers::compatibility::Check::new(crate::providers::Provider::Claude, cli_version)
+        .require("metadata process termination", guard.stop())?;
+    result
 }
 
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
+    pub(crate) cli_version: String,
     executable: PathBuf,
     profile: Option<PathBuf>,
     pub account: String,
@@ -536,23 +569,118 @@ impl ClaudeDiscovery {
     ) -> Result<Self> {
         let mut spec = command(executable, None, None)?;
         apply_profile(&mut spec, profile);
-        configure_speed(&mut spec, allow_credits)?;
-        let (_guard, mut wire) = metadata_wire(spec, workspace)?;
-        let init = initialize(&mut wire)?;
-        validate_version(&wire.call("get_binary_version", json!({}), wire::metadata)?)?;
-        let (account, plan) = protocol::account(&init)?;
-        progress(crate::providers::ConnectionStage::LoadingModels);
-        let models = protocol::models(&init)?;
-        validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
-        let settings = wire.call("get_settings", json!({}), wire::metadata)?;
-        validate_fast_settings(&settings, None, allow_credits)?;
-        let quota = observe_quota(
-            store,
-            &account,
-            &wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?,
-            now()?,
+        let check = crate::providers::compatibility::Check::version(
+            crate::providers::Provider::Claude,
+            spec.clone(),
+            workspace,
         )?;
-        drop(_guard);
+        configure_speed(&mut spec, allow_credits)?;
+        native::configure(&mut spec)?;
+        let mut inherited_skills = check.require(
+            "instruction and skill settings isolation",
+            inheritance::configure(&mut spec, workspace, false),
+        )?;
+        let (_guard, mut wire) = check.require(
+            "stream-json control protocol",
+            metadata_wire(spec, workspace),
+        )?;
+        let init = check.require(
+            "subscription account and control initialization",
+            wire.call(
+                "initialize",
+                json!({"sdkMcpServers":[],"hooks":{}}),
+                wire::metadata,
+            ),
+        )?;
+        let version = check.require(
+            "CLI version metadata",
+            wire.call("get_binary_version", json!({}), wire::metadata),
+        )?;
+        check.require(
+            "stable CLI version metadata",
+            validate_version(&version, &check.version),
+        )?;
+        let (account, plan) = check.require(
+            "subscription account identity and API-key exclusion",
+            protocol::account(&init),
+        )?;
+        progress(crate::providers::ConnectionStage::LoadingModels);
+        let models = check.require("model catalog", protocol::models(&init))?;
+        let hooks = check.require(
+            "hook isolation",
+            wire.call("get_hooks_listing", json!({}), wire::metadata),
+        )?;
+        check.require("hook isolation", validate_hooks(&hooks))?;
+        let settings = check.require(
+            "billing and settings isolation",
+            wire.call("get_settings", json!({}), wire::metadata),
+        )?;
+        check.require(
+            "billing and settings isolation",
+            validate_fast_settings(&settings, None, allow_credits),
+        )?;
+        let rules = check.require(
+            "per-tool approval rules",
+            wire.call("list_permission_rules", json!({}), wire::metadata),
+        )?;
+        check.require("per-tool approval rules", native::validate_rules(&rules))?;
+        check.require(
+            "host tool approval mode",
+            if init.get("current_permission_mode").and_then(Value::as_str) == Some("default") {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("wrong permission mode"))
+            },
+        )?;
+        let mcp = check.require(
+            "external tool isolation",
+            wire.call("mcp_status", json!({}), wire::metadata),
+        )?;
+        check.require("external tool isolation", native::validate_mcp(&mcp))?;
+        let skills = check.require(
+            "inherited skill catalog",
+            wire.call("get_skills_dialog", json!({}), wire::metadata),
+        )?;
+        check.require(
+            "inherited skill catalog",
+            inherited_skills.update_catalog(&skills, &init),
+        )?;
+        let receipt = check.require(
+            "queued-input cancellation receipt",
+            wire.call("interrupt", json!({"cancel_queued":true}), wire::metadata),
+        )?;
+        check.require(
+            "queued-input cancellation receipt",
+            validate_receipt(&receipt),
+        )?;
+        let usage = check.require(
+            "subscription usage and billing evidence",
+            wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata),
+        )?;
+        check.require(
+            "subscription limit availability",
+            if usage.get("rate_limits_available").and_then(Value::as_bool) == Some(true) {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("subscription limits unavailable"))
+            },
+        )?;
+        let quota = check.require(
+            "subscription usage and billing evidence",
+            observe_quota(store, &account, &usage, now()?),
+        )?;
+        check.require(
+            "complete usage windows and additional-billing status",
+            if quota.unsupported.is_empty()
+                && quota.overage.is_some()
+                && quota.credits_enabled.is_some()
+            {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("incomplete billing evidence"))
+            },
+        )?;
+        check.require("metadata process termination", _guard.stop())?;
         drop(wire);
         let mut fast_models = BTreeMap::new();
         for model in models.iter().filter(|m| m.supports_fast) {
@@ -571,15 +699,23 @@ impl ClaudeDiscovery {
                         &model.model,
                         model.efforts.first().map(String::as_str),
                         profile,
+                        &check.version,
                     )
-                    .unwrap_or(FastAvailability {
-                        ready: false,
-                        reason: None,
-                    }),
+                    .or_else(|error| {
+                        if error.is::<crate::providers::CompatibilityError>() {
+                            Err(error)
+                        } else {
+                            Ok(FastAvailability {
+                                ready: false,
+                                reason: None,
+                            })
+                        }
+                    })?,
                 );
             }
         }
         Ok(Self {
+            cli_version: check.version,
             fast_models,
             allow_credits,
             executable: executable.into(),
@@ -628,7 +764,7 @@ impl ClaudeAttempt {
     fn connect_mode(store: &mut Store, id: i64, d: &ClaudeDiscovery, native: bool) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = if native {
-            session::previous(store, &attempt)?
+            session::previous(store, &attempt, &d.cli_version)?
         } else {
             None
         };
@@ -718,7 +854,7 @@ impl ClaudeAttempt {
             wire,
             state: ClaudeState {
                 attempt_id: id,
-                cli_version: CLI_VERSION.into(),
+                cli_version: d.cli_version.clone(),
                 account: d.account.clone(),
                 session_id: session,
                 turn_id: None,
@@ -827,7 +963,8 @@ impl ClaudeAttempt {
             protocol::account(&init)?.0 == self.state.account,
             "The signed-in Claude account changed"
         );
-        validate_version(&self.rpc(store, "get_binary_version", json!({}))?)?;
+        let version = self.rpc(store, "get_binary_version", json!({}))?;
+        validate_version(&version, &self.state.cli_version)?;
         if self.effort.is_none() {
             let models = protocol::models(&init)?;
             let matching: Vec<_> = models
@@ -1501,13 +1638,7 @@ impl ClaudeAttempt {
         Ok(())
     }
     fn check_receipt(&mut self, v: &Value) -> Result<()> {
-        ensure!(
-            v.get("still_queued")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-                && v.get("cancelled").and_then(Value::as_array).is_some(),
-            "Could not confirm Claude queue cancellation"
-        );
+        validate_receipt(v)?;
         self.state.queue_cleared = true;
         if self.state.turn_status == Some(TurnStatus::Running)
             && v["cancelled"]
@@ -1550,8 +1681,14 @@ impl ClaudeAttempt {
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "Wait for the Claude turn to end before closing the connection"
         );
-        let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
-        self.check_receipt(&reply)?;
+        let cancelled = self
+            .rpc(store, "interrupt", json!({"cancel_queued":true}))
+            .and_then(|reply| self.check_receipt(&reply));
+        if let Err(error) = cancelled {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+            return Err(error);
+        }
         if self.state.turn_status != Some(TurnStatus::Completed)
             && store
                 .attempt(self.state.attempt_id)?
