@@ -68,7 +68,7 @@ struct LimitCard: View {
     let role = model.roleLabel(question.role)
     return VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13))
+        Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 13))
           .foregroundStyle(Palette.black)
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
         Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
@@ -188,7 +188,7 @@ struct LimitCard: View {
             HStack(spacing: 6) {
               Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
                 .foregroundStyle(effort == nil ? Palette.faint : Palette.black)
-              Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+              Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
             }
             .padding(.horizontal, 9).frame(height: 26)

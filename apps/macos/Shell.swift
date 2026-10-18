@@ -660,9 +660,9 @@ struct StatusIcon: View {
   private var responseSymbol: String {
     switch status?.reason {
     case .question: "questionmark"
-    case .limit: "chart.bar.fill"
-    case .stopConfirmation, .recovery: "lock.fill"
-    default: "exclamationmark"
+    case .limit: "gauge.with.dots.needle.67percent"
+    // Approvals and stop checks both wait for the user's OK.
+    default: "hand.raised.fill"
     }
   }
   static func label(_ status: TaskStatus?) -> String {
@@ -1376,7 +1376,7 @@ private struct StopCard: View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
         Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
-          .overlay(Image(systemName: "lock.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
+          .overlay(Image(systemName: "hand.raised.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
         Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold))
       }
       Text("Sitta couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
@@ -1431,7 +1431,7 @@ private struct ApprovalCard: View {
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
       Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
-        .overlay(Image(systemName: "exclamationmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Palette.Solid.fill))
+        .overlay(Image(systemName: "hand.raised.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
       VStack(alignment: .leading, spacing: 4) {
         Text("Permission request").font(Typeface.text(13, .semibold))
         Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.lime).lineLimit(4)

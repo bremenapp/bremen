@@ -621,14 +621,13 @@ private struct NoteRef: View {
   }
 }
 
+// A count and a word, without an icon: the role marks already use the eye and the pen.
 private struct ToolChip: View {
-  let symbol: String
   let count: Int
   let label: String
   var tone: Color = Palette.ink
   var body: some View {
-    HStack(spacing: 5) {
-      Image(systemName: symbol).font(.system(size: 10, weight: .medium))
+    HStack(spacing: 4) {
       Text("\(count)").font(Typeface.text(12)).monospacedDigit().foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
       Text(label).font(Typeface.text(12))
     }
@@ -644,8 +643,6 @@ private struct FlowChips: View {
     FlowLayout(spacing: 6) {
       ForEach(files, id: \.path) { file in
         HStack(spacing: 6) {
-          Image(systemName: "pencil").font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Palette.ink)
           Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
           if let add = file.additions, add > 0 {
             Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
@@ -654,7 +651,7 @@ private struct FlowChips: View {
             Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
           }
         }
-        .padding(.leading, 7).padding(.trailing, 9).frame(height: 24)
+        .padding(.horizontal, 9).frame(height: 24)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
         .help(file.path)
@@ -762,8 +759,8 @@ private struct CheckBlock: View {
     switch check.state {
     case .running: Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2)).frame(width: 7, height: 7)
     case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.checkText)
-    case .failed: Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Palette.checkFailure)
-    case .cancelled: Image(systemName: "pause").font(.system(size: 10)).foregroundStyle(Palette.checkMuted)
+    case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.checkFailure)
+    case .cancelled: Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(Palette.checkMuted)
     }
   }
   // Test counts are never parsed from output; show the result and the time only.
@@ -1014,14 +1011,14 @@ private struct CommandTools: View {
             Chevron(open: expanded)
             Text("Command record").font(Typeface.text(12))
           }
-          if tally.read > 0 { ToolChip(symbol: "eye", count: tally.read, label: "Read") }
-          if tally.modified > 0 { ToolChip(symbol: "pencil", count: tally.modified, label: "Edited") }
-          if tally.commands > 0 { ToolChip(symbol: "play", count: tally.commands, label: "Commands") }
+          if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
+          if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
+          if tally.commands > 0 { ToolChip(count: tally.commands, label: "run") }
           if tally.failed > 0 {
-            ToolChip(symbol: "exclamationmark.triangle", count: tally.failed, label: "Failed", tone: Palette.red)
+            ToolChip(count: tally.failed, label: "failed", tone: Palette.red)
           }
           if tally.declined > 0 {
-            ToolChip(symbol: "nosign", count: tally.declined, label: "Deny", tone: Palette.fog)
+            ToolChip(count: tally.declined, label: "denied", tone: Palette.fog)
           }
         }
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)

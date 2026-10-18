@@ -441,8 +441,8 @@ private struct CheckRow: View {
   }
   @ViewBuilder private var mark: some View {
     switch check.state {
-    case .passed: Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.added)
-    case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.red)
+    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.added)
+    case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.red)
     case .running: WorkingDot()
     case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Palette.faint)
     }

@@ -311,7 +311,7 @@ struct TaskInfo: View {
               .font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 6)
             if workspace.mode == .gitWorktree, let base = workspace.base_branch {
-              Text("← \(base)").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+              Text("→ \(base)").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
             }
           }
           .tip(workspace.path)
