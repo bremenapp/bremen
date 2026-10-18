@@ -17,6 +17,8 @@ pub enum Provider {
     Claude,
 }
 pub const PROVIDERS: [Provider; 3] = [Provider::Codex, Provider::Gemini, Provider::Claude];
+// Allow discovery and native connection checks to finish before quota evidence expires.
+pub const QUOTA_MAX_AGE: Duration = Duration::from_secs(60);
 // Two opposite cycles share the middle Codex attempt: all six directed edges.
 pub const ROUTE: [Provider; 7] = [
     Provider::Codex,
@@ -132,8 +134,6 @@ impl Discovery {
     fn policy(&self, client: &Client) -> Policy {
         let assignment = self.assignment(client);
         // Explicit test policy, not a product default or an exact spending cap.
-        // Handoff checks allow time for subprocess startup on every provider;
-        // quota expiry is tested separately with deliberately stale observations.
         Policy {
             account_credits: Default::default(),
             revision: "provider-handoff-fixture".into(),
@@ -148,7 +148,7 @@ impl Discovery {
                         continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
-                        max_age_ms: 60_000,
+                        max_age_ms: QUOTA_MAX_AGE.as_millis() as i64,
                     })
                     .collect(),
             }],

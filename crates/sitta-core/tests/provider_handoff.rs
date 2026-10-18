@@ -404,9 +404,13 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
             &mut p.store,
             "The provider reaches the fixture quota boundary",
         )?;
-        // Gemini discovers this change when the fixture's 60-second usage
-        // observation expires. Other providers send a quota event immediately.
-        session.wait(&mut p.store, Duration::from_secs(90))?;
+        // Gemini discovers the changed quota when idle polling refreshes expired evidence.
+        let quota_wait = if source == Provider::Gemini {
+            QUOTA_MAX_AGE + LOCAL_WAIT
+        } else {
+            LOCAL_WAIT
+        };
+        session.wait(&mut p.store, quota_wait)?;
         assert_eq!(
             p.store.attempt(a.id)?.stop_requested,
             Some(Outcome::Fallback)
@@ -420,7 +424,10 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
 
         p.mode(blocked.provider, "high")?;
         let d = blocked.discover(&mut p.store, &p.workspace)?;
-        assert!(d.check_quota(&blocked).is_err());
+        assert!(d
+            .check_quota(&blocked)
+            .unwrap_err()
+            .is::<QuotaLimitReached>());
         assert!(d.admit(&mut p.store, p.task.id, &blocked).is_err());
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
         assert_eq!(
