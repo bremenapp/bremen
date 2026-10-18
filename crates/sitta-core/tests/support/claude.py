@@ -233,7 +233,7 @@ for line in sys.stdin:
    (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
- elif name=='list_permission_rules':reply(i,{'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+ elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})

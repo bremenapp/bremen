@@ -685,7 +685,7 @@ impl ClaudeDiscovery {
             "external tool isolation",
             wire.call("mcp_status", json!({}), wire::metadata),
         )?;
-        check.require("external tool isolation", native::validate_mcp(&mcp))?;
+        check.require("external tool isolation", validate_mcp(&mcp))?;
         let skills = check.require(
             "inherited skill catalog",
             wire.call("get_skills_dialog", json!({}), wire::metadata),
