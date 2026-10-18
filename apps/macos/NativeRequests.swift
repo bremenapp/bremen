@@ -298,12 +298,24 @@ enum NativeRequests {
     // Replies: nil removes the crew override and restores the Lead role value.
     let conversation: ConversationModel?
   }
+  // One role for its reset control, or an explicit list after whole-crew confirmation.
+  // Unavailable roles stay unchanged. Speed, instructions, Replies and other roles
+  // are preserved. Historical function model/effort overrides in those roles are
+  // cleared; their speeds remain. Undo restores model/effort with SetRoleExecution.
+  struct ApplyRoleRecommendations: NativeRequest {
+    static let operation = "apply_role_recommendations"
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
+    let roles: [Int64]
+  }
   struct SetRoleExecution: NativeRequest {
     static let operation = "set_role_execution"
     typealias Reply = ExecutionSnapshot
     let expected: ExecutionReference
     let role: Int64
     // Each nil independently restores the corresponding role setting.
+    // Keeping the effective role speed preserves historical function speeds,
+    // including recommendation undo. Changing it retires those speed overrides.
     let model: ModelIdentity?
     let effort: Effort?
     var speed: Speed? = nil

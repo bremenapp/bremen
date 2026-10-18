@@ -78,6 +78,9 @@ pub enum EffortSupport {
 pub struct ModelCapabilities {
     pub model: ModelId,
     pub effort: EffortSupport,
+    /// CLI-advertised default; absent in older settings or when not reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<Effort>,
     /// Provider-advertised values excluded by Sitta; never selection candidates.
     #[serde(default)]
     pub unavailable_efforts: Vec<UnavailableEffort>,
@@ -109,6 +112,7 @@ pub(crate) fn normalize_capabilities(
     for entry in catalog {
         let equivalent = result.iter_mut().find(|existing| {
             existing.model == entry.model
+                && existing.default_effort == entry.default_effort
                 && existing.speeds == entry.speeds
                 && existing.unavailable_speeds == entry.unavailable_speeds
                 && match (&existing.effort, &entry.effort) {
@@ -253,6 +257,7 @@ mod tests {
             model: "fixture-model".into(),
         };
         let plain = ModelCapabilities {
+            default_effort: None,
             speeds: Default::default(),
             unavailable_speeds: Default::default(),
             model: model.clone(),

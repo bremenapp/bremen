@@ -1,0 +1,273 @@
+{
+  "version": "2026-10-18.1",
+  "as_of": "2026-10-18",
+  "sources": [
+    {
+      "kind": "official",
+      "url": "https://learn.chatgpt.com/docs/models"
+    },
+    {
+      "kind": "official",
+      "url": "https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5"
+    },
+    {
+      "kind": "official",
+      "url": "https://platform.claude.com/docs/en/models/fable-5-1/whats-new-fable-5-1"
+    },
+    {
+      "kind": "official",
+      "url": "https://deepmind.google/models/model-cards/gemini-3-8-flash/"
+    },
+    {
+      "kind": "official",
+      "url": "https://code.claude.com/docs/en/model-config"
+    },
+    {
+      "kind": "official",
+      "url": "https://antigravity.google/docs/models"
+    },
+    {
+      "kind": "public_review",
+      "published": "2026-10-12",
+      "url": "https://www.reddit.com/r/codex/comments/1x46r64/i_ran_gpt_61_sol_against_gpt_6_sol_on_24_tasks/"
+    },
+    {
+      "kind": "public_review",
+      "published": "2026-10-14",
+      "url": "https://www.reddit.com/r/GoogleGeminiAI/comments/1x5qfu7/gemini_4_argon_first_impressions/"
+    }
+  ],
+  "models": {
+    "opus": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "name": "Opus 5.5",
+      "documented_default": "medium"
+    },
+    "fable": {
+      "provider": "claude",
+      "model": "claude-fable-5-1",
+      "name": "Fable 5.1",
+      "documented_default": "high"
+    },
+    "sonnet": {
+      "provider": "claude",
+      "model": "claude-sonnet-5-5",
+      "name": "Sonnet 5.5",
+      "documented_default": "medium"
+    },
+    "sol": {
+      "provider": "codex",
+      "model": "gpt-6.1-sol",
+      "name": "GPT-6.1 Sol",
+      "documented_default": null
+    },
+    "astra": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "name": "GPT-6 Astra",
+      "documented_default": null
+    },
+    "argon": {
+      "provider": "gemini",
+      "model": "gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "documented_default": null,
+      "default_ids": [
+        "gemini-4-argon",
+        "gemini-4-argon-high"
+      ]
+    },
+    "flash": {
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "documented_default": null
+    }
+  },
+  "roles": [
+    {
+      "role": "orchestrator",
+      "name": "Lead",
+      "reason": "Strong at long agent work; medium effort keeps each step quick.",
+      "candidates": [
+        {
+          "model": "opus",
+          "effort": "medium"
+        },
+        {
+          "model": "sol",
+          "effort": "medium"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "flash",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "role": "architecture",
+      "name": "Architecture",
+      "reason": "Built for the hardest reasoning. A wrong structure costs the most rework.",
+      "candidates": [
+        {
+          "model": "fable",
+          "effort": "high"
+        },
+        {
+          "model": "astra",
+          "effort": "high"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "opus",
+          "effort": "high"
+        },
+        {
+          "model": "sol",
+          "effort": "high"
+        }
+      ]
+    },
+    {
+      "role": "implementation",
+      "name": "Implementation",
+      "reason": "Close to the top model at lower cost; fits changes to existing code.",
+      "candidates": [
+        {
+          "model": "sol",
+          "effort": "medium"
+        },
+        {
+          "model": "opus",
+          "effort": "medium"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "flash",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "role": "verification",
+      "name": "Verification",
+      "reason": "Aimed at the hardest work; thorough on missed conditions and regressions.",
+      "candidates": [
+        {
+          "model": "astra",
+          "effort": "high"
+        },
+        {
+          "model": "sol",
+          "effort": "high"
+        },
+        {
+          "model": "opus",
+          "effort": "high"
+        },
+        {
+          "model": "sonnet",
+          "effort": "high"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "flash",
+          "effort": "high"
+        }
+      ]
+    },
+    {
+      "role": "design",
+      "name": "Design",
+      "reason": "Turns a design direction into working UI.",
+      "candidates": [
+        {
+          "model": "opus",
+          "effort": "medium"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "sol",
+          "effort": "medium"
+        },
+        {
+          "model": "flash",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "role": "writing",
+      "name": "Writing",
+      "reason": "Keeps facts, decisions and voice intact.",
+      "candidates": [
+        {
+          "model": "opus",
+          "effort": "medium"
+        },
+        {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        {
+          "model": "sol",
+          "effort": "medium"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "flash",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "role": "diagram",
+      "name": "Diagram",
+      "reason": "Fast multimodal model; medium effort leaves room to check labels and data.",
+      "candidates": [
+        {
+          "model": "flash",
+          "effort": "medium"
+        },
+        {
+          "model": "argon",
+          "effort": "default"
+        },
+        {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        {
+          "model": "sol",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "role": "computer_use",
+      "name": "Computer Use",
+      "reason": null,
+      "candidates": []
+    }
+  ]
+}

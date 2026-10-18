@@ -946,6 +946,7 @@ mod tests {
             model: "role-model".into(),
         };
         let catalog = [crate::ModelCapabilities {
+            default_effort: None,
             speeds: Default::default(),
             unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),

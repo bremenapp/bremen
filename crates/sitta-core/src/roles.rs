@@ -768,6 +768,104 @@ pub(crate) fn snapshot(
     Ok(team.reference)
 }
 
+// Retire historical function choices only for the edited role. A model/effort
+// edit preserves function speeds; changing the role speed retires them too.
+fn reset_role_functions(
+    config: &mut ExecutionConfig,
+    role: &str,
+    preserve_speed: bool,
+    catalog: &[ModelCapabilities],
+) -> Result<bool> {
+    let mut changed = false;
+    let ids = config.role(role)?.functions.clone();
+    for id in ids {
+        let index = config
+            .functions
+            .iter()
+            .position(|f| f.id == id)
+            .context("role function is missing")?;
+        let mut function = config.functions[index].clone();
+        if let Some(execution) = &mut function.execution {
+            if execution.model.is_some()
+                || execution.effort.is_some()
+                || (!preserve_speed && execution.speed.is_some())
+            {
+                changed = true;
+                execution.model = None;
+                execution.effort = None;
+                if !preserve_speed {
+                    execution.speed = None;
+                }
+                if config
+                    .roles
+                    .iter()
+                    .any(|r| r.id != role && r.functions.contains(&id))
+                {
+                    function.id = format!("{role}/{id}");
+                    while config.functions.iter().any(|f| f.id == function.id) {
+                        function.id.push('-');
+                    }
+                    let member = config.roles.iter_mut().find(|r| r.id == role).unwrap();
+                    for saved in &mut member.functions {
+                        if *saved == id {
+                            *saved = function.id.clone();
+                        }
+                    }
+                    config.functions.push(function);
+                } else {
+                    config.functions[index] = function;
+                }
+            }
+        }
+    }
+    validate_role_functions(
+        config,
+        role,
+        &config.execution_preferences(role, None)?,
+        catalog,
+    )?;
+    Ok(changed)
+}
+
+fn validate_role_functions(
+    config: &ExecutionConfig,
+    role: &str,
+    choices: &ExecutionPreferences,
+    catalog: &[ModelCapabilities],
+) -> Result<()> {
+    let member = config.role(role)?;
+    for execution in config
+        .functions
+        .iter()
+        .filter(|f| member.functions.contains(&f.id))
+        .filter_map(|f| f.execution.as_ref())
+    {
+        let preferences = ExecutionPreferences {
+            model: execution
+                .model
+                .clone()
+                .unwrap_or_else(|| choices.model.clone()),
+            effort: execution
+                .effort
+                .clone()
+                .unwrap_or_else(|| choices.effort.clone()),
+            speed: execution.speed.unwrap_or(choices.speed),
+        };
+        if let (Preference::Fixed(model), Preference::Fixed(effort)) =
+            (&preferences.model, &preferences.effort)
+        {
+            ExecutionSelection::resolve(
+                preferences.clone(),
+                model,
+                effort.clone(),
+                "Role execution settings",
+                catalog,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn roles(&self) -> Result<Vec<RoleRevision>> {
         self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| decode(r?)).collect()
@@ -888,6 +986,7 @@ impl Store {
                 catalog,
             )?;
         }
+        let functions_changed = role.definition.functions != definition.functions;
         role.reference.revision = role
             .reference
             .revision
@@ -916,34 +1015,36 @@ impl Store {
                 .iter_mut()
                 .filter(|r| r.definition.is_some_and(|d| d.id == expected.id))
             {
-                let previous: Vec<_> = config
-                    .functions
-                    .iter()
-                    .filter(|f| member.functions.contains(&f.id))
-                    .cloned()
-                    .collect();
-                member.functions.clear();
-                for function in &role.definition.functions {
-                    let id = format!("{}/{}", member.id, function.id);
-                    let execution = function.calls_model.then(|| {
-                        previous
-                            .iter()
-                            .find(|f| f.id == function.id || f.id == id)
-                            .and_then(|f| f.execution.clone())
-                            .unwrap_or_default()
-                    });
-                    let next = ExecutionFunction {
-                        id: id.clone(),
-                        name: function.name.clone(),
-                        instructions: function.instructions.clone(),
-                        execution,
-                    };
-                    if let Some(existing) = config.functions.iter_mut().find(|f| f.id == id) {
-                        *existing = next;
-                    } else {
-                        config.functions.push(next);
+                if functions_changed {
+                    let previous: Vec<_> = config
+                        .functions
+                        .iter()
+                        .filter(|f| member.functions.contains(&f.id))
+                        .cloned()
+                        .collect();
+                    member.functions.clear();
+                    for function in &role.definition.functions {
+                        let id = format!("{}/{}", member.id, function.id);
+                        let execution = function.calls_model.then(|| {
+                            previous
+                                .iter()
+                                .find(|f| f.id == function.id || f.id == id)
+                                .and_then(|f| f.execution.clone())
+                                .unwrap_or_default()
+                        });
+                        let next = ExecutionFunction {
+                            id: id.clone(),
+                            name: function.name.clone(),
+                            instructions: function.instructions.clone(),
+                            execution,
+                        };
+                        if let Some(existing) = config.functions.iter_mut().find(|f| f.id == id) {
+                            *existing = next;
+                        } else {
+                            config.functions.push(next);
+                        }
+                        member.functions.push(id);
                     }
-                    member.functions.push(id);
                 }
                 let previous_execution = member.execution.clone();
                 let execution = role.execution();
@@ -1244,6 +1345,250 @@ impl Store {
         Ok(saved)
     }
 
+    /// Apply a single recommendation calculation atomically to named crew roles.
+    /// Unavailable recommendations leave those roles as they are.
+    #[cfg(target_os = "macos")]
+    pub fn apply_role_recommendations(
+        &mut self,
+        expected: ExecutionRef,
+        roles: &[i64],
+        recommendations: &crate::recommendations::Recommendations,
+        catalog: &[ModelCapabilities],
+    ) -> Result<ExecutionSnapshot> {
+        ensure!(
+            !roles.is_empty(),
+            "Select at least one role for recommendations."
+        );
+        let unique: std::collections::BTreeSet<_> = roles.iter().copied().collect();
+        ensure!(unique.len() == roles.len(), "Select each role only once.");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::teams::choose(&tx, Some(expected.id))? == expected,
+            "team changed; reload before editing"
+        );
+        let mut config = crate::teams::revision(&tx, expected)?.config;
+        require_lead(&config)?;
+        let mut changed = false;
+        for id in roles {
+            let member = config
+                .roles
+                .iter_mut()
+                .find(|r| r.definition.is_some_and(|d| d.id == *id))
+                .context("role is not in this team")?;
+            if member.requires_computer_use {
+                continue;
+            }
+            let Some(choice) = recommendations.for_role(&member.name) else {
+                continue;
+            };
+            let model = choice
+                .model
+                .as_ref()
+                .context("Recommendation has no model.")?;
+            let effort = choice
+                .effort
+                .as_ref()
+                .context("Recommendation has no effort.")?;
+            let speed = member.execution.speed.unwrap_or(config.preferences.speed);
+            ExecutionSelection::resolve(
+                ExecutionPreferences {
+                    model: Preference::Fixed(model.clone()),
+                    effort: Preference::Fixed(effort.clone()),
+                    speed,
+                },
+                model,
+                effort.clone(),
+                "User-requested role recommendation",
+                catalog,
+            )?;
+            let model = Some(Preference::Fixed(model.clone()));
+            let effort = Some(Preference::Fixed(effort.clone()));
+            changed |= member.execution.model != model
+                || member.execution.effort != effort
+                || member.inherits_role_model
+                || member.inherits_role_effort
+                || member.effort_requires_selection;
+            member.execution.model = model;
+            member.execution.effort = effort;
+            member.inherits_role_model = false;
+            member.inherits_role_effort = false;
+            member.effort_requires_selection = false;
+            let id = member.id.clone();
+            changed |= reset_role_functions(&mut config, &id, true, catalog)?;
+        }
+        let saved = if changed {
+            crate::teams::write_revision(&tx, expected, config)?
+        } else {
+            ExecutionSnapshot {
+                reference: expected,
+                config,
+            }
+        };
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    /// Initialization/connection only. Existing model and effort choices survive.
+    #[cfg(target_os = "macos")]
+    pub fn fill_recommended_roles(
+        &mut self,
+        recommendations: &crate::recommendations::Recommendations,
+        catalog: &[ModelCapabilities],
+    ) -> Result<()> {
+        let saved_teams = self.teams()?;
+        for role in self.roles()? {
+            if role.definition.model.is_some() || role.definition.requires_computer_use {
+                continue;
+            }
+            let Some(choice) = recommendations.for_role(&role.definition.name) else {
+                continue;
+            };
+            let mut definition = role.definition;
+            definition.model = choice.model.clone();
+            if definition.effort.is_none() {
+                definition.effort = choice.effort.clone();
+            }
+            // A saved effort or speed is never overwritten to make a default fit.
+            let Some(model) = definition.model.as_ref() else {
+                continue;
+            };
+            let Some(effort) = definition.effort.clone() else {
+                continue;
+            };
+            if ExecutionSelection::resolve(
+                ExecutionPreferences {
+                    model: Preference::Fixed(model.clone()),
+                    effort: Preference::Fixed(effort.clone()),
+                    speed: definition.speed,
+                },
+                model,
+                effort,
+                "Initial role recommendation",
+                catalog,
+            )
+            .is_ok()
+            {
+                // An inherited model can be empty after account removal while
+                // the crew retains an explicit effort/speed. Filling its role
+                // definition must not invalidate or overwrite that saved choice.
+                let mut compatible = true;
+                for team in &saved_teams {
+                    for member in team
+                        .config
+                        .roles
+                        .iter()
+                        .filter(|r| r.definition.is_some_and(|d| d.id == role.reference.id))
+                    {
+                        let previous = team.config.execution_preferences(&member.id, None)?;
+                        let mut next = previous.clone();
+                        if member.inherits_role_model {
+                            next.model = Preference::Fixed(model.clone());
+                        }
+                        if member.inherits_role_effort {
+                            next.effort = Preference::Fixed(definition.effort.clone().unwrap());
+                        }
+                        if matches!(previous.model, Preference::Fixed(_)) && next != previous {
+                            compatible = false;
+                        }
+                        if validate_role_functions(&team.config, &member.id, &next, catalog)
+                            .is_err()
+                        {
+                            compatible = false;
+                        }
+                        if let (Preference::Fixed(model), Preference::Fixed(effort)) =
+                            (&next.model, &next.effort)
+                        {
+                            if ExecutionSelection::resolve(
+                                next.clone(),
+                                model,
+                                effort.clone(),
+                                "Initial role recommendation",
+                                catalog,
+                            )
+                            .is_err()
+                            {
+                                compatible = false;
+                            }
+                        }
+                    }
+                }
+                if compatible {
+                    self.update_role(role.reference, definition, catalog)?;
+                }
+            }
+        }
+        for team in self.teams()? {
+            let mut config = team.config;
+            let mut changed = false;
+            for index in 0..config.roles.len() {
+                let member = &config.roles[index];
+                let existing = config.execution_preferences(&member.id, None)?;
+                if !matches!(existing.model, Preference::Sitta) || member.requires_computer_use {
+                    continue;
+                }
+                let Some(choice) = recommendations.for_role(&member.name) else {
+                    continue;
+                };
+                let Some(model) = &choice.model else { continue };
+                let effort = match existing.effort {
+                    Preference::Fixed(e) => Some(e),
+                    Preference::Sitta => choice.effort.clone(),
+                };
+                let Some(effort) = effort else { continue };
+                if ExecutionSelection::resolve(
+                    ExecutionPreferences {
+                        model: Preference::Fixed(model.clone()),
+                        effort: Preference::Fixed(effort.clone()),
+                        speed: existing.speed,
+                    },
+                    model,
+                    effort.clone(),
+                    "Initial crew recommendation",
+                    catalog,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                if validate_role_functions(
+                    &config,
+                    &member.id,
+                    &ExecutionPreferences {
+                        model: Preference::Fixed(model.clone()),
+                        effort: Preference::Fixed(effort.clone()),
+                        speed: existing.speed,
+                    },
+                    catalog,
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                let member = &mut config.roles[index];
+                member.execution.model = Some(Preference::Fixed(model.clone()));
+                member.execution.effort = Some(Preference::Fixed(effort));
+                member.inherits_role_model = false;
+                member.inherits_role_effort = false;
+                member.effort_requires_selection = false;
+                changed = true;
+            }
+            if changed {
+                let tx = self
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                ensure!(
+                    crate::teams::choose(&tx, Some(team.reference.id))? == team.reference,
+                    "team changed; reload before editing"
+                );
+                crate::teams::write_revision(&tx, team.reference, config)?;
+                tx.commit()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_role_execution(
         &mut self,
         expected: ExecutionRef,
@@ -1297,41 +1642,15 @@ impl Store {
             speed,
             catalog,
         )?;
+        let preserve_function_speed =
+            member.execution.speed.unwrap_or(config.preferences.speed) == choices.speed;
         member.inherits_role_model = model.is_none();
         member.inherits_role_effort = effort.is_none();
         member.inherits_role_speed = speed.is_none();
         member.effort_requires_selection = false;
         member.execution = overrides(choices);
-        // Retire function-specific execution overrides for this binding only. Old
-        // task revisions retain them; other roles may still use the old function.
-        let old_functions = member.functions.clone();
-        member.functions.clear();
-        let functions: Vec<_> = config
-            .functions
-            .iter()
-            .filter(|f| old_functions.contains(&f.id))
-            .cloned()
-            .collect();
-        for mut function in functions {
-            let local = function
-                .id
-                .strip_prefix(&format!("{}/", member.id))
-                .unwrap_or(&function.id);
-            function.id = format!("{}/{}", member.id, local);
-            if function.execution.is_some() {
-                function.execution = Some(ExecutionOverrides::default());
-            }
-            member.functions.push(function.id.clone());
-            if let Some(previous) = config.functions.iter_mut().find(|f| f.id == function.id) {
-                *previous = function;
-            } else {
-                config.functions.push(function);
-            }
-        }
-        config.functions.retain(|f| {
-            !old_functions.contains(&f.id)
-                || config.roles.iter().any(|r| r.functions.contains(&f.id))
-        });
+        let member_id = member.id.clone();
+        reset_role_functions(&mut config, &member_id, preserve_function_speed, catalog)?;
         let team = crate::teams::write_revision(&tx, expected, config)?;
         tx.commit()?;
         Ok(team)

@@ -90,6 +90,20 @@ Sitta는 CLI의 모델 목록을 항목별로 검증한다. Claude·Codex의 항
 
 로컬 회귀 검사와 Rust–Swift 계약 검사에서 정상·잘못된 항목의 혼합, 실제 ID만 있는 Claude 행, 중복·충돌, 전부 제외된 목록, 미로그인 거절, 재연결의 권한 보존과 실패 시 진단 전달을 확인했다.
 
+## 역할별 기본 추천
+
+추천 데이터 `2026-10-18.1`의 기준 시점은 2026-10-18이다. 후보 순서·후보별 effort·화면 이유 문장은 사용자가 정한 제품 선택이며, [버전 데이터](../crates/sitta-core/data/role-recommendations.json)가 원본이다. 구독별 순위표나 범용 성능 순위를 의미하지 않는다. 계산은 빌드에 포함된 데이터를 한 번 읽어 저장된 연결·카탈로그와 비교하며 모델 호출·네트워크·CLI 실행·홈 조회 시 파일 스캔을 추가하지 않는다.
+
+공식 근거는 [OpenAI 모델 선택](https://learn.chatgpt.com/docs/models)의 Astra·Sol 용도 구분, [Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5)의 장기 에이전트 작업과 medium 기본값, [Fable 5.1](https://platform.claude.com/docs/en/models/fable-5-1/whats-new-fable-5-1)의 어려운 추론·장기 작업 설명, [Gemini 3.8 Flash 모델 카드](https://deepmind.google/models/model-cards/gemini-3-8-flash/)의 멀티모달 평가, [Antigravity 모델 목록](https://antigravity.google/docs/models)의 제품·계정별 가용 범위다. 이 설명만으로 표의 모든 역할 순서가 실증됐다고 보지 않는다.
+
+2026-10 공개 후기로는 [10월 12일 Sol 비교](https://www.reddit.com/r/codex/comments/1x46r64/i_ran_gpt_61_sol_against_gpt_6_sol_on_24_tasks/)와 [10월 14일 Argon 사용기](https://www.reddit.com/r/GoogleGeminiAI/comments/1x5qfu7/gemini_4_argon_first_impressions/)를 확인했다. 전자는 개인 Go·TypeScript 저장소의 24개 변경을 medium으로 비교했고, 후자는 웹앱의 개인 사용 경험이다. 비용·검토 누락·결과에 대한 참고이며 Sitta의 동일 조건 실측이나 CLI 접근 가능성 검증을 대신하지 않는다. 추천의 품질·속도 개선을 실측한 주장은 하지 않는다.
+
+Codex의 `defaultReasoningEffort`는 계정 카탈로그에 보존한다. Claude 2.1.300의 ModelInfo에는 기본 effort 필드가 없으므로 [공식 모델 설정](https://code.claude.com/docs/en/model-config)에 명시된 Opus·Sonnet 5.5의 medium과 Fable 5.1의 high를 버전 데이터에 둔다. 대체값도 연결 카탈로그가 지원할 때만 선택하며 조직 설정을 추정하지 않는다. 기본값이 없거나 xhigh·max·Ultra뿐이면 후보를 제외한다. Antigravity Flash는 요청한 medium·high ID가 있어야 하고, Argon은 기본 ID 또는 공식 선택기에 표시된 high 변형이 카탈로그에 있을 때만 `model_defined`로 고른다.
+
+추천 사유는 마지막 성공한 연결의 CLI 버전·카탈로그·제외 진단을 사용한다. 기본 계정 목록에 없지만 같은 제공사의 다른 계정 목록에는 있는 경우와 CLI가 계정에서 비활성화한 경우는 계정별 사용 불가로 표시한다. 그 밖의 목록 누락은 버전을 포함해 해당 CLI가 그 계정에 제공하지 않는다고 알리며 최소 CLI 버전이나 구독 제한을 추측하지 않는다. 로그아웃·사용량 소진을 실시간 조회하는 기능은 아니며 실행 직전 검사는 유지한다.
+
+첫 앱 실행 시 저장된 연결에 대한 빈 역할 채우기를 한 번 수행하고, 이후 성공한 연결·재연결에서도 빈 역할만 채운다. 초기화 완료 여부만 저장하고 추천 provenance·채택 이력은 저장하지 않는다. 기본 역할 이름에 대응하는 표를 사용하며 이름을 바꾼 사용자 역할이나 알 수 없는 역할에는 의미를 추측해 추천하지 않는다. 홈 조회는 설정을 바꾸지 않는다. 기존 모델이나 effort·speed 선택과 충돌하는 자동 채움은 건너뛴다. 지정 역할 적용은 크루의 새 리비전을 만들고 과거 작업과 다른 크루는 보존한다. 화면의 추천 표시·확인창·되돌리기 연결은 Claude 담당이며 이 변경의 검증 범위는 코어와 Rust–Swift 계약이다. 로컬 검사에서 후보 순서·계정별 사유·effort 기본값 대체·Antigravity 변형, 첫 실행·연결 후 빈 역할 채우기, 지정 역할만 적용·되돌리기, 역할·함수별 speed와 공유 함수·과거 작업 보존을 확인했다. Rust–Swift 계약 검사와 macOS 빌드·브리지 검사도 통과했다. 실제 모델 호출을 통한 추천 품질 비교는 수행하지 않았다.
+
 ## 제공사 간 실행 지원 차이
 
 Claude 2.1.286은 Haiku처럼 독립 effort가 없는 모델에서 effort 지원 필드를 생략하고 적용값을 null로 보고한다. 이 모델은 `model_defined`로 선택하며 부모 실행과 읽기 전용 보조 에이전트 모두 effort 옵션을 보내지 않는다. 연결 시 실제 모델 목록과 적용값을 다시 검사하며, effort 지원을 선언했는데 단계가 없거나 메타데이터가 잘못된 항목은 목록에서 제외한다. 공식 바이너리의 합성 HOME 메타데이터와 로컬 승인·보조 에이전트 테스트로 확인했으며 해당 모델의 실제 구독 실행은 미검증이다.
