@@ -442,6 +442,23 @@ struct Spinner: View {
   }
 }
 
+// A status mark arriving grows from 0.4x as it fades in, and shrinks as it
+// leaves. SwiftUI's .scale transition does not reach the arc's AppKit view, but
+// a scale recomputed on every frame of the transition does.
+extension AnyTransition {
+  static var mark: AnyTransition {
+    .modifier(active: Grow(scale: 0.4), identity: Grow(scale: 1)).combined(with: .opacity)
+  }
+}
+private struct Grow: ViewModifier, @MainActor Animatable {
+  var scale: CGFloat
+  var animatableData: CGFloat {
+    get { scale }
+    set { scale = newValue }
+  }
+  func body(content: Content) -> some View { content.scaleEffect(scale) }
+}
+
 // A stroked arc of a circle that turns clockwise once per period. Core
 // Animation runs the turn outside the app, so a repeating SwiftUI animation
 // does not redraw the window every frame (docs/limitations.md).
