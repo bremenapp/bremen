@@ -676,6 +676,13 @@ impl AppHost {
                 .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.accept_connection(client, &discovery, max_percent, overrides)
+            .map_err(|error| {
+                crate::connections::CatalogFailure {
+                    error,
+                    model_catalog: discovery.model_catalog().clone(),
+                }
+                .into()
+            })
     }
 
     fn accept_connection(
@@ -803,7 +810,10 @@ impl AppHost {
         Ok(client)
     }
 
-    fn switch_cli(&mut self, client: Client) -> Result<()> {
+    fn switch_cli(
+        &mut self,
+        client: Client,
+    ) -> Result<sitta_core::providers::ModelCatalogDiagnostics> {
         ensure!(
             !self.connection.busy(),
             "Wait for CLI connection verification to finish, then check again"
@@ -824,6 +834,11 @@ impl AppHost {
         )?;
         let mut model_catalog = discovery.model_catalog().clone();
         self.accept_reconnection(client, &discovery, &mut model_catalog)
+            .map_err(|error| crate::connections::CatalogFailure {
+                error,
+                model_catalog: model_catalog.clone(),
+            })?;
+        Ok(model_catalog)
     }
 
     fn accept_reconnection(
@@ -1736,8 +1751,10 @@ impl AppHost {
                     })
                     .cloned()
                     .context("Connect a provider first")?;
-                self.switch_cli(client)?;
-                self.home(None)
+                let model_catalog = self.switch_cli(client)?;
+                let mut home = self.home(None)?;
+                home["model_catalog"] = serde_json::to_value(model_catalog)?;
+                Ok(home)
             }
             Request::SetAccountCredits {
                 provider,

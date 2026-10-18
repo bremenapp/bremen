@@ -548,10 +548,14 @@ impl CodexDiscovery {
                     Err(anyhow::anyhow!("model catalog too large"))
                 },
             )?;
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(String::from);
+            cursor = check.require(
+                "model catalog pagination",
+                match page.get("nextCursor") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(cursor)) if !cursor.is_empty() => Ok(Some(cursor.clone())),
+                    _ => Err(anyhow::anyhow!("invalid model pagination")),
+                },
+            )?;
             let Some(ref cursor) = cursor else { break };
             check.require(
                 "model catalog pagination",

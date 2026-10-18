@@ -127,8 +127,20 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     Ok(result)
 }
 
-fn failure_response(error: &anyhow::Error) -> Value {
+pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
+    let (error, model_catalog) =
+        if let Some(failure) = error.downcast_ref::<crate::connections::CatalogFailure>() {
+            (&failure.error, Some(&failure.model_catalog))
+        } else {
+            (
+                error,
+                error
+                    .downcast_ref::<sitta_core::providers::CompatibilityError>()
+                    .map(|error| &error.model_catalog),
+            )
+        };
     json!({ "ok": false, "error": format!("{error:#}"),
+        "model_catalog": model_catalog,
         "stale_question": error.is::<sitta_core::StaleMessageQuestion>() })
 }
 

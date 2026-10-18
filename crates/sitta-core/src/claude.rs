@@ -435,7 +435,7 @@ fn probe_fast_model(
     model: &str,
     effort: Option<&str>,
     profile: Option<&Path>,
-    cli_version: &str,
+    check: &crate::providers::compatibility::Check,
 ) -> Result<FastAvailability> {
     let mut spec = command(executable, Some((model, effort)), None)?;
     apply_profile(&mut spec, profile);
@@ -445,7 +445,7 @@ fn probe_fast_model(
         let init = initialize(&mut wire)?;
         validate_version(
             &wire.call("get_binary_version", json!({}), wire::metadata)?,
-            cli_version,
+            &check.version,
         )?;
         ensure!(
             protocol::account(&init)?.0 == account,
@@ -463,8 +463,7 @@ fn probe_fast_model(
             .any(|m| m.model == model && m.supports_fast);
         Ok(available)
     })();
-    crate::providers::compatibility::Check::new(crate::providers::Provider::Claude, cli_version)
-        .require("metadata process termination", guard.stop())?;
+    check.require("metadata process termination", guard.stop())?;
     result
 }
 
@@ -702,7 +701,7 @@ impl ClaudeDiscovery {
                         &model.model,
                         model.efforts.first().map(String::as_str),
                         profile,
-                        &check.version,
+                        &check,
                     )
                     .or_else(|error| {
                         if error.is::<crate::providers::CompatibilityError>() {

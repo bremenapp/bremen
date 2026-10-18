@@ -4,12 +4,14 @@ struct NativeFailure: LocalizedError, Sendable {
   let message: String
   var invalidResponse = false
   var staleQuestion = false
+  // Connection evidence can survive a rejected synchronous request.
+  var modelCatalog: CLIModelCatalog? = nil
   var errorDescription: String? { message }
 }
 
 struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error, stale_question }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -22,7 +24,8 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
       }
       throw NativeFailure(
         message: message,
-        staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false)
+        staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false,
+        modelCatalog: try fields.decodeIfPresent(CLIModelCatalog.self, forKey: .model_catalog))
     }
   }
   static func decode(_ data: Data) throws -> Reply {

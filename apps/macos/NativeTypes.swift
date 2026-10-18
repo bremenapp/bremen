@@ -992,6 +992,9 @@ struct NotificationPreferences: Codable, Equatable, Sendable {
 struct HomeReply: Decodable, Sendable {
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?
+  // Evidence for this synchronous VerifyCLIConnection response. It is not saved
+  // account state; asynchronous connections carry evidence in connection instead.
+  var model_catalog: CLIModelCatalog? = nil
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
   let notification_tasks: [TaskNotificationState]

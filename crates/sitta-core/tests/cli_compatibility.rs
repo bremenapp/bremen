@@ -182,6 +182,38 @@ fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<
     Ok(())
 }
 
+#[test]
+fn codex_catalog_rejects_invalid_pagination_and_preserves_diagnostics() -> Result<()> {
+    use sitta_core::providers::ModelExclusionReason;
+    let mut project = support::Project::new()?;
+    let fixture = support::Provider::Codex;
+    let fixture_client = project.fixture(fixture)?;
+    let client = Client::new(Provider::Codex, fixture_client.executable);
+    for suffix in ["number", "object", "empty"] {
+        project.mode(fixture, &format!("catalog-cursor-{suffix}"))?;
+        let error = client
+            .discover(&mut project.store, &project.workspace)
+            .err()
+            .expect("invalid cursor must not truncate the model catalog");
+        let error = error.downcast_ref::<CompatibilityError>().unwrap();
+        assert!(error.to_string().contains("model catalog pagination"));
+        assert!(error.model_catalog.observed);
+        assert!(error.model_catalog.excluded.iter().any(|entry| {
+            entry.model.as_deref() == Some("bad-model")
+                && entry.reason == ModelExclusionReason::InvalidMetadata
+        }));
+    }
+    for suffix in ["null", "missing"] {
+        project.mode(fixture, &format!("catalog-cursor-{suffix}"))?;
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        assert_eq!(discovery.capabilities().len(), 1);
+    }
+    for marker in ["submitted", "turn-requests", "thread-requests"] {
+        assert!(!client.executable.parent().unwrap().join(marker).exists());
+    }
+    Ok(())
+}
+
 /// Explicit opt-in smoke check of installed CLIs; never sends a prompt or tools.
 #[test]
 #[ignore = "requires SITTA_CODEX_BIN, SITTA_CLAUDE_BIN and SITTA_GEMINI_BIN; metadata only"]

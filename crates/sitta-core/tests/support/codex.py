@@ -302,7 +302,15 @@ for line in sys.stdin:
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
         if mode()=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
         if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
-        if mode() in ['duplicate-models','conflicting-models','mixed-models'] and not p.get('cursor'):
+        if mode().startswith('catalog-cursor-') and not p.get('cursor'):
+            reply(i, {'data':[row, {'model':'bad-model'}], 'nextCursor':'second-page'})
+        elif mode().startswith('catalog-cursor-'):
+            page = {'data':[row]}
+            cursors = {'number':42, 'object':{}, 'empty':'', 'null':None}
+            suffix = mode().removeprefix('catalog-cursor-')
+            if suffix != 'missing':page['nextCursor'] = cursors[suffix]
+            reply(i, page)
+        elif mode() in ['duplicate-models','conflicting-models','mixed-models'] and not p.get('cursor'):
             rows = [row]
             if mode()=='mixed-models':rows.insert(0, {'model':'bad-model','supportedReasoningEfforts':False})
             reply(i, {'data':rows, 'nextCursor':'second-page'})

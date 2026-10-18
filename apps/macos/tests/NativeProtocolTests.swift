@@ -80,6 +80,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       preconditionFailure("Operation error was accepted")
     } catch let failure as NativeFailure {
       precondition(failure.message == "Denied" && !failure.invalidResponse && !failure.staleQuestion)
+      precondition(failure.modelCatalog == nil)
     }
     do {
       _ = try NativeResponse<ActionReply>.decode(
@@ -378,6 +379,29 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let legacyCatalog = try JSONDecoder().decode(CLIConnectionProgress.self, from:
       JSONEncoder().encode(changing(fixtures["home_connected"]!["connection"], "model_catalog", to: nil)))
     precondition(legacyCatalog.model_catalog == nil)
+
+    let syncCatalog = try decode(HomeReply.self, "sync_catalog_verified")
+    precondition(syncCatalog.connection == nil)
+    precondition(syncCatalog.model_catalog?.observed == true)
+    precondition(syncCatalog.model_catalog?.excluded.map(\.reason) == ["not_enabled_in_sitta"])
+    let legacyHome = try JSONDecoder().decode(HomeReply.self, from:
+      JSONEncoder().encode(changing(fixtures["sync_catalog_verified"]!, "model_catalog", to: nil)))
+    precondition(legacyHome.model_catalog == nil)
+    for (name, reason) in [
+      ("sync_catalog_not_permitted", "not_enabled_in_sitta"),
+      ("sync_catalog_invalid", "invalid_metadata"),
+    ] {
+      do {
+        _ = try NativeResponse<HomeReply>.decode(JSONEncoder().encode(fixtures[name]!))
+        preconditionFailure("Rejected catalog was accepted")
+      } catch let failure as NativeFailure {
+        precondition(!failure.invalidResponse && !failure.staleQuestion)
+        precondition(failure.modelCatalog?.source == "codex_model_list")
+        precondition(failure.modelCatalog?.observed == true)
+        precondition(failure.modelCatalog?.excluded.map(\.reason) == [reason])
+        precondition(failure.message == fixtures[name]!["error"].text)
+      }
+    }
 
     let failedHome = try decode(HomeReply.self, "home_connection_failed")
     precondition(failedHome.connection?.stage == .failed)

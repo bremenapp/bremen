@@ -151,7 +151,10 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
             "fixture-model",
             Some("low"),
             None,
-            CLI_VERSION,
+            &crate::providers::compatibility::Check::new(
+                crate::providers::Provider::Claude,
+                CLI_VERSION,
+            ),
         );
         let pid: i32 = fs::read_to_string(root.path().join("metadata-child.pid"))?.parse()?;
         let deadline = Instant::now() + Duration::from_secs(2);

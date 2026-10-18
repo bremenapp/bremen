@@ -25,6 +25,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Discovery succeeded, but accepting the connection failed. Keep its display
+/// evidence alongside the original error without changing the rejection.
+#[derive(Debug)]
+pub(crate) struct CatalogFailure {
+    pub error: anyhow::Error,
+    pub model_catalog: ModelCatalogDiagnostics,
+}
+impl std::fmt::Display for CatalogFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+impl std::error::Error for CatalogFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(super) struct Snapshot {
     pub provider: Provider,
