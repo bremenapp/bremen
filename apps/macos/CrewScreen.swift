@@ -127,7 +127,7 @@ struct CrewScreen: View {
     return VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 8) {
         Text(team.config.name).font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
-        if isDefault { DefaultDot(size: 8) }
+        if isDefault { DefaultTag() }
         Spacer()
         Menu {
           Button {
@@ -274,7 +274,7 @@ private struct ListItem: View {
       HStack(spacing: 7) {
         Text(title).font(Typeface.text(13, selected ? .medium : .regular))
           .foregroundStyle(selected ? Palette.black : Palette.ink).lineLimit(1)
-        if isDefault { DefaultDot(size: 6) }
+        if isDefault { DefaultTag() }
         Spacer(minLength: 6)
         Text(detail).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.faint)
       }
@@ -287,12 +287,11 @@ private struct ListItem: View {
   }
 }
 
-// The crew new tasks start with, in the brand's lime.
-private struct DefaultDot: View {
-  let size: CGFloat
+// The crew new tasks start with. Lime stays reserved for work happening now.
+struct DefaultTag: View {
   var body: some View {
-    Circle().fill(Palette.lime).frame(width: size, height: size)
-      .overlay(Circle().strokeBorder(Palette.black.opacity(0.12), lineWidth: 0.5))
+    Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.Solid.text)
+      .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.Solid.fill))
       .tip("Default crew for new tasks").accessibilityLabel("Default crew")
   }
 }
@@ -526,10 +525,6 @@ private struct RoleName: View {
   var body: some View {
     HStack(spacing: 6) {
       Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
-      if lead {
-        Image(systemName: "lock.fill").font(.system(size: 8)).foregroundStyle(Palette.faint)
-          .tip("The Lead can't be removed")
-      }
       if let unavailable { CutTag(text: "Unavailable").help(unavailable) }
     }
   }
@@ -1013,7 +1008,7 @@ struct ExecutionFields: View {
                 Text("Choose a model").font(Typeface.text(12.5)).foregroundStyle(Palette.faint)
               }
               Spacer(minLength: 4)
-              Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+              Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
             }
             .padding(.horizontal, 10).frame(height: 32).boxed()
@@ -1061,7 +1056,7 @@ struct ExecutionFields: View {
           Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12.5))
             .foregroundStyle(EffortText.text(effort) == nil ? Palette.faint : Palette.black)
           Spacer(minLength: 2)
-          Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+          Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
@@ -1106,7 +1101,7 @@ private struct ConversationField: View {
             Text("Same as decision model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
           }
           Spacer(minLength: 4)
-          Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+          Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }

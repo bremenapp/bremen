@@ -141,7 +141,7 @@ struct NewTaskScreen: View {
     .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
     .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
     .overlay(alignment: .trailing) {
-      Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+      Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
     .help(model.project.isEmpty ? "Chat without a project folder" : abbreviated(model.project))
@@ -198,7 +198,7 @@ struct NewTaskScreen: View {
     .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
     .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
     .overlay(alignment: .trailing) {
-      Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+      Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
     }
     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
@@ -224,7 +224,7 @@ struct NewTaskScreen: View {
         ForEach(Array(chosenSymbols.prefix(5).enumerated()), id: \.offset) { _, symbol in
           RoleMark(symbol: symbol, size: 13)
         }
-        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
           .foregroundStyle(Palette.ink)
       }
       .padding(.horizontal, 10).frame(height: 28)
@@ -527,8 +527,7 @@ private struct CrewPicker: View {
               .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.faint)
             Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if team.reference.id == model.home?.default_team.id {
-              Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.Solid.text)
-                .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.Solid.fill))
+              DefaultTag()
             }
             Spacer(minLength: 8)
             HStack(spacing: 6) {
@@ -570,8 +569,7 @@ private struct CrewPicker: View {
               end: lastChecked == index
             ).frame(width: 22)
             if isLead {
-              Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Palette.fog)
-                .frame(width: 14)
+              Color.clear.frame(width: 14)
             } else {
               Image(systemName: checked ? "checkmark.square.fill" : "square")
                 .font(.system(size: 13)).foregroundStyle(checked ? Palette.black : Palette.faint)
