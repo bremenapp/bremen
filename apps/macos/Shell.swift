@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Task window frame from the canvas: sidebar (256), center, changes pane (296).
+// Task window frame: the sidebar (256) on the paper, then the center and the changes pane as sheets.
 
 // MARK: Sidebar
 
@@ -17,7 +17,7 @@ struct Sidebar: View {
   let openTrash: () -> Void
   let openSettings: () -> Void
   var opened: () -> Void = {}
-  // Collapsed, the sidebar keeps a 76pt rail: wide enough for the traffic lights.
+  // Collapsed, the sidebar keeps a rail wide enough for the traffic lights and the gap before the sheet.
   var compact = false
   var toggle: () -> Void = {}
   // A new task that starts in the given project, or without a folder.
@@ -40,6 +40,7 @@ struct Sidebar: View {
     Group {
       if compact { rail } else { full }
     }
+    .padding(.top, Elevation.margin)
     .frame(width: compact ? Self.railWidth : 256)
     .background(Palette.paper)
     .onChange(of: searchRequested, initial: true) { _, requested in
@@ -48,7 +49,7 @@ struct Sidebar: View {
       startSearch()
     }
   }
-  static let railWidth: CGFloat = 76
+  static let railWidth: CGFloat = 84
 
   private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -163,7 +164,8 @@ struct Sidebar: View {
   // The collapsed sidebar: navigation and usage.
   private var rail: some View {
     VStack(spacing: 2) {
-      Color.clear.frame(height: fullScreen ? 8 : Toolbar.height)  // traffic lights
+      // The traffic lights, or in full screen room to center the toggle in the top row.
+      Color.clear.frame(height: fullScreen ? (Toolbar.height - 28) / 2 : Toolbar.height)
         .background(TitlebarBackground())
       SidebarToggle(hidden: true, toggle: toggle).padding(.bottom, 4)
       RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
@@ -366,7 +368,7 @@ private struct NavRow: View {
         if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
       }
       .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 10).frame(height: 30)
-      .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Palette.selection : Color.clear))
+      .background { if selected { RoundedRectangle(cornerRadius: 7).fill(Palette.sheet).elevation(.card) } }
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 7))
@@ -386,7 +388,7 @@ private struct FootButton: View {
       Image(systemName: symbol).font(.system(size: 13))
         .foregroundStyle(selected ? Palette.black : Palette.fog)
         .frame(width: 28, height: 28)
-        .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Palette.selection : Color.clear))
+        .background { if selected { RoundedRectangle(cornerRadius: 7).fill(Palette.sheet).elevation(.card) } }
         .overlay(alignment: .topTrailing) {
           if alert { Circle().fill(Palette.red).frame(width: 6, height: 6).offset(x: -5, y: 5) }
         }
@@ -410,7 +412,7 @@ private struct RailButton: View {
       Image(systemName: symbol).font(.system(size: 14))
         .foregroundStyle(selected ? Palette.black : Palette.ink)
         .frame(width: 40, height: 32)
-        .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Palette.selection : Color.clear))
+        .background { if selected { RoundedRectangle(cornerRadius: 8).fill(Palette.sheet).elevation(.card) } }
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
@@ -532,7 +534,8 @@ struct TaskRowView: View {
       .padding(.horizontal, 10).padding(.vertical, 7)
       .background {
         if selected {
-          RoundedRectangle(cornerRadius: 9).fill(Palette.selection)
+          // The open task lifts off the paper like the sheet it opened.
+          RoundedRectangle(cornerRadius: 9).fill(Palette.sheet).elevation(.card)
             .matchedGeometryEffect(id: "selected-task", in: selection)
         }
       }
@@ -868,7 +871,8 @@ private struct UsagePopover: View {
 
 // The window's top row: 46pt, with the traffic lights centred in it.
 enum Toolbar {
-  static let height: CGFloat = 46
+  // A screen's top row, inside its sheet; the sheet starts one margin below the window's edge.
+  static let height: CGFloat = 38
 
   // Moves the window buttons into the middle of the row. AppKit lays them out
   // again on resize and full screen, so the window delegate calls this again.
@@ -878,8 +882,8 @@ enum Toolbar {
       let container = close.superview?.superview
     else { return }
     var frame = container.frame
-    frame.size.height = height
-    frame.origin.y = window.frame.height - height
+    frame.size.height = Elevation.margin + height
+    frame.origin.y = window.frame.height - frame.size.height
     container.frame = frame
     let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     for (index, type) in buttons.enumerated() {
@@ -891,7 +895,7 @@ enum Toolbar {
 }
 
 // Only the empty background receives these events; SwiftUI controls stay above it.
-private struct TitlebarBackground: NSViewRepresentable {
+struct TitlebarBackground: NSViewRepresentable {
   func makeNSView(context: Context) -> DragView { DragView() }
   func updateNSView(_ view: DragView, context: Context) {}
 

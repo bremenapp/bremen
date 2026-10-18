@@ -7,8 +7,8 @@ import SwiftUI
 // the user's turn, red = a problem. Provider colors appear only beside model names
 // and usage meters.
 enum Palette {
-  // The sidebar and quiet fills: a tone, not a panel, with no divider against the sheet.
-  static let paper = dynamic(light: 0xF6F6F7, dark: 0x151922)
+  // The window's frame under the sheets, the sidebar on it, and quiet fills.
+  static let paper = dynamic(light: 0xF6F6F7, dark: 0x12161D)
   static let sheet = dynamic(light: 0xFFFFFF, dark: 0x1B2029)
   static let black = dynamic(light: 0x000000, dark: 0xE9EEF5)
   static let ink = dynamic(light: 0x22252A, dark: 0xC6CDD8)
@@ -65,6 +65,13 @@ enum Palette {
     }
   }
 
+  // Black at a different strength per appearance, for shadows.
+  static func shade(light: Double, dark: Double) -> Color {
+    Color(
+      nsColor: NSColor(name: nil) { appearance in
+        .black.withAlphaComponent(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+      })
+  }
   private static func rgb(_ hex: UInt32) -> Color {
     Color(nsColor: color(hex))
   }
@@ -146,6 +153,39 @@ extension Font.Weight {
     case .black: .black
     default: .regular
     }
+  }
+}
+
+// Depth: the window is paper, each screen is a sheet laid on it, cards sit on
+// the sheet and floating controls rise above it. Every level pairs a tight
+// contact shadow with a soft ambient one, both falling downward. Slate swallows
+// shadows, so in the dark appearance they deepen and the sheet's hairline
+// carries the edge.
+enum Elevation {
+  case card, sheet, floating, modal
+
+  // The paper margin around a sheet and the gap between two sheets.
+  static let margin: CGFloat = 8
+  static let radius: CGFloat = 12
+
+  fileprivate typealias Layer = (light: Double, dark: Double, radius: CGFloat, y: CGFloat)
+  fileprivate var layers: (contact: Layer, ambient: Layer) {
+    switch self {
+    case .card: ((0.05, 0.4, 1, 1), (0.06, 0.3, 6, 3))
+    case .sheet: ((0.06, 0.5, 1, 0.5), (0.06, 0.4, 12, 3))
+    case .floating: ((0.06, 0.5, 1, 1), (0.1, 0.45, 16, 8))
+    case .modal: ((0.08, 0.6, 1, 1), (0.18, 0.55, 24, 14))
+    }
+  }
+}
+
+extension View {
+  // Put this on a background shape, not on content: on content every glyph
+  // casts its own shadow and redraws with it.
+  func elevation(_ level: Elevation) -> some View {
+    let (contact, ambient) = level.layers
+    return shadow(color: Palette.shade(light: contact.light, dark: contact.dark), radius: contact.radius, y: contact.y)
+      .shadow(color: Palette.shade(light: ambient.light, dark: ambient.dark), radius: ambient.radius, y: ambient.y)
   }
 }
 

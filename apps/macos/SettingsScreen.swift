@@ -98,7 +98,7 @@ private struct ProviderCard: View {
       if adding { addRow }
     }
     .padding(6)
-    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet))
+    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet).elevation(.card))
     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.rule))
   }
 
