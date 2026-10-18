@@ -700,6 +700,9 @@ private struct FlowLayout: Layout {
 
 private struct CheckBlock: View {
   let check: TimelineCheck
+  // A check that fails on screen flushes red once; its edge and output stay.
+  @State private var flush = 0.0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 9) {
@@ -718,15 +721,41 @@ private struct CheckBlock: View {
         Text(tail).font(Typeface.mono(11)).lineSpacing(4).foregroundStyle(Palette.checkFailure)
           .textSelection(.enabled)
           .padding(EdgeInsets(top: 2, leading: 14, bottom: 12, trailing: 14))
+          .transition(.opacity)
       }
     }
     .frame(maxWidth: 600, alignment: .leading)
+    .background {
+      LinearGradient(
+        colors: [Palette.checkFailureEdge.opacity(0.22), .clear], startPoint: .leading, endPoint: .trailing
+      ).opacity(flush)
+    }
     .overlay(alignment: .leading) {
-      if check.state == .failed { Rectangle().fill(Palette.checkFailureEdge).frame(width: 3) }
+      if check.state == .failed {
+        Rectangle().fill(Palette.checkFailureEdge).frame(width: 3).transition(.move(edge: .top))
+      }
     }
     .clipShape(RoundedRectangle(cornerRadius: 10))
     .background(RoundedRectangle(cornerRadius: 10).fill(Palette.checkBackground).elevation(.card))
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.checkEdge))
+    .overlay {
+      RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.checkFailureEdge.opacity(0.45 * flush), lineWidth: 4)
+        .padding(-4).allowsHitTesting(false)
+    }
+    .animation(reduceMotion ? nil : Motion.ease, value: check.state)
+    // A failed check usually arrives by unfolding its branch, so a failure
+    // from the last few seconds flushes on appear as well as on change.
+    .onAppear {
+      let now = Int64(Date().timeIntervalSince1970 * 1000)
+      if let ended = check.ended_ms, now - ended < 3000 { flushIfFailed() }
+    }
+    .onChange(of: check.state) { _, _ in flushIfFailed() }
+  }
+
+  private func flushIfFailed() {
+    guard check.state == .failed, !reduceMotion else { return }
+    flush = 1
+    withAnimation(.easeOut(duration: 0.6).delay(0.05)) { flush = 0 }
   }
 
   @ViewBuilder private var icon: some View {

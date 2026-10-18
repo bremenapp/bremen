@@ -40,10 +40,14 @@ struct ReviewLauncher: View {
   static let flight = "review-tab"
   let facts: ReviewFacts
   let open: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Button(action: open) {
       HStack(spacing: 6) {
-        if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
+        if facts.failed > 0 {
+          Circle().fill(Palette.red).frame(width: 6, height: 6)
+            .transition(.scale(scale: 0.2).combined(with: .opacity))
+        }
         if !facts.files.isEmpty {
           Text("+\(facts.added)").foregroundStyle(Palette.Solid.added)
           Text("−\(facts.deleted)").foregroundStyle(Palette.Solid.deleted)
@@ -53,6 +57,7 @@ struct ReviewLauncher: View {
       .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
       .padding(.horizontal, 10).frame(height: 28)
       .background(Capsule().fill(Palette.Solid.fill).flight(ReviewLauncher.flight))
+      .animation(reduceMotion ? nil : Motion.spring, value: facts.failed > 0)
       .contentShape(Capsule())
     }
     .buttonStyle(.tactile(.solid, radius: 14))

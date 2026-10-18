@@ -2,12 +2,20 @@ import SwiftUI
 
 // The nuthatch from the canvas ("chick", 64x64), with board 23's motion:
 // hovering tilts its head; clicking makes it hop, flap three times, wag its
-// tail, blink and drop lime seeds. While waiting for a usage reset it swings
+// tail, blink and drop lime seeds. On the new task screen it listens while the
+// request is typed and takes off when it is sent (board 41). While waiting for a usage reset it swings
 // gently; that and the trunk's "now" ring are the app's only loops. Reduce
 // Motion keeps it still.
 struct Mascot: View {
   var size: CGFloat = 96
   var swinging = false
+  // Changes with each keystroke in a nearby field: the bird cocks its head to
+  // listen and settles once typing pauses.
+  var listening = 0
+  // Each increase sends the bird off: it hops, flaps and lifts away.
+  var launches = 0
+  @State private var cocked = false
+  @State private var lifted = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var taps = 0
   @State private var hovering = false
@@ -61,6 +69,10 @@ struct Mascot: View {
       }
     }
     .rotationEffect(.degrees(hovering && !reduceMotion ? -6 : 0), anchor: .bottom)
+    .rotationEffect(.degrees(cocked && !reduceMotion ? 8 : 0), anchor: .bottom)
+    .animation(Motion.spring, value: cocked)
+    .offset(y: lifted ? -size * 0.7 : 0)
+    .opacity(lifted ? 0 : 1)
     .rotationEffect(.degrees(swing ? 5 : (swinging && !reduceMotion ? -5 : 0)), anchor: .top)
     .animation(.easeOut(duration: Motion.standard), value: hovering)
     .contentShape(Rectangle())
@@ -68,6 +80,16 @@ struct Mascot: View {
     .onTapGesture { if !reduceMotion { taps += 1 } }
     .onAppear { startSwing() }
     .onChange(of: swinging) { _, _ in startSwing() }
+    .onChange(of: listening) { _, _ in cocked = true }
+    .task(id: listening) {
+      try? await Task.sleep(for: .milliseconds(700))
+      cocked = false
+    }
+    .onChange(of: launches) { _, _ in
+      guard !reduceMotion else { return }
+      taps += 1
+      withAnimation(.easeIn(duration: 0.3).delay(0.12)) { lifted = true }
+    }
     .onChange(of: reduceMotion) { _, _ in startSwing() }
     .accessibilityLabel("Sitta nuthatch")
   }

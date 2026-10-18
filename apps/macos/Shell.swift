@@ -517,6 +517,7 @@ struct TaskRowView: View {
   let now: Date
   let selection: Namespace.ID
   let open: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Button(action: open) {
       HStack(alignment: .top, spacing: 10) {
@@ -529,7 +530,14 @@ struct TaskRowView: View {
             Spacer(minLength: 0)
             if let ago { Text(ago).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
           }
-          subline.font(Typeface.text(12)).lineLimit(1).truncationMode(.tail)
+          // A new status rolls the second line up with the glyph's spring; the
+          // running role's progress text changes in place.
+          ZStack(alignment: .leading) {
+            subline.font(Typeface.text(12)).lineLimit(1).truncationMode(.tail)
+              .id(StatusIcon.key(task.status)).transition(.push(from: .bottom))
+          }
+          .clipped()
+          .animation(reduceMotion ? nil : Motion.spring, value: StatusIcon.key(task.status))
         }
       }
       .padding(.horizontal, 10).padding(.vertical, 7)
@@ -607,6 +615,8 @@ struct TaskRowView: View {
 struct StatusIcon: View {
   let status: TaskStatus?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  // After the first render, a task that finishes draws its check.
+  @State private var appeared = false
   // A state change swaps the glyph with a short spring; the first render and
   // unchanged polls do not animate.
   var body: some View {
@@ -614,8 +624,12 @@ struct StatusIcon: View {
       glyph.id(key).transition(.scale(scale: 0.4).combined(with: .opacity))
     }
     .animation(reduceMotion ? nil : Motion.spring, value: key)
+    .onAppear { appeared = true }
   }
-  private var key: String { "\(String(describing: status?.kind))|\(String(describing: status?.reason))" }
+  private var key: String { Self.key(status) }
+  static func key(_ status: TaskStatus?) -> String {
+    "\(String(describing: status?.kind))|\(String(describing: status?.reason))"
+  }
   @ViewBuilder private var glyph: some View {
     switch status?.kind {
     case .running:
@@ -638,7 +652,7 @@ struct StatusIcon: View {
         Image(systemName: "pause").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.fog)
       }
     case .done:
-      Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
+      DrawnCheck(size: 12, weight: 1.8, draws: appeared)
     case nil:
       Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
     }
@@ -786,6 +800,8 @@ private struct Meter: View {
   let value: Double?
   let cap: Double?
   let over: Bool
+  // Crossing the cap makes the bar glow red once.
+  @State private var wash = 0.0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     GeometryReader { geometry in
@@ -794,6 +810,7 @@ private struct Meter: View {
         if let value {
           Capsule().fill(over ? Palette.red : Palette.meter)
             .frame(width: geometry.size.width * min(1, max(0, value / 100)))
+            .shadow(color: Palette.red.opacity(0.7 * wash), radius: 5)
             .animation(reduceMotion ? nil : Motion.ease, value: value)
         }
         if let cap {
@@ -801,6 +818,11 @@ private struct Meter: View {
             .offset(x: geometry.size.width * min(1, cap / 100) - 0.75)
         }
       }
+    }
+    .onChange(of: over) { was, now in
+      guard !was, now, !reduceMotion else { return }
+      wash = 1
+      withAnimation(.easeOut(duration: 0.6).delay(Motion.standard)) { wash = 0 }
     }
   }
 }
