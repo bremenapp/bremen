@@ -1501,7 +1501,9 @@ private func checkRecommendationUndo() {
   let first = native.reply("update_role", .object(restoredFields))
   precondition(first["expected"] == after[0]["reference"])
   precondition(first["definition"] == before[0]["definition"])
+  let refreshes = native.sentCount("crews")
   let second = native.reply("update_role", error: "temporary failure")
+  precondition(native.sentCount("crews") == refreshes + 1)
   precondition(second["expected"] == after[1]["reference"])
   precondition(model.recommendationUndo?.entries.count == 1)
   let restored = model.crews!.crews.compactMap { crew -> RoleRevision? in

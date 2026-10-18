@@ -737,7 +737,9 @@ final class AppModel: ObservableObject {
     }
   }
   private func submit<Request: NativeRequest>(
-    _ request: Request, taskScoped: Bool = false, success: @escaping @MainActor @Sendable (Request.Reply) -> Void
+    _ request: Request, taskScoped: Bool = false,
+    onFailure: (@MainActor @Sendable () -> Void)? = nil,
+    success: @escaping @MainActor @Sendable (Request.Reply) -> Void
   ) {
     guard !busy && !closing else { return }
     busy = true
@@ -749,7 +751,9 @@ final class AppModel: ObservableObject {
       guard !self.closing && (!taskScoped || (self.generation == epoch && self.visible)) else { return }
       switch result {
       case .success(let data): success(data)
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure):
+        self.failed(failure)
+        onFailure?()
       }
     }
   }
@@ -1098,7 +1102,10 @@ final class AppModel: ObservableObject {
   // returned by apply, so undo cannot overwrite a later role edit.
   func undoRecommendations() {
     guard !busy && !closing, let entry = recommendationUndo?.entries.first else { return }
-    submit(NativeRequests.UpdateRole(expected: entry.expected, definition: entry.definition)) { saved in
+    submit(
+      NativeRequests.UpdateRole(expected: entry.expected, definition: entry.definition),
+      onFailure: { self.crewEdited() }
+    ) { saved in
       self.receiveRoles([saved])
       let remaining = Array(self.recommendationUndo?.entries.dropFirst() ?? [])
       self.recommendationUndo = remaining.isEmpty ? nil : RecommendationUndo(entries: remaining)
