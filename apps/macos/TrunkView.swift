@@ -17,6 +17,8 @@ struct TrunkView: View {
   var usage: TaskUsageReport?
   // The saved account name for an attempt, when the provider has several.
   var account: (Int64) -> String? = { _ in nil }
+  // The effort a role ran at, by role name (nil for the Lead) and model, when the crew pins it.
+  var effort: (String?, String) -> Effort? = { _, _ in nil }
   // The trunk and the message box share one centred column that fills the
   // centre less its margins, up to 1100pt.
   var column: CGFloat = 720
@@ -106,11 +108,13 @@ struct TrunkView: View {
         }
       }
     case .lead(let lead):
-      LeadView(lead: lead, inspect: inspect, usage: usage, expanded: binding(item.id, default: lead.kind != .check))
+      LeadView(
+        lead: lead, inspect: inspect, usage: usage, expanded: binding(item.id, default: lead.kind != .check),
+        account: account(lead.attemptID), effort: effort(nil, lead.model))
     case .branch(let branch):
       BranchView(
         branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault),
-        arrived: arrived(item.id), account: account(branch.attemptID))
+        arrived: arrived(item.id), account: account(branch.attemptID), effort: effort(branch.role, branch.model))
     }
   }
 
@@ -157,6 +161,8 @@ private struct LeadView: View {
   let inspect: (TimelineReference) -> Void
   let usage: TaskUsageReport?
   @Binding var expanded: Bool
+  var account: String? = nil
+  var effort: Effort? = nil
 
   var body: some View {
     switch lead.kind {
@@ -189,9 +195,11 @@ private struct LeadView: View {
           withAnimation(Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 10) {
-            Text(lead.kind == .plan ? "Plan" : "Final check").font(Typeface.text(15, .semibold))
-              .foregroundStyle(Palette.black)
-            Text("Lead").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            // Its place on the trunk says whether the Lead plans or checks.
+            Text("Lead").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+            if !lead.model.isEmpty {
+              RunModel(model: lead.model, provider: lead.provider, effort: effort, account: account)
+            }
             Spacer(minLength: 8)
             Elapsed(start: lead.startedMs, end: lead.endedMs, live: lead.live)
           }.frame(minHeight: 28).contentShape(Rectangle())
@@ -243,6 +251,7 @@ private struct BranchView: View {
   // Started while the user was watching: the branch grows out of the trunk.
   var arrived = false
   var account: String? = nil
+  var effort: Effort? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var grown: CGFloat = 1
   @State private var returned: CGFloat = 1
@@ -311,17 +320,17 @@ private struct BranchView: View {
 
   private var header: some View {
     HStack(spacing: 8) {
-      Text(branch.title)
+      // The role is the title, followed by the model and effort it ran on.
+      Text(branch.role)
         .font(Typeface.text(expanded ? 14 : 13.5, expanded ? .semibold : .medium))
         .foregroundStyle(expanded ? Palette.black : Palette.ink)
-        .lineLimit(1).truncationMode(.tail)
-      Text(branch.role).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).fixedSize()
+        .fixedSize()
+      RunModel(model: branch.model, provider: branch.provider, effort: effort, account: account)
       if branch.redo > 0 {
         Label("Retry \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
       }
       Spacer(minLength: 10)
-      if now { ModelPill(model: branch.model, provider: branch.provider, account: account) }
       Elapsed(start: branch.startedMs, end: branch.endedMs, live: now)
     }.frame(minHeight: 26)
   }
@@ -880,18 +889,19 @@ private struct CountChip: View {
   }
 }
 
-private struct ModelPill: View {
+// A role's model, effort and account, in gray after its name.
+private struct RunModel: View {
   let model: String
   let provider: String
+  var effort: Effort? = nil
   var account: String? = nil
   var body: some View {
     HStack(spacing: 5) {
       ProviderMark(provider: provider, size: 6)
-      Text(model).font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.ink)
-      if let account { Text("· \(account)").font(Typeface.text(10.5)).foregroundStyle(Palette.fog) }
+      Text([model, EffortText.text(effort), account].compactMap { $0 }.joined(separator: " · "))
+        .lineLimit(1).truncationMode(.middle)
     }
-    .padding(.horizontal, 8).frame(height: 22)
-    .background(Capsule().fill(Palette.paper))
+    .font(Typeface.text(12)).foregroundStyle(Palette.fog)
   }
 }
 

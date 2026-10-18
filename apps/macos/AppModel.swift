@@ -641,6 +641,13 @@ final class AppModel: ObservableObject {
   }
   // A task role's saved name and mark, from the attempts seen in this task.
   // The task's pinned crew names every role, including ones that have not run yet.
+  // The effort the task's crew pins for a role, nil for the Lead, while it runs
+  // the model the crew gave it; a model switched at a limit has none to show.
+  func taskEffort(role: String?, model: String) -> Effort? {
+    let member = taskCrew?.members.first { role == nil ? $0.lead : $0.name == role }
+    guard let member, member.model?.model == model else { return nil }
+    return member.effort
+  }
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
     if let member = executionMembers[id] { return (member.name, member.symbol) }
     let attempt = timeline.chapterIndex().roles[id]
