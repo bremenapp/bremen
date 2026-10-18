@@ -185,7 +185,14 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
     ] {
         let mut p = Project::new("workflow");
         fs::write(p.root.path().join("workflow.json"), r#"{"text":"done"}"#)?;
+        let configured = p.root.path().join("configured-developer-instructions");
+        let effective = p.root.path().join("effective-developer-instructions");
+        fs::write(&configured, "Preserve the project's delivery instructions.")?;
         let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&effective)?)?,
+            json!(fs::read_to_string(&configured)?)
+        );
         session.start_turn(&mut p.store, "No tools are needed.")?;
         completed(&mut session, &mut p.store);
         assert!(session.settle_native(&mut p.store)?.is_empty());
@@ -212,6 +219,10 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         }
         p.store = Store::open(&p.root.path().join("tasks.sqlite"))?;
         p.mode(mode);
+        fs::write(
+            &configured,
+            "Use the updated project instructions on resume.",
+        )?;
         let attempt = p.store.start_attempt(
             p.task.id,
             p.attempt.assignment.clone(),
@@ -220,6 +231,10 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
             "resume the saved conversation",
         )?;
         let connected = CodexAttempt::connect_native(&mut p.store, attempt.id, &p.discovery);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&effective)?)?,
+            json!(fs::read_to_string(&configured)?)
+        );
         let requests = fs::read_to_string(p.root.path().join("thread-requests"))?;
         let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;
         assert_eq!(last["method"], "thread/resume");

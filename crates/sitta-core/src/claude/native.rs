@@ -16,6 +16,10 @@ pub(super) struct NativeState {
     approvals: Vec<ClaudeApproval>,
     pub(super) tools: BTreeMap<String, Tool>,
     pub(super) children: BTreeMap<String, String>,
+    // The CLI can publish its task inventory before task_started. Preserve
+    // unmatched IDs until the execution is correlated; an empty later snapshot
+    // alone is not terminal evidence.
+    pub(super) unlinked_tasks: std::collections::HashSet<String>,
     pub(super) background: std::collections::HashSet<String>,
     pub(super) retired_children: VecDeque<String>,
     pub(super) stop_requests: BTreeMap<String, String>,
@@ -169,7 +173,7 @@ impl ClaudeAttempt {
         self.check_session(value)?;
         let parent = self.child_parent(value)?;
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running),
+            self.state.turn_status == Some(TurnStatus::Running) || parent.is_some(),
             "The Claude response does not belong to the current execution"
         );
         if let Some(model) = value.pointer("/message/model").and_then(Value::as_str) {
@@ -193,8 +197,8 @@ impl ClaudeAttempt {
                 continue;
             }
             ensure!(
-                !self.turn_closed(),
-                "A Claude tool arrived after termination confirmation"
+                !self.turn_closed() && self.state.turn_status == Some(TurnStatus::Running),
+                "A Claude tool arrived after its parent turn ended"
             );
             let name = text(block, "name")?;
             let id = text(block, "id")?;
@@ -557,6 +561,7 @@ impl ClaudeAttempt {
                     "Claude background task identity changed"
                 );
                 self.native.children.insert(task.into(), key.into());
+                self.native.unlinked_tasks.remove(task);
                 self.native.background.insert(key.into());
                 continue;
             }
@@ -584,6 +589,18 @@ impl ClaudeAttempt {
                         == Some(key)),
                 "A Claude tool ran without approval"
             );
+            if !subagents::is_tool(&tool.name) {
+                let children: Vec<_> = self
+                    .native
+                    .children
+                    .iter()
+                    .filter(|(_, parent)| parent.as_str() == key)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in children {
+                    self.retire_child(&id);
+                }
+            }
             if tool.run.is_none() {
                 let status = if tool.permission == Some(false) {
                     AgentToolStatus::Declined
@@ -656,14 +673,41 @@ impl ClaudeAttempt {
                 && self.state.turn_status != Some(TurnStatus::Running),
             "The Claude turn has not ended"
         );
+        // A background task can outlive its parent's result. Stop those tasks
+        // through the official transport and consume their terminal events.
+        self.interrupt_children()?;
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
+        let deadline = Instant::now() + RPC_WAIT;
+        while !self.native.children.is_empty()
+            || !self.native.unlinked_tasks.is_empty()
+            || !self.native.stop_requests.is_empty()
+        {
+            ensure!(
+                !self.state.protocol_failed,
+                "The Claude protocol failed during cleanup"
+            );
+            let value = self
+                .wire
+                .next(deadline.saturating_duration_since(Instant::now()))?
+                .context("Timed out waiting for Claude task termination")?;
+            if let Err(error) = self.handle(store, value) {
+                self.state.protocol_failed = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                return Err(error);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Timed out waiting for Claude task termination"
+            );
+        }
         ensure!(
             !self.state.protocol_failed
                 && !self.state.external_writers_possible
                 && self.native.approvals.is_empty()
                 && self.native.tools.is_empty()
                 && self.native.children.is_empty()
+                && self.native.unlinked_tasks.is_empty()
                 && self.native.stop_requests.is_empty(),
             "Could not confirm Claude tool termination"
         );
@@ -696,6 +740,7 @@ impl ClaudeAttempt {
             && self.native.approvals.is_empty()
             && self.native.tools.is_empty()
             && self.native.children.is_empty()
+            && self.native.unlinked_tasks.is_empty()
             && self.native.stop_requests.is_empty()
     }
 
@@ -728,6 +773,7 @@ impl ClaudeAttempt {
                 && self.native.approvals.is_empty()
                 && self.native.tools.is_empty()
                 && self.native.children.is_empty()
+                && self.native.unlinked_tasks.is_empty()
                 && self.native.stop_requests.is_empty()
                 && receipt.attempt_id == self.state.attempt_id
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)

@@ -15,6 +15,37 @@ pub(super) fn valid_request(input: &Value) -> bool {
 }
 
 impl ClaudeAttempt {
+    pub(super) fn background_inventory(&mut self, value: &Value) -> Result<()> {
+        let tasks = value["tasks"]
+            .as_array()
+            .context("The Claude background task inventory is missing")?;
+        for task in tasks {
+            let id = text(task, "task_id")?;
+            ensure!(
+                id.len() <= 1024,
+                "The Claude child execution ID is too long"
+            );
+            if !self.native.children.contains_key(id)
+                && !self.native.retired_children.iter().any(|old| old == id)
+            {
+                self.native.unlinked_tasks.insert(id.into());
+            }
+        }
+        if self.state.turn_status.is_some() && self.state.turn_status != Some(TurnStatus::Running) {
+            self.interrupt_children()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn retire_child(&mut self, id: &str) {
+        self.native.children.remove(id);
+        self.native.unlinked_tasks.remove(id);
+        self.native.retired_children.push_back(id.into());
+        while self.native.retired_children.len() > 64 {
+            self.native.retired_children.pop_front();
+        }
+    }
+
     pub(super) fn subagent_tool(&self, input: &Value) -> AgentTool {
         AgentTool::Subagent {
             role: self.assignment.role.clone(),
@@ -47,10 +78,9 @@ impl ClaudeAttempt {
             .as_str()
             .context("Invalid Claude child execution parent ID")?;
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && self.native.tools.get(id).is_some_and(|t| is_tool(&t.name)
-                    && t.permission != Some(false)
-                    && valid_request(&t.input)),
+            self.native.tools.get(id).is_some_and(|t| is_tool(&t.name)
+                && t.permission != Some(false)
+                && valid_request(&t.input)),
             "The child execution is not part of the approved Claude delegation"
         );
         Ok(Some(id.into()))
@@ -117,7 +147,11 @@ impl ClaudeAttempt {
                 }
                 *run = store.record_agent_tool(run.clone())?;
                 self.native.children.insert(id.into(), parent.into());
-                if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
+                self.native.unlinked_tasks.remove(id);
+                self.native.retired_children.retain(|old| old != id);
+                if self.state.turn_status != Some(TurnStatus::Running) {
+                    self.interrupt_children()?;
+                } else if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
                     self.interrupt(store, outcome)?;
                 }
             }
@@ -167,8 +201,7 @@ impl ClaudeAttempt {
                             self.emit(ClaudeEvent::Tool(run))?;
                         }
                     }
-                    self.native.children.remove(id);
-                    self.native.retired_children.push_back(id.into());
+                    self.retire_child(id);
                     return Ok(());
                 }
                 if let Some(status) = status {
@@ -274,18 +307,19 @@ impl ClaudeAttempt {
             .and_then(|o| o.get("totalTokens"))
             .and_then(Value::as_i64)
             .filter(|n| *n >= 0);
-        if let Some(id) = provider_id {
-            self.native.children.remove(id);
-            self.native.retired_children.push_back(id.clone());
-            while self.native.retired_children.len() > 64 {
-                self.native.retired_children.pop_front();
-            }
+        if let Some(id) = provider_id.clone() {
+            self.retire_child(&id);
         }
         Ok(())
     }
 
     pub(super) fn interrupt_children(&mut self) -> Result<()> {
-        for child in self.native.children.keys() {
+        for child in self
+            .native
+            .children
+            .keys()
+            .chain(self.native.unlinked_tasks.iter())
+        {
             if !self.native.stop_requests.values().any(|id| id == child) {
                 let request = self.wire.request("stop_task", json!({"task_id":child}))?;
                 self.native.stop_requests.insert(request, child.clone());

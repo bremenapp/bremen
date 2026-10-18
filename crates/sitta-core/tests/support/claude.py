@@ -113,6 +113,7 @@ def native_result(allowed):
   if native_name=='Write':
    Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
   elif native_name=='Bash':
+   if mode()=='native-foreground-shell':send({'type':'system','subtype':'task_started','session_id':session,'task_id':'shell-'+str(turn),'tool_use_id':'tool-'+str(turn),'task_type':'local_bash','description':'fixed command','is_backgrounded':False})
    result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
    failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
@@ -122,8 +123,9 @@ def native_result(allowed):
 def child_start():
  (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
+ if mode()=='native-child-inventory':send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':cid,'task_type':'local_agent','description':'inspection'}]})
  send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'sitta-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
- if mode()=='native-child-background':send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
+ if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
  send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
  name='Write' if mode()=='native-child-write' else 'Read'
@@ -133,8 +135,11 @@ def child_start():
 def child_done(allowed,read=True):
  cid='child-'+str(turn);pid='tool-'+str(turn)
  if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
- if mode()=='native-child-background':
-  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''});complete(not allowed);return
+ if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:
+  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''})
+  send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[]})
+  if active:complete(not allowed)
+  return
  send({'type':'system','subtype':'task_updated','session_id':session,'task_id':cid,'patch':{'status':'completed' if allowed else 'killed'}})
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':not allowed,'content':'child report' if allowed else 'child cancelled'}]},'tool_use_result':{'status':'completed','agentId':cid,'resolvedModel':'child-model' if mode()=='native-child-model' else model,'modelsUsed':['child-model' if mode()=='native-child-model' else model],'totalTokens':45}})
  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'running' if mode()=='native-child-late' else ('completed' if allowed else 'stopped'),'tool_use_id':pid,'summary':'done','output_file':''})
@@ -157,7 +162,9 @@ for line in sys.stdin:
    allowed=m['response'].get('response',{}).get('behavior')=='allow'
    if native_name=='Agent' and allowed:child_start()
    else:native_result(allowed)
-  if m['response']['request_id'].startswith('child-request-'):child_done(m['response'].get('response',{}).get('behavior')=='allow')
+  if m['response']['request_id'].startswith('child-request-'):
+   if mode() in ['native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:complete()
+   else:child_done(m['response'].get('response',{}).get('behavior')=='allow')
   if m['response']['request_id'].startswith('tool-request-'):
    (state/'tool-reply').write_text(json.dumps(m))
    complete(mode()=='cancel-file')
@@ -173,6 +180,7 @@ for line in sys.stdin:
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'sitta-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
    native_tool('Agent',args);continue
   if mode()=='native-skill':native_tool('Skill',{'skill':'sitta-fixture-skill'});continue
+  if mode()=='native-foreground-shell':native_tool('Bash',{'command':'printf fixed'});continue
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='workflow':
    plan=workflow();final_answer=plan['text']
@@ -237,7 +245,12 @@ for line in sys.stdin:
  elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
-  if active and mode()!='native-child-stop-ack':
+  if mode()=='native-child-background-late-tool':
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'tool_use','id':'late-write','name':'Write','input':{'file_path':'late.txt','content':'not authorized'}}]}})
+  elif mode()=='native-child-background-late':
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'text','text':'stopping child'}]}})
+   child_done(False)
+  elif active and mode()!='native-child-stop-ack':
    if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
    child_done(False,read=False)
  elif name=='interrupt':

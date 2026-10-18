@@ -1439,6 +1439,9 @@ impl ClaudeAttempt {
                 ) && !(self.state.native_tools
                     && v.get("state").and_then(Value::as_str) == Some("running")
                     && self.state.turn_status != Some(TurnStatus::Running)) => {}
+            "background_tasks_changed" if self.state.native_tools => {
+                self.background_inventory(v)?;
+            }
             "background_tasks_changed"
                 if v.get("tasks")
                     .and_then(Value::as_array)
