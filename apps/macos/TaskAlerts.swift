@@ -8,12 +8,15 @@ struct TaskAlerts {
     let task: Int64
     let title: String
     let body: String
-    // Waiting on the user is worth a sound; finishing is not.
-    let urgent: Bool
+    let sound: Bool
   }
   private var seen: [Int64: String] = [:]
+  private var previousPreferences: NotificationPreferences?
 
-  mutating func update(_ rows: [TaskRow], showing: Int64?, active: Bool) -> [Alert] {
+  mutating func update(
+    _ rows: [TaskNotificationState], preferences: NotificationPreferences, showing: Int64?, active: Bool
+  ) -> [Alert] {
+    defer { previousPreferences = preferences }
     var next: [Int64: String] = [:]
     var alerts: [Alert] = []
     for row in rows {
@@ -22,12 +25,26 @@ struct TaskAlerts {
       guard let before = seen[row.id], before != key, let status = row.status,
         let body = Self.body(status), !(active && showing == row.id)
       else { continue }
+      let delivery = Self.delivery(status, preferences)
+      // Advance the baseline while muted and when enabling a category. A change
+      // may have happened while muted before the previous Home refresh reached us.
+      guard delivery != .off,
+        previousPreferences.map({ Self.delivery(status, $0) != .off }) ?? true
+      else { continue }
       let title = row.request.split(separator: "\n").first.map(String.init) ?? row.request
-      alerts.append(Alert(task: row.id, title: title, body: body, urgent: status.kind == .responseNeeded))
+      alerts.append(Alert(task: row.id, title: title, body: body, sound: delivery == .sound))
     }
-    // Rows can come and go with paging; one that leaves is forgotten, not alerted.
+    // Only trash/removal drops a task; restoring it establishes a fresh baseline.
     seen = next
     return alerts
+  }
+
+  private static func delivery(_ status: TaskStatus, _ preferences: NotificationPreferences) -> NotificationPreferences.Delivery {
+    switch status.kind {
+    case .responseNeeded: preferences.response_needed
+    case .done: preferences.completed
+    default: preferences.failed
+    }
   }
 
   static func body(_ status: TaskStatus) -> String? {

@@ -53,6 +53,16 @@ pub struct TaskOverview {
     pub tasks: Vec<TaskListItem>,
     /// All non-trashed projects and pages, including detached tasks.
     pub response_needed: usize,
+    /// Compact global observation, independent of the sidebar cursor/limit.
+    pub notification_tasks: Vec<TaskNotificationState>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TaskNotificationState {
+    pub id: i64,
+    pub request: String,
+    /// Only actionable/terminal alert states; other states are null baselines.
+    pub status: Option<TaskStatus>,
 }
 
 #[derive(Default)]
@@ -199,7 +209,7 @@ impl TaskRuntime {
             coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            coalesce(json_extract(o.data,'$.pull_request.state'),json_extract(p.data,'$.pull_request.state')),coalesce(json_extract(o.data,'$.pull_request.url'),json_extract(p.data,'$.pull_request.url'))
+            coalesce(json_extract(o.data,'$.pull_request.state'),json_extract(p.data,'$.pull_request.state')),coalesce(json_extract(o.data,'$.pull_request.url'),json_extract(p.data,'$.pull_request.url')),substr(t.request,1,180)
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             LEFT JOIN publications p ON p.id=json_extract(o.data,'$.publication')
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
@@ -220,12 +230,14 @@ impl TaskRuntime {
                     pr_state: r.get(10)?,
                     pr_url: r.get(11)?,
                 },
+                r.get::<_, String>(12)?,
             ))
         })?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
+        let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved) = row?;
+            let (id, state, mut saved, request) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
             response_needed += usize::from(
@@ -233,6 +245,22 @@ impl TaskRuntime {
                     .as_ref()
                     .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
             );
+            // Reuse the badge scan and status calculation. No task/controller,
+            // history, workspace or file reads for entries outside the page.
+            notification_tasks.push(TaskNotificationState {
+                id,
+                request,
+                status: status
+                    .as_ref()
+                    .filter(|status| {
+                        matches!(
+                            status.kind,
+                            TaskStatusKind::ResponseNeeded | TaskStatusKind::Done
+                        ) || (status.kind == TaskStatusKind::Stopped
+                            && status.reason == Some(TaskStatusReason::Error))
+                    })
+                    .cloned(),
+            });
             if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;
             }
@@ -269,6 +297,7 @@ impl TaskRuntime {
         Ok(TaskOverview {
             tasks,
             response_needed,
+            notification_tasks,
         })
     }
 }
@@ -295,6 +324,11 @@ mod tests {
         }
         let first = app.overview(None, 2)?;
         assert_eq!(first.response_needed, 54);
+        assert_eq!(first.notification_tasks.len(), 54);
+        assert!(first
+            .notification_tasks
+            .iter()
+            .all(|t| t.status.as_ref().unwrap().reason == Some(TaskStatusReason::Question)));
         assert_eq!(first.tasks.len(), 2);
         assert!(first
             .tasks
@@ -303,6 +337,10 @@ mod tests {
         assert!(app.tasks.is_empty(), "list reads must not attach workers");
         let second = app.overview(Some(first.tasks[1].id), 2)?;
         assert_eq!(second.response_needed, 54);
+        assert_eq!(
+            serde_json::to_value(&first.notification_tasks)?,
+            serde_json::to_value(&second.notification_tasks)?
+        );
         assert!(second.tasks[0].id < first.tasks[1].id);
         app.store.trash_task(newest)?;
         assert_eq!(app.overview(None, 1)?.response_needed, 53);
@@ -320,6 +358,20 @@ mod tests {
         drop(view);
         let last = app.overview(Some(original.task_id + 1), 1)?;
         assert_eq!(last.response_needed, 53);
+        let global = app.overview(None, 1)?;
+        assert!(global.notification_tasks.iter().all(|t| t.id != newest));
+        assert_eq!(
+            global
+                .notification_tasks
+                .iter()
+                .find(|t| t.id == original.task_id)
+                .unwrap()
+                .status
+                .as_ref()
+                .unwrap()
+                .reason,
+            Some(TaskStatusReason::StopConfirmation)
+        );
         assert_eq!(
             last.tasks[0].status.as_ref().unwrap().reason,
             Some(TaskStatusReason::StopConfirmation)

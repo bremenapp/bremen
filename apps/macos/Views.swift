@@ -27,6 +27,7 @@ struct WorkspaceView: View {
   @State private var fullScreen = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
+  @Namespace private var flights
 
   var body: some View {
     Group {
@@ -44,7 +45,7 @@ struct WorkspaceView: View {
     .ignoresSafeArea(.container, edges: .top)
     .onAppear(perform: decideOnboarding)
     .onChange(of: model.home?.clients.isEmpty) { _, _ in decideOnboarding() }
-    .onChange(of: model.selected) { _, value in
+    .onReceive(model.$selected) { value in
       if value != nil {
         newTask = false
         crewOpen = false
@@ -52,6 +53,8 @@ struct WorkspaceView: View {
         settingsOpen = false
       }
     }
+    .onChange(of: displayedTask, initial: true) { _, value in model.displayedTask = value }
+    .onDisappear { model.displayedTask = nil }
     .onChange(of: model.showDetail) { _, shown in
       guard shown else { return }
       modal.present(onDismiss: { model.showDetail = false }) {
@@ -76,6 +79,10 @@ struct WorkspaceView: View {
       guard !onboarding, !newTask, !crewOpen, !showingTrash, !settingsOpen, let id = model.selected else { return }
       withAnimation(Motion.ease) { paneBinding(id).wrappedValue.toggle() }
     }
+  }
+
+  private var displayedTask: Int64? {
+    onboarding || newTask || crewOpen || showingTrash || settingsOpen ? nil : model.selected
   }
 
   private func decideOnboarding() {
@@ -123,6 +130,7 @@ struct WorkspaceView: View {
       }
       // The paper above the sheets still moves the window.
       .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
+      .environment(\.flights, flights)
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
       .onChange(of: proxy.size.width) { _, value in width = value }
@@ -215,8 +223,7 @@ struct WorkspaceView: View {
           .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
-        .background(Palette.sheet)
-        .onPaper()
+        .onPaper(clip: false)
         if paneBinding(id).wrappedValue {
           TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
             withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }

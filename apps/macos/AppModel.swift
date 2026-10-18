@@ -36,6 +36,9 @@ final class AppModel: ObservableObject {
   @Published var report: TaskUsageReport?
   private var reportRevision: Int64?
   @Published var selected: Int64?
+  // The workspace reports the task actually on screen, excluding other screens.
+  var displayedTask: Int64?
+  private var pendingNotificationTask: Int64?
   @Published var events: [EventRow] = []
   @Published private(set) var trunk: [TrunkItem] = []
   // Right pane: where the task works and what it changed. Changes reload only
@@ -198,6 +201,7 @@ final class AppModel: ObservableObject {
         self.opened = true
         self.updateHome(home)
         self.startObserving()
+        self.openPendingNotificationTask()
       case .failure(let failure): self.failed(failure)
       }
     }
@@ -207,12 +211,15 @@ final class AppModel: ObservableObject {
     visible = true
     if opened {
       refreshHome()
-      if busy { reattachRequested = true } else if let selected { openTask(selected) }
+      if !openPendingNotificationTask() {
+        if busy { reattachRequested = true } else if let selected { openTask(selected) }
+      }
       startObserving()
     }
   }
   func detached() {
     visible = false
+    displayedTask = nil
     generation += 1
     connected = false
     needsReattach = true
@@ -222,7 +229,10 @@ final class AppModel: ObservableObject {
   }
   private func finishedRequest() {
     busy = false
-    if reattachRequested && visible && !closing {
+    if pendingNotificationTask != nil {
+      // Let the completion apply its result and enqueue any chained writes first.
+      DispatchQueue.main.async { [weak self] in self?.openPendingNotificationTask() }
+    } else if reattachRequested && visible && !closing {
       reattachRequested = false
       refreshHome()
       if let selected { openTask(selected) }
@@ -310,6 +320,9 @@ final class AppModel: ObservableObject {
   }
   // A new task without a folder starts as a chat.
   func selectNoFolder() { selectProject("") }
+  func setNotifications(_ preferences: NotificationPreferences) {
+    submit(NativeRequests.SetNotifications(notifications: preferences)) { self.updateHome($0) }
+  }
   func renameProject(_ path: String, to name: String?) {
     submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
   }
@@ -337,6 +350,21 @@ final class AppModel: ObservableObject {
       }
       self.scheduleRefresh()
     }
+  }
+  // Preserve a notification click while the window reopens or a request finishes.
+  func openNotificationTask(_ id: Int64) {
+    guard !closing else { return }
+    pendingNotificationTask = id
+    openPendingNotificationTask()
+  }
+  @discardableResult
+  private func openPendingNotificationTask() -> Bool {
+    guard opened && visible && !busy && !closing, let id = pendingNotificationTask else { return false }
+    pendingNotificationTask = nil
+    reattachRequested = false
+    let prepared = taskRows.first { $0.id == id }?.prepared ?? true
+    openTask(id, prepare: !prepared)
+    return true
   }
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
@@ -412,7 +440,6 @@ final class AppModel: ObservableObject {
       else { return nil }
       return QueuedMessage(id: reference.id, text: message.text ?? row.detail, editable: message.editable)
     }
-    if waiting != queued { queued = waiting }
     let rows = timeline.rows
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
@@ -423,7 +450,16 @@ final class AppModel: ObservableObject {
     input.running = control?.running ?? false
     input.question = control?.question
     let items = TrunkBuilder.items(input)
-    if trunk != items { trunk = items }
+    // In an open thread, a message the Lead just received moves from the tray
+    // into the thread and a newly queued one rises into the tray. Other
+    // refreshes, including opening a task, do not animate.
+    let delivered = queued.first.map { first in !waiting.contains { $0.id == first.id } } ?? false
+    let motion = trunk.isEmpty ? nil : delivered ? Motion.spring : waiting.count > queued.count ? Motion.ease : nil
+    let publish = {
+      if waiting != self.queued { self.queued = waiting }
+      if self.trunk != items { self.trunk = items }
+    }
+    if let motion { withAnimation(motion, publish) } else { publish() }
   }
   private var currentChangesKey: String? {
     selected.map { "\($0)-\(timeline.changesRevision)" }
@@ -490,7 +526,15 @@ final class AppModel: ObservableObject {
       self.rebuildTrunk()
     }
   }
+  // An answer that clears the question flies from its option into the thread.
   private func applyView(_ value: TaskViewReply) {
+    if control?.question != nil, value.control.question == nil, !trunk.isEmpty {
+      withAnimation(Motion.spring) { applyViewNow(value) }
+    } else {
+      applyViewNow(value)
+    }
+  }
+  private func applyViewNow(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
     applyReport(value.report, revision: value.report_revision)
     guard !browsingHistory else { rebuildTrunk(); return }

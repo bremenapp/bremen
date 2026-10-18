@@ -924,11 +924,39 @@ struct ProjectPreferences: Decodable, Sendable {
   let display_name: String?
   let hidden: Bool
 }
+// All non-trashed tasks, independent of Home's 50-row page and project visibility.
+// Reuses the core's global status scan. request is at most 180 characters.
+// status is null for states that do not notify, including running and interrupted.
+// Compare successive snapshots; first observation/restoration establishes a baseline.
+// Intermediate states between Home reads are not retained as events.
+struct TaskNotificationState: Decodable, Sendable {
+  let id: Int64
+  let request: String
+  @RequiredNullable var status: TaskStatus?
+}
+
+// Local app preferences, separate from macOS authorization and Focus settings.
+// off skips delivery; silent posts without sound; sound requests the default OS sound.
+// SetNotifications replaces all three values atomically, returning a fresh Home.
+// Defaults: response-needed has sound; completion/error are silent.
+// Disabling alerts does not change task state, permissions or the Dock badge.
+// Re-enabling a category uses that Home as its baseline; no catch-up alerts.
+struct NotificationPreferences: Codable, Equatable, Sendable {
+  enum Delivery: String, Codable, Sendable { case off, silent, sound }
+  var response_needed: Delivery
+  var completed: Delivery
+  var failed: Delivery
+
+  var enabled: Bool { response_needed != .off || completed != .off || failed != .off }
+}
+
 struct HomeReply: Decodable, Sendable {
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
+  let notification_tasks: [TaskNotificationState]
+  let notifications: NotificationPreferences
   let usage: [ProviderUsage]
   let tasks: [TaskRow]
   // Folderless tasks and legacy internal tasks. Their workspaces are managed by
