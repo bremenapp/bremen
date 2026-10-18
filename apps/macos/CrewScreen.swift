@@ -146,10 +146,6 @@ struct CrewScreen: View {
               model.copyCrew(team, name: $0)
             })
           }
-          if model.recommendations != nil {
-            Button("Use Recommended for All Roles…") { confirmRecommended(team) }
-              .disabled(suggestions(team).isEmpty)
-          }
           Divider()
           Button("Delete…", role: .destructive) { confirmDelete(team) }.disabled(teams.count < 2)
         } label: {
@@ -159,19 +155,6 @@ struct CrewScreen: View {
         .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
         .foregroundStyle(Palette.fog).accessibilityLabel("\(team.config.name) crew menu")
       }
-      // Undo tracks role revisions, including changes made from another crew.
-      if let undo = model.recommendationUndo, model.canUndoRecommendations,
-         undo.entries.contains(where: { inside.contains($0.expected.id) }) {
-        HStack(spacing: 10) {
-          Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
-          Text(undo.entries.count == 1 ? "1 role uses its recommendation" : "\(undo.entries.count) roles use their recommendation")
-          Button("Undo") { model.undoRecommendations() }.buttonStyle(.tactile).foregroundStyle(Palette.brand)
-            .font(Typeface.text(12.5, .semibold)).disabled(model.busy)
-        }
-        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-        .padding(.horizontal, 12).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
-      }
       VStack(spacing: 0) {
         TableHead(trunk: true, speed: showsSpeed)
         if let lead {
@@ -180,8 +163,8 @@ struct CrewScreen: View {
             speed: showsSpeed, edit: { openEditor(role(of: lead)) }, remove: nil)
           RepliesLine(
             capabilities: model.crews?.models ?? [], value: role(of: lead)?.definition.conversation,
-            fallback: nil, following: false, lead: role(of: lead)?.definition.model,
-            trunk: !others.isEmpty, speed: showsSpeed, disabled: true
+            following: false, lead: role(of: lead)?.definition.model,
+            trunk: !others.isEmpty, speed: showsSpeed, disabled: false, readOnly: true
           ) { _ in }
         }
         ForEach(others) { member in
@@ -222,10 +205,28 @@ struct CrewScreen: View {
         Text("All roles").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         SoftButton(title: "New role") { openEditor(nil) }
+        if model.recommendations != nil {
+          Menu {
+            Button("Use Recommended for All Roles…", action: confirmRecommended).disabled(suggestions.isEmpty)
+          } label: {
+            Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)
+              .contentShape(Rectangle())
+          }
+          .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
+          .foregroundStyle(Palette.fog).accessibilityLabel("All roles menu")
+        }
       }
-      if model.canUndoRecommendations {
-        Button("Undo recommendations") { model.undoRecommendations() }
-          .buttonStyle(.tactile).disabled(model.busy)
+      // Undo stays offered while the changed roles keep the revisions apply returned.
+      if let undo = model.recommendationUndo, model.canUndoRecommendations {
+        HStack(spacing: 10) {
+          Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+          Text(undo.entries.count == 1 ? "1 role uses its recommendation" : "\(undo.entries.count) roles use their recommendation")
+          Button("Undo") { model.undoRecommendations() }.buttonStyle(.tactile).foregroundStyle(Palette.brand)
+            .font(Typeface.text(12.5, .semibold)).disabled(model.busy)
+        }
+        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        .padding(.horizontal, 12).frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
       }
       RoleTable(
         model: model, roles: roles, speed: showsSpeed, edit: { openEditor($0) },
@@ -244,24 +245,23 @@ struct CrewScreen: View {
   }
 
   // Roles whose model or effort differs from their recommendation.
-  private func suggestions(_ team: ExecutionSnapshot) -> [(member: Member, now: ModelSetting, pick: RoleRecommendationCandidate)] {
-    team.config.roles.compactMap { member in
-      guard member.definition != nil, let pick = model.recommendedPick(for: member.name) else { return nil }
-      let now = MemberLine.setting(member, role(of: member))
-      return MemberLine.differs(now, pick) ? (member, now, pick) : nil
+  private var suggestions: [(role: RoleRevision, pick: RoleRecommendationCandidate)] {
+    roles.compactMap { role in
+      guard let pick = model.recommendedPick(for: role.definition.name),
+        MemberLine.differs(ModelSetting(role.definition), pick)
+      else { return nil }
+      return (role, pick)
     }
   }
-  private func confirmRecommended(_ team: ExecutionSnapshot) {
-    let changes = suggestions(team)
+  private func confirmRecommended() {
+    let changes = suggestions
     let lines = changes.map { change in
-      "\(change.member.name): \(ModelSetting.text(change.now.model, change.now.effort)) → \(ModelSetting.text(change.pick.model, change.pick.effort))"
+      "\(change.role.definition.name): \(ModelSetting.text(change.role.definition.model, change.role.definition.effort)) → \(ModelSetting.text(change.pick.model, change.pick.effort))"
     }
     modal.confirm(
-      title: "Use recommended models?",
-      message: "These role settings will apply to every crew using them.\n\n" + lines.joined(separator: "\n"),
-      action: "Use recommended",
+      title: "Use recommended models?", message: lines.joined(separator: "\n"), action: "Use recommended",
       destructive: false
-    ) { model.applyRecommendations(roles: changes.compactMap { $0.member.definition?.id }) }
+    ) { model.applyRecommendations(roles: changes.map(\.role.id)) }
   }
 }
 
@@ -416,7 +416,8 @@ private struct TrunkMark: View {
   }
 }
 
-// One role in a crew. Settings are read from the role definition.
+// One role in a crew, read from the role definition. Clicking the row opens the
+// role, where its settings change for every crew using it.
 private struct MemberLine: View {
   @ObservedObject var model: AppModel
   let team: ExecutionSnapshot
@@ -428,16 +429,11 @@ private struct MemberLine: View {
   let remove: (() -> Void)?
   @State private var hover = false
 
-  private var base: ModelSetting? { role.map { ModelSetting($0.definition) } }
-  private var value: ModelSetting { base ?? ModelSetting(model: nil, effort: nil, speed: nil) }
+  private var value: ModelSetting { role.map { ModelSetting($0.definition) } ?? ModelSetting(model: nil, effort: nil, speed: nil) }
 
-  static func setting(_ member: Member, _ role: RoleRevision?) -> ModelSetting {
-    role.map { ModelSetting($0.definition) } ?? ModelSetting(model: nil, effort: nil, speed: nil)
-  }
   static func differs(_ setting: ModelSetting, _ pick: RoleRecommendationCandidate) -> Bool {
     setting.model != pick.model || setting.effort != pick.effort
   }
-
 
   var body: some View {
     HStack(spacing: 0) {
@@ -447,13 +443,13 @@ private struct MemberLine: View {
           .padding(.leading, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
       }
       .buttonStyle(.plain).disabled(role == nil).accessibilityHint("Edit role")
-      ModelCells(
-        capabilities: model.crews?.models ?? [], role: member.name, value: value, base: base, speed: speed,
-        disabled: true, commit: { _ in })
+      ReadCells(capabilities: model.crews?.models ?? [], value: value, speed: speed)
       RowMenu(visible: hover, label: member.name) { items }.padding(.leading, 8)
     }
     .padding(.horizontal, 8).frame(height: 40)
     .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Palette.soft : .clear))
+    .contentShape(Rectangle())
+    .onTapGesture { if role != nil { edit() } }
     .onHover { hover = $0 }
     .contextMenu { items }
     .accessibilityElement(children: .contain)
@@ -488,7 +484,7 @@ struct RoleTable: View {
           delete: delete.map { confirm in { confirm(role) } })
         if edit != nil, role.reference.id == model.leadRoleReference?.id {
           RepliesLine(
-            capabilities: model.crews?.models ?? [], value: role.definition.conversation, fallback: nil,
+            capabilities: model.crews?.models ?? [], value: role.definition.conversation,
             following: role.definition.conversation == nil, lead: role.definition.model,
             trunk: false, speed: speed, disabled: model.busy
           ) { next in
@@ -623,9 +619,47 @@ struct ModelSetting: Equatable {
   }
 }
 
+// A crew row's model, effort and speed as text in the table's columns.
+private struct ReadCells: View {
+  let capabilities: [ModelCapability]
+  let value: ModelSetting
+  let speed: Bool
+  private var capability: ModelCapability? { capabilities.first { $0.model == value.model } }
+  var body: some View {
+    HStack(spacing: 0) {
+      HStack(spacing: 6) {
+        if let model = value.model {
+          ProviderMark(provider: model.provider, size: 6)
+          Text(model.model).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+          if let account = ModelMenuItems.accountLabel(model, in: capabilities) {
+            Text("· \(account)").foregroundStyle(Palette.fog).lineLimit(1)
+          }
+        } else {
+          Text("Choose a model").foregroundStyle(capabilities.isEmpty ? Palette.fog : Palette.red)
+        }
+      }
+      .padding(.leading, 8).frame(width: ModelCells.modelWidth, alignment: .leading)
+      Group {
+        if case .modelDefined? = capability?.effort {
+          Text("Set by model").foregroundStyle(Palette.fog)
+        } else {
+          Text(EffortText.text(value.effort) ?? "—").foregroundStyle(value.effort == nil ? Palette.fog : Palette.ink)
+        }
+      }
+      .padding(.leading, 8).frame(width: ModelCells.effortWidth, alignment: .leading)
+      if speed {
+        let shown = (capability?.speeds.isEmpty ?? true) ? nil : value.speed
+        Text(shown?.rawValue ?? "—").foregroundStyle(shown == nil ? Palette.fog : Palette.ink)
+          .padding(.leading, 8).frame(width: ModelCells.speedWidth, alignment: .leading)
+      }
+    }
+    .font(Typeface.text(12.5))
+  }
+}
+
 // Model, effort and speed menus in fixed columns. Choosing a model the current
 // effort or speed does not support leaves that cell to choose before saving;
-// no value is substituted. With `base`, values equal to it read gray.
+// no value is substituted.
 struct ModelCells: View {
   static let modelWidth: CGFloat = 200
   static let effortWidth: CGFloat = 96
@@ -635,7 +669,6 @@ struct ModelCells: View {
   // The row's role, so VoiceOver can say whose model or effort a cell sets.
   var role = ""
   let value: ModelSetting
-  var base: ModelSetting? = nil
   var speed = true
   var disabled = false
   // Offered first in the menu when the row differs from it.
@@ -657,13 +690,6 @@ struct ModelCells: View {
     .onChange(of: value) { _, _ in pending = nil }
   }
 
-  private func tone<T: Equatable>(_ field: KeyPath<ModelSetting, T>) -> Color {
-    guard let base else { return Palette.ink }
-    return shown[keyPath: field] == base[keyPath: field] ? Palette.fog : Palette.black
-  }
-  private func own<T: Equatable>(_ field: KeyPath<ModelSetting, T>) -> Bool {
-    base.map { shown[keyPath: field] != $0[keyPath: field] } ?? false
-  }
 
   private var modelMenu: some View {
     Menu {
@@ -675,18 +701,14 @@ struct ModelCells: View {
         }
         Divider()
       }
-      if let base, let model = base.model {
-        Button { choose(model) } label: { Checked(on: !own(\.model), title: "Role default (\(model.model))") }
-        Divider()
-      }
       ModelMenuItems(
-        capabilities: capabilities, checked: base == nil || own(\.model) ? shown.model : nil
+        capabilities: capabilities, checked: shown.model
       ) { choose($0.model) }
     } label: {
       Cell {
         if let model = shown.model {
           ProviderMark(provider: model.provider, size: 6)
-          Text(model.model).foregroundStyle(tone(\.model)).lineLimit(1).truncationMode(.middle)
+          Text(model.model).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
           if let account = ModelMenuItems.accountLabel(model, in: capabilities) {
             Text("· \(account)").foregroundStyle(Palette.fog).lineLimit(1)
           }
@@ -697,7 +719,6 @@ struct ModelCells: View {
       }
     }
     .cellMenu()
-    .tip(own(\.model) ? "Set for this crew only" : "")
     .accessibilityLabel("\(role) model")
     .accessibilityValue(shown.model.map { $0.model } ?? "Not chosen")
   }
@@ -706,13 +727,9 @@ struct ModelCells: View {
     switch capability?.effort {
     case .levels(let values):
       Menu {
-        if let base, let effort = base.effort, let text = EffortText.text(effort) {
-          Button { chooseEffort(effort) } label: { Checked(on: !own(\.effort), title: "Role default (\(text))") }
-          Divider()
-        }
         ForEach(values, id: \.self) { value in
           Button { chooseEffort(.level(value)) } label: {
-            Checked(on: shown.effort == .level(value) && (base == nil || own(\.effort)), title: value)
+            Checked(on: shown.effort == .level(value), title: value)
           }
         }
         ForEach(capability?.unavailable_efforts ?? [], id: \.value) { item in
@@ -721,14 +738,13 @@ struct ModelCells: View {
       } label: {
         Cell {
           if let text = EffortText.text(shown.effort) {
-            Text(text).foregroundStyle(tone(\.effort))
+            Text(text).foregroundStyle(Palette.ink)
           } else {
             Text("Choose").foregroundStyle(Palette.red)
           }
         }
       }
       .cellMenu()
-      .tip(own(\.effort) ? "Set for this crew only" : "")
       .accessibilityLabel("\(role) effort")
       .accessibilityValue(EffortText.text(shown.effort) ?? "Not chosen")
     case .modelDefined:
@@ -741,30 +757,25 @@ struct ModelCells: View {
   @ViewBuilder private var speedCell: some View {
     if let capability, !capability.speeds.isEmpty || !capability.unavailable_speeds.isEmpty {
       Menu {
-        if let base, let value = base.speed {
-          Button { chooseSpeed(value) } label: { Checked(on: !own(\.speed), title: "Role default (\(value.rawValue))") }
-          Divider()
-        }
         ForEach(Speed.allCases, id: \.self) { value in
           if let blocked = capability.unavailable_speeds.first(where: { $0.value == value }) {
             Button("\(value.rawValue) (\(blocked.message))") {}.disabled(true)
           } else if value == .standard || capability.speeds.contains(value) {
             Button { chooseSpeed(value) } label: {
-              Checked(on: shown.speed == value && (base == nil || own(\.speed)), title: value.rawValue)
+              Checked(on: shown.speed == value, title: value.rawValue)
             }
           }
         }
       } label: {
         Cell {
           if let value = shown.speed {
-            Text(value.rawValue).foregroundStyle(tone(\.speed))
+            Text(value.rawValue).foregroundStyle(Palette.ink)
           } else {
             Text("Choose").foregroundStyle(Palette.red)
           }
         }
       }
       .cellMenu()
-      .tip(own(\.speed) ? "Set for this crew only" : "")
       .accessibilityLabel("\(role) speed")
       .accessibilityValue(shown.speed?.label ?? "Not chosen")
     } else {
@@ -937,6 +948,12 @@ private struct RoleEditor: View {
         RoleMark(symbol: draft.symbol, size: 16, color: Palette.ink).frame(width: 22)
         Text(role == nil ? "New role" : "Edit role").font(Typeface.text(15, .semibold))
           .foregroundStyle(Palette.black)
+        Spacer()
+        // Every crew this role is in takes the change.
+        if !usedBy.isEmpty {
+          Text(usedBy.map(\.config.name).joined(separator: ", ")).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            .lineLimit(1).truncationMode(.tail).tip("Crews using this role")
+        }
       }
       Field(label: "Name") {
         TextField("Role name", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
@@ -947,11 +964,12 @@ private struct RoleEditor: View {
         TextEditor(text: $draft.instructions).font(Typeface.text(13)).scrollContentBackground(.hidden)
           .padding(6).frame(height: 110).boxed()
       }
+      ExecutionFields(
+        capabilities: capabilities, model: $draft.model, effort: $draft.effort,
+        speed: role == nil ? $speed : $draft.speed,
+        recommended: role.flatMap { model.recommendedPick(for: $0.definition.name) })
       if lead { ConversationField(capabilities: capabilities, value: $draft.conversation) }
-      if role == nil {
-        ExecutionFields(capabilities: capabilities, model: $draft.model, effort: $draft.effort, speed: $speed)
-        if !model.savedTeams.isEmpty { joinList }
-      }
+      if role == nil, !model.savedTeams.isEmpty { joinList }
       HStack(spacing: 8) {
         if let role, !lead {
           Button {
@@ -1013,8 +1031,7 @@ private struct RoleEditor: View {
 
   private var valid: Bool {
     guard !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-    guard role == nil else { return true }
-    guard let chosen = draft.model else { return false }
+    guard let chosen = draft.model else { return role != nil }
     return ExecutionFields.supports(capabilities, chosen, draft.effort)
   }
 
@@ -1042,6 +1059,8 @@ struct ExecutionFields: View {
   @Binding var model: ModelIdentity?
   @Binding var effort: Effort?
   @Binding var speed: Speed
+  // Offered first in the model menu when the fields differ from it.
+  var recommended: RoleRecommendationCandidate? = nil
 
   private var chosen: ModelCapability? { capabilities.first { $0.model == model } }
 
@@ -1060,6 +1079,20 @@ struct ExecutionFields: View {
       HStack(alignment: .top, spacing: 8) {
         Field(label: "Model") {
           Menu {
+            if let recommended, let next = recommended.model, next != model || recommended.effort != effort {
+              Section("Recommended") {
+                Button {
+                  model = next
+                  effort = recommended.effort
+                  if speed != .standard, !(capabilities.first { $0.model == next }?.speeds.contains(speed) ?? false) {
+                    speed = .standard
+                  }
+                } label: {
+                  Label { Text(ModelSetting.text(next, recommended.effort)) } icon: { ProviderDot.image(next.provider) }
+                }
+              }
+              Divider()
+            }
             ModelMenuItems(capabilities: capabilities, checked: model) { capability in
                 model = capability.model
                 if case .levels(let values) = capability.effort,
@@ -1089,12 +1122,12 @@ struct ExecutionFields: View {
           }
           .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).frame(maxWidth: .infinity)
         }
-        Field(label: "effort") {
+        Field(label: "Effort") {
           effortMenu.frame(width: 84)
         }
       }
       if let chosen, !chosen.speeds.isEmpty || !chosen.unavailable_speeds.isEmpty {
-        Field(label: "speed", tip: "Faster speeds use more of your limit") {
+        Field(label: "Speed", tip: "Faster speeds use more of your limit") {
           HStack(spacing: 2) {
             ForEach(Speed.allCases, id: \.self) { value in
               let blocked = chosen.unavailable_speeds.first { $0.value == value }
@@ -1186,13 +1219,13 @@ private struct RepliesLine: View {
   static let tip = "Writes only questions and replies from the Lead's decisions. A separate model adds one call per message."
   let capabilities: [ModelCapability]
   let value: ConversationModel?
-  // What the row falls back to: the Lead role's own Replies model, if any.
-  let fallback: ConversationModel?
   let following: Bool
   let lead: ModelIdentity?
   let trunk: Bool
   let speed: Bool
   let disabled: Bool
+  // In a crew the row shows the Lead role's value; it changes in the role.
+  var readOnly = false
   let commit: (ConversationModel?) -> Void
 
   var body: some View {
@@ -1215,8 +1248,14 @@ private struct RepliesLine: View {
       }
       .foregroundStyle(Palette.fog).padding(.leading, 8)
       .frame(maxWidth: .infinity, alignment: .leading).tip(Self.tip)
-      modelMenu.frame(width: ModelCells.modelWidth, alignment: .leading)
-      effortCell.frame(width: ModelCells.effortWidth, alignment: .leading)
+      if readOnly {
+        readModel.padding(.leading, 8).frame(width: ModelCells.modelWidth, alignment: .leading)
+        Text(EffortText.text(value?.effort) ?? "").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+          .padding(.leading, 8).frame(width: ModelCells.effortWidth, alignment: .leading)
+      } else {
+        modelMenu.frame(width: ModelCells.modelWidth, alignment: .leading)
+        effortCell.frame(width: ModelCells.effortWidth, alignment: .leading)
+      }
       if speed { Color.clear.frame(width: ModelCells.speedWidth) }
       Color.clear.frame(width: 28 + 8)
     }
@@ -1225,10 +1264,23 @@ private struct RepliesLine: View {
     .accessibilityElement(children: .contain)
   }
 
+  private var readModel: some View {
+    HStack(spacing: 6) {
+      if let value {
+        ProviderMark(provider: value.model.provider, size: 6)
+        Text(value.model.model).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+      } else if let lead {
+        ProviderMark(provider: lead.provider, size: 6).opacity(0.4)
+        Text(lead.model).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
+      }
+    }
+    .font(Typeface.text(12.5))
+  }
+
   private var modelMenu: some View {
     Menu {
       Button { commit(nil) } label: {
-        Checked(on: following, title: fallback.map { "Role default (\($0.model.model))" } ?? "Same as Lead")
+        Checked(on: following, title: "Same as Lead")
       }
       Divider()
       ModelMenuItems(capabilities: capabilities, checked: following ? nil : value?.model) { capability in
