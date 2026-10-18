@@ -475,3 +475,39 @@ pub enum GeminiEvent {
         needs_continuation: bool,
     },
 }
+
+/// The account-bound `models` subcommand returns tab-separated IDs and labels.
+pub(super) fn model_catalog(
+    frames: &[Value],
+) -> Result<(Vec<String>, crate::providers::ModelCatalogDiagnostics)> {
+    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
+    ensure!(frames.len() <= 10_000, "Gemini model catalog is too large");
+    let mut report = Provider::Gemini.model_catalog();
+    report.observed = true;
+    let mut models = Vec::new();
+    for frame in frames {
+        let Some(line) = frame.as_str() else {
+            report.exclude(None, Reason::InvalidMetadata);
+            continue;
+        };
+        if line.is_empty() || line == "Fetching available models..." {
+            continue;
+        }
+        let Some((id, _)) = line.split_once('\t') else {
+            report.exclude(None, Reason::InvalidMetadata);
+            continue;
+        };
+        if !valid_model_token(id)
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        {
+            report.exclude(Some(id), Reason::InvalidMetadata);
+        } else if !id.starts_with("gemini-") {
+            report.exclude(Some(id), Reason::UnsupportedProvider);
+        } else if !models.iter().any(|model| model == id) {
+            models.push(id.to_owned());
+        }
+    }
+    Ok((models, report))
+}

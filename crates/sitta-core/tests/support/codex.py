@@ -300,12 +300,29 @@ for line in sys.stdin:
             (root/'models-ready').touch()
             while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
+        if mode()=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
         if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
-        if mode() in ['duplicate-models','conflicting-models'] and not p.get('cursor'):
-            reply(i, {'data':[row], 'nextCursor':'second-page'})
-        elif mode() in ['duplicate-models','conflicting-models']:
-            row['supportedReasoningEfforts'] = [{'reasoningEffort':level} for level in (['ultra','high','low'] if mode()=='duplicate-models' else ['low'])]
-            reply(i, {'data':[row], 'nextCursor':None})
+        if mode().startswith('catalog-cursor-') and not p.get('cursor'):
+            reply(i, {'data':[row, {'model':'bad-model'}], 'nextCursor':'second-page'})
+        elif mode().startswith('catalog-cursor-'):
+            page = {'data':[row]}
+            cursors = {'number':42, 'object':{}, 'empty':'', 'null':None}
+            suffix = mode().removeprefix('catalog-cursor-')
+            if suffix != 'missing':page['nextCursor'] = cursors[suffix]
+            reply(i, page)
+        elif mode() in ['duplicate-models','conflicting-models','mixed-models'] and not p.get('cursor'):
+            rows = [row]
+            if mode()=='mixed-models':rows.insert(0, {'model':'bad-model','supportedReasoningEfforts':False})
+            reply(i, {'data':rows, 'nextCursor':'second-page'})
+        elif mode() in ['duplicate-models','conflicting-models','mixed-models']:
+            row['supportedReasoningEfforts'] = [{'reasoningEffort':level} for level in (['low'] if mode()=='conflicting-models' else ['ultra','high','low'])]
+            rows = [row]
+            if mode()=='conflicting-models':rows.append({**row,'model':'healthy-model'})
+            if mode()=='mixed-models':rows.append({'model':'hidden-model','hidden':True})
+            reply(i, {'data':rows, 'nextCursor':None})
+        elif mode()=='new-models':reply(i, {'data':[row, {**row,'model':'new-model'}], 'nextCursor':None})
+        elif mode()=='new-only-models':reply(i, {'data':[{**row,'model':'new-model'}], 'nextCursor':None})
+        elif mode()=='all-invalid-models':reply(i, {'data':[{'model':'bad-model'}], 'nextCursor':None})
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         config = {'permissions':permissions,'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}

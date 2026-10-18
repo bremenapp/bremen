@@ -4,7 +4,7 @@ use serde::Serialize;
 use sitta_core::{
     providers::{
         CLICompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
-        Provider,
+        ModelCatalogDiagnostics, Provider,
     },
     supervisor::stop_utility_child,
     Store,
@@ -25,6 +25,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Discovery succeeded, but accepting the connection failed. Keep its display
+/// evidence alongside the original error without changing the rejection.
+#[derive(Debug)]
+pub(crate) struct CatalogFailure {
+    pub error: anyhow::Error,
+    pub model_catalog: ModelCatalogDiagnostics,
+}
+impl std::fmt::Display for CatalogFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+impl std::error::Error for CatalogFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(super) struct Snapshot {
     pub provider: Provider,
@@ -37,6 +55,7 @@ pub(super) struct Snapshot {
     pub executable: Option<PathBuf>,
     pub cli_version: Option<String>,
     pub compatibility: Option<CLICompatibility>,
+    pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
 }
@@ -53,6 +72,7 @@ impl Snapshot {
             executable: None,
             cli_version: None,
             compatibility: None,
+            model_catalog: None,
             error: None,
             inheritance: provider.inheritance(),
         }
@@ -213,6 +233,7 @@ impl Connection {
         result: &Result<()>,
         version: Option<String>,
         compatibility: Option<CLICompatibility>,
+        model_catalog: Option<ModelCatalogDiagnostics>,
     ) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(snapshot) = guard.as_mut() {
@@ -227,6 +248,17 @@ impl Connection {
                 compatibility
             } else {
                 None
+            };
+            snapshot.model_catalog = if self.cancelled() {
+                None
+            } else {
+                model_catalog.or_else(|| {
+                    result
+                        .as_ref()
+                        .err()
+                        .and_then(|e| e.downcast_ref::<CompatibilityError>())
+                        .map(|e| e.model_catalog.clone())
+                })
             };
             match result {
                 // Cancellation owns the outcome even if the worker reports a
@@ -560,7 +592,7 @@ mod tests {
             let mut connection = Connection::default();
             *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
             connection.cancel();
-            connection.finish(&result, None, None);
+            connection.finish(&result, None, None, None);
             let snapshot = connection.snapshot().unwrap();
             assert_eq!(snapshot.stage, ConnectionStage::Cancelled);
             assert!(snapshot.failed_stage.is_none());
@@ -645,6 +677,7 @@ pathlib.Path('signin-started').touch()
         *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
         connection.finish(
             &Err(anyhow::anyhow!("Could not stop the sign-in process")),
+            None,
             None,
             None,
         );

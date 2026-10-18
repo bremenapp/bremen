@@ -48,6 +48,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             support::Provider::Claude,
             "2.1.300",
             vec![
+                ("signed-out", "subscription account identity"),
                 ("apikey", "API-key exclusion"),
                 ("hooks", "hook isolation"),
                 ("advisor-still-enabled", "settings isolation"),
@@ -135,6 +136,84 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<()> {
+    use sitta_core::providers::{MissingModelReason, ModelExclusionReason};
+    for (provider, fixture, expected) in [
+        (Provider::Codex, support::Provider::Codex, 1),
+        (Provider::Claude, support::Provider::Claude, 2),
+        (Provider::Gemini, support::Provider::Gemini, 1),
+    ] {
+        let mut project = support::Project::new()?;
+        let fixture_client = project.fixture(fixture)?;
+        let client = Client::new(provider, fixture_client.executable);
+        project.mode(fixture, "mixed-models")?;
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        assert_eq!(discovery.capabilities().len(), expected);
+        let report = discovery.model_catalog();
+        assert!(report.observed);
+        assert_eq!(
+            report.missing_model_reason,
+            MissingModelReason::CliVersionAndAccount
+        );
+        assert_eq!(report.excluded.len(), 2);
+        assert!(report
+            .excluded
+            .iter()
+            .any(|e| e.reason == ModelExclusionReason::InvalidMetadata));
+        if provider == Provider::Claude {
+            assert!(discovery
+                .capabilities()
+                .iter()
+                .any(|m| m.model.model == "claude-fable-5-1"));
+        }
+        project.mode(fixture, "all-invalid-models")?;
+        let error = client
+            .discover(&mut project.store, &project.workspace)
+            .err()
+            .unwrap();
+        let error = error.downcast_ref::<CompatibilityError>().unwrap();
+        assert!(error.model_catalog.observed);
+        assert!(!error.model_catalog.excluded.is_empty());
+        for marker in ["submitted", "turn-requests", "thread-requests"] {
+            assert!(!client.executable.parent().unwrap().join(marker).exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_catalog_rejects_invalid_pagination_and_preserves_diagnostics() -> Result<()> {
+    use sitta_core::providers::ModelExclusionReason;
+    let mut project = support::Project::new()?;
+    let fixture = support::Provider::Codex;
+    let fixture_client = project.fixture(fixture)?;
+    let client = Client::new(Provider::Codex, fixture_client.executable);
+    for suffix in ["number", "object", "empty"] {
+        project.mode(fixture, &format!("catalog-cursor-{suffix}"))?;
+        let error = client
+            .discover(&mut project.store, &project.workspace)
+            .err()
+            .expect("invalid cursor must not truncate the model catalog");
+        let error = error.downcast_ref::<CompatibilityError>().unwrap();
+        assert!(error.to_string().contains("model catalog pagination"));
+        assert!(error.model_catalog.observed);
+        assert!(error.model_catalog.excluded.iter().any(|entry| {
+            entry.model.as_deref() == Some("bad-model")
+                && entry.reason == ModelExclusionReason::InvalidMetadata
+        }));
+    }
+    for suffix in ["null", "missing"] {
+        project.mode(fixture, &format!("catalog-cursor-{suffix}"))?;
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        assert_eq!(discovery.capabilities().len(), 1);
+    }
+    for marker in ["submitted", "turn-requests", "thread-requests"] {
+        assert!(!client.executable.parent().unwrap().join(marker).exists());
+    }
+    Ok(())
+}
+
 /// Explicit opt-in smoke check of installed CLIs; never sends a prompt or tools.
 #[test]
 #[ignore = "requires SITTA_CODEX_BIN, SITTA_CLAUDE_BIN and SITTA_GEMINI_BIN; metadata only"]
@@ -150,9 +229,15 @@ fn installed_cli_compatibility_without_model_calls() -> Result<()> {
         let client = Client::new(provider, executable.into());
         match client.discover(&mut store, root.path()) {
             Ok(discovery) => eprintln!(
-                "{provider:?} {}: {:?}",
+                "{provider:?} {}: {:?}; models={:?}; catalog={:?}",
                 discovery.cli_version(),
-                discovery.compatibility().status
+                discovery.compatibility().status,
+                discovery
+                    .capabilities()
+                    .iter()
+                    .map(|c| &c.model.model)
+                    .collect::<Vec<_>>(),
+                discovery.model_catalog()
             ),
             Err(error) => {
                 assert!(

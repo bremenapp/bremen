@@ -69,6 +69,11 @@ def models():
  rows=[{'supportsFastMode':mode().startswith('fast-'),'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
  if mode() in ['duplicate-models','conflicting-models']:
   rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
+ if mode()=='mixed-models':
+  rows.extend([{'value':'claude-fable-5-1','supportedEffortLevels':['high']}, {'value':'bad','resolvedModel':'bad-model','supportsEffort':True}, {'value':'disabled','resolvedModel':'disabled-model','disabled':True}])
+ if mode()=='conflicting-models':
+  rows.append({'value':'healthy','resolvedModel':'healthy-model','supportedEffortLevels':['low','high']})
+ if mode()=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
  return rows
 def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
@@ -200,7 +205,7 @@ for line in sys.stdin:
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else ('default' if native else 'dontAsk'),'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else ('default' if native else 'dontAsk'),'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
  elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'sitta-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})

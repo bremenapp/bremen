@@ -271,6 +271,7 @@ pub struct CodexDiscovery {
     pub account: String,
     pub plan: String,
     pub models: Vec<CodexModel>,
+    pub model_catalog: crate::providers::ModelCatalogDiagnostics,
     pub quota: CodexQuota,
     pub allow_credits: bool,
 }
@@ -447,7 +448,7 @@ impl CodexDiscovery {
     ) -> Result<Self> {
         let mut spec = command(executable, &[], false)?;
         apply_profile(&mut spec, profile);
-        let check = crate::providers::compatibility::Check::version(
+        let mut check = crate::providers::compatibility::Check::version(
             crate::providers::Provider::Codex,
             spec.clone(),
             workspace,
@@ -517,6 +518,8 @@ impl CodexDiscovery {
         )?;
         progress(crate::providers::ConnectionStage::LoadingModels);
         let mut models = Vec::new();
+        let mut model_catalog = crate::providers::Provider::Codex.model_catalog();
+        let mut rows_seen = 0usize;
         let mut cursor: Option<String> = None;
         let mut cursors = std::collections::HashSet::new();
         loop {
@@ -528,17 +531,39 @@ impl CodexDiscovery {
                     metadata_event,
                 ),
             )?;
-            models.extend(check.require("model catalog", protocol::models(&page))?);
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(String::from);
+            let (page_models, page_report) =
+                check.require("model catalog", protocol::models(&page))?;
+            rows_seen += page["data"].as_array().map_or(0, Vec::len);
+            model_catalog.observed = true;
+            for entry in page_report.excluded {
+                model_catalog.exclude(entry.model.as_deref(), entry.reason);
+            }
+            check.record_catalog(&model_catalog);
+            models.extend(page_models);
+            check.require(
+                "model catalog size",
+                if rows_seen <= 10_000 {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("model catalog too large"))
+                },
+            )?;
+            cursor = check.require(
+                "model catalog pagination",
+                match page.get("nextCursor") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(cursor)) if !cursor.is_empty() => Ok(Some(cursor.clone())),
+                    _ => Err(anyhow::anyhow!("invalid model pagination")),
+                },
+            )?;
             let Some(ref cursor) = cursor else { break };
             check.require(
                 "model catalog pagination",
                 (|| {
                     ensure!(
-                        cursors.insert(cursor.clone()) && models.len() < 10_000,
+                        cursors.insert(cursor.clone())
+                            && cursors.len() < 10_000
+                            && rows_seen < 10_000,
                         "invalid model pagination"
                     );
                     Ok(())
@@ -563,7 +588,7 @@ impl CodexDiscovery {
             .and_then(Value::as_object)
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
-        let discovery = Self {
+        let mut discovery = Self {
             allow_credits,
             cli_version,
             executable: executable.into(),
@@ -573,8 +598,22 @@ impl CodexDiscovery {
             account,
             plan,
             models,
+            model_catalog,
             quota,
         };
+        let conflicts = discovery.model_catalog.conflicts(&discovery.capabilities());
+        discovery
+            .models
+            .retain(|model| !conflicts.contains(&model.model));
+        check.record_catalog(&discovery.model_catalog);
+        check.require(
+            "usable model catalog",
+            if discovery.models.is_empty() {
+                Err(anyhow::anyhow!("No usable Codex models"))
+            } else {
+                Ok(())
+            },
+        )?;
         check.require("metadata process termination", guard.stop())?;
         Ok(discovery)
     }

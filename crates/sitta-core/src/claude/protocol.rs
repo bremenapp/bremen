@@ -48,17 +48,54 @@ pub struct ClaudeModel {
     pub supports_fast: bool,
 }
 pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
+    let (models, _) = model_catalog(v)?;
+    ensure!(!models.is_empty(), "No usable Claude models");
+    Ok(models)
+}
+
+pub(super) fn model_catalog(
+    v: &Value,
+) -> Result<(Vec<ClaudeModel>, crate::providers::ModelCatalogDiagnostics)> {
+    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
     let items = v
         .get("models")
         .and_then(Value::as_array)
         .context("The Claude model list is missing")?;
-    ensure!(
-        !items.is_empty() && items.len() <= 256,
-        "Invalid Claude model list size"
-    );
-    items
-        .iter()
-        .map(|m| {
+    ensure!(items.len() <= 256, "Invalid Claude model list size");
+    let mut report = Provider::Claude.model_catalog();
+    report.observed = true;
+    let mut models = Vec::new();
+    for m in items {
+        let id = m
+            .get("resolvedModel")
+            .or_else(|| m.get("value"))
+            .and_then(Value::as_str);
+        if m.get("disabled").and_then(Value::as_bool) == Some(true) {
+            report.exclude(id, Reason::DisabledByCli);
+            continue;
+        }
+        // resolvedModel is optional in the CLI's ModelInfo schema. A concrete
+        // value is already a usable ID; aliases need the CLI's resolution.
+        let alias = m
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|s| valid_model_token(s));
+        let resolved = match m.get("resolvedModel") {
+            None => alias.filter(|s| s.starts_with("claude-") && s.len() > "claude-".len()),
+            Some(value) => value.as_str().filter(|s| valid_model_token(s)),
+        };
+        let (Some(alias), Some(model)) = (alias, resolved) else {
+            report.exclude(
+                id,
+                if alias.is_some() && m.get("resolvedModel").is_none() {
+                    Reason::UnresolvedAlias
+                } else {
+                    Reason::InvalidMetadata
+                },
+            );
+            continue;
+        };
+        let parsed = (|| -> Result<ClaudeModel> {
             let supports_effort = m
                 .get("supportsEffort")
                 .map(|value| value.as_bool().context("Invalid Claude effort"))
@@ -99,14 +136,26 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
                 },
                 "Invalid Claude effort"
             );
+
+            for key in ["disabled", "supportsFastMode"] {
+                ensure!(
+                    m.get(key).is_none_or(Value::is_boolean),
+                    "Invalid Claude model flag"
+                );
+            }
             Ok(ClaudeModel {
-                supports_fast: m.get("supportsFastMode").and_then(Value::as_bool) == Some(true),
-                alias: text(m, "value")?.into(),
-                model: text(m, "resolvedModel")?.into(),
+                alias: alias.into(),
+                model: model.into(),
                 efforts,
+                supports_fast: m.get("supportsFastMode").and_then(Value::as_bool) == Some(true),
             })
-        })
-        .collect()
+        })();
+        match parsed {
+            Ok(model) => models.push(model),
+            Err(_) => report.exclude(id, Reason::InvalidMetadata),
+        }
+    }
+    Ok((models, report))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

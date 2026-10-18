@@ -2658,3 +2658,32 @@ fn changed_approval_reviewer_is_rejected_before_model_input() {
             .isolation_verified
     );
 }
+
+#[test]
+fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
+    use crate::providers::ModelExclusionReason as Reason;
+    let good = json!({"model":"gpt-6.1-sol", "defaultReasoningEffort":"high",
+        "supportedReasoningEfforts":[{"reasoningEffort":"high"}]});
+    let mut bad = good.clone();
+    bad["model"] = "bad-effort".into();
+    bad["supportedReasoningEfforts"] =
+        json!([{"reasoningEffort":"high"}, {"reasoningEffort":"high"}]);
+    let mut hidden = good.clone();
+    hidden["hidden"] = true.into();
+    hidden["model"] = "hidden".into();
+    let mut ultra = good.clone();
+    ultra["model"] = "ultra-only".into();
+    ultra["defaultReasoningEffort"] = "ultra".into();
+    ultra["supportedReasoningEfforts"] = json!([{"reasoningEffort":"ultra"}]);
+    let (models, report) = protocol::models(&json!({"data":[bad,hidden,null,ultra,good]})).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].model, "gpt-6.1-sol");
+    for reason in [
+        Reason::InvalidMetadata,
+        Reason::HiddenByCli,
+        Reason::NoSupportedEffort,
+    ] {
+        assert!(report.excluded.iter().any(|e| e.reason == reason));
+    }
+    assert!(protocol::models(&json!({"data":{}})).is_err());
+}

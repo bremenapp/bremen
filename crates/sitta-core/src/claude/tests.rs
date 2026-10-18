@@ -151,7 +151,10 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
             "fixture-model",
             Some("low"),
             None,
-            CLI_VERSION,
+            &crate::providers::compatibility::Check::new(
+                crate::providers::Provider::Claude,
+                CLI_VERSION,
+            ),
         );
         let pid: i32 = fs::read_to_string(root.path().join("metadata-child.pid"))?.parse()?;
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -2115,4 +2118,44 @@ fn verified_untested_version_stops_when_cancellation_evidence_changes() {
             "must remain blocked"
         )
         .is_err());
+}
+
+#[test]
+fn model_catalog_preserves_explicit_ids_and_isolates_bad_rows() {
+    use crate::providers::ModelExclusionReason as Reason;
+    let (models, report) = protocol::model_catalog(&json!({"models":[
+        {"value":"opus", "resolvedModel":"claude-opus-5-5", "supportedEffortLevels":["high"]},
+        {"value":"claude-fable-5-1", "supportsEffort":true, "supportedEffortLevels":["high","max"]},
+        {"value":"haiku", "resolvedModel":"claude-haiku-5-5"},
+        {"value":"unresolved-alias"},
+        {"value":"bad-effort", "resolvedModel":"claude-bad", "supportsEffort":true},
+        {"value":"disabled", "resolvedModel":"claude-disabled", "disabled":true},
+        {"value":"bad-flag", "resolvedModel":"claude-bad-flag", "supportsFastMode":"true"},
+        {"value":"private@example.test", "resolvedModel":42},
+        null
+    ]}))
+    .unwrap();
+    assert_eq!(
+        models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
+        ["claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5"]
+    );
+    assert_eq!(models[1].alias, "claude-fable-5-1");
+    assert!(report.observed);
+    assert!(report
+        .excluded
+        .iter()
+        .any(|e| e.reason == Reason::UnresolvedAlias));
+    assert!(report
+        .excluded
+        .iter()
+        .any(|e| e.reason == Reason::DisabledByCli));
+    assert!(!serde_json::to_string(&report).unwrap().contains("private@"));
+    assert!(protocol::model_catalog(&json!({"models":null})).is_err());
+    // An explicitly malformed canonical ID must not fall back to value.
+    let (models, report) = protocol::model_catalog(&json!({"models":[
+        {"value":"claude-fable-5-1", "resolvedModel":null}
+    ]}))
+    .unwrap();
+    assert!(models.is_empty());
+    assert_eq!(report.excluded[0].reason, Reason::InvalidMetadata);
 }

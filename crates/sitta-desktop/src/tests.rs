@@ -1011,6 +1011,19 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_capabilities_verified".into(),
         connection_result(&mut connection_host)?,
     );
+    connection_fixture.mode(FixtureProvider::Codex, "mixed-models")?;
+    connection_host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_model_excluded".into(),
+        connection_result(&mut connection_host)?,
+    );
     connection_fixture.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
@@ -1040,6 +1053,7 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_connection_cancelled".into(),
         runtime_check_connection_result(true)?,
     );
+    replies.extend(synchronous_catalog_replies()?);
 
     replies.insert("view".into(), host.current(None, None)?);
     replies.insert("action".into(), action);
@@ -5044,5 +5058,124 @@ fn conversation_contract_replies() -> Result<BTreeMap<String, Value>> {
 #[test]
 fn crew_conversation_native_requests_override_and_restore_inheritance() -> Result<()> {
     conversation_contract_replies()?;
+    Ok(())
+}
+
+#[test]
+fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
+    let catalog = serde_json::to_value(&host.settings.catalog)?;
+    p.mode(FixtureProvider::Codex, "new-models")?;
+    host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let done = connection_result(&mut host)?;
+    assert_eq!(done["connection"]["stage"], "connected");
+    assert_eq!(
+        done["connection"]["model_catalog"]["excluded"],
+        json!([
+            {"model":"new-model", "reason":"not_enabled_in_sitta"}
+        ])
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    p.mode(FixtureProvider::Codex, "new-only-models")?;
+    host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let failed = connection_result(&mut host)?;
+    assert_eq!(failed["connection"]["stage"], "failed");
+    assert_eq!(
+        failed["connection"]["model_catalog"],
+        done["connection"]["model_catalog"]
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    assert!(!host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .join("turn-requests")
+        .exists());
+    Ok(())
+}
+
+fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
+    let (p, mut host) = fixture()?;
+    let mut replies = BTreeMap::new();
+    let saved = fs::read(p.root.path().join("settings.json"))?;
+    p.mode(FixtureProvider::Codex, "new-models")?;
+    let verified = host.dispatch(Request::VerifyCliConnection {
+        provider: Provider::Codex,
+        account: None,
+    })?;
+    assert!(verified["connection"].is_null());
+    assert_eq!(verified["model_catalog"]["observed"], true);
+    assert_eq!(
+        verified["model_catalog"]["excluded"],
+        json!([{"model":"new-model", "reason":"not_enabled_in_sitta"}])
+    );
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+
+    p.mode(FixtureProvider::Codex, "new-only-models")?;
+    let error = host
+        .dispatch(Request::VerifyCliConnection {
+            provider: Provider::Codex,
+            account: None,
+        })
+        .unwrap_err();
+    let rejected = crate::bridge::failure_response(&error);
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["model_catalog"], verified["model_catalog"]);
+    assert_eq!(
+        rejected["error"],
+        "No models support the saved usage limits. The existing connection is preserved."
+    );
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    replies.insert("sync_catalog_verified".into(), verified);
+    replies.insert("sync_catalog_not_permitted".into(), rejected);
+
+    p.mode(FixtureProvider::Codex, "all-invalid-models")?;
+    let error = host
+        .dispatch(Request::Connect {
+            client: host.settings.runtime.clients[0].clone(),
+            workspace: Some(p.workspace.clone()),
+            max_percent: 90.,
+            limits: BTreeMap::new(),
+        })
+        .unwrap_err();
+    let rejected = crate::bridge::failure_response(&error);
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["model_catalog"]["observed"], true);
+    assert_eq!(
+        rejected["model_catalog"]["excluded"],
+        json!([{"model":"bad-model", "reason":"invalid_metadata"}])
+    );
+    assert_eq!(rejected["error"], format!("{error:#}"));
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    replies.insert("sync_catalog_invalid".into(), rejected);
+    assert!(!host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .join("turn-requests")
+        .exists());
+    Ok(replies)
+}
+
+#[test]
+fn synchronous_connections_preserve_catalog_evidence_and_saved_settings() -> Result<()> {
+    synchronous_catalog_replies()?;
     Ok(())
 }
