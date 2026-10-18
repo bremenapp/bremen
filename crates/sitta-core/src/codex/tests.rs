@@ -300,9 +300,18 @@ impl Project {
         let mut config = team.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
-            role.inherits_role_speed = false;
         }
-        store.update_team(team.reference, config).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![
+                    team.reference.id,
+                    team.reference.revision,
+                    serde_json::to_string(&config).unwrap()
+                ],
+            )
+            .unwrap();
         let task = store
             .create_task("test the product Codex adapter", &workspace)
             .unwrap();

@@ -275,63 +275,19 @@ enum NativeRequests {
     let name: String
     let bindings: [RoleBinding]
   }
-  struct SetRoleModel: NativeRequest {
-    static let operation = "set_role_model"
-    typealias Reply = ExecutionSnapshot
-    let expected: ExecutionReference
-    let role: Int64
-    // nil removes this team's override and restores the role model.
-    let model: ModelIdentity?
-  }
-  struct SetRoleSpeed: NativeRequest {
-    static let operation = "set_role_speed"
-    typealias Reply = ExecutionSnapshot
-    let expected: ExecutionReference
-    let role: Int64
-    let speed: Speed?
-  }
-  struct SetRoleConversation: NativeRequest {
-    static let operation = "set_role_conversation"
-    typealias Reply = ExecutionSnapshot
-    let expected: ExecutionReference
-    let role: Int64
-    // Replies: nil removes the crew override and restores the Lead role value.
-    let conversation: ConversationModel?
-  }
-  // One role for its reset control, or an explicit list after whole-crew confirmation.
-  // Unavailable roles stay unchanged. Speed, instructions, Replies and other roles
-  // are preserved. Historical function model/effort overrides in those roles are
-  // cleared; their speeds remain. Undo restores model/effort with SetRoleExecution.
+  // Applies model and effort to the named role definitions. No crew reference.
+  // Capture role definitions before applying; restore with UpdateRole using the
+  // returned role revisions. Speed, instructions and Replies stay unchanged.
   struct ApplyRoleRecommendations: NativeRequest {
     static let operation = "apply_role_recommendations"
-    typealias Reply = ExecutionSnapshot
-    let expected: ExecutionReference
+    typealias Reply = RolesReply
     let roles: [Int64]
-  }
-  struct SetRoleExecution: NativeRequest {
-    static let operation = "set_role_execution"
-    typealias Reply = ExecutionSnapshot
-    let expected: ExecutionReference
-    let role: Int64
-    // Each nil independently restores the corresponding role setting.
-    // Keeping the effective role speed preserves historical function speeds,
-    // including recommendation undo. Changing it retires those speed overrides.
-    let model: ModelIdentity?
-    let effort: Effort?
-    var speed: Speed? = nil
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"
     typealias Reply = ExecutionSnapshot
     let task_id: Int64
     let session: String
-  }
-  struct ConfigureTeam: NativeRequest {
-    static let operation = "configure_team"
-    typealias Reply = HomeReply
-    let expected: ExecutionReference
-    let model: JSON
-    let effort: JSON
   }
   struct CopyTeam: NativeRequest {
     static let operation = "copy_team"

@@ -145,7 +145,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     }
     let accountCrew = try decode(ExecutionSnapshot.self, "account_cleared_crew")
     let emptyBindings = accountCrew.config.roles.compactMap(RoleBinding.init)
-    precondition(emptyBindings.contains { $0.model_unset && $0.model == nil })
+    precondition(emptyBindings.count == accountCrew.config.roles.count)
     for field in ["removed", "uses", "home"] {
       try rejects(AccountRemovalReply.self, changing(fixtures["account_remove_preview"]!, field, to: nil))
     }
@@ -254,22 +254,20 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(deletedReceipt.deleted && !deletedReceipt.editable && deletedReceipt.text == "")
     let usage = try decode([ProviderUsage].self, "usage")
     precondition(usage[0].plan == nil && usage[0].observedMS == 100)
-    // Rebinding a crew keeps only each member's own overrides; inherited values
-    // and members without a role definition are not turned into overrides.
+    // Even historical execution values never become crew overrides on rebinding.
     let members = try JSONDecoder().decode([ExecutionSnapshot.Configuration.Member].self, from: Data(#"""
       [{"id":"impl","definition":{"id":3,"revision":2},"name":"Implementation","instructions":"",
-        "conversation":null,"kind":null,"symbol":"code","required":false,"inherits_role_model":false,
-        "inherits_role_effort":true,"inherits_role_speed":false,"effort_requires_selection":false,
+        "conversation":null,"kind":null,"symbol":"code","required":false,"effort_requires_selection":false,
         "execution":{"model":{"mode":"fixed","value":{"provider":"openai","account":"a","product":"codex","model":"gpt-6-mini"}},
         "effort":{"mode":"fixed","value":{"kind":"level","value":"high"}},"speed":"fast"}},
        {"id":"old","definition":null,"name":"Old","instructions":"","conversation":null,"kind":null,
-        "symbol":"sparkles","required":true,"inherits_role_model":true,"inherits_role_effort":true,
-        "effort_requires_selection":false,"execution":{"model":null,"effort":null}}]
+        "symbol":"sparkles","required":true,"effort_requires_selection":false}]
       """#.utf8))
-    let binding = RoleBinding(members[0])
-    precondition(binding?.role == RoleReference(id: 3, revision: 2) && binding?.model?.model == "gpt-6-mini")
-    precondition(binding?.effort == nil && binding?.speed == .fast && binding?.required == false)
-    precondition(RoleBinding(members[1]) == nil && members[1].inherits_role_speed == nil)
+    let binding = RoleBinding(members[0])!
+    precondition(binding.role == RoleReference(id: 3, revision: 2) && !binding.required)
+    let bindingJSON = try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(binding))
+    precondition(bindingJSON["model"] == .null && bindingJSON["effort"] == .null && bindingJSON["speed"] == .null)
+    precondition(RoleBinding(members[1]) == nil)
     let unknownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"Max","plan":null,"windows":[]}"#.utf8))
     precondition(unknownUsage.plan == nil && unknownUsage.observedMS == nil)
     let knownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"fixture","plan":"pro","windows":[]}"#.utf8))
@@ -411,23 +409,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(excluded.recommendations!.roles[1].candidates[0].unavailable?.code == "account_unavailable")
     let argon = try decode(HomeReply.self, "recommendations_argon").recommendations!.roles[1].candidates[2]
     precondition(argon.model?.model == "gemini-4-argon-high" && argon.effort == .modelDefined)
-    let beforeRecommendations = try decode(ExecutionSnapshot.self, "recommendations_before")
-    let appliedRecommendations = try decode(ExecutionSnapshot.self, "recommendations_applied")
-    let beforeLead = beforeRecommendations.config.roles.first { $0.name == "Lead" }!
-    let appliedLead = appliedRecommendations.config.roles.first { $0.name == "Lead" }!
-    precondition(beforeRecommendations.config.model(for: beforeLead)?.model == "gpt-6.1-sol")
-    precondition(appliedRecommendations.config.model(for: appliedLead)?.model == "claude-opus-5-5")
-    precondition(appliedRecommendations.config.effort(for: appliedLead) == .level("medium"))
-    precondition(appliedLead.execution.speed == beforeLead.execution.speed)
-    precondition(appliedLead.instructions == beforeLead.instructions && appliedLead.conversation == beforeLead.conversation)
-    for before in beforeRecommendations.config.roles where before.name != "Lead" && before.name != "Implementation" {
-      let after = appliedRecommendations.config.roles.first { $0.id == before.id }!
-      precondition(beforeRecommendations.config.model(for: before) == appliedRecommendations.config.model(for: after))
-      precondition(beforeRecommendations.config.effort(for: before) == appliedRecommendations.config.effort(for: after))
-    }
-    let undoneRecommendations = try decode(ExecutionSnapshot.self, "recommendations_undone")
-    let undoneLead = undoneRecommendations.config.roles.first { $0.name == "Lead" }!
-    precondition(undoneRecommendations.config.model(for: undoneLead) == beforeRecommendations.config.model(for: beforeLead))
     let legacyRecommendations = try JSONDecoder().decode(HomeReply.self, from:
       JSONEncoder().encode(changing(fixtures["recommendations_home"]!, "recommendations", to: nil)))
     precondition(legacyRecommendations.recommendations == nil)
@@ -529,7 +510,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let createdRole = try decode(RoleRevision.self, "created_role")
     let updatedRole = try decode(RoleRevision.self, "updated_role")
     let createdTeam = try decode(ExecutionSnapshot.self, "created_role_team")
-    let overriddenTeam = try decode(ExecutionSnapshot.self, "overridden_role_team")
     let inheritedTeam = try decode(ExecutionSnapshot.self, "inherited_role_team")
     let updatedTeam = try decode(ExecutionSnapshot.self, "updated_team")
     let afterDeletion = try decode(CrewsReply.self, "deleted_role")
@@ -541,7 +521,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(afterTeamDeletion.crews.filter { if case .role = $0 { true } else { false } }.count == roles.roles.count)
     precondition(afterDeletion.default_team == home.default_team)
     precondition(updatedTeam.config.instructions == inheritedTeam.config.instructions)
-    precondition(updatedTeam.config.effort(for: updatedTeam.config.roles[0]) == .level("high"))
+    precondition(updatedTeam.config.roles[0].definition == updatedRole.reference)
     precondition(!afterDeletion.crews.contains { $0.name == "Removed role" })
     precondition(home.policy.windows.first { $0.window == "300m" }?.duration_minutes == 300)
     precondition(home.policy.windows.first { $0.window == "10080m" }?.duration_minutes == 10080)
@@ -599,38 +579,30 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(createdTeam.config.roles[0].symbol == .eye)
     precondition(createdTeam.config.permission_contract == .perCall)
     precondition(createdTeam.config.roles[0].kind == nil)
-    precondition(createdTeam.config.roles[0].inherits_role_model)
-    precondition(!overriddenTeam.config.roles[0].inherits_role_model)
-    precondition(inheritedTeam.config.roles[0].inherits_role_model)
-    precondition(inheritedTeam.config.model(for: inheritedTeam.config.roles[0]) == updatedRole.definition.model)
+    precondition(createdTeam.config.roles[0].execution == nil)
+    precondition(inheritedTeam.config.roles[0].definition == updatedRole.reference)
     precondition(updatedRole.definition.effort == .level("low"))
-    let effortOverride = try decode(ExecutionSnapshot.self, "effort_override")
-    precondition(effortOverride.config.roles[0].inherits_role_model)
-    precondition(!effortOverride.config.roles[0].inherits_role_effort)
-    precondition(effortOverride.config.effort(for: effortOverride.config.roles[0]) == .level("high"))
-    precondition(inheritedTeam.config.effort(for: inheritedTeam.config.roles[0]) == .level("low"))
-    let conversationUnset = try decode(ExecutionSnapshot.self, "conversation_unset")
-    let conversationOverride = try decode(ExecutionSnapshot.self, "conversation_override")
-    let conversationReset = try decode(ExecutionSnapshot.self, "conversation_reset")
-    let conversationCleared = try decode(ExecutionSnapshot.self, "conversation_cleared")
-    precondition(conversationUnset.config.roles[0].conversation == nil)
-    precondition(conversationUnset.config.roles[0].inherits_role_conversation == true)
-    let repliesMember = conversationOverride.config.roles[0]
-    precondition(repliesMember.conversation?.effort == .level("low"))
-    precondition(repliesMember.inherits_role_conversation == false)
-    precondition(conversationReset.config.roles[0].conversation?.effort == .level("high"))
-    precondition(conversationReset.config.roles[0].inherits_role_conversation == true)
-    precondition(conversationCleared.config.roles[0].conversation == nil)
-    precondition(conversationCleared.config.roles[0].inherits_role_conversation == true)
+    let conversationRole = try decode(RoleRevision.self, "conversation_role")
+    let restoredConversationRole = try decode(RoleRevision.self, "conversation_restored_role")
+    precondition(conversationRole.definition.conversation?.effort == .level("low"))
+    precondition(restoredConversationRole.definition.conversation == nil)
+    let recommendationApplied = try decode(RolesReply.self, "recommendation_applied")
+    let recommendationRestored = try decode(RoleRevision.self, "recommendation_restored")
+    precondition(recommendationApplied.roles.count == 1)
+    precondition(recommendationApplied.roles[0].reference.id == recommendationRestored.id)
+    precondition(recommendationApplied.roles[0].definition.speed == recommendationRestored.definition.speed)
+    precondition(recommendationApplied.roles[0].definition.conversation == recommendationRestored.definition.conversation)
+    let recommendationHome = try decode(HomeReply.self, "recommendation_home")
+    precondition(recommendationHome.recommendations?.roles.filter { !$0.candidates.isEmpty }.count == 7)
     let taskExecution = try decode(ExecutionSnapshot.self, "task_execution")
     precondition(taskExecution.config.effort(for: taskExecution.config.roles[0]) == .level("high"))
-    var blockedConfig = fixtures["effort_override"]!["config"]
+    var blockedConfig = fixtures["task_execution"]!["config"]
     let blockedMember = changing(blockedConfig["roles"].items[0], "effort_requires_selection", to: .bool(true))
     blockedConfig = changing(blockedConfig, "roles", to: .array([blockedMember]))
-    let blockedTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["effort_override"]!, "config", to: blockedConfig)))
+    let blockedTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: blockedConfig)))
     precondition(blockedTeam.config.effort(for: blockedTeam.config.roles[0]) == nil)
     let runtimeConfig = changing(fixtures["task_execution"]!["config"], "runtime_models", to: .object([
-      taskExecution.config.roles[0].id: fixtures["inherited_role_team"]!["config"]["roles"].items[0]["execution"]
+      taskExecution.config.roles[0].id: fixtureJSON(#"{"model":{"mode":"sitta"},"effort":{"mode":"fixed","value":{"kind":"level","value":"low"}}}"#)
     ]))
     let runtimeTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
     precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))
@@ -720,10 +692,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.Action(task_id: id, action: .deletePendingMessage(session: snapshot.session, id: 7, expectedText: "Edited"))),
       requestJSON(NativeRequests.SetAccountCredits(provider: "claude", account: "first", allowed: true)),
       requestJSON(NativeRequests.ProjectInfo(project: "/tmp")),
-      requestJSON(
-        NativeRequests.ConfigureTeam(
-          expected: home.default_team, model: home.catalog[0]["model"],
-          effort: fixtureJSON(#"{"kind":"level","value":"high"}"#))),
       requestJSON(NativeRequests.CopyTeam(source: home.default_team, name: "Copy")),
       requestJSON(NativeRequests.DefaultTeam(id: home.default_team.id)),
       requestJSON(NativeRequests.Trash()), requestJSON(NativeRequests.TrashTask(task_id: id)),
@@ -742,19 +710,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.DeleteRole(expected: updatedRole.reference)),
       requestJSON(NativeRequests.DeleteTeam(expected: deletedTeam.reference)),
       requestJSON(NativeRequests.DeleteTeam(expected: deletedTeam.reference, replacement_default: home.default_team.id)),
-      requestJSON(NativeRequests.UpdateRoleTeam(expected: updatedTeam.reference, bindings: [.init(role: updatedRole.reference, effort: .level("high"))])),
+      requestJSON(NativeRequests.UpdateRoleTeam(expected: updatedTeam.reference, bindings: [.init(role: updatedRole.reference)])),
       requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
-      requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
-      requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: nil)),
-      requestJSON(NativeRequests.ApplyRoleRecommendations(expected: appliedRecommendations.reference, roles: [appliedLead.definition!.id])),
-      requestJSON(NativeRequests.ApplyRoleRecommendations(expected: appliedRecommendations.reference, roles: appliedRecommendations.config.roles.prefix(2).compactMap { $0.definition?.id })),
-      requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: .level("high"))),
-      requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil)),
-      requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil, speed: .fast)),
-      requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: .fast)),
-      requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: nil)),
-      requestJSON(NativeRequests.SetRoleConversation(expected: conversationOverride.reference, role: repliesMember.definition!.id, conversation: repliesMember.conversation)),
-      requestJSON(NativeRequests.SetRoleConversation(expected: conversationOverride.reference, role: repliesMember.definition!.id, conversation: nil)),
+      requestJSON(NativeRequests.ApplyRoleRecommendations(roles: [updatedRole.id])),
+      requestJSON(NativeRequests.UpdateRole(expected: recommendationApplied.roles[0].reference, definition: recommendationRestored.definition)),
       requestJSON(NativeRequests.TaskExecution(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .continueTo100))),

@@ -129,6 +129,7 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
+    crate::teams::materialize_legacy_fixture(&store.db).unwrap();
     store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
@@ -1084,7 +1085,7 @@ fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        35
+        36
     );
     let reader = TimelineReader::open(&path).unwrap();
     let after = reader.page(task.id, None, 100).unwrap();

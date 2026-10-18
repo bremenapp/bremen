@@ -374,8 +374,7 @@ impl CompletedCheck {
             effort: Preference::Fixed(request.effort.clone()),
         };
         config.roles[0].definition = None;
-        config.roles[0].inherits_role_model = false;
-        config.roles[0].inherits_role_effort = false;
+
         config.roles[0].execution = ExecutionOverrides::default();
         let configured = store.update_team(team.reference, config)?;
         let task = store.create_task_with_team(
@@ -937,6 +936,7 @@ fn v14_followup_migration_keeps_existing_workflow_and_history() -> Result<()> {
         [id],
         |r| r.get(0),
     )?;
+    crate::teams::materialize_legacy_fixture(&f.store.db).unwrap();
     f.store.db.execute_batch(
         "ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=14;",
     )?;

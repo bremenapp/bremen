@@ -30,21 +30,17 @@ fn client(provider: Provider) -> Client {
     c.cli_version = Some("1.2.3".into());
     c
 }
-fn prefs(config: &ExecutionConfig, name: &str) -> Result<ExecutionPreferences> {
-    let role = config
-        .roles
-        .iter()
-        .find(|r| r.name == name)
-        .context("role")?;
-    config.execution_preferences(&role.id, None)
-}
-
-pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
+fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
     let root = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
     let mut replies = BTreeMap::new();
     replies.insert("recommendations_disconnected".into(), host.home(None)?);
-    let catalog = vec![
+    host.settings.runtime.clients = vec![
+        client(Provider::Codex),
+        client(Provider::Claude),
+        client(Provider::Gemini),
+    ];
+    host.settings.catalog = vec![
         cap(
             Provider::Codex,
             "gpt-6.1-sol",
@@ -60,317 +56,7 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
         cap(Provider::Claude, "claude-fable-5-1", &["high"], None),
         cap(Provider::Gemini, "gemini-3.8-flash-medium", &[], None),
     ];
-    host.settings.runtime.clients = vec![
-        client(Provider::Codex),
-        client(Provider::Claude),
-        client(Provider::Gemini),
-    ];
-    host.settings.catalog = catalog.clone();
-    let lead = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Lead")
-        .unwrap();
-    let mut definition = lead.definition;
-    // A saved role keeps its explicit model, effort, speed, prose and Replies.
-    definition.model = Some(catalog[0].model.clone());
-    definition.effort = Some(Effort::from("high"));
-    definition.speed = Speed::Fast;
-    definition.instructions = "Keep this instruction.".into();
-    definition.functions.push(RoleFunction {
-        id: "respond".into(),
-        name: "Respond".into(),
-        instructions: "Keep the function instruction.".into(),
-        calls_model: true,
-    });
-    definition.functions.push(RoleFunction {
-        id: "format".into(),
-        name: "Format".into(),
-        instructions: "Keep a separate function speed.".into(),
-        calls_model: true,
-    });
-    definition.functions.push(RoleFunction {
-        id: "inspect".into(),
-        name: "Inspect".into(),
-        instructions: "This function does not call a model.".into(),
-        calls_model: false,
-    });
-    definition.conversation = Some(ConversationModel {
-        model: catalog[0].model.clone(),
-        effort: Effort::from("low"),
-    });
-    host.store
-        .update_role(lead.reference, definition.clone(), &catalog)?;
-    host.fill_recommended_roles()?;
-    let roles = host.store.roles()?;
-    assert_eq!(
-        roles
-            .iter()
-            .find(|r| r.reference.id == lead.reference.id)
-            .unwrap()
-            .definition,
-        definition
-    );
-    assert_eq!(
-        roles
-            .iter()
-            .find(|r| r.definition.name == "Implementation")
-            .unwrap()
-            .definition
-            .effort,
-        Some(Effort::from("low"))
-    );
-    let all = host.store.create_role_team(
-        "All roles",
-        &roles
-            .iter()
-            .map(|r| RoleBinding {
-                role: r.reference,
-                model_unset: false,
-                model: None,
-                effort: None,
-                speed: None,
-                required: false,
-            })
-            .collect::<Vec<_>>(),
-        None,
-        &catalog,
-    )?;
-    let all = host.store.set_role_execution_with_speed(
-        all.reference,
-        lead.reference.id,
-        Some(catalog[0].model.clone()),
-        Some(Effort::from("high")),
-        Some(Speed::Standard),
-        &catalog,
-    )?;
-    let mut config = all.config;
-    config.functions[0].execution = Some(ExecutionOverrides {
-        model: Some(Preference::Fixed(catalog[0].model.clone())),
-        effort: Some(Preference::Fixed(Effort::from("high"))),
-        speed: Some(Speed::Fast),
-    });
-    config.functions[1].execution = Some(ExecutionOverrides {
-        speed: Some(Speed::Fast),
-        ..ExecutionOverrides::default()
-    });
-    // Both an overridden function and a speed-only function can be shared with
-    // an unselected role. Apply and undo must preserve that role's choices.
-    let shared: Vec<_> = config
-        .functions
-        .iter()
-        .take(2)
-        .map(|f| f.id.clone())
-        .collect();
-    let all = host.store.update_team(all.reference, config)?;
-    let other = host.store.copy_team(all.reference, "Other crew")?;
-    let mut config = all.config;
-    config
-        .roles
-        .iter_mut()
-        .find(|r| r.name == "Architecture")
-        .unwrap()
-        .functions
-        .extend(shared.clone());
-    // Historical teams may share functions; current composition edits do not
-    // create this shape, so install it as a persisted legacy fixture.
-    rusqlite::Connection::open(root.path().join("tasks.sqlite"))?.execute(
-        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-        rusqlite::params![
-            all.reference.id,
-            all.reference.revision,
-            serde_json::to_string(&config)?
-        ],
-    )?;
-    let all = ExecutionSnapshot {
-        reference: all.reference,
-        config,
-    };
-    let original = all.clone();
-    let role = |name: &str| {
-        original
-            .config
-            .roles
-            .iter()
-            .find(|r| r.name == name)
-            .unwrap()
-            .definition
-            .unwrap()
-            .id
-    };
-    let lead_id = role("Lead");
-    let impl_id = role("Implementation");
-    let saved_roles = serde_json::to_value(host.store.roles()?)?;
     replies.insert("recommendations_home".into(), host.home(None)?);
-    replies.insert("recommendations_before".into(), original.display_value()?);
-    let applied: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::ApplyRoleRecommendations {
-            expected: all.reference,
-            roles: vec![lead_id, impl_id],
-        })?)?;
-    assert_eq!(
-        prefs(&applied.config, "Lead")?.model,
-        Preference::Fixed(catalog[1].model.clone())
-    );
-    assert_eq!(
-        prefs(&applied.config, "Lead")?.effort,
-        Preference::Fixed(Effort::from("medium"))
-    );
-    assert_eq!(prefs(&applied.config, "Lead")?.speed, Speed::Standard);
-    let applied_lead = applied
-        .config
-        .roles
-        .iter()
-        .find(|r| r.name == "Lead")
-        .unwrap();
-    let function = applied
-        .config
-        .execution_preferences(&applied_lead.id, Some(&applied_lead.functions[0]))?;
-    assert_eq!(function.model, Preference::Fixed(catalog[1].model.clone()));
-    assert_eq!(function.effort, Preference::Fixed(Effort::from("medium")));
-    assert_eq!(function.speed, Speed::Fast);
-    assert_eq!(
-        prefs(&applied.config, "Implementation")?.effort,
-        Preference::Fixed(Effort::from("low"))
-    );
-    for (old, new) in original.config.roles.iter().zip(&applied.config.roles) {
-        assert_eq!(old.instructions, new.instructions);
-        assert_eq!(old.conversation, new.conversation);
-        assert_eq!(old.execution.speed, new.execution.speed);
-        assert_eq!(old.inherits_role_speed, new.inherits_role_speed);
-        if ![lead_id, impl_id].contains(&old.definition.unwrap().id) {
-            assert_eq!(old, new);
-        }
-    }
-    assert_eq!(serde_json::to_value(host.store.roles()?)?, saved_roles);
-    assert_eq!(
-        host.store.execution_snapshot(other.reference)?.config,
-        other.config
-    );
-    assert_eq!(
-        host.store.execution_snapshot(original.reference)?.config,
-        original.config
-    );
-    replies.insert("recommendations_applied".into(), applied.display_value()?);
-    // Validate every requested role before writing a revision.
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendations {
-            expected: applied.reference,
-            roles: vec![lead_id, i64::MAX]
-        })
-        .is_err());
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendations {
-            expected: applied.reference,
-            roles: vec![lead_id, lead_id]
-        })
-        .is_err());
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendations {
-            expected: original.reference,
-            roles: vec![lead_id]
-        })
-        .is_err());
-    assert_eq!(
-        host.store
-            .teams()?
-            .into_iter()
-            .find(|t| t.reference.id == applied.reference.id)
-            .unwrap()
-            .reference,
-        applied.reference
-    );
-    // One-role request and the established undo request use the same concrete values.
-    let one: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::ApplyRoleRecommendations {
-            expected: applied.reference,
-            roles: vec![lead_id],
-        })?)?;
-    let undone: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
-            expected: one.reference,
-            role: lead_id,
-            model: Some(catalog[0].model.clone()),
-            effort: Some(Effort::from("high")),
-            speed: Some(Speed::Standard),
-        })?)?;
-    assert_eq!(
-        prefs(&undone.config, "Lead")?,
-        prefs(&original.config, "Lead")?
-    );
-    let undone_lead = undone
-        .config
-        .roles
-        .iter()
-        .find(|r| r.name == "Lead")
-        .unwrap();
-    for id in undone_lead.functions.iter().take(2) {
-        assert_eq!(
-            undone
-                .config
-                .execution_preferences(&undone_lead.id, Some(id))?
-                .speed,
-            Speed::Fast
-        );
-    }
-    for id in &shared {
-        assert_eq!(
-            original.config.functions.iter().find(|f| &f.id == id),
-            undone.config.functions.iter().find(|f| &f.id == id)
-        );
-    }
-    // Undo cannot keep a function speed unsupported by the restored model.
-    host.settings.catalog[0].speeds = vec![Speed::Standard];
-    assert!(host
-        .dispatch(Request::SetRoleExecution {
-            expected: undone.reference,
-            role: lead_id,
-            model: Some(catalog[0].model.clone()),
-            effort: Some(Effort::from("high")),
-            speed: Some(Speed::Standard),
-        })
-        .is_err());
-    assert_eq!(
-        host.store
-            .teams()?
-            .into_iter()
-            .find(|t| t.reference.id == undone.reference.id)
-            .unwrap()
-            .reference,
-        undone.reference
-    );
-    host.settings.catalog = catalog.clone();
-    replies.insert("recommendations_undone".into(), undone.display_value()?);
-    // Preserving an unsupported saved speed rejects the whole request.
-    host.settings.catalog[1].speeds = vec![Speed::Standard];
-    assert!(host
-        .dispatch(Request::ApplyRoleRecommendations {
-            expected: undone.reference,
-            roles: vec![impl_id, lead_id]
-        })
-        .is_err());
-    assert_eq!(
-        host.store
-            .teams()?
-            .into_iter()
-            .find(|t| t.reference.id == undone.reference.id)
-            .unwrap()
-            .reference,
-        undone.reference
-    );
-    host.settings.catalog = catalog.clone();
-    let clients = std::mem::take(&mut host.settings.runtime.clients);
-    let unavailable: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::ApplyRoleRecommendations {
-            expected: undone.reference,
-            roles: vec![lead_id],
-        })?)?;
-    assert_eq!(unavailable.reference, undone.reference);
-    assert_eq!(unavailable.config, undone.config);
-    host.settings.runtime.clients = clients;
-
-    // Account-specific absence and known exclusions are distinct from no connection.
     host.settings.runtime.clients[1].model_catalog = Some(serde_json::from_value(json!({
         "source":"claude_initialize","observed":true,"missing_model_reason":"cli_version_and_account",
         "excluded":[{"model":"claude-fable-5-1","reason":"disabled_by_cli"}]
@@ -379,79 +65,260 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
         .catalog
         .retain(|c| c.model.model != "claude-fable-5-1");
     replies.insert("recommendations_excluded".into(), host.home(None)?);
-    // A high variant is required for Verification; a medium ID is not substituted.
-    let r =
-        sitta_core::recommendations::calculate(&[client(Provider::Gemini)], &host.settings.catalog);
-    assert!(r.for_role("Verification").is_none());
     host.settings
         .catalog
         .push(cap(Provider::Gemini, "gemini-4-argon-high", &[], None));
     replies.insert("recommendations_argon".into(), host.home(None)?);
-    // An explicit role speed change still retires its function speeds, while
-    // shared functions in other roles remain unchanged.
-    let changed_speed: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
-            expected: undone.reference,
-            role: lead_id,
-            model: Some(catalog[0].model.clone()),
-            effort: Some(Effort::from("high")),
-            speed: Some(Speed::Fast),
-        })?)?;
-    let changed_lead = changed_speed
-        .config
-        .roles
-        .iter()
-        .find(|r| r.name == "Lead")
+    Ok(replies)
+}
+
+fn catalog() -> Vec<ModelCapabilities> {
+    ["gpt-6.1-sol", "gpt-6-astra"]
+        .into_iter()
+        .map(|model| ModelCapabilities {
+            model: ModelId {
+                provider: "openai".into(),
+                product: "codex".into(),
+                account: "fixture".into(),
+                model: model.into(),
+            },
+            effort: EffortSupport::Levels(vec!["low".into(), "medium".into(), "high".into()]),
+            default_effort: Some("medium".into()),
+            unavailable_efforts: vec![],
+            speeds: vec![Speed::Standard, Speed::Fast],
+            unavailable_speeds: vec![],
+        })
+        .collect()
+}
+fn host() -> Result<(tempfile::TempDir, AppHost)> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let mut client = Client::new(Provider::Codex, root.path().join("must-not-launch"));
+    client.account = Some("fixture".into());
+    host.settings.runtime.clients = vec![client];
+    host.settings.catalog = catalog();
+    Ok((root, host))
+}
+
+pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
+    let (root, mut host) = host()?;
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
         .unwrap();
-    for function in changed_speed
-        .config
-        .functions
-        .iter()
-        .filter(|f| changed_lead.functions.contains(&f.id))
-    {
-        assert!(function
-            .execution
-            .as_ref()
-            .is_none_or(|e| e.speed.is_none()));
-    }
-    for id in &shared {
+    let mut definition = lead.definition;
+    definition.model = Some(host.settings.catalog[1].model.clone());
+    definition.effort = Some("low".into());
+    definition.speed = Speed::Fast;
+    definition.instructions = "Keep these instructions".into();
+    definition.conversation = Some(ConversationModel {
+        model: host.settings.catalog[1].model.clone(),
+        effort: "low".into(),
+    });
+    let before = host
+        .store
+        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let team = host.store.default_team()?;
+    let copy = host.store.copy_team(team.reference, "Second crew")?;
+    let workspace = root.path().join("work");
+    fs::create_dir(&workspace)?;
+    let task = host
+        .store
+        .create_task("Pinned before recommendations", &workspace)?;
+    let pinned = host.store.task_execution_snapshot(task.id)?;
+    let others: Vec<_> = host
+        .store
+        .roles()?
+        .into_iter()
+        .filter(|r| r.reference.id != before.reference.id)
+        .collect();
+    let value = host.dispatch(Request::ApplyRoleRecommendations {
+        roles: vec![before.reference.id],
+    })?;
+    let after: RoleRevision = serde_json::from_value(value["roles"][0].clone())?;
+    assert_ne!(after.definition.model, before.definition.model);
+    assert_eq!(after.definition.speed, before.definition.speed);
+    assert_eq!(
+        after.definition.instructions,
+        before.definition.instructions
+    );
+    assert_eq!(
+        after.definition.conversation,
+        before.definition.conversation
+    );
+    assert_eq!(after.definition.functions, before.definition.functions);
+    assert_eq!(
+        host.store
+            .roles()?
+            .into_iter()
+            .filter(|r| r.reference.id != before.reference.id)
+            .collect::<Vec<_>>(),
+        others
+    );
+    for id in [team.reference.id, copy.reference.id] {
+        let current = host
+            .store
+            .teams()?
+            .into_iter()
+            .find(|t| t.reference.id == id)
+            .unwrap();
+        let member = current
+            .config
+            .roles
+            .iter()
+            .find(|r| r.definition.is_some_and(|d| d.id == before.reference.id))
+            .unwrap();
+        assert_eq!(member.definition, Some(after.reference));
         assert_eq!(
-            original.config.functions.iter().find(|f| &f.id == id),
-            changed_speed.config.functions.iter().find(|f| &f.id == id)
+            current.config.configured_execution(&member.id, None)?.0,
+            after.definition.model.clone().unwrap()
         );
+        let wire = current.crew_display_value()?;
+        assert!(wire["config"]["roles"][0].get("execution").is_none());
+        assert!(wire["config"]["roles"][0]
+            .get("inherits_role_model")
+            .is_none());
     }
-    // Filling a cleared role default must not rebuild or rename the crew's
-    // historical shared functions, including copies made during recommendation.
-    host.store
-        .remove_account_models("openai", "Codex-account", None, || Ok(()))?;
-    let before_fill = host
-        .store
-        .teams()?
-        .into_iter()
-        .find(|t| t.reference.id == changed_speed.reference.id)
-        .unwrap();
-    host.fill_recommended_roles()?;
-    let after_fill = host
-        .store
-        .teams()?
-        .into_iter()
-        .find(|t| t.reference.id == before_fill.reference.id)
-        .unwrap();
-    assert_eq!(before_fill.config.functions, after_fill.config.functions);
-    for (before, after) in before_fill
-        .config
-        .roles
-        .iter()
-        .zip(&after_fill.config.roles)
-    {
-        assert_eq!(before.functions, after.functions);
-    }
+    let restored = host.dispatch(Request::UpdateRole {
+        expected: after.reference,
+        definition: before.definition.clone(),
+    })?;
+    let restored_role: RoleRevision = serde_json::from_value(restored.clone())?;
+    assert_eq!(restored_role.definition, before.definition);
+    assert_eq!(host.store.task_execution_snapshot(task.id)?, pinned);
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    let home = host.home(None)?;
+    host.dispatch(Request::Shutdown {})?;
+    let mut replies = catalog_contract_replies()?;
+    replies.extend([
+        ("recommendation_applied".into(), value),
+        ("recommendation_restored".into(), restored),
+        ("recommendation_home".into(), home),
+    ]);
     Ok(replies)
 }
 
 #[test]
-fn recommendations_preserve_saved_choices_and_apply_only_selected_crew_roles() -> Result<()> {
+fn role_recommendations_apply_and_restore_without_changing_other_settings_or_task_history(
+) -> Result<()> {
     contract_replies()?;
+    Ok(())
+}
+
+#[test]
+fn recommendation_batch_rolls_back_invalid_ids_or_speed_and_restores_empty_roles() -> Result<()> {
+    let (_root, mut host) = host()?;
+    let original = host.store.roles()?;
+    let lead = original
+        .iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    for ids in [
+        vec![],
+        vec![lead.reference.id, lead.reference.id],
+        vec![lead.reference.id, i64::MAX],
+    ] {
+        assert!(host
+            .dispatch(Request::ApplyRoleRecommendations { roles: ids })
+            .is_err());
+        assert_eq!(host.store.roles()?, original);
+    }
+    let applied = host.dispatch(Request::ApplyRoleRecommendations {
+        roles: vec![lead.reference.id],
+    })?;
+    let after: RoleRevision = serde_json::from_value(applied["roles"][0].clone())?;
+    host.dispatch(Request::UpdateRole {
+        expected: after.reference,
+        definition: lead.definition.clone(),
+    })?;
+    assert_eq!(
+        host.store
+            .roles()?
+            .into_iter()
+            .find(|r| r.reference.id == lead.reference.id)
+            .unwrap()
+            .definition,
+        lead.definition
+    );
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.reference.id == lead.reference.id)
+        .unwrap();
+    let mut def = lead.definition;
+    def.model = Some(host.settings.catalog[1].model.clone());
+    def.effort = Some("low".into());
+    def.speed = Speed::Fast;
+    let lead = host
+        .store
+        .update_role(lead.reference, def, &host.settings.catalog)?;
+    host.settings.catalog[0].speeds = vec![Speed::Standard];
+    let before = host.store.roles()?;
+    let architecture = before
+        .iter()
+        .find(|r| r.definition.name == "Architecture")
+        .unwrap();
+    assert!(host
+        .dispatch(Request::ApplyRoleRecommendations {
+            roles: vec![architecture.reference.id, lead.reference.id]
+        })
+        .is_err());
+    assert_eq!(host.store.roles()?, before);
+    for op in [
+        "set_role_execution",
+        "set_role_model",
+        "set_role_speed",
+        "set_role_conversation",
+        "configure_team",
+    ] {
+        assert!(serde_json::from_value::<Request>(json!({"op": op})).is_err());
+    }
+    assert!(serde_json::from_value::<Request>(json!({"op":"apply_role_recommendations","roles":[lead.reference.id],"expected":{"id":1,"revision":1}})).is_err());
+    for field in ["model", "model_unset", "effort", "speed", "conversation"] {
+        let mut binding = json!({"role":lead.reference,"required":false});
+        binding[field] = Value::Null;
+        assert!(serde_json::from_value::<RoleBinding>(binding).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn initialization_fills_only_empty_role_models_and_preserves_existing_values() -> Result<()> {
+    let (_root, mut host) = host()?;
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut definition = lead.definition;
+    definition.effort = Some("low".into());
+    definition.instructions = "Keep me".into();
+    let lead = host
+        .store
+        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let recommendations = sitta_core::recommendations::calculate(
+        &host.settings.runtime.clients,
+        &host.settings.catalog,
+    );
+    host.store
+        .fill_recommended_roles(&recommendations, &host.settings.catalog)?;
+    let filled = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.reference.id == lead.reference.id)
+        .unwrap();
+    assert!(filled.definition.model.is_some());
+    assert_eq!(filled.definition.effort, Some("low".into()));
+    assert_eq!(filled.definition.instructions, "Keep me");
+    let before = host.store.roles()?;
+    host.store
+        .fill_recommended_roles(&recommendations, &host.settings.catalog)?;
+    assert_eq!(host.store.roles()?, before);
     Ok(())
 }
 
@@ -518,108 +385,25 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
 }
 
 #[test]
-fn filling_a_removed_account_does_not_invalidate_a_crews_saved_speed() -> Result<()> {
-    for function_speed in [false, true] {
-        let root = tempfile::tempdir()?;
-        let mut host = AppHost::open(root.path())?;
-        let mut catalog = vec![
-            cap(
-                Provider::Claude,
-                "claude-opus-5-5",
-                &["medium", "high"],
-                None,
-            ),
-            cap(
-                Provider::Codex,
-                "gpt-6.1-sol",
-                &["medium", "high"],
-                Some("medium"),
-            ),
-        ];
-        host.settings.runtime.clients = vec![client(Provider::Claude), client(Provider::Codex)];
-        host.settings.catalog = catalog.clone();
-        host.fill_recommended_roles()?;
-        let implementation = host
-            .store
-            .roles()?
-            .into_iter()
-            .find(|r| r.definition.name == "Implementation")
-            .unwrap();
-        let mut definition = implementation.definition;
-        definition.functions.push(RoleFunction {
-            id: "change".into(),
-            name: "Change".into(),
-            instructions: "Apply a change.".into(),
-            calls_model: true,
-        });
-        host.store
-            .update_role(implementation.reference, definition, &catalog)?;
-        let roles = host.store.roles()?;
-        let selected: Vec<_> = roles
-            .iter()
-            .filter(|r| matches!(r.definition.name.as_str(), "Lead" | "Implementation"))
-            .collect();
-        let team = host.store.create_role_team(
-            "Saved fast crew",
-            &selected
-                .iter()
-                .map(|r| RoleBinding {
-                    role: r.reference,
-                    model_unset: false,
-                    model: None,
-                    effort: None,
-                    speed: (r.definition.name == "Implementation").then_some(if function_speed {
-                        Speed::Standard
-                    } else {
-                        Speed::Fast
-                    }),
-                    required: false,
-                })
-                .collect::<Vec<_>>(),
-            None,
-            &catalog,
-        )?;
-        let team = if function_speed {
-            let mut config = team.config;
-            config.functions[0].execution.as_mut().unwrap().speed = Some(Speed::Fast);
-            host.store.update_team(team.reference, config)?
-        } else {
-            team
-        };
-        host.store
-            .remove_account_models("openai", "Codex-account", None, || Ok(()))?;
-        catalog[1].speeds = vec![Speed::Standard];
-        host.settings.catalog = catalog;
-        host.fill_recommended_roles()?;
-        let team = host
-            .store
-            .teams()?
-            .into_iter()
-            .find(|t| t.reference.id == team.reference.id)
-            .unwrap();
-        let saved = prefs(&team.config, "Implementation")?;
-        assert_eq!(saved.model, Preference::Sitta);
-        assert_eq!(
-            saved.speed,
-            if function_speed {
-                Speed::Standard
-            } else {
-                Speed::Fast
-            }
-        );
-        let implementation = team
-            .config
-            .roles
-            .iter()
-            .find(|r| r.name == "Implementation")
-            .unwrap();
-        assert_eq!(
-            team.config
-                .execution_preferences(&implementation.id, Some(&implementation.functions[0]))?
-                .speed,
-            Speed::Fast
-        );
-        assert_eq!(saved.effort, Preference::Fixed(Effort::from("medium")));
-    }
+fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Result<()> {
+    let (_root, mut host) = host()?;
+    let before = host.store.default_team()?;
+    let ids: Vec<_> = before
+        .config
+        .roles
+        .iter()
+        .map(|r| r.definition.unwrap().id)
+        .collect();
+    let applied = host.dispatch(Request::ApplyRoleRecommendations { roles: ids.clone() })?;
+    assert_eq!(applied["roles"].as_array().unwrap().len(), ids.len());
+    let current = host.store.default_team()?;
+    assert_eq!(current.reference.revision, before.reference.revision + 1);
+    host.dispatch(Request::ApplyRoleRecommendations { roles: ids.clone() })?;
+    assert_eq!(host.store.default_team()?, current);
+    host.settings.catalog.clear();
+    let roles = host.store.roles()?;
+    host.dispatch(Request::ApplyRoleRecommendations { roles: ids })?;
+    assert_eq!(host.store.roles()?, roles);
+    assert_eq!(host.store.default_team()?, current);
     Ok(())
 }

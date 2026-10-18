@@ -21,11 +21,16 @@ fn fixture() -> Result<(Project, AppHost)> {
         max_percent: 90.0,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::ConfigureTeam {
-        expected: host.store.default_team()?.reference,
-        model: host.settings.catalog[0].model.clone(),
-        effort: "high".into(),
-    })?;
+    for member in host.store.default_team()?.config.roles {
+        let role = host.store.role_revision(member.definition.unwrap())?;
+        let mut definition = role.definition;
+        definition.model = Some(host.settings.catalog[0].model.clone());
+        definition.effort = Some("high".into());
+        host.dispatch(Request::UpdateRole {
+            expected: role.reference,
+            definition,
+        })?;
+    }
     p.pin_fixture_team(host.store.default_team()?.reference)?;
     // These fixtures exercise retained approval prompts and stale UI receipts
     // on historical tasks. New delegated execution is covered in core control tests.
@@ -178,16 +183,11 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
     let (p, mut host) = fixture()?;
     assert!(AppHost::open(p.root.path()).is_err());
     let configured = host.store.default_team()?;
-    assert!(configured
-        .config
-        .roles
-        .iter()
-        .all(|r| !r.inherits_role_model));
-    assert!(host
-        .store
-        .roles()?
-        .iter()
-        .all(|r| r.definition.model.is_none()));
+    assert!(configured.config.roles.iter().all(|r| r
+        .execution
+        .model
+        .as_ref()
+        .is_some_and(|m| matches!(m, Preference::Fixed(_)))));
     let team = host.store.default_team()?.reference;
     let view = host.dispatch(Request::CreateTask {
         project: Some(p.workspace.clone()),
@@ -216,11 +216,18 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
     host.dispatch(Request::DefaultTeam {
         id: copied.reference.id,
     })?;
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
+    let mut invalid = lead.definition;
+    invalid.effort = Some("unsupported".into());
     assert!(host
-        .dispatch(Request::ConfigureTeam {
-            expected: team,
-            model: host.settings.catalog[0].model.clone(),
-            effort: "unsupported".into()
+        .dispatch(Request::UpdateRole {
+            expected: lead.reference,
+            definition: invalid
         })
         .is_err());
     host.dispatch(Request::Shutdown {})?;
@@ -859,11 +866,7 @@ fn native_contract_matches_swift() -> Result<()> {
         name: "Protocol team".into(),
         bindings: vec![
             RoleBinding {
-                model_unset: false,
-                speed: Default::default(),
-                effort: None,
                 role: role.reference,
-                model: None,
                 required: true,
             },
             host_lead_binding(lead.reference),
@@ -871,37 +874,15 @@ fn native_contract_matches_swift() -> Result<()> {
         planner: None,
     })?;
     let team: ExecutionSnapshot = serde_json::from_value(team_value.clone())?;
-    let override_value = host.dispatch(Request::SetRoleModel {
-        expected: team.reference,
-        role: role.reference.id,
-        model: role.definition.model.clone(),
-    })?;
-    let override_team: ExecutionSnapshot = serde_json::from_value(override_value.clone())?;
-    let inherited_value = host.dispatch(Request::SetRoleModel {
-        expected: override_team.reference,
-        role: role.reference.id,
-        model: None,
-    })?;
-    let inherited_team: ExecutionSnapshot = serde_json::from_value(inherited_value.clone())?;
-    let effort_override = host.dispatch(Request::SetRoleExecution {
-        speed: Default::default(),
-        expected: inherited_team.reference,
-        role: role.reference.id,
-        model: None,
-        effort: Some("high".into()),
-    })?;
-    let configured: ExecutionSnapshot = serde_json::from_value(effort_override.clone())?;
+    let inherited_value = team_value.clone();
+    let configured = team.clone();
     replies.insert(
         "updated_team".into(),
         host.dispatch(Request::UpdateRoleTeam {
             expected: configured.reference,
             bindings: vec![
                 RoleBinding {
-                    model_unset: false,
-                    speed: Default::default(),
                     role: role.reference,
-                    model: None,
-                    effort: Some("high".into()),
                     required: true,
                 },
                 host_lead_binding(lead.reference),
@@ -930,7 +911,6 @@ fn native_contract_matches_swift() -> Result<()> {
             replacement_default: Some(original_default.id),
         })?,
     );
-    replies.insert("effort_override".into(), effort_override);
     replies.insert(
         "task_execution".into(),
         host.dispatch(Request::TaskExecution {
@@ -944,7 +924,6 @@ fn native_contract_matches_swift() -> Result<()> {
     replies.insert("created_role".into(), created_role);
     replies.insert("updated_role".into(), updated_role);
     replies.insert("created_role_team".into(), team_value);
-    replies.insert("overridden_role_team".into(), override_value);
     replies.insert("inherited_role_team".into(), inherited_value);
     replies.insert("changes".into(), changes);
     let mut attributed: WorkspaceChanges = serde_json::from_value(diff.clone())?;
@@ -1056,7 +1035,6 @@ fn native_contract_matches_swift() -> Result<()> {
         runtime_check_connection_result(true)?,
     );
     replies.extend(synchronous_catalog_replies()?);
-    replies.extend(recommendations::contract_replies()?);
 
     replies.insert("view".into(), host.current(None, None)?);
     replies.insert("action".into(), action);
@@ -1216,6 +1194,7 @@ fn native_contract_matches_swift() -> Result<()> {
         question_host.dispatch(Request::Shutdown {})?;
     }
     replies.extend(conversation_contract_replies()?);
+    replies.extend(recommendations::contract_replies()?);
     replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
@@ -1226,7 +1205,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 89);
+    assert_eq!(requests.len(), 79);
     assert!(requests.iter().any(|r| matches!(r,
         Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
             == json!({"response_needed":"off","completed":"sound","failed":"silent"})
@@ -1310,7 +1289,7 @@ fn native_contract_matches_swift() -> Result<()> {
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::DeleteRole { .. })));
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRoleTeam { bindings, planner: None, .. } if bindings.len() == 1 && bindings[0].effort == Some("high".into()))));
+    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRoleTeam { bindings, planner: None, .. } if bindings.len() == 1)));
     assert!(requests.iter().any(|r| matches!(
         r,
         Request::Action {
@@ -1362,19 +1341,7 @@ fn native_contract_matches_swift() -> Result<()> {
         .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
     assert!(requests
         .iter()
-        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles, .. } if roles.len() == 1)));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles, .. } if roles.len() == 2)));
-    assert!(requests.iter().any(|r| matches!(r, Request::SetRoleExecution { effort: Some(Effort::Level(value)), .. } if value == "high")));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::SetRoleExecution {
-            model: None,
-            effort: None,
-            ..
-        }
-    )));
+        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles } if !roles.is_empty())));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::TaskExecution { .. })));
@@ -1391,15 +1358,9 @@ fn native_contract_matches_swift() -> Result<()> {
             ..
         }
     )));
-    let replies_override: ExecutionSnapshot =
-        serde_json::from_value(replies["conversation_override"].clone())?;
-    let replies_member = &replies_override.config.roles[0];
-    for conversation in [replies_member.conversation.clone(), None] {
-        assert!(requests.iter().any(|r| matches!(r,
-            Request::SetRoleConversation { expected, role, conversation: value }
-            if *expected == replies_override.reference
-                && *role == replies_member.definition.unwrap().id && *value == conversation)));
-    }
+    let restored: RoleRevision =
+        serde_json::from_value(replies["recommendation_restored"].clone())?;
+    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRole { definition, .. } if *definition == restored.definition)));
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -1957,11 +1918,7 @@ fn configured_host_lead(host: &mut AppHost) -> Result<RoleRevision> {
 }
 fn host_lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
-        model_unset: false,
-        speed: Default::default(),
         role,
-        model: None,
-        effort: None,
         required: true,
     }
 }
@@ -2000,43 +1957,17 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             name: "Read only".into(),
             bindings: vec![
                 RoleBinding {
-                    model_unset: false,
-                    speed: Default::default(),
-                    effort: None,
                     role: role.reference,
-                    model: None,
                     required: true,
                 },
                 host_lead_binding(lead.reference),
             ],
             planner: None,
         })?)?;
-    assert!(team.config.roles[0].inherits_role_model);
     assert_eq!(team.config.roles[0].kind, None);
     let task = host
         .store
         .create_task_with_team("Pinned", &p.workspace, Some(team.reference.id))?;
-    let explicit: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleModel {
-            expected: team.reference,
-            role: role.reference.id,
-            model: role.definition.model.clone(),
-        })?)?;
-    assert!(!explicit.config.roles[0].inherits_role_model);
-    assert!(host
-        .dispatch(Request::SetRoleModel {
-            expected: team.reference,
-            role: role.reference.id,
-            model: None,
-        })
-        .is_err());
-    let restored: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleModel {
-            expected: explicit.reference,
-            role: role.reference.id,
-            model: None,
-        })?)?;
-    assert!(restored.config.roles[0].inherits_role_model);
     let mut definition = role.definition.clone();
     definition.instructions = "Read without modifying files".into();
     let updated: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
@@ -2055,53 +1986,23 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
         .find(|t| t.reference.id == team.reference.id)
         .unwrap();
     assert_eq!(latest.config.roles[0].definition, Some(updated.reference));
-    assert_eq!(host.store.task_execution_snapshot(task.id)?, team);
+    assert_eq!(
+        host.store.task_execution_snapshot(task.id)?,
+        host.store.execution_snapshot(team.reference)?
+    );
     assert!(host.store.report(task.id)?.attempts.is_empty());
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
-    let changed: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
-            speed: Default::default(),
-            expected: latest.reference,
-            role: role.reference.id,
-            model: None,
-            effort: Some("high".into()),
-        })?)?;
-    assert!(!changed.config.roles[0].inherits_role_effort);
-    assert!(changed.config.roles[0].inherits_role_model);
-    assert_eq!(
-        changed
-            .config
-            .configured_execution(&changed.config.roles[0].id, None)?
-            .1,
-        Effort::from("high")
-    );
-    for expected in [latest.reference, changed.reference] {
-        assert!(host
-            .dispatch(Request::SetRoleExecution {
-                speed: Default::default(),
-                expected,
-                role: role.reference.id,
-                model: None,
-                effort: Some("unsupported".into()),
-            })
-            .is_err());
-    }
-    let reset: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleExecution {
-            speed: Default::default(),
-            expected: changed.reference,
-            role: role.reference.id,
-            model: None,
-            effort: None,
-        })?)?;
-    assert!(reset.config.roles[0].inherits_role_effort);
-    assert_eq!(
-        reset
-            .config
-            .configured_execution(&reset.config.roles[0].id, None)?
-            .1,
-        Effort::from("low")
-    );
+    let mut changed = updated.definition.clone();
+    changed.effort = Some("high".into());
+    let changed = host
+        .store
+        .update_role(updated.reference, changed, &host.settings.catalog)?;
+    let restored = host.store.update_role(
+        changed.reference,
+        updated.definition.clone(),
+        &host.settings.catalog,
+    )?;
+    assert_eq!(restored.definition, updated.definition);
     assert!(host
         .dispatch(Request::TaskExecution {
             task_id: task.id,
@@ -2115,7 +2016,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             task_id: task.id,
             session,
         })?)?;
-    assert_eq!(pinned, team);
+    assert_eq!(pinned, host.store.execution_snapshot(team.reference)?);
     let mut missing = updated.definition;
     missing.model = None;
     assert!(host
@@ -2193,11 +2094,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                     .create_role_team(
                         "Saved crew",
                         &[RoleBinding {
-                            model_unset: false,
-                            speed: Default::default(),
                             role: first.reference,
-                            model: None,
-                            effort: None,
                             required: false,
                         }],
                         Some(first.reference.id),
@@ -2546,11 +2443,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
             bindings: [lead.reference, specialist.reference]
                 .into_iter()
                 .map(|role| RoleBinding {
-                    model_unset: false,
-                    speed: Default::default(),
                     role,
-                    model: None,
-                    effort: None,
                     required: false,
                 })
                 .collect(),
@@ -2571,28 +2464,13 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
         })
         .is_err());
     let binding = |role| RoleBinding {
-        model_unset: false,
-        speed: Default::default(),
         role,
-        model: None,
-        effort: None,
         required: false,
     };
     assert!(host
         .dispatch(Request::UpdateRoleTeam {
             expected: team.reference,
             bindings: vec![binding(specialist.reference)],
-            planner: None,
-        })
-        .is_err());
-    assert!(host
-        .dispatch(Request::UpdateRoleTeam {
-            expected: team.reference,
-            bindings: vec![RoleBinding {
-                model_unset: false,
-                effort: Some("unsupported".into()),
-                ..binding(lead.reference)
-            }],
             planner: None,
         })
         .is_err());
@@ -2633,7 +2511,10 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
         .unwrap()
         .iter()
         .any(|c| c["kind"] == "role" && c["value"]["reference"]["id"] == specialist.reference.id));
-    assert_eq!(host.store.task_execution_snapshot(task.id)?, team);
+    assert_eq!(
+        host.store.task_execution_snapshot(task.id)?,
+        host.store.execution_snapshot(team.reference)?
+    );
     assert!(host
         .dispatch(Request::UpdateRoleTeam {
             expected: removed.reference,
@@ -2663,18 +2544,6 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
     assert_eq!(unavailable["value"], "ultra");
     assert_eq!(unavailable["reason"], "uncontrolled_delegation");
     for request in [
-        Request::ConfigureTeam {
-            expected: team.reference,
-            model: model.clone(),
-            effort: "ultra".into(),
-        },
-        Request::SetRoleExecution {
-            speed: Default::default(),
-            expected: team.reference,
-            role: lead.reference.id,
-            model: Some(model.clone()),
-            effort: Some("ultra".into()),
-        },
         Request::CreateRole {
             definition: RoleDefinition {
                 conversation: None,
@@ -2748,10 +2617,8 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
             bindings: vec![
                 host_lead_binding(lead.reference),
                 RoleBinding {
-                    model_unset: false,
                     role: screen.reference,
                     required: false,
-                    ..host_lead_binding(lead.reference)
                 },
             ],
             planner: None,
@@ -2804,10 +2671,15 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
         task_id: task.id,
         session,
     })?;
+    let projected = host
+        .store
+        .task_execution_snapshot(task.id)?
+        .crew_display_value()?;
     assert_eq!(
-        task_reply["config"]["roles"],
+        projected["config"]["roles"],
         crew["value"]["config"]["roles"]
     );
+    assert!(task_reply["config"]["roles"][0].get("execution").is_some());
     assert!(host.store.report(task.id)?.attempts.is_empty());
     Ok(())
 }
@@ -3028,11 +2900,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     let team = host.store.create_role_team(
         "speed crew",
         &[RoleBinding {
-            model_unset: false,
             role: role.reference,
-            model: None,
-            effort: None,
-            speed: None,
             required: false,
         }],
         None,
@@ -3050,14 +2918,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
             .speed,
         Speed::Fast
     );
-    let overridden = host.store.set_role_execution_with_speed(
-        team.reference,
-        role.reference.id,
-        None,
-        None,
-        Some(Speed::Standard),
-        &host.settings.catalog,
-    )?;
     definition.speed = Speed::Standard;
     let changed =
         host.store
@@ -3074,21 +2934,12 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
         .store
         .teams()?
         .into_iter()
-        .find(|t| t.reference.id == overridden.reference.id)
+        .find(|t| t.reference.id == team.reference.id)
         .unwrap();
     assert_eq!(
         current.config.execution_preferences(&id, None)?.speed,
         Speed::Standard
     );
-    let reset = host.store.set_role_execution_with_speed(
-        current.reference,
-        changed.reference.id,
-        None,
-        None,
-        None,
-        &host.settings.catalog,
-    )?;
-    assert!(reset.config.roles[0].inherits_role_speed);
     definition.speed = Speed::Fast;
     let changed = host.store.update_role(
         changed.reference,
@@ -3099,7 +2950,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
         .store
         .teams()?
         .into_iter()
-        .find(|t| t.reference.id == reset.reference.id)
+        .find(|t| t.reference.id == team.reference.id)
         .unwrap();
     assert_eq!(
         current.config.execution_preferences(&id, None)?.speed,
@@ -3112,120 +2963,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
             definition
         })
         .is_err());
-    assert!(host
-        .dispatch(Request::SetRoleExecution {
-            expected: current.reference,
-            role: changed.reference.id,
-            model: None,
-            effort: None,
-            speed: Some(Speed::Ultrafast)
-        })
-        .is_err());
     assert_eq!(host.store.execution_snapshot(current.reference)?, current);
-    Ok(())
-}
-
-#[test]
-fn crew_speed_edits_preserve_shared_model_and_effort_settings() -> Result<()> {
-    let (_p, mut host) = fixture()?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    let original = host.store.default_team()?;
-    let member = &original.config.roles[0];
-    let role = member.definition.unwrap().id;
-    let changed: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
-            expected: original.reference,
-            role,
-            speed: Some(Speed::Fast),
-        })?)?;
-    let updated = &changed.config.roles[0];
-    assert_eq!(updated.execution.model, member.execution.model);
-    assert_eq!(updated.execution.effort, member.execution.effort);
-    assert_eq!(updated.inherits_role_model, member.inherits_role_model);
-    assert_eq!(updated.inherits_role_effort, member.inherits_role_effort);
-    assert_eq!(
-        changed
-            .config
-            .execution_preferences(&updated.id, None)?
-            .speed,
-        Speed::Fast
-    );
-    assert!(!updated.inherits_role_speed);
-    let reset: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
-            expected: changed.reference,
-            role,
-            speed: None,
-        })?)?;
-    assert!(reset.config.roles[0].inherits_role_speed);
-    assert_eq!(
-        reset.config.execution_preferences(&updated.id, None)?.speed,
-        Speed::Standard
-    );
-    assert!(host
-        .dispatch(Request::SetRoleSpeed {
-            expected: reset.reference,
-            role,
-            speed: Some(Speed::Ultrafast)
-        })
-        .is_err());
-    Ok(())
-}
-
-#[test]
-fn role_model_changes_revalidate_crew_speed_overrides_before_saving() -> Result<()> {
-    let (_p, mut host) = fixture()?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    let mut other = host.settings.catalog[0].clone();
-    other.model.model = "standard-only".into();
-    other.speeds = vec![Speed::Standard];
-    host.settings.catalog.push(other.clone());
-    let lead = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Lead")
-        .unwrap();
-    let mut definition = lead.definition.clone();
-    definition.model = Some(host.settings.catalog[0].model.clone());
-    definition.effort = Some("high".into());
-    let lead =
-        host.store
-            .update_role(lead.reference, definition.clone(), &host.settings.catalog)?;
-    let team = host.store.create_role_team(
-        "Fast override",
-        &[RoleBinding {
-            model_unset: false,
-            role: lead.reference,
-            model: None,
-            effort: None,
-            speed: Some(Speed::Fast),
-            required: false,
-        }],
-        None,
-        &host.settings.catalog,
-    )?;
-    host.store.set_default_team(team.reference.id)?;
-    let workspace = tempfile::tempdir()?;
-    let task = host
-        .store
-        .create_task("pin original model and speed", workspace.path())?;
-    let pinned = host.store.task_execution_snapshot(task.id)?;
-    definition.model = Some(other.model);
-    assert!(host
-        .store
-        .update_role(lead.reference, definition, &host.settings.catalog)
-        .is_err());
-    assert_eq!(
-        host.store
-            .roles()?
-            .into_iter()
-            .find(|r| r.reference.id == lead.reference.id)
-            .unwrap(),
-        lead
-    );
-    assert_eq!(host.store.execution_snapshot(team.reference)?, team);
-    assert_eq!(host.store.task_execution_snapshot(task.id)?, pinned);
     Ok(())
 }
 
@@ -3374,20 +3112,6 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         .unwrap()
         .speeds
         .contains(&Speed::Fast));
-    // The saved crew still uses a Standard-only Codex model. A role update
-    // cannot save an unsupported inherited speed into that crew.
-    assert!(host
-        .dispatch(Request::UpdateRole {
-            expected: lead.reference,
-            definition: definition.clone(),
-        })
-        .is_err());
-    let team = host.store.default_team()?;
-    host.dispatch(Request::SetRoleSpeed {
-        expected: team.reference,
-        role: lead.reference.id,
-        speed: Some(Speed::Standard),
-    })?;
     let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
         expected: lead.reference,
         definition: definition.clone(),
@@ -4129,7 +3853,6 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     })?;
     let connected = connection_result(&mut host)?;
     let clients = connected["clients"].as_array().unwrap();
-    // Rechecking a connection preserves registration/default-account order.
     assert_eq!(clients[1..], other_accounts);
     assert_eq!(clients[0]["cli_version"], "0.153.4");
     assert_eq!(
@@ -4409,13 +4132,15 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
     )?;
     host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
     let team = host.store.default_team()?;
-    let role = team.config.roles[0].definition.unwrap().id;
-    let saved: ExecutionSnapshot =
-        serde_json::from_value(host.dispatch(Request::SetRoleSpeed {
-            expected: team.reference,
-            role,
-            speed: Some(Speed::Ultrafast),
-        })?)?;
+    let role = host
+        .store
+        .role_revision(team.config.roles[0].definition.unwrap())?;
+    let mut definition = role.definition;
+    definition.speed = Speed::Ultrafast;
+    let role = host
+        .store
+        .update_role(role.reference, definition, &host.settings.catalog)?;
+    let saved = host.store.default_team()?;
     let roles = serde_json::to_value(host.store.roles()?)?;
     let task = serde_json::to_value(host.store.task(p.task.id)?)?;
     let mut sibling = host.settings.catalog[0].clone();
@@ -4495,13 +4220,18 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
                     .any(|s| s.value == speed
                         && s.reason == SpeedUnavailableReason::CreditsNotAllowed)
             );
-            assert!(host
-                .dispatch(Request::SetRoleSpeed {
-                    expected: saved.reference,
-                    role,
-                    speed: Some(speed)
-                })
-                .is_err());
+            let mut definition = role.definition.clone();
+            definition.speed = speed;
+            // Saving an unchanged historical choice is permitted; a newly selected
+            // unsupported speed is rejected.
+            if speed != role.definition.speed {
+                assert!(host
+                    .dispatch(Request::UpdateRole {
+                        expected: role.reference,
+                        definition
+                    })
+                    .is_err());
+            }
         }
         assert_eq!(host.settings.catalog[1], sibling);
         assert_eq!(host.store.default_team()?, saved);
@@ -4989,84 +4719,44 @@ fn conversation_contract_replies() -> Result<BTreeMap<String, Value>> {
         None,
         &host.settings.catalog,
     )?;
-    assert!(team.config.roles[0].conversation.is_none());
-    assert!(team.config.roles[0].inherits_role_conversation);
     replies.insert("conversation_unset".into(), team.display_value()?);
-    let writer = ConversationModel {
-        model: host.settings.catalog[0].model.clone(),
-        effort: "low".into(),
-    };
-    let value = host.dispatch(Request::SetRoleConversation {
-        expected: team.reference,
-        role: lead.reference.id,
-        conversation: Some(writer.clone()),
-    })?;
-    let overridden: ExecutionSnapshot = serde_json::from_value(value.clone())?;
-    assert_eq!(overridden.config.roles[0].conversation, Some(writer));
-    assert!(!overridden.config.roles[0].inherits_role_conversation);
-    replies.insert("conversation_override".into(), value);
-    let mut definition = lead.definition;
+    let mut definition = lead.definition.clone();
     definition.conversation = Some(ConversationModel {
         model: host.settings.catalog[0].model.clone(),
-        effort: "high".into(),
+        effort: "low".into(),
     });
-    host.dispatch(Request::UpdateRole {
-        expected: lead.reference,
-        definition: definition.clone(),
-    })?;
+    let changed = host
+        .store
+        .update_role(lead.reference, definition, &host.settings.catalog)?;
     let current = host
         .store
         .teams()?
         .into_iter()
         .find(|t| t.reference.id == team.reference.id)
         .unwrap();
-    assert_eq!(
-        current.config.roles[0].conversation,
-        overridden.config.roles[0].conversation
-    );
-    let reset = host.dispatch(Request::SetRoleConversation {
-        expected: current.reference,
-        role: lead.reference.id,
-        conversation: None,
-    })?;
-    let team: ExecutionSnapshot = serde_json::from_value(reset.clone())?;
-    assert!(team.config.roles[0].inherits_role_conversation);
-    assert_eq!(team.config.roles[0].conversation, definition.conversation);
-    replies.insert("conversation_reset".into(), reset);
-    let lead = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.reference.id == lead.reference.id)
-        .unwrap();
-    definition.conversation = None;
-    host.dispatch(Request::UpdateRole {
-        expected: lead.reference,
-        definition,
-    })?;
+    replies.insert("conversation_role".into(), serde_json::to_value(&changed)?);
+    replies.insert("conversation_set".into(), current.display_value()?);
+    let restored =
+        host.store
+            .update_role(changed.reference, lead.definition, &host.settings.catalog)?;
     let current = host
         .store
         .teams()?
         .into_iter()
         .find(|t| t.reference.id == team.reference.id)
         .unwrap();
-    let cleared = host.dispatch(Request::SetRoleConversation {
-        expected: current.reference,
-        role: lead.reference.id,
-        conversation: None,
-    })?;
-    assert!(cleared["config"]["roles"][0]["conversation"].is_null());
-    assert_eq!(
-        cleared["config"]["roles"][0]["inherits_role_conversation"],
-        true
+    assert!(current.config.roles[0].conversation.is_none());
+    replies.insert(
+        "conversation_restored_role".into(),
+        serde_json::to_value(restored)?,
     );
-    replies.insert("conversation_cleared".into(), cleared);
+    replies.insert("conversation_cleared".into(), current.display_value()?);
     host.dispatch(Request::Shutdown {})?;
     Ok(replies)
 }
 
 #[test]
-fn crew_conversation_native_requests_override_and_restore_inheritance() -> Result<()> {
+fn role_conversation_native_requests_update_and_restore() -> Result<()> {
     conversation_contract_replies()?;
     Ok(())
 }

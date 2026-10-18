@@ -124,29 +124,13 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         &[
             host_lead_binding(lead.reference),
             RoleBinding {
-                model_unset: false,
                 role: role.reference,
-                model: Some(first_model.clone()),
-                effort: None,
-                speed: None,
                 required: false,
             },
         ],
         None,
         &host.settings.catalog,
     )?;
-    // Legacy function defaults must also be reported and emptied.
-    let mut legacy = team.clone();
-    legacy.config.preferences.model = Preference::Fixed(first_model.clone());
-    let function = legacy
-        .config
-        .functions
-        .iter_mut()
-        .find(|f| f.execution.is_some())
-        .unwrap();
-    function.execution.as_mut().unwrap().model = Some(Preference::Fixed(first_model.clone()));
-    host.store.update_team(legacy.reference, legacy.config)?;
-
     let before_settings = serde_json::to_value(&host.settings)?;
     let before_roles = serde_json::to_value(host.store.roles()?)?;
     let before_teams = serde_json::to_value(host.store.teams()?)?;
@@ -174,16 +158,10 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .iter()
         .map(|u| u["kind"].as_str().unwrap())
         .collect();
-    for kind in [
-        "role_model",
-        "role_conversation",
-        "crew_model",
-        "crew_role_model",
-        "crew_conversation",
-        "crew_function_model",
-    ] {
-        assert!(kinds.contains(&kind), "missing {kind}: {preview}");
-    }
+    assert!(kinds.contains(&"role_model") && kinds.contains(&"role_conversation"));
+    assert!(kinds
+        .iter()
+        .all(|kind| matches!(*kind, "role_model" | "role_conversation")));
     assert!(remove(&mut host, &first, Some(vec![])).is_err());
     assert_eq!(host.settings.runtime.clients.len(), 2);
     let settings = fs::read(p.root.path().join("settings.json"))?;
@@ -197,6 +175,13 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let updated = host
         .store
         .update_role(role.reference, definition, &host.settings.catalog)?;
+    // Only an affected role revision belongs to the account-removal receipt.
+    let mut definition = lead.definition.clone();
+    definition
+        .instructions
+        .push_str(" Keep the affected role instruction.");
+    host.store
+        .update_role(lead.reference, definition, &host.settings.catalog)?;
     assert!(remove(&mut host, &first, Some(old_uses)).is_err());
     let preview = remove(&mut host, &first, None)?;
     let uses: Vec<AccountUse> = serde_json::from_value(preview["uses"].clone())?;
@@ -251,8 +236,10 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .iter()
         .find(|r| r.definition.unwrap().id == role.reference.id)
         .unwrap();
-    assert!(!member.inherits_role_model);
-    assert_eq!(member.execution.model, Some(Preference::Sitta));
+    assert_eq!(
+        member.execution.model,
+        Some(Preference::Fixed(second_model.clone()))
+    );
     assert_eq!(
         host.store
             .role_revision(updated.reference)?
@@ -260,24 +247,24 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
             .model,
         Some(second_model)
     );
-    // A membership edit keeps an explicitly empty override instead of inheriting.
+    // Membership edits continue to use the unaffected role definition.
     let bindings: Vec<_> = cleared
         .config
         .roles
         .iter()
         .map(|r| RoleBinding {
             role: r.definition.unwrap(),
-            model_unset: !r.inherits_role_model && r.execution.model == Some(Preference::Sitta),
-            model: None,
-            effort: None,
-            speed: None,
             required: r.required,
         })
         .collect();
     let rebuilt =
         host.store
             .update_role_team(cleared.reference, &bindings, None, &host.settings.catalog)?;
-    assert!(rebuilt.config.selected_models()?.is_empty());
+    assert!(rebuilt
+        .config
+        .selected_models()?
+        .iter()
+        .all(|m| m.account != first_model.account));
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;

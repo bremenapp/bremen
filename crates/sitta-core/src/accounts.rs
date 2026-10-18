@@ -3,7 +3,6 @@ use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLabel {
@@ -27,44 +26,10 @@ pub enum AccountUse {
         name: String,
         model: ModelId,
     },
-    CrewModel {
-        crew: ExecutionRef,
-        name: String,
-        model: ModelId,
-    },
-    CrewRoleModel {
-        crew: ExecutionRef,
-        crew_name: String,
-        role: String,
-        role_name: String,
-        inherited: bool,
-        model: ModelId,
-    },
-    CrewConversation {
-        crew: ExecutionRef,
-        crew_name: String,
-        role: String,
-        role_name: String,
-        model: ModelId,
-    },
-    CrewFunctionModel {
-        crew: ExecutionRef,
-        crew_name: String,
-        function: String,
-        name: String,
-        model: ModelId,
-    },
 }
 
 fn matches(model: &ModelId, provider: &str, account: &str) -> bool {
     model.provider == provider && model.account == account
-}
-
-fn fixed(value: &Preference<ModelId>) -> Option<&ModelId> {
-    match value {
-        Preference::Fixed(model) => Some(model),
-        Preference::Sitta => None,
-    }
 }
 
 impl ExecutionConfig {
@@ -105,18 +70,6 @@ fn roles(db: &Connection) -> Result<Vec<RoleRevision>> {
         .query_map([], |r| r.get::<_, String>(0))?.map(|r| decode(r?)).collect()
 }
 
-fn teams(db: &Connection) -> Result<Vec<ExecutionSnapshot>> {
-    db.prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0 ORDER BY id")?
-        .query_map([], |r| {
-            Ok(ExecutionRef {
-                id: r.get(0)?,
-                revision: r.get(1)?,
-            })
-        })?
-        .map(|r| crate::teams::revision(db, r?))
-        .collect()
-}
-
 fn uses(db: &Connection, provider: &str, account: &str) -> Result<Vec<AccountUse>> {
     let mut uses = Vec::new();
     let belongs = |model: &&ModelId| matches(model, provider, account);
@@ -140,61 +93,6 @@ fn uses(db: &Connection, provider: &str, account: &str) -> Result<Vec<AccountUse
                 name: role.definition.name,
                 model: model.clone(),
             });
-        }
-    }
-    for team in teams(db)? {
-        let crew = team.reference;
-        let config = team.config;
-        if let Some(model) = fixed(&config.preferences.model).filter(belongs) {
-            uses.push(AccountUse::CrewModel {
-                crew,
-                name: config.name.clone(),
-                model: model.clone(),
-            });
-        }
-        for role in &config.roles {
-            if let Some(model) = role
-                .execution
-                .model
-                .as_ref()
-                .and_then(fixed)
-                .filter(belongs)
-            {
-                uses.push(AccountUse::CrewRoleModel {
-                    crew,
-                    crew_name: config.name.clone(),
-                    role: role.id.clone(),
-                    role_name: role.name.clone(),
-                    inherited: role.inherits_role_model,
-                    model: model.clone(),
-                });
-            }
-            if let Some(model) = role.conversation.as_ref().map(|c| &c.model).filter(belongs) {
-                uses.push(AccountUse::CrewConversation {
-                    crew,
-                    crew_name: config.name.clone(),
-                    role: role.id.clone(),
-                    role_name: role.name.clone(),
-                    model: model.clone(),
-                });
-            }
-        }
-        for function in &config.functions {
-            if let Some(model) = function
-                .execution
-                .as_ref()
-                .and_then(|e| e.model.as_ref())
-                .and_then(fixed)
-                .filter(belongs)
-            {
-                uses.push(AccountUse::CrewFunctionModel {
-                    crew,
-                    crew_name: config.name.clone(),
-                    function: function.id.clone(),
-                    name: function.name.clone(),
-                    model: model.clone(),
-                });
-            }
         }
     }
     Ok(uses)
@@ -279,7 +177,7 @@ impl Store {
                 "Account uses changed. Review them again before removing the account."
             );
         }
-        let mut revisions = BTreeMap::new();
+        let mut revisions = Vec::new();
         for mut role in roles(&tx)? {
             let before = role.definition.clone();
             if role
@@ -314,40 +212,9 @@ impl Store {
                 "UPDATE roles SET revision=?2 WHERE id=?1",
                 params![role.reference.id, role.reference.revision],
             )?;
-            revisions.insert(role.reference.id, role.reference);
+            revisions.push(role);
         }
-        let clear = |value: &mut Preference<ModelId>| {
-            if fixed(value).is_some_and(|m| matches(m, provider, account)) {
-                *value = Preference::Sitta;
-            }
-        };
-        for team in teams(&tx)? {
-            let mut config = team.config.clone();
-            clear(&mut config.preferences.model);
-            for member in &mut config.roles {
-                if let Some(model) = &mut member.execution.model {
-                    clear(model);
-                }
-                if member
-                    .conversation
-                    .as_ref()
-                    .is_some_and(|c| matches(&c.model, provider, account))
-                {
-                    member.conversation = None;
-                }
-                if let Some(reference) = member.definition.and_then(|r| revisions.get(&r.id)) {
-                    member.definition = Some(*reference);
-                }
-            }
-            for function in &mut config.functions {
-                if let Some(model) = function.execution.as_mut().and_then(|e| e.model.as_mut()) {
-                    clear(model);
-                }
-            }
-            if config != team.config {
-                crate::teams::write_revision(&tx, team.reference, config)?;
-            }
-        }
+        crate::roles::refresh_role_teams(&tx, &revisions)?;
         // Provider snapshots are current account evidence, not attempt history.
         let snapshot_provider = if provider == "google" {
             "google:antigravity-cli"
@@ -387,7 +254,7 @@ fn v34_adds_account_names_without_backfilling_old_tasks() -> Result<()> {
         store
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        35
+        36
     );
     assert!(store.report(task.id)?.account_labels.is_empty());
     assert!(!store

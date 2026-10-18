@@ -266,9 +266,7 @@ fn start(
             .find(|r| r.id == request.role)
             .unwrap();
         role.definition = None;
-        role.inherits_role_model = false;
-        role.inherits_role_effort = false;
-        role.inherits_role_speed = false;
+
         role.execution.model = Some(Preference::Fixed(request.model.clone()));
         role.execution.effort = Some(Preference::Fixed(request.effort.clone()));
         role.required = true;
@@ -756,9 +754,7 @@ fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     let mut config = team.config;
     config.instructions = "TEAM-CONTEXT-MARKER".into();
     config.roles[0].definition = None;
-    config.roles[0].inherits_role_model = false;
-    config.roles[0].inherits_role_effort = false;
-    config.roles[0].inherits_role_speed = false;
+
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
     let updated = p.store.update_team(team.reference, config)?;
     p.pin_fixture_team(updated.reference)?;
@@ -1223,6 +1219,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
         |r| r.get(0),
     )?;
     let team = p.store.default_team()?;
+    p.materialize_legacy_teams()?;
     db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
     p.reopen()?;
     let after: String = db.query_row(
@@ -1239,7 +1236,7 @@ fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()>
     assert!(p.store.commands(p.task.id)?.is_empty());
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        35
+        36
     );
     Ok(())
 }
@@ -1947,6 +1944,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     start(&mut p, first.clone(), &[])?;
     let original_team = p.store.task(p.task.id)?.team.unwrap();
     let db = rusqlite::Connection::open(&p.db)?;
+    p.materialize_legacy_teams()?;
     db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
     let before: String = db.query_row(
         "SELECT data FROM orchestrations WHERE task_id=?1",
@@ -2668,13 +2666,12 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         config.roles.push(ExecutionRole {
             requires_computer_use: false,
             conversation: None,
-            inherits_role_conversation: false,
-            inherits_role_speed: Default::default(),
+
             symbol: RoleSymbol::Sparkles,
-            inherits_role_effort: false,
+
             effort_requires_selection: false,
             definition: None,
-            inherits_role_model: false,
+
             id: "security".into(),
             name: "Security".into(),
             kind: None,
@@ -4592,6 +4589,7 @@ fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals()
             "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
             rusqlite::params![p.task.id, raw],
         )?;
+        p.materialize_legacy_teams()?;
         db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
         p.reopen()?;
         assert_eq!(
@@ -4693,6 +4691,7 @@ fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_auth
         "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
         rusqlite::params![p.task.id, raw],
     )?;
+    p.materialize_legacy_teams()?;
     db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
     p.reopen()?;
     let restored = p
@@ -4833,11 +4832,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let team = p.store.create_role_team(
         "Inherited",
         &[RoleBinding {
-            model_unset: false,
-            speed: Default::default(),
-            effort: None,
             role: role.reference,
-            model: None,
             required: false,
         }],
         Some(role.reference.id),

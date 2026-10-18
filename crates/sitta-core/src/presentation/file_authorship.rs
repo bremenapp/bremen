@@ -43,15 +43,18 @@ impl Store {
         let mut query = self.db.prepare(
             "SELECT t.attempt_id,json_extract(t.data,'$.tool.FileChange.paths'),
                     json_extract(a.data,'$.assignment.role'),
-                    json_extract(r.value,'$.name'),json_extract(r.value,'$.symbol'),
+                    coalesce(json_extract(r.value,'$.name'),json_extract(d.data,'$.definition.name')),
+                    coalesce(json_extract(r.value,'$.symbol'),json_extract(d.data,'$.definition.symbol')),
                     json_extract(t.data,'$.observed_files')
              FROM agent_tools t
              JOIN attempts a ON a.id=t.attempt_id AND a.task_id=t.task_id
              LEFT JOIN team_revisions v
                ON v.team_id=json_extract(a.data,'$.assignment.team.team.id')
               AND v.revision=json_extract(a.data,'$.assignment.team.team.revision')
-             LEFT JOIN json_each(v.data,'$.roles') r
+             LEFT JOIN json_each(coalesce(json_extract(v.data,'$.roles'),json_extract(v.data,'$.role_bindings'))) r
                ON json_extract(r.value,'$.id')=json_extract(a.data,'$.assignment.role')
+             LEFT JOIN role_revisions d ON d.role_id=json_extract(r.value,'$.role.id')
+               AND d.revision=json_extract(r.value,'$.role.revision')
              WHERE t.task_id=?1 AND json_extract(t.data,'$.status')='Completed'
                AND json_type(t.data,'$.tool.FileChange.paths')='array'
              ORDER BY t.id",
