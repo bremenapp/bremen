@@ -432,18 +432,125 @@ struct SwitchStyle: ToggleStyle {
 struct Spinner: View {
   var size: CGFloat = 10
   var color: Color = Palette.ink
-  @State private var turning = false
+  // Also swells to 1.3x and back, for the line of the role that is working.
+  var pulse = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    Circle().trim(from: 0, to: 0.72)
-      .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+    TurningArc(length: 0.72, lineWidth: 1.6, period: 0.9, color: color, pulse: pulse, moving: !reduceMotion)
       .frame(width: size, height: size)
-      .rotationEffect(.degrees(turning ? 360 : 0))
-      .onAppear {
-        guard !reduceMotion else { return }
-        withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turning = true }
-      }
       .accessibilityLabel("In progress")
+  }
+}
+
+// A status mark arriving grows from 0.4x as it fades in, and shrinks as it
+// leaves. SwiftUI's .scale transition does not reach the arc's AppKit view, but
+// a scale recomputed on every frame of the transition does.
+extension AnyTransition {
+  static var mark: AnyTransition {
+    .modifier(active: Grow(scale: 0.4), identity: Grow(scale: 1)).combined(with: .opacity)
+  }
+}
+private struct Grow: ViewModifier, @MainActor Animatable {
+  var scale: CGFloat
+  var animatableData: CGFloat {
+    get { scale }
+    set { scale = newValue }
+  }
+  func body(content: Content) -> some View { content.scaleEffect(scale) }
+}
+
+// A stroked arc of a circle that turns clockwise once per period. Core
+// Animation runs the turn outside the app, so a repeating SwiftUI animation
+// does not redraw the window every frame (docs/limitations.md).
+struct TurningArc: NSViewRepresentable {
+  // The share of the circle that is drawn, from 0 to 1.
+  let length: CGFloat
+  let lineWidth: CGFloat
+  let period: Double
+  let color: Color
+  var pulse = false
+  let moving: Bool
+  func makeNSView(context: Context) -> ArcView { ArcView() }
+  func updateNSView(_ view: ArcView, context: Context) { view.show(self) }
+
+  final class ArcView: NSView {
+    // The pulse scales the holder and the turn rotates the arc, both about the center.
+    private let holder = CALayer()
+    private let arc = CAShapeLayer()
+    private var spec: TurningArc?
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      wantsLayer = true
+      arc.fillColor = nil
+      arc.lineCap = .round
+      holder.addSublayer(arc)
+      layer?.addSublayer(holder)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ next: TurningArc) {
+      let old = spec
+      spec = next
+      if old?.length != next.length || old?.lineWidth != next.lineWidth { needsLayout = true }
+      if old?.color != next.color { paint() }
+      if old?.moving != next.moving || old?.pulse != next.pulse || old?.period != next.period { animate() }
+    }
+    override func layout() {
+      super.layout()
+      guard let spec else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      holder.frame = bounds
+      arc.frame = holder.bounds
+      arc.lineWidth = spec.lineWidth
+      // Drawn in the layer's own coordinates, which put the origin at the bottom left.
+      let path = CGMutablePath()
+      path.addArc(
+        center: CGPoint(x: bounds.midX, y: bounds.midY), radius: min(bounds.width, bounds.height) / 2,
+        startAngle: 0, endAngle: -2 * .pi * spec.length, clockwise: true)
+      arc.path = path
+      CATransaction.commit()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      paint()
+    }
+    // Core Animation drops a layer's animations when it leaves a window, and
+    // the window's appearance decides the color.
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      paint()
+      animate()
+    }
+    private func paint() {
+      guard let spec else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      effectiveAppearance.performAsCurrentDrawingAppearance { arc.strokeColor = NSColor(spec.color).cgColor }
+      CATransaction.commit()
+    }
+    private func animate() {
+      arc.removeAllAnimations()
+      holder.removeAllAnimations()
+      guard let spec, spec.moving, window != nil else { return }
+      let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+      turn.fromValue = 0
+      turn.toValue = -2 * Double.pi
+      turn.duration = spec.period
+      turn.repeatCount = .infinity
+      arc.add(turn, forKey: "turn")
+      guard spec.pulse else { return }
+      let swell = CABasicAnimation(keyPath: "transform.scale")
+      swell.fromValue = 1
+      swell.toValue = 1.3
+      swell.duration = 0.8
+      swell.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      swell.autoreverses = true
+      swell.repeatCount = .infinity
+      holder.add(swell, forKey: "swell")
+    }
   }
 }
 
