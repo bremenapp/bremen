@@ -151,7 +151,7 @@ struct NewTaskScreen: View {
     VStack(alignment: .leading, spacing: 10) {
       ZStack(alignment: .topLeading) {
         if model.newRequest.isEmpty {
-          Text("Describe the task").font(Typeface.text(14)).foregroundStyle(Palette.faint)
+          Text("Describe the task").font(Typeface.text(14)).foregroundStyle(Palette.fog)
             .padding(.leading, EditorInset.leading).allowsHitTesting(false)
         }
         TextEditor(text: $model.newRequest)
@@ -167,8 +167,8 @@ struct NewTaskScreen: View {
         Spacer()
         Button(action: send) {
           Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-            .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 32, height: 32)
-            .background(Circle().fill(sendable ? Palette.black : Palette.soft))
+            .foregroundStyle(sendable ? Palette.onBrand : Palette.fog).frame(width: 32, height: 32)
+            .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
         }
         .buttonStyle(.tactile(.solid, radius: 16)).keyboardShortcut(.return, modifiers: .command)
         .disabled(!sendable).help("↩ to send and run, ⇧↩ for a new line").accessibilityLabel("Send and run")
@@ -229,7 +229,7 @@ struct NewTaskScreen: View {
       }
       .padding(.horizontal, 10).frame(height: 28)
       .overlay(
-        RoundedRectangle(cornerRadius: 8).strokeBorder(picking ? Palette.black : Palette.rule))
+        RoundedRectangle(cornerRadius: 8).strokeBorder(picking ? Palette.brand : Palette.rule))
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile)
@@ -378,7 +378,7 @@ private struct CreationThread: View {
         Spacer(minLength: 8)
         if stopping {
           HStack(spacing: 6) {
-            Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
+            Circle().strokeBorder(Palette.ink, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
               .frame(width: 8, height: 8)
             Text("Stopping").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
@@ -406,9 +406,9 @@ private struct CreationThread: View {
   // The message box stays where the task will use it; it opens once the task does.
   private var waitingBox: some View {
     HStack(spacing: 6) {
-      Text(chat ? "You can reply once it starts" : "You can reply once the worktree is ready").font(Typeface.text(13.5)).foregroundStyle(Palette.faint)
+      Text(chat ? "You can reply once it starts" : "You can reply once the worktree is ready").font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
       Spacer()
-      Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.faint)
+      Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.fog)
         .frame(width: 30, height: 30).background(Circle().fill(Palette.soft))
     }
     .padding(.leading, 16).padding(.trailing, 9).padding(.vertical, 12)
@@ -425,11 +425,10 @@ private struct CreationThread: View {
         if done {
           Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.fog)
         } else if now && !stopping {
-          // Lime marks what is happening now, as on the sidebar and trunk.
-          Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
-            .frame(width: 9, height: 9)
+          // The arc marks what is happening now, as on the sidebar and trunk.
+          Spinner(size: 9)
         } else {
-          Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
+          Circle().strokeBorder(Palette.fog, lineWidth: 1).frame(width: 8, height: 8)
         }
       }
       .frame(width: 14, height: 14)
@@ -486,7 +485,7 @@ private struct CrewPicker: View {
       // height change would move the tabs under the pointer.
       ScrollView {
         if model.crews == nil {
-          WorkingDot().frame(maxWidth: .infinity).padding(20)
+          Spinner(size: 12).frame(maxWidth: .infinity).padding(20)
         } else if tab == 0 {
           teamList
         } else {
@@ -524,7 +523,7 @@ private struct CrewPicker: View {
         } label: {
           HStack(spacing: 10) {
             Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-              .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.faint)
+              .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.fog)
             Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if team.reference.id == model.home?.default_team.id {
               DefaultTag()
@@ -572,7 +571,7 @@ private struct CrewPicker: View {
               Color.clear.frame(width: 14)
             } else {
               Image(systemName: checked ? "checkmark.square.fill" : "square")
-                .font(.system(size: 13)).foregroundStyle(checked ? Palette.black : Palette.faint)
+                .font(.system(size: 13)).foregroundStyle(checked ? Palette.black : Palette.fog)
                 .frame(width: 14)
             }
             if !isLead { RoleMark(symbol: role.definition.symbol, size: 14) } else { Color.clear.frame(width: 14) }
@@ -660,7 +659,7 @@ private struct NewRoleForm: View {
           Button { draft.symbol = symbol } label: {
             RoleMark(symbol: symbol, size: 14).frame(width: 26, height: 26)
               .overlay(
-                RoundedRectangle(cornerRadius: 6).strokeBorder(draft.symbol == symbol ? Palette.black : .clear))
+                RoundedRectangle(cornerRadius: 6).strokeBorder(draft.symbol == symbol ? Palette.brand : .clear))
               .contentShape(Rectangle())
           }
           .buttonStyle(.tactile)
@@ -670,13 +669,13 @@ private struct NewRoleForm: View {
       }
       TextField("Role name", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(13))
         .padding(.horizontal, 10).frame(height: 32)
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.black : Palette.rule))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.brand : Palette.rule))
         .focused($naming)
       ExecutionFields(capabilities: capabilities, model: $draft.model, effort: $draft.effort, speed: $draft.speed)
       ZStack(alignment: .topLeading) {
         if draft.instructions.isEmpty {
           Text("What this role does. For example: check keyboard navigation and color contrast, and list fixes by file and line.")
-            .font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.horizontal, 11).padding(.vertical, 8)
+            .font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.horizontal, 11).padding(.vertical, 8)
             .allowsHitTesting(false)
         }
         TextEditor(text: $draft.instructions).font(Typeface.text(12.5)).scrollContentBackground(.hidden)

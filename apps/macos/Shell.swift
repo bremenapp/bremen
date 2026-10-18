@@ -92,61 +92,56 @@ struct Sidebar: View {
         .padding(.horizontal, 8).padding(.top, 4)
       }
       ScrollView {
-        // One clock for every row's relative time.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-          LazyVStack(alignment: .leading, spacing: 1) {
-            ForEach(projects, id: \.self) { project in
-              let tasks = rows.filter { $0.project == project }
-              ProjectHeader(
-                path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
-                fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
-                rename: { model.renameProject(project, to: $0) },
-                hide: { model.setProjectHidden(project, true) }
-              )
-              .disabled(model.closing || model.busy)
-              ForEach(folded(project) ? [] : tasks) { task in
-                TaskRowView(
-                  task: task, selected: model.selected == task.id, unread: unread(task),
-                  live: model.selected == task.id ? running : nil,
-                  now: context.date, selection: selection
-                ) {
-                  markSeen(task)
-                  opened()
-                  model.openTask(task.id, prepare: !task.prepared)
-                }
-                .disabled(model.busy || model.closing)
+        LazyVStack(alignment: .leading, spacing: 1) {
+          ForEach(projects, id: \.self) { project in
+            let tasks = rows.filter { $0.project == project }
+            ProjectHeader(
+              path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
+              fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
+              rename: { model.renameProject(project, to: $0) },
+              hide: { model.setProjectHidden(project, true) }
+            )
+            .disabled(model.closing || model.busy)
+            ForEach(folded(project) ? [] : tasks) { task in
+              TaskRowView(
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                live: model.selected == task.id ? running : nil, selection: selection
+              ) {
+                markSeen(task)
+                opened()
+                model.openTask(task.id, prepare: !task.prepared)
               }
-            }
-            if !chats.isEmpty {
-              ProjectHeader(
-                path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
-                fold: { toggleFold(Self.chatsKey) }, newTask: newChat
-              )
-              .disabled(model.closing || model.busy)
-              ForEach(folded(Self.chatsKey) ? [] : chats) { task in
-                TaskRowView(
-                  task: task, selected: model.selected == task.id, unread: unread(task),
-                  live: model.selected == task.id ? running : nil,
-                  now: context.date, selection: selection
-                ) {
-                  markSeen(task)
-                  opened()
-                  model.openTask(task.id, prepare: !task.prepared)
-                }
-                .disabled(model.busy || model.closing)
-              }
-            }
-            hiddenRow
-            olderRow
-            if searching && !query.isEmpty && rows.isEmpty {
-              Text("No tasks match ‘\(query)’")
-                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-                .padding(.horizontal, 18).padding(.top, 12)
+              .disabled(model.busy || model.closing)
             }
           }
-          // The selection slides to the row the user picked.
-          .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
+          if !chats.isEmpty {
+            ProjectHeader(
+              path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
+              fold: { toggleFold(Self.chatsKey) }, newTask: newChat
+            )
+            .disabled(model.closing || model.busy)
+            ForEach(folded(Self.chatsKey) ? [] : chats) { task in
+              TaskRowView(
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                live: model.selected == task.id ? running : nil, selection: selection
+              ) {
+                markSeen(task)
+                opened()
+                model.openTask(task.id, prepare: !task.prepared)
+              }
+              .disabled(model.busy || model.closing)
+            }
+          }
+          hiddenRow
+          olderRow
+          if searching && !query.isEmpty && rows.isEmpty {
+            Text("No tasks match ‘\(query)’")
+              .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 18).padding(.top, 12)
+          }
         }
+        // The selection slides to the row the user picked.
+        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
         .padding(.bottom, 8)
       }
       HStack(spacing: 2) {
@@ -304,7 +299,7 @@ struct Sidebar: View {
           Button("Show \(model.projectName(project))") { model.setProjectHidden(project, false) }
         }
       } label: {
-        Text("\(hiddenProjects.count) hidden projects").font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
+        Text("\(hiddenProjects.count) hidden projects").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .padding(.horizontal, 18).padding(.top, 14)
@@ -366,7 +361,7 @@ private struct NavRow: View {
         Image(systemName: symbol).font(.system(size: 13)).frame(width: 15)
         Text(title).font(Typeface.text(13, selected ? .semibold : .regular))
         Spacer()
-        if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
+        if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
       }
       .foregroundStyle(selected ? Palette.black : Palette.ink).padding(.horizontal, 10).frame(height: 30)
       .background { if selected { RoundedRectangle(cornerRadius: 7).fill(Palette.sheet).elevation(.card) } }
@@ -457,9 +452,9 @@ private struct ProjectHeader: View {
         Button(action: fold) {
           HStack(spacing: 6) {
             Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
-              .foregroundStyle(Palette.faint).rotationEffect(.degrees(folded ? 0 : 90))
+              .foregroundStyle(Palette.fog).rotationEffect(.degrees(folded ? 0 : 90))
             Text(name).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog).lineLimit(1)
-            Text("\(count)").font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.faint)
+            Text("\(count)").font(Typeface.text(10.5)).monospacedDigit().foregroundStyle(Palette.fog)
             Spacer(minLength: 0)
           }
           .frame(height: 26).contentShape(Rectangle())
@@ -508,39 +503,28 @@ private struct ProjectHeader: View {
   }
 }
 
-// Two lines: the request, then what the task is doing or waiting for.
+// One line: the request and its mark. Opening the task shows the rest.
 struct TaskRowView: View {
   let task: TaskRow
   let selected: Bool
   let unread: Bool
   let live: (symbol: RoleSymbol, text: String)?
-  let now: Date
   let selection: Namespace.ID
   let open: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Button(action: open) {
-      HStack(alignment: .top, spacing: 10) {
-        StatusIcon(status: task.status).frame(width: 16, height: 19)
-        VStack(alignment: .leading, spacing: 1) {
-          HStack(spacing: 6) {
-            Text(Self.title(task)).font(Typeface.text(13, unread ? .semibold : .regular))
-              .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
-              .lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 0)
-            if let ago { Text(ago).font(Typeface.text(11.5)).foregroundStyle(Palette.faint) }
-          }
-          // A new status rolls the second line up with the glyph's spring; the
-          // running role's progress text changes in place.
-          ZStack(alignment: .leading) {
-            subline.font(Typeface.text(12)).lineLimit(1).truncationMode(.tail)
-              .id(StatusIcon.key(task.status)).transition(.push(from: .bottom))
-          }
-          .clipped()
-          .animation(reduceMotion ? nil : Motion.spring, value: StatusIcon.key(task.status))
+      HStack(spacing: 10) {
+        StatusIcon(status: task.status).frame(width: 16, height: 18)
+        Text(Self.title(task)).font(Typeface.text(13, unread ? .semibold : .regular))
+          .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
+          .lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 0)
+        // What a finished task produced, when there is a pull request to review.
+        if task.status?.kind == .done, let pullRequest {
+          Text("#\(pullRequest)").font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         }
       }
-      .padding(.horizontal, 10).padding(.vertical, 7)
+      .padding(.horizontal, 10).padding(.vertical, 6)
       .background {
         if selected {
           // The open task lifts off the paper like the sheet it opened.
@@ -552,7 +536,6 @@ struct TaskRowView: View {
     }
     .buttonStyle(.tactile(.row, radius: 9))
     .padding(.horizontal, 8)
-    .tip(StatusIcon.label(task.status))
     .accessibilityLabel(
       "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", unread" : "")")
   }
@@ -562,16 +545,6 @@ struct TaskRowView: View {
   }
   private var muted: Bool { task.status?.reason == .interrupted }
 
-  @ViewBuilder private var subline: some View {
-    if let live, task.status?.kind == .running {
-      HStack(spacing: 5) {
-        RoleMark(symbol: live.symbol, size: 12, color: Palette.ink)
-        Text(live.text).foregroundStyle(Palette.ink)
-      }
-    } else {
-      Text(liveText).foregroundStyle(Palette.fog)
-    }
-  }
   // Only facts the status carries; a question shows its own text.
   private var liveText: String {
     guard let status = task.status else { return "Not started" }
@@ -595,74 +568,33 @@ struct TaskRowView: View {
     else { return nil }
     return String(last)
   }
-  private var ago: String? {
-    guard let ms = task.last_activity_ms else { return nil }
-    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-    let minutes = Int(now.timeIntervalSince(date) / 60)
-    if minutes < 1 { return "Now" }
-    if minutes < 60 { return "\(minutes)m" }
-    if Calendar.current.isDate(date, inSameDayAs: now) { return "\(minutes / 60)h" }
-    if let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now),
-      Calendar.current.isDate(date, inSameDayAs: yesterday)
-    {
-      return "Yesterday"
-    }
-    return Stamp.day.string(from: date)
-  }
 }
 
 // One icon per task, grouped by what the user has to do.
 struct StatusIcon: View {
   let status: TaskStatus?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  // After the first render, a task that finishes draws its check.
-  @State private var appeared = false
-  // A state change swaps the glyph with a short spring; the first render and
+  // A state change swaps the light with a short spring; the first render and
   // unchanged polls do not animate.
   var body: some View {
     ZStack {
       glyph.id(key).transition(.scale(scale: 0.4).combined(with: .opacity))
     }
     .animation(reduceMotion ? nil : Motion.spring, value: key)
-    .onAppear { appeared = true }
   }
   private var key: String { Self.key(status) }
   static func key(_ status: TaskStatus?) -> String {
     "\(String(describing: status?.kind))|\(String(describing: status?.reason))"
   }
+  // A mark only when there is something to look at: an arc while work moves,
+  // amber for the user's turn, a red triangle for an error. Finished, stopped and
+  // waiting tasks show none; the tip says which, and an unseen result is bold.
   @ViewBuilder private var glyph: some View {
     switch status?.kind {
-    case .running:
-      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
-        .frame(width: 9, height: 9)
-    case .stopping:
-      Circle().strokeBorder(Palette.black, style: StrokeStyle(lineWidth: 1.2, dash: [2, 1.6]))
-        .frame(width: 9, height: 9)
-    case .responseNeeded:
-      Circle().fill(Palette.black).frame(width: 14, height: 14)
-        .overlay(
-          Image(systemName: responseSymbol).font(.system(size: 7.5, weight: .heavy))
-            .foregroundStyle(Palette.sheet))
-    case .waiting:
-      Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(Palette.fog)
-    case .stopped:
-      if status?.reason == .error {
-        Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Palette.red)
-      } else {
-        Image(systemName: "pause").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.fog)
-      }
-    case .done:
-      DrawnCheck(size: 12, weight: 1.8, draws: appeared)
-    case nil:
-      Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 8, height: 8)
-    }
-  }
-  private var responseSymbol: String {
-    switch status?.reason {
-    case .question: "questionmark"
-    case .limit: "gauge.with.dots.needle.67percent"
-    // Approvals and stop checks both wait for the user's OK.
-    default: "hand.raised.fill"
+    case .running, .stopping: Spinner()
+    case .responseNeeded: TurnDot()
+    case .stopped where status?.reason == .error: ProblemMark()
+    default: Color.clear.frame(width: 8, height: 8)
     }
   }
   static func label(_ status: TaskStatus?) -> String {
@@ -850,7 +782,7 @@ private struct UsagePopover: View {
             }
             Spacer()
             if let seen = usage.windows.map(\.observed_ms).max() {
-              Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+              Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.fog)
             }
           }
           ForEach(usage.windows, id: \.window) { window in
@@ -1096,16 +1028,16 @@ struct Composer: View {
       if stoppable && !sendable {
         Button { model.action(.cancel) } label: {
           Image(systemName: "stop.fill").font(.system(size: 10))
-            .foregroundStyle(Palette.sheet).frame(width: 30, height: 30)
-            .background(Circle().fill(Palette.black))
+            .foregroundStyle(Palette.onBrand).frame(width: 30, height: 30)
+            .background(Circle().fill(Palette.brand))
         }
         .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
         .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
       } else {
         Button(action: model.sendMessage) {
           Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-            .foregroundStyle(sendable ? Palette.sheet : Palette.faint).frame(width: 30, height: 30)
-            .background(Circle().fill(sendable ? Palette.black : Palette.soft))
+            .foregroundStyle(sendable ? Palette.onBrand : Palette.fog).frame(width: 30, height: 30)
+            .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
         }
         .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
         .disabled(!sendable).help("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
@@ -1185,8 +1117,8 @@ private struct OptionRow: View {
     Button(action: choose) {
       HStack(alignment: .top, spacing: 10) {
         Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
-          .foregroundStyle(option.recommended ? Palette.sheet : Palette.fog)
-          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.black : Palette.soft))
+          .foregroundStyle(option.recommended ? Palette.onBrand : Palette.fog)
+          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.brand : Palette.soft))
         VStack(alignment: .leading, spacing: 2) {
           Text(option.label).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
           if !option.description.isEmpty {
@@ -1196,16 +1128,16 @@ private struct OptionRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         if option.recommended {
-          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onLime)
+          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onBrand)
             .padding(.horizontal, 6).frame(height: 17)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.lime))
+            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brand))
         }
       }
       .padding(.horizontal, 10).padding(.vertical, 9)
       .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Palette.selection : Palette.sheet))
       .overlay(
         RoundedRectangle(cornerRadius: 10)
-          .strokeBorder(option.recommended ? Palette.black : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
+          .strokeBorder(option.recommended ? Palette.brand : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
       .contentShape(RoundedRectangle(cornerRadius: 10))
     }
     .buttonStyle(.plain)
@@ -1374,13 +1306,12 @@ private struct StopCard: View {
   @State private var showDetail = true
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
-      HStack(spacing: 10) {
-        Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
-          .overlay(Image(systemName: "hand.raised.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
-        Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold))
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("Stop check").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
+        Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
       }
       Text("Sitta couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
-        .font(Typeface.text(12.5)).foregroundStyle(Palette.Solid.secondary).padding(.leading, 34)
+        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.
@@ -1392,8 +1323,7 @@ private struct StopCard: View {
           }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.Solid.inset))
-        .padding(.leading, 34)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
       }
       HStack(spacing: 6) {
         Button("It stopped", action: confirm).buttonStyle(CardButton(primary: true))
@@ -1401,18 +1331,17 @@ private struct StopCard: View {
         Spacer()
         if detail != nil {
           Button(showDetail ? "Hide record" : "Show command record") { showDetail.toggle() }
-            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.Solid.muted)
+            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
       }
-      .disabled(!enabled).padding(.leading, 34)
+      .disabled(!enabled)
     }
-    .foregroundStyle(Palette.Solid.text)
     .padding(14)
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.Solid.fill))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
   }
   private func commands(_ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(detail).font(Typeface.mono(11)).foregroundStyle(Palette.Solid.detail)
+      Text(detail).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
         Button("Open command \(index + 1)") { inspect(reference) }
@@ -1430,12 +1359,13 @@ private struct ApprovalCard: View {
   let enabled: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
-      Circle().fill(Palette.Solid.text).frame(width: 24, height: 24)
-        .overlay(Image(systemName: "hand.raised.fill").font(.system(size: 10)).foregroundStyle(Palette.Solid.fill))
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Permission request").font(Typeface.text(13, .semibold))
-        Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.lime).lineLimit(4)
+      VStack(alignment: .leading, spacing: 6) {
+        Text("Permission request").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink).lineLimit(4)
           .textSelection(.enabled)
+          .padding(.horizontal, 8).padding(.vertical, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
       }
       Spacer(minLength: 8)
       HStack(spacing: 6) {
@@ -1443,9 +1373,8 @@ private struct ApprovalCard: View {
         Button("Deny", action: decline).buttonStyle(CardButton(primary: false))
       }.disabled(!enabled)
     }
-    .foregroundStyle(Palette.Solid.text)
     .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.Solid.fill))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
   }
 }
 
@@ -1454,11 +1383,11 @@ private struct CardButton: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(Typeface.text(12.5, .semibold))
-      .foregroundStyle(primary ? Palette.Solid.fill : Palette.Solid.text)
+      .foregroundStyle(primary ? Palette.onBrand : Palette.black)
       .padding(.horizontal, 14).frame(height: 30)
-      .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Palette.Solid.text : .clear))
+      .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Palette.brand : Palette.sheet))
       .overlay(
-        RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Palette.Solid.edge, lineWidth: 1.5)
+        RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Palette.rule, lineWidth: 1)
       )
       .opacity(configuration.isPressed ? 0.75 : 1)
   }

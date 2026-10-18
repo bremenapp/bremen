@@ -19,7 +19,7 @@ struct TrashScreen: View {
           Text("\(rows.count)\(model.trash?.tasks.count == 50 ? "+" : "")").font(Typeface.text(12.5))
             .monospacedDigit().foregroundStyle(Palette.fog)
         }
-        Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.faint)
+        Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.fog)
           .tip(Self.policy).accessibilityLabel(Self.policy)
       }
       content
@@ -35,7 +35,7 @@ struct TrashScreen: View {
   private var content: some View {
     VStack(alignment: .leading, spacing: 0) {
       if model.trash == nil {
-        WorkingDot().frame(maxWidth: .infinity, maxHeight: .infinity)
+        Spinner(size: 12).frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if rows.isEmpty {
         empty
       } else {

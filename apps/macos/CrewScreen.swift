@@ -238,7 +238,7 @@ private struct NameCard: View {
       TextField("Name", text: $text).textFieldStyle(.plain).font(Typeface.text(13))
         .padding(.horizontal, 10).frame(height: 32)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.black : Palette.rule))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.brand : Palette.rule))
         .focused($focused).onSubmit(done)
       HStack(spacing: 8) {
         Spacer()
@@ -287,7 +287,7 @@ private struct ListItem: View {
           .foregroundStyle(selected ? Palette.black : Palette.ink).lineLimit(1)
         if isDefault { DefaultTag() }
         Spacer(minLength: 6)
-        Text(detail).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.faint)
+        Text(detail).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
       }
       .padding(.horizontal, 10).frame(height: 30)
       .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Palette.selection : .clear))
@@ -298,11 +298,11 @@ private struct ListItem: View {
   }
 }
 
-// The crew new tasks start with. Lime stays reserved for work happening now.
+// The crew new tasks start with: a quiet label, since color marks status and actions.
 struct DefaultTag: View {
   var body: some View {
-    Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.Solid.text)
-      .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.Solid.fill))
+    Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+      .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.selection))
       .tip("Default crew for new tasks").accessibilityLabel("Default crew")
   }
 }
@@ -682,7 +682,7 @@ struct ModelCells: View {
     case .modelDefined:
       Text("Set by model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
     case nil:
-      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.leading, 8)
+      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
     }
   }
 
@@ -716,7 +716,7 @@ struct ModelCells: View {
       .accessibilityLabel("\(role) speed")
       .accessibilityValue(shown.speed?.label ?? "Not chosen")
     } else {
-      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint).padding(.leading, 8)
+      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 8)
     }
   }
 
@@ -771,7 +771,7 @@ private struct Cell<Content: View>: View {
     HStack(spacing: 6) {
       content
       Image(systemName: "chevron.up.chevron.down").font(.system(size: 7.5, weight: .semibold))
-        .foregroundStyle(Palette.faint).accessibilityHidden(true)
+        .foregroundStyle(Palette.fog).accessibilityHidden(true)
     }
     .font(Typeface.text(12.5))
     .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
@@ -821,7 +821,7 @@ private struct DeleteCrewDialog: View {
             } label: {
               HStack(spacing: 10) {
                 Circle().strokeBorder(
-                  replacement == other.reference.id ? Palette.black : Palette.faint,
+                  replacement == other.reference.id ? Palette.black : Palette.fog,
                   lineWidth: replacement == other.reference.id ? 5 : 1.5
                 ).frame(width: 16, height: 16)
                 Text(other.config.name).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
@@ -1027,7 +1027,7 @@ struct ExecutionFields: View {
                 Text(model.model).font(Typeface.text(12)).foregroundStyle(Palette.black).lineLimit(1)
                   .truncationMode(.middle)
               } else {
-                Text("Choose a model").font(Typeface.text(12.5)).foregroundStyle(Palette.faint)
+                Text("Choose a model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
               }
               Spacer(minLength: 4)
               Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
@@ -1076,7 +1076,7 @@ struct ExecutionFields: View {
       } label: {
         HStack {
           Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12.5))
-            .foregroundStyle(EffortText.text(effort) == nil ? Palette.faint : Palette.black)
+            .foregroundStyle(EffortText.text(effort) == nil ? Palette.fog : Palette.black)
           Spacer(minLength: 2)
           Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
         }
@@ -1088,7 +1088,7 @@ struct ExecutionFields: View {
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
     case nil:
-      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.faint)
+      Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         .boxed().opacity(0.5)
     }
@@ -1190,9 +1190,9 @@ private struct RepliesLine: View {
             .lineLimit(1).truncationMode(.middle)
         } else if let lead {
           ProviderMark(provider: lead.provider, size: 6).opacity(0.4)
-          Text(lead.model).foregroundStyle(Palette.faint).lineLimit(1).truncationMode(.middle)
+          Text(lead.model).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
         } else {
-          Text("Same as Lead").foregroundStyle(Palette.faint)
+          Text("Same as Lead").foregroundStyle(Palette.fog)
         }
       }
     }
@@ -1238,7 +1238,7 @@ private struct Field<Content: View>: View {
       HStack(spacing: 4) {
         Text(label).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
         if let tip {
-          Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
+          Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.fog).tip(tip)
             .accessibilityLabel(tip)
         }
       }
@@ -1257,9 +1257,9 @@ struct SoftButton: View {
   var body: some View {
     Button(action: action) {
       Text(title).font(Typeface.text(12.5, .medium))
-        .foregroundStyle(primary ? Palette.sheet : Palette.black)
+        .foregroundStyle(primary ? Palette.onBrand : Palette.black)
         .padding(.horizontal, 12).frame(height: 28)
-        .background(RoundedRectangle(cornerRadius: 7).fill(primary ? Palette.black : Palette.soft))
+        .background(RoundedRectangle(cornerRadius: 7).fill(primary ? Palette.brand : Palette.soft))
         .opacity(enabled ? 1 : 0.4)
     }
     .buttonStyle(.tactile)

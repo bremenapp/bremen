@@ -2,7 +2,7 @@ import SwiftUI
 
 // The nuthatch from the canvas ("chick", 64x64), with board 23's motion:
 // hovering tilts its head; clicking makes it hop, flap three times, wag its
-// tail, blink and drop lime seeds. On the new task screen it listens while the
+// tail, blink and drop seeds in the brand color. On the new task screen it listens while the
 // request is typed and takes off when it is sent (board 41). While waiting for a usage reset it swings
 // gently; that and the trunk's "now" ring are the app's only loops. Reduce
 // Motion keeps it still.
@@ -103,11 +103,11 @@ struct Mascot: View {
     withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { swing = true }
   }
 
-  // Three lime seeds that fall from the beak and fade.
+  // Three seeds in the brand color that fall from the beak and fade.
   private func seeds(_ t: CGFloat) -> some View {
     ZStack {
       ForEach(0..<3, id: \.self) { i in
-        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(.black, lineWidth: 0.8))
+        Circle().fill(Palette.brand).overlay(Circle().strokeBorder(.black, lineWidth: 0.8))
           .frame(width: size * 0.06, height: size * 0.06)
           .offset(
             x: -size * (0.42 + 0.08 * CGFloat(i)) * (0.6 + 0.4 * t),

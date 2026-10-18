@@ -87,7 +87,7 @@ struct TrunkView: View {
     case .user(let id, let text, let delivery):
       UserBubble(text: text, delivery: delivery, flight: id == lastUser ? UserBubble.flight(text) : "bubble-" + id)
     case .notice(_, let text):
-      TrunkKnot(fill: Palette.sheet, edge: Palette.faint) {
+      TrunkKnot(fill: Palette.sheet, edge: Palette.fog) {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
       }
     case .problem(_, let text):
@@ -95,7 +95,7 @@ struct TrunkView: View {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
     case .question(_, let text, let author):
-      TrunkKnot(fill: Palette.black, edge: Palette.black, alignTop: true) {
+      TrunkKnot(fill: Palette.Turn.fill, edge: Palette.Turn.edge, alignTop: true) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text("Question").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
           VStack(alignment: .leading, spacing: 4) {
@@ -244,11 +244,11 @@ private struct HandoffTarget: View {
   var body: some View {
     HStack(spacing: 5) {
       Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(Palette.faint)
+        .foregroundStyle(Palette.fog)
       if let symbol {
-        Circle().fill(live ? Palette.lime : Palette.sheet)
-          .overlay(Circle().strokeBorder(live ? Palette.onLime : Palette.fog, lineWidth: 1.2))
-          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.onLime : Palette.fog))
+        Circle().fill(Palette.sheet)
+          .overlay(Circle().strokeBorder(live ? Palette.trunk : Palette.fog, lineWidth: live ? 1.5 : 1.2))
+          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.trunk : Palette.fog))
           .frame(width: 16, height: 16)
       }
       Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -309,7 +309,7 @@ private struct BranchView: View {
             .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
         }
       }
-      .foregroundStyle(now ? Palette.lime : Palette.branch)
+      .foregroundStyle(now ? Palette.trunk : Palette.branch)
       .animation(reduceMotion ? nil : Motion.ease, value: now)
     }
     .overlay(alignment: .topLeading) {
@@ -348,9 +348,9 @@ private struct BranchView: View {
 
   private var mark: some View {
     // Only the working role stands out; finished ones fall back to the lines' tone.
-    Circle().fill(now ? Palette.lime : Palette.sheet)
-      .overlay(Circle().strokeBorder(now ? Palette.onLime : Palette.fog, lineWidth: 1.5))
-      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.onLime : Palette.fog))
+    Circle().fill(Palette.sheet)
+      .overlay(Circle().strokeBorder(now ? Palette.trunk : Palette.fog, lineWidth: now ? 2 : 1.5))
+      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.trunk : Palette.fog))
       .overlay(alignment: .bottomTrailing) {
         if branch.state == .done && branch.endReason == .completed {
           DoneBadge().offset(x: 4, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
@@ -420,8 +420,7 @@ private struct BlockList: View {
     switch spine {
     case .none: EmptyView()
     case .now:
-      Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.5))
-        .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
+      Circle().fill(Palette.trunk).frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
     case .done:
       Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.5))
         .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
@@ -591,13 +590,13 @@ private struct NoteMark: View {
       Circle().fill(Palette.sheet)
       switch kind {
       case .fact:
-        Circle().strokeBorder(Palette.faint, lineWidth: 1.5)
+        Circle().strokeBorder(Palette.fog, lineWidth: 1.5)
         Image(systemName: "checkmark").font(.system(size: 7, weight: .heavy)).foregroundStyle(Palette.ink)
       case .question:
         Circle().strokeBorder(Palette.ink, lineWidth: 2)
         Text("?").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       case .concern:
-        Circle().strokeBorder(Palette.faint, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
+        Circle().strokeBorder(Palette.fog, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
         Text("!").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
       }
     }
@@ -757,10 +756,10 @@ private struct CheckBlock: View {
 
   @ViewBuilder private var icon: some View {
     switch check.state {
-    case .running: Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2)).frame(width: 7, height: 7)
+    case .running: Spinner(size: 9, color: Palette.checkText)
     case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.checkText)
     case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.checkFailure)
-    case .cancelled: Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(Palette.checkMuted)
+    case .cancelled: Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(Palette.checkText)
     }
   }
   // Test counts are never parsed from output; show the result and the time only.
@@ -871,7 +870,7 @@ private struct FoldLine: View {
       if questions > 0 { CountChip(text: "Questions \(questions)", question: true) }
       Spacer(minLength: 8)
       Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(Palette.faint)
+        .foregroundStyle(Palette.fog)
     }
     .font(Typeface.text(12.5))
     .padding(.top, -8)
@@ -945,16 +944,16 @@ private struct Elapsed: View {
   }
 }
 
-// A lime ring that widens and fades from a role mark while output streams.
+// An arc that turns around a role mark while output streams.
 private struct NowRing: View {
-  @State private var spread = false
+  @State private var turning = false
   var body: some View {
-    Circle().strokeBorder(Palette.lime, lineWidth: 2)
-      .frame(width: Geometry.node, height: Geometry.node)
-      .scaleEffect(spread ? 1.6 : 1)
-      .opacity(spread ? 0 : 0.9)
+    Circle().trim(from: 0, to: 0.3)
+      .stroke(Palette.trunk, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+      .frame(width: Geometry.node + 8, height: Geometry.node + 8)
+      .rotationEffect(.degrees(turning ? 360 : 0))
       .onAppear {
-        withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) { spread = true }
+        withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { turning = true }
       }
       .allowsHitTesting(false)
   }
@@ -968,8 +967,7 @@ private struct LiveLine: View {
     // The pulsing node sits on the branch spine; the text aligns with the blocks.
     Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       .overlay(alignment: .leading) {
-        Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
-          .frame(width: 8, height: 8)
+        Spinner(size: 8)
           .scaleEffect(pulse ? 1.3 : 1)
           .offset(x: Geometry.branchX - Geometry.branchInset - 4)
       }
@@ -994,7 +992,7 @@ struct Chevron: View {
   let open: Bool
   var body: some View {
     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-      .foregroundStyle(Palette.faint)
+      .foregroundStyle(Palette.fog)
       .rotationEffect(.degrees(open ? 90 : 0))
   }
 }

@@ -49,14 +49,15 @@ struct ReviewLauncher: View {
             .transition(.scale(scale: 0.2).combined(with: .opacity))
         }
         if !facts.files.isEmpty {
-          Text("+\(facts.added)").foregroundStyle(Palette.Solid.added)
-          Text("−\(facts.deleted)").foregroundStyle(Palette.Solid.deleted)
+          Text("+\(facts.added)")
+          Text("−\(facts.deleted)")
         }
-        Image(systemName: "sidebar.right").font(.system(size: 12)).foregroundStyle(Palette.Solid.text)
+        Image(systemName: "sidebar.right").font(.system(size: 12))
       }
       .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
+      .foregroundStyle(Palette.onBrand)
       .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(Palette.Solid.fill).flight(ReviewLauncher.flight))
+      .background(Capsule().fill(Palette.brand).flight(ReviewLauncher.flight))
       .animation(reduceMotion ? nil : Motion.spring, value: facts.failed > 0)
       .contentShape(Capsule())
     }
@@ -85,7 +86,7 @@ struct TaskPane: View {
       HStack(spacing: 2) {
         slot(.changes, "Changes") {
           if !facts.files.isEmpty {
-            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Palette.Solid.added : Palette.added)
+            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Palette.onBrand : Palette.added)
           }
         }
         slot(.checks, "Checks") {
@@ -147,9 +148,9 @@ struct TaskPane: View {
         Text(title).font(Typeface.text(12.5, on ? .medium : .regular))
         badge().font(Typeface.text(11.5)).monospacedDigit()
       }
-      .foregroundStyle(on ? Palette.Solid.text : Palette.fog)
+      .foregroundStyle(on ? Palette.onBrand : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
-      .background { if on { Capsule().fill(Palette.Solid.fill).flight(ReviewLauncher.flight) } }
+      .background { if on { Capsule().fill(Palette.brand).flight(ReviewLauncher.flight) } }
       .contentShape(Capsule())
       .opacity(on || settled ? 1 : 0)
       .animation(
@@ -235,12 +236,12 @@ private struct FileRow: View {
             if let symbol = file.last_role?.symbol {
               RoleMark(symbol: symbol, size: 12, color: Palette.ink)
             } else {
-              Circle().fill(Palette.faint).frame(width: 3, height: 3)
+              Circle().fill(Palette.fog).frame(width: 3, height: 3)
             }
           }
           .frame(width: 16)
           .tip(authorTip)
-          (Text(folder).foregroundColor(Palette.faint)
+          (Text(folder).foregroundColor(Palette.fog)
             + Text((file.display_path as NSString).lastPathComponent)
             .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))
             .font(Typeface.text(12.5)).strikethrough(file.status == .deleted)
@@ -357,7 +358,7 @@ struct DiffView: View {
         Image(systemName: "ellipsis").font(.system(size: 9))
         Text(line.text).lineLimit(1)
       }
-      .foregroundStyle(Palette.faint)
+      .foregroundStyle(Palette.fog)
       .padding(.leading, 12).frame(height: 22)
     } else {
       HStack(spacing: 0) {
@@ -368,7 +369,7 @@ struct DiffView: View {
         Text(line.text.isEmpty ? " " : line.text).foregroundStyle(Palette.ink).fixedSize()
           .padding(.trailing, 12)
       }
-      .foregroundStyle(Palette.faint)
+      .foregroundStyle(Palette.fog)
       .frame(height: 18)
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       .background(
@@ -441,10 +442,10 @@ private struct CheckRow: View {
   }
   @ViewBuilder private var mark: some View {
     switch check.state {
-    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.added)
+    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
     case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.red)
-    case .running: WorkingDot()
-    case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Palette.faint)
+    case .running: Spinner(size: 12)
+    case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Palette.ink)
     }
   }
 }
