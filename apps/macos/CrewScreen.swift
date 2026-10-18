@@ -156,6 +156,17 @@ struct CrewScreen: View {
           MemberLine(
             model: model, team: team, member: lead, role: role(of: lead), place: others.isEmpty ? .alone : .lead,
             speed: showsSpeed, edit: { openEditor(role(of: lead)) }, remove: nil)
+          let base = role(of: lead)?.definition.conversation
+          RepliesLine(
+            capabilities: model.crews?.models ?? [], value: lead.conversation,
+            fallback: base, following: lead.inherits_role_conversation ?? true,
+            lead: lead.inherits_role_model ? role(of: lead)?.definition.model : lead.execution.model?.model,
+            trunk: !others.isEmpty, speed: showsSpeed, disabled: model.busy || role(of: lead) == nil
+          ) { next in
+            guard let id = lead.definition?.id else { return }
+            // Choosing the role's own value follows it again, like the other cells.
+            model.setCrewConversation(team, role: id, conversation: next == base ? nil : next)
+          }
         }
         ForEach(others) { member in
           MemberLine(
@@ -446,6 +457,17 @@ struct RoleTable: View {
         RoleLine(
           model: model, role: role, speed: speed, edit: edit.map { open in { open(role) } },
           delete: delete.map { confirm in { confirm(role) } })
+        if edit != nil, role.reference.id == model.leadRoleReference?.id {
+          RepliesLine(
+            capabilities: model.crews?.models ?? [], value: role.definition.conversation, fallback: nil,
+            following: role.definition.conversation == nil, lead: role.definition.model,
+            trunk: false, speed: speed, disabled: model.busy
+          ) { next in
+            var definition = role.definition
+            definition.conversation = next
+            model.updateRole(role, definition)
+          }
+        }
       }
     }
   }
@@ -1079,17 +1101,12 @@ private struct ConversationField: View {
   @Binding var value: ConversationModel?
 
   var body: some View {
-    Field(label: "Conversation model", tip: "Writes only replies and questions. A separate model adds one call per message") {
+    Field(label: "Replies", tip: RepliesLine.tip) {
       Menu {
-        Button("Same as decision model") { value = nil }
+        Button("Same as Lead") { value = nil }
         Divider()
         ModelMenuItems(capabilities: capabilities, checked: value?.model) { capability in
-            let effort: Effort =
-              switch capability.effort {
-              case .modelDefined: .modelDefined
-              case .levels(let values): .level(values.contains("medium") ? "medium" : values.first ?? "medium")
-              }
-            value = ConversationModel(model: capability.model, effort: effort)
+          value = ConversationModel(model: capability.model, effort: RepliesLine.effort(capability))
         }
       } label: {
         HStack(spacing: 8) {
@@ -1098,7 +1115,7 @@ private struct ConversationField: View {
             Text(value.model.model).font(Typeface.text(12.5)).foregroundStyle(Palette.black)
             if let effort = EffortText.text(value.effort) { Tag(text: effort) }
           } else {
-            Text("Same as decision model").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+            Text("Same as Lead").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
           }
           Spacer(minLength: 4)
           Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
@@ -1106,6 +1123,106 @@ private struct ConversationField: View {
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
       .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
+    }
+  }
+}
+
+// The Lead's Replies model, as a row under the Lead: it is not a role, has no
+// branch and never runs on its own. Empty means the Lead writes its own
+// replies and no call is added, shown as the Lead's model, faded.
+private struct RepliesLine: View {
+  static let tip = "Writes only questions and replies from the Lead's decisions. A separate model adds one call per message."
+  let capabilities: [ModelCapability]
+  let value: ConversationModel?
+  // What the row falls back to: the Lead role's own Replies model, if any.
+  let fallback: ConversationModel?
+  let following: Bool
+  let lead: ModelIdentity?
+  let trunk: Bool
+  let speed: Bool
+  let disabled: Bool
+  let commit: (ConversationModel?) -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Group {
+        if trunk {
+          Path { p in
+            p.move(to: CGPoint(x: 14, y: 0))
+            p.addLine(to: CGPoint(x: 14, y: 30))
+          }
+          .stroke(Palette.trunk, lineWidth: 2)
+        } else {
+          Color.clear
+        }
+      }
+      .frame(width: TableHead.mark, height: 30)
+      HStack(spacing: 6) {
+        Image(systemName: "bubble.left").font(.system(size: 11))
+        Text("Replies").font(Typeface.text(12.5))
+      }
+      .foregroundStyle(Palette.fog).padding(.leading, 8)
+      .frame(maxWidth: .infinity, alignment: .leading).tip(Self.tip)
+      modelMenu.frame(width: ModelCells.modelWidth, alignment: .leading)
+      effortCell.frame(width: ModelCells.effortWidth, alignment: .leading)
+      if speed { Color.clear.frame(width: ModelCells.speedWidth) }
+      Color.clear.frame(width: 28 + 8)
+    }
+    .padding(.horizontal, 8).frame(height: 30)
+    .disabled(disabled)
+    .accessibilityElement(children: .contain)
+  }
+
+  private var modelMenu: some View {
+    Menu {
+      Button { commit(nil) } label: {
+        Checked(on: following, title: fallback.map { "Role default (\($0.model.model))" } ?? "Same as Lead")
+      }
+      Divider()
+      ModelMenuItems(capabilities: capabilities, checked: following ? nil : value?.model) { capability in
+        commit(ConversationModel(model: capability.model, effort: Self.effort(capability)))
+      }
+    } label: {
+      Cell {
+        if let value {
+          ProviderMark(provider: value.model.provider, size: 6)
+          Text(value.model.model).foregroundStyle(following ? Palette.fog : Palette.black)
+            .lineLimit(1).truncationMode(.middle)
+        } else if let lead {
+          ProviderMark(provider: lead.provider, size: 6).opacity(0.4)
+          Text(lead.model).foregroundStyle(Palette.faint).lineLimit(1).truncationMode(.middle)
+        } else {
+          Text("Same as Lead").foregroundStyle(Palette.faint)
+        }
+      }
+    }
+    .cellMenu()
+    .accessibilityLabel("Replies model")
+    .accessibilityValue(value?.model.model ?? "Same as Lead")
+  }
+
+  @ViewBuilder private var effortCell: some View {
+    if let value, case .levels(let levels)? = capabilities.first(where: { $0.model == value.model })?.effort {
+      Menu {
+        ForEach(levels, id: \.self) { level in
+          Button { commit(ConversationModel(model: value.model, effort: .level(level))) } label: {
+            Checked(on: value.effort == .level(level), title: level)
+          }
+        }
+      } label: {
+        Cell { Text(EffortText.text(value.effort) ?? "").foregroundStyle(following ? Palette.fog : Palette.black) }
+      }
+      .cellMenu().accessibilityLabel("Replies effort")
+    } else {
+      Color.clear.frame(height: 1)
+    }
+  }
+
+  // Replies start at medium where the model offers effort levels.
+  static func effort(_ capability: ModelCapability) -> Effort {
+    switch capability.effort {
+    case .modelDefined: .modelDefined
+    case .levels(let values): .level(values.contains("medium") ? "medium" : values.first ?? "medium")
     }
   }
 }

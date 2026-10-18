@@ -1045,6 +1045,13 @@ final class AppModel: ObservableObject {
     ) { _ in self.crewEdited() }
   }
 
+  // nil follows the Lead role's own Replies model again.
+  func setCrewConversation(_ team: ExecutionSnapshot, role: Int64, conversation: ConversationModel?) {
+    submit(NativeRequests.SetRoleConversation(expected: team.reference, role: role, conversation: conversation)) { _ in
+      self.crewEdited()
+    }
+  }
+
   // Saved crews and roles for the new-task picker; read when the picker opens.
   @Published private(set) var crews: CrewsReply?
   func loadCrews() {
