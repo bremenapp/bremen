@@ -946,35 +946,22 @@ private struct Elapsed: View {
 
 // An arc that turns around a role mark while output streams.
 private struct NowRing: View {
-  @State private var turning = false
   var body: some View {
-    Circle().trim(from: 0, to: 0.3)
-      .stroke(Palette.trunk, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+    TurningArc(length: 0.3, lineWidth: 2, period: 1, color: Palette.trunk, moving: true)
       .frame(width: Geometry.node + 8, height: Geometry.node + 8)
-      .rotationEffect(.degrees(turning ? 360 : 0))
-      .onAppear {
-        withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { turning = true }
-      }
       .allowsHitTesting(false)
   }
 }
 
 private struct LiveLine: View {
   let text: String
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var pulse = false
   var body: some View {
     // The pulsing node sits on the branch spine; the text aligns with the blocks.
     Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       .overlay(alignment: .leading) {
-        Spinner(size: 8)
-          .scaleEffect(pulse ? 1.3 : 1)
+        Spinner(size: 8, pulse: true)
           .offset(x: Geometry.branchX - Geometry.branchInset - 4)
       }
-    .onAppear {
-      guard !reduceMotion else { return }
-      withAnimation(.easeOut(duration: 0.8).repeatForever()) { pulse = true }
-    }
   }
 }
 
