@@ -909,6 +909,29 @@ struct CLICompatibility: Codable, Equatable, Sendable {
   let status: Status
   let tested_versions: [String]
 }
+// Model catalogs come from the installed CLI and its account, not the provider's
+// app. missing_model_reason = cli_version_and_account explains that boundary;
+// it does not prove that an absent model is unavailable on every CLI version.
+// source is codex_model_list, claude_initialize, or antigravity_models.
+// observed=false means connection checks stopped before reading model rows.
+// excluded contains per-model decisions: invalid_metadata, unresolved_alias,
+// disabled_by_cli, hidden_by_cli, unsupported_provider, no_supported_effort,
+// conflicting_metadata, or not_enabled_in_sitta (reconnection preserves existing
+// model permissions). A nil model means the row had no safe model token.
+// Exclusions describe rejected rows; another valid row may have the same ID.
+// Selection uses the returned catalog. These diagnostics grant no permissions.
+// Failure responses may carry this evidence without successful compatibility.
+// Older hosts omit model_catalog; do not infer a complete catalog in that case.
+struct CLIModelCatalog: Decodable, Sendable {
+  struct Exclusion: Decodable, Sendable {
+    let model: String?
+    let reason: String
+  }
+  let source: String
+  let observed: Bool
+  let missing_model_reason: String
+  let excluded: [Exclusion]
+}
 struct CLIConnectionProgress: Decodable, Sendable {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
@@ -927,6 +950,7 @@ struct CLIConnectionProgress: Decodable, Sendable {
   let executable: String?
   let cli_version: String?
   var compatibility: CLICompatibility? = nil
+  var model_catalog: CLIModelCatalog? = nil
   let error: String?
   let inheritance: [CLIInheritance]
 }
@@ -1122,6 +1146,7 @@ struct ConnectionReply: Decodable, Sendable {
   // Synchronous Connect returns the same verified evidence as BeginConnection.
   let cli_version: String?
   let compatibility: CLICompatibility?
+  var model_catalog: CLIModelCatalog? = nil
 }
 struct ShutdownReply: Decodable, Sendable {
   let stopped: Bool

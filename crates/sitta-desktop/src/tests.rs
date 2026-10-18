@@ -1011,6 +1011,19 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_capabilities_verified".into(),
         connection_result(&mut connection_host)?,
     );
+    connection_fixture.mode(FixtureProvider::Codex, "mixed-models")?;
+    connection_host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_model_excluded".into(),
+        connection_result(&mut connection_host)?,
+    );
     connection_fixture.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
@@ -5044,5 +5057,55 @@ fn conversation_contract_replies() -> Result<BTreeMap<String, Value>> {
 #[test]
 fn crew_conversation_native_requests_override_and_restore_inheritance() -> Result<()> {
     conversation_contract_replies()?;
+    Ok(())
+}
+
+#[test]
+fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
+    let catalog = serde_json::to_value(&host.settings.catalog)?;
+    p.mode(FixtureProvider::Codex, "new-models")?;
+    host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let done = connection_result(&mut host)?;
+    assert_eq!(done["connection"]["stage"], "connected");
+    assert_eq!(
+        done["connection"]["model_catalog"]["excluded"],
+        json!([
+            {"model":"new-model", "reason":"not_enabled_in_sitta"}
+        ])
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    p.mode(FixtureProvider::Codex, "new-only-models")?;
+    host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let failed = connection_result(&mut host)?;
+    assert_eq!(failed["connection"]["stage"], "failed");
+    assert_eq!(
+        failed["connection"]["model_catalog"],
+        done["connection"]["model_catalog"]
+    );
+    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
+    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    assert!(!host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .join("turn-requests")
+        .exists());
     Ok(())
 }

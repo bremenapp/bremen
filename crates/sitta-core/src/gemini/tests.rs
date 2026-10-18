@@ -55,6 +55,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = GeminiDiscovery {
+        model_catalog: crate::providers::Provider::Gemini.model_catalog(),
         cli_version: CLI_VERSION.into(),
         executable: root.path().join("must-not-launch"),
         account: a.model.account.clone(),
@@ -88,6 +89,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = GeminiDiscovery {
+            model_catalog: crate::providers::Provider::Gemini.model_catalog(),
             cli_version: CLI_VERSION.into(),
             executable: root.path().join("must-not-launch"),
             account: a.model.account.clone(),
@@ -1607,4 +1609,29 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
     tx.rollback().unwrap();
     p.send(SessionFixture::result(1, true)).unwrap();
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn model_catalog_keeps_gemini_rows_when_another_row_is_invalid() {
+    use crate::providers::ModelExclusionReason as Reason;
+    let frames = [
+        json!("Fetching available models..."),
+        json!("gemini-flash\tFlash"),
+        json!("gemini-flash\tDuplicate"),
+        json!("gemini-invalid/id\tInvalid"),
+        json!("claude-sonnet\tClaude"),
+        json!("private@example.test"),
+        json!(null),
+    ];
+    let (models, report) = protocol::model_catalog(&frames).unwrap();
+    assert_eq!(models, ["gemini-flash"]);
+    assert!(report
+        .excluded
+        .iter()
+        .any(|e| e.reason == Reason::UnsupportedProvider));
+    assert!(report
+        .excluded
+        .iter()
+        .any(|e| e.reason == Reason::InvalidMetadata));
+    assert!(!serde_json::to_string(&report).unwrap().contains("private@"));
 }

@@ -476,6 +476,7 @@ pub struct ClaudeDiscovery {
     pub account: String,
     pub plan: String,
     pub models: Vec<ClaudeModel>,
+    pub model_catalog: crate::providers::ModelCatalogDiagnostics,
     pub quota: ClaudeQuota,
     fast_models: BTreeMap<String, FastAvailability>,
     pub allow_credits: bool,
@@ -569,7 +570,7 @@ impl ClaudeDiscovery {
     ) -> Result<Self> {
         let mut spec = command(executable, None, None)?;
         apply_profile(&mut spec, profile);
-        let check = crate::providers::compatibility::Check::version(
+        let mut check = crate::providers::compatibility::Check::version(
             crate::providers::Provider::Claude,
             spec.clone(),
             workspace,
@@ -605,7 +606,9 @@ impl ClaudeDiscovery {
             protocol::account(&init),
         )?;
         progress(crate::providers::ConnectionStage::LoadingModels);
-        let models = check.require("model catalog", protocol::models(&init))?;
+        let (models, model_catalog) =
+            check.require("model catalog", protocol::model_catalog(&init))?;
+        check.record_catalog(&model_catalog);
         let hooks = check.require(
             "hook isolation",
             wire.call("get_hooks_listing", json!({}), wire::metadata),
@@ -714,8 +717,8 @@ impl ClaudeDiscovery {
                 );
             }
         }
-        Ok(Self {
-            cli_version: check.version,
+        let mut discovery = Self {
+            cli_version: check.version.clone(),
             fast_models,
             allow_credits,
             executable: executable.into(),
@@ -723,8 +726,23 @@ impl ClaudeDiscovery {
             account,
             plan,
             models,
+            model_catalog,
             quota,
-        })
+        };
+        let conflicts = discovery.model_catalog.conflicts(&discovery.capabilities());
+        discovery
+            .models
+            .retain(|model| !conflicts.contains(&model.model));
+        check.record_catalog(&discovery.model_catalog);
+        check.require(
+            "usable model catalog",
+            if discovery.models.is_empty() {
+                Err(anyhow::anyhow!("No usable Claude models"))
+            } else {
+                Ok(())
+            },
+        )?;
+        Ok(discovery)
     }
 }
 pub struct ClaudeAttempt {

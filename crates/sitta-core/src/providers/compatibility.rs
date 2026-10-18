@@ -1,5 +1,5 @@
 //! Connection evidence describes this executable, not a version-based grant.
-use super::Provider;
+use super::{ModelCatalogDiagnostics, Provider};
 use crate::{provider_io::JsonLines, supervisor::ProcessCommand};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,7 @@ impl Provider {
 #[derive(Debug)]
 pub struct CompatibilityError {
     pub version: String,
+    pub model_catalog: ModelCatalogDiagnostics,
     provider: Provider,
     feature: &'static str,
 }
@@ -73,12 +74,14 @@ impl std::error::Error for CompatibilityError {}
 pub(crate) struct Check {
     provider: Provider,
     pub version: String,
+    model_catalog: ModelCatalogDiagnostics,
 }
 impl Check {
     pub fn new(provider: Provider, version: &str) -> Self {
         Self {
             provider,
             version: version_token(version).unwrap_or("unknown").into(),
+            model_catalog: provider.model_catalog(),
         }
     }
 
@@ -87,10 +90,15 @@ impl Check {
             CompatibilityError {
                 provider: self.provider,
                 version: self.version.clone(),
+                model_catalog: self.model_catalog.clone(),
                 feature,
             }
             .into()
         })
+    }
+
+    pub fn record_catalog(&mut self, catalog: &ModelCatalogDiagnostics) {
+        self.model_catalog = catalog.clone();
     }
 
     pub fn version(provider: Provider, mut spec: ProcessCommand, workspace: &Path) -> Result<Self> {

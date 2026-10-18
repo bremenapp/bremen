@@ -533,14 +533,31 @@ pub(super) fn display_bucket(value: &Value, now: i64) -> Vec<UsageWindow> {
         .collect()
 }
 
-pub(super) fn models(value: &Value) -> Result<Vec<CodexModel>> {
-    value
+pub(super) fn models(
+    value: &Value,
+) -> Result<(Vec<CodexModel>, crate::providers::ModelCatalogDiagnostics)> {
+    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
+    let items = value
         .get("data")
         .and_then(Value::as_array)
-        .context("Codex model catalog is unavailable")?
-        .iter()
-        .filter(|v| v.get("hidden").and_then(Value::as_bool) != Some(true))
-        .map(|v| {
+        .context("Codex model catalog is unavailable")?;
+    ensure!(items.len() <= 10_000, "Codex model catalog is too large");
+    let mut report = Provider::Codex.model_catalog();
+    report.observed = true;
+    let mut models = Vec::new();
+    for v in items {
+        let id = v.get("model").and_then(Value::as_str);
+        if v.get("hidden").and_then(Value::as_bool) == Some(true) {
+            report.exclude(id, Reason::HiddenByCli);
+            continue;
+        }
+        let parsed = (|| -> Result<CodexModel> {
+            let model = text(v, "model")?;
+            ensure!(valid_model_token(model), "Invalid Codex model ID");
+            ensure!(
+                v.get("hidden").is_none_or(Value::is_boolean),
+                "Invalid Codex model visibility"
+            );
             let efforts = v
                 .get("supportedReasoningEfforts")
                 .and_then(Value::as_array)
@@ -548,23 +565,47 @@ pub(super) fn models(value: &Value) -> Result<Vec<CodexModel>> {
                 .iter()
                 .map(|e| text(e, "reasoningEffort").map(String::from))
                 .collect::<Result<Vec<_>>>()?;
+            let default_effort = text(v, "defaultReasoningEffort")?.to_owned();
+            ensure!(
+                !efforts.is_empty()
+                    && efforts.iter().all(|s| !s.trim().is_empty())
+                    && efforts
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == efforts.len()
+                    && efforts.contains(&default_effort),
+                "Invalid Codex model efforts"
+            );
+            let mut service_tiers: Vec<String> = v
+                .get("serviceTiers")
+                .and_then(Value::as_array)
+                .map(|tiers| {
+                    tiers
+                        .iter()
+                        .filter_map(|t| t.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Catalog pages can reorder tiers without changing capability.
+            service_tiers.sort_unstable();
+            service_tiers.dedup();
             Ok(CodexModel {
-                model: text(v, "model")?.into(),
+                model: model.into(),
                 efforts,
-                default_effort: text(v, "defaultReasoningEffort")?.into(),
-                service_tiers: v
-                    .get("serviceTiers")
-                    .and_then(Value::as_array)
-                    .map(|tiers| {
-                        tiers
-                            .iter()
-                            .filter_map(|t| t.get("id").and_then(Value::as_str).map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                default_effort,
+                service_tiers,
             })
-        })
-        .collect()
+        })();
+        match parsed {
+            Ok(model) if model.efforts.iter().all(|e| e == "ultra") => {
+                report.exclude(id, Reason::NoSupportedEffort)
+            }
+            Ok(model) => models.push(model),
+            Err(_) => report.exclude(id, Reason::InvalidMetadata),
+        }
+    }
+    Ok((models, report))
 }
 
 pub(super) fn usage(thread: &str, model: &str, value: &Value) -> Result<Usage> {

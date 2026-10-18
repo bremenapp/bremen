@@ -753,7 +753,8 @@ impl AppHost {
         self.settings = next;
         Ok(
             json!({ "home": self.home(None)?, "observations": observations,
-            "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility() }),
+            "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility(),
+            "model_catalog": discovery.model_catalog() }),
         )
     }
 
@@ -821,13 +822,15 @@ impl AppHost {
                 .policy
                 .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         )?;
-        self.accept_reconnection(client, &discovery)
+        let mut model_catalog = discovery.model_catalog().clone();
+        self.accept_reconnection(client, &discovery, &mut model_catalog)
     }
 
     fn accept_reconnection(
         &mut self,
         client: Client,
         discovery: &sitta_core::providers::Discovery,
+        model_catalog: &mut sitta_core::providers::ModelCatalogDiagnostics,
     ) -> Result<()> {
         ensure!(
             !self.runtime.has_active_work(),
@@ -860,11 +863,21 @@ impl AppHost {
         next.catalog
             .retain(|m| m.model.provider != provider || m.model.account != account);
         next.catalog.extend(catalog.into_iter().filter(|m| {
-            next.runtime
+            let enabled = next
+                .runtime
                 .policy
                 .models
                 .iter()
-                .any(|p| p.model == m.model)
+                .any(|p| p.model == m.model);
+            if !enabled {
+                model_catalog
+                    .excluded
+                    .push(sitta_core::providers::ModelExclusion {
+                        model: Some(m.model.model.clone()),
+                        reason: sitta_core::providers::ModelExclusionReason::NotEnabledInSitta,
+                    });
+            }
+            enabled
         }));
         ensure!(
             next.catalog
@@ -1087,16 +1100,22 @@ impl AppHost {
         };
         let mut version = None;
         let mut compatibility = None;
+        let mut model_catalog = None;
         let result = result.and_then(|connected| {
             ensure!(!self.connection.cancelled(), "Account connection cancelled");
             version = Some(connected.discovery.cli_version().to_owned());
             compatibility = Some(connected.discovery.compatibility());
+            model_catalog = Some(connected.discovery.model_catalog().clone());
             ensure!(
                 connected.pending.policy_revision == self.settings.runtime.policy.revision,
                 "Usage or billing settings changed during verification. Connect again."
             );
             if connected.pending.preserve_policy {
-                self.accept_reconnection(connected.client, &connected.discovery)
+                let mut report = connected.discovery.model_catalog().clone();
+                let result =
+                    self.accept_reconnection(connected.client, &connected.discovery, &mut report);
+                model_catalog = Some(report);
+                result
             } else {
                 self.accept_connection(
                     connected.client,
@@ -1107,7 +1126,8 @@ impl AppHost {
                 .map(drop)
             }
         });
-        self.connection.finish(&result, version, compatibility);
+        self.connection
+            .finish(&result, version, compatibility, model_catalog);
     }
 
     fn set_account_credits(

@@ -1,6 +1,11 @@
 //! The supported CLI adapters and their shared application boundary.
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
+pub(crate) mod catalog;
 pub(crate) mod compatibility;
+pub use catalog::{
+    MissingModelReason, ModelCatalogDiagnostics, ModelCatalogSource, ModelExclusion,
+    ModelExclusionReason,
+};
 mod inheritance;
 pub use compatibility::{CLICompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
@@ -252,6 +257,14 @@ impl Discovery {
             Self::Gemini(_) => Provider::Gemini,
         };
         provider.compatibility(self.cli_version())
+    }
+
+    pub fn model_catalog(&self) -> &ModelCatalogDiagnostics {
+        match self {
+            Self::Codex(d) => &d.model_catalog,
+            Self::Claude(d) => &d.model_catalog,
+            Self::Gemini(d) => &d.model_catalog,
+        }
     }
 
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {

@@ -90,9 +90,10 @@ int main(int argc, char **argv) {
     snprintf(marker, sizeof(marker), "%s/quota-high", root);
     fprintf(stderr, "I1001 00:00:00.000001 123 server_oauth.go:%d] applyAuthResult: email=fixture@example.test, authMethod=%s, quotaProject=\n", !strcmp(mode, "version-1.4.0") ? 224 : 198, !strcmp(mode, "api-auth") ? "api" : "consumer");
     if (!strcmp(argv[argc - 1], "models")) {
-        puts("gemini-fixture\tOffline fixture");
+        if (strcmp(mode, "all-invalid-models")) puts("gemini-fixture\tOffline fixture");
         if (!strcmp(mode, "duplicate-models")) puts("gemini-fixture\tSame model, another display label");
-        if (!strcmp(mode, "invalid-models")) puts("gemini-invalid/id\tInvalid identifier");
+        if (!strcmp(mode, "invalid-models") || !strcmp(mode, "mixed-models") || !strcmp(mode, "all-invalid-models")) puts("gemini-invalid/id\tInvalid identifier");
+        if (!strcmp(mode, "mixed-models")) puts("claude-fixture\tOther provider");
         return 0;
     }
     if (prompt && !strcmp(prompt, "/config")) {

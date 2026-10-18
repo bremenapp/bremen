@@ -381,33 +381,17 @@ impl Profile {
             value["command"]["data"].clone(),
         ))
     }
-    pub fn models(&self) -> Result<(String, Vec<String>)> {
+    pub fn models(
+        &self,
+    ) -> Result<(
+        String,
+        Vec<String>,
+        crate::providers::ModelCatalogDiagnostics,
+    )> {
         let (account, frames) = self.read(&["models".into()], true, true)?;
-        let mut models = Vec::new();
-        for value in frames {
-            let line = value.as_str().context("Invalid Gemini model list")?;
-            if line.is_empty() || line == "Fetching available models..." {
-                continue;
-            }
-            let (id, _) = line
-                .split_once('\t')
-                .context("The Gemini model list format changed")?;
-            if id.starts_with("gemini-") {
-                ensure!(
-                    id.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c)),
-                    "Invalid Gemini model identity"
-                );
-                if !models.iter().any(|m| m == id) {
-                    models.push(id.into());
-                }
-            }
-        }
-        ensure!(!models.is_empty(), "The Gemini model list is missing");
-        Ok((
-            account.context("Could not verify the Gemini model query account")?,
-            models,
-        ))
+        let account = account.context("Could not verify the Gemini model query account")?;
+        let (models, report) = protocol::model_catalog(&frames)?;
+        Ok((account, models, report))
     }
     fn read(
         &self,

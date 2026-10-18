@@ -132,6 +132,8 @@ impl Discovery {
     fn policy(&self, client: &Client) -> Policy {
         let assignment = self.assignment(client);
         // Explicit test policy, not a product default or an exact spending cap.
+        // Handoff checks allow time for subprocess startup on every provider;
+        // quota expiry is tested separately with deliberately stale observations.
         Policy {
             account_credits: Default::default(),
             revision: "provider-handoff-fixture".into(),
@@ -146,11 +148,7 @@ impl Discovery {
                         continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
-                        max_age_ms: if client.provider == Provider::Gemini {
-                            2_000
-                        } else {
-                            60_000
-                        },
+                        max_age_ms: 60_000,
                     })
                     .collect(),
             }],

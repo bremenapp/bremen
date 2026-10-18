@@ -157,6 +157,7 @@ pub struct GeminiDiscovery {
     executable: PathBuf,
     pub account: String,
     pub models: Vec<String>,
+    pub model_catalog: crate::providers::ModelCatalogDiagnostics,
     pub quota: GeminiQuota,
 }
 impl GeminiDiscovery {
@@ -193,7 +194,7 @@ impl GeminiDiscovery {
         let mut profile = Profile::with_credits(executable, allow_credits)?;
         let cli_version = Check::new(Provider::Gemini, "unknown")
             .require("CLI version metadata", profile.version())?;
-        let check = Check::new(Provider::Gemini, &cli_version);
+        let mut check = Check::new(Provider::Gemini, &cli_version);
         let (account, settings) = check.require(
             "subscription account identity and configuration metadata",
             profile.metadata("config"),
@@ -204,8 +205,17 @@ impl GeminiDiscovery {
         )?;
         let settings_at = now()?;
         progress(crate::providers::ConnectionStage::LoadingModels);
-        let (model_account, models) =
+        let (model_account, models, model_catalog) =
             check.require("account-bound model catalog", profile.models())?;
+        check.record_catalog(&model_catalog);
+        check.require(
+            "usable model catalog",
+            if models.is_empty() {
+                Err(anyhow::anyhow!("No usable Gemini models"))
+            } else {
+                Ok(())
+            },
+        )?;
         check.require(
             "stable account identity",
             if model_account == account {
@@ -254,6 +264,7 @@ impl GeminiDiscovery {
             executable: executable.canonicalize()?,
             account,
             models,
+            model_catalog,
             quota,
         })
     }
