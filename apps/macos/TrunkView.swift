@@ -46,8 +46,8 @@ struct TrunkView: View {
             ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
           }
           .background(alignment: .topLeading) {
-            Rectangle().fill(Palette.trunk).frame(width: 2)
-              .padding(.leading, Geometry.trunkX - 1)
+            Rectangle().fill(Palette.branch).frame(width: 1.5)
+              .padding(.leading, Geometry.trunkX - 0.75)
           }
         }
       }
@@ -135,40 +135,20 @@ private struct TrunkKnot<Content: View>: View {
       .padding(.leading, Geometry.leadInset)
       .frame(minHeight: 22)
       .overlay(alignment: alignTop ? .topLeading : .leading) {
-        Circle().fill(fill).overlay(Circle().strokeBorder(edge, lineWidth: 2.5))
-          .frame(width: 14, height: 14)
-          .offset(x: Geometry.trunkX - 7, y: alignTop ? 3 : 0)
+        Circle().fill(fill).overlay(Circle().strokeBorder(edge, lineWidth: 1.5))
+          .frame(width: 11, height: 11)
+          .offset(x: Geometry.trunkX - 5.5, y: alignTop ? 4 : 0)
       }
   }
 }
 
+// The Lead's mark on the trunk: a thin ring, so the lines stay behind the text.
 private struct LeadNode: View {
-  var checked = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 2))
-      .overlay(RoleMark(symbol: .compass, size: 11, weight: 1.7, color: Palette.trunk))
-      .overlay(alignment: .bottomTrailing) {
-        if checked {
-          DoneBadge().offset(x: 4, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
-        }
-      }
+      .overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.2))
+      .overlay(RoleMark(symbol: .compass, size: 11, color: Palette.ink))
       .frame(width: Geometry.node, height: Geometry.node)
-      .animation(reduceMotion ? nil : Motion.spring, value: checked)
-  }
-}
-
-private struct DoneBadge: View {
-  var body: some View {
-    Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.fog, lineWidth: 1.2))
-      .overlay(
-        Image(systemName: "checkmark").font(.system(size: 5, weight: .heavy))
-          .foregroundStyle(Palette.fog)
-      )
-      .frame(width: 10, height: 10)
-      .background(Circle().fill(Palette.sheet).frame(width: 13, height: 13))
   }
 }
 
@@ -185,7 +165,7 @@ private struct LeadView: View {
       BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
     case .check:
       VStack(alignment: .leading, spacing: 10) {
-        TrunkKnot(fill: Palette.sheet, edge: Palette.trunk) {
+        TrunkKnot(fill: Palette.sheet, edge: Palette.fog) {
           Button {
             withAnimation(Motion.ease) { expanded.toggle() }
           } label: {
@@ -227,7 +207,7 @@ private struct LeadView: View {
       }
       .padding(.leading, Geometry.leadInset)
       .overlay(alignment: .topLeading) {
-        LeadNode(checked: lead.endedMs != nil).offset(x: Geometry.trunkX - Geometry.node / 2, y: 4)
+        LeadNode().offset(x: Geometry.trunkX - Geometry.node / 2, y: 4)
       }
     }
   }
@@ -247,8 +227,8 @@ private struct HandoffTarget: View {
         .foregroundStyle(Palette.fog)
       if let symbol {
         Circle().fill(Palette.sheet)
-          .overlay(Circle().strokeBorder(live ? Palette.trunk : Palette.fog, lineWidth: live ? 1.5 : 1.2))
-          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.trunk : Palette.fog))
+          .overlay(Circle().strokeBorder(live ? Palette.ink : Palette.branch, lineWidth: 1.2))
+          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.ink : Palette.fog))
           .frame(width: 16, height: 16)
       }
       Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -303,13 +283,13 @@ private struct BranchView: View {
     .background(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
         BranchLines(part: .out, open: now).trim(from: 0, to: grown)
-          .stroke(style: StrokeStyle(lineWidth: now ? 3 : 2, lineCap: .round))
+          .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         if !now {
           BranchLines(part: .back, open: false).trim(from: 0, to: returned)
-            .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         }
       }
-      .foregroundStyle(now ? Palette.trunk : Palette.branch)
+      .foregroundStyle(Palette.branch)
       .animation(reduceMotion ? nil : Motion.ease, value: now)
     }
     .overlay(alignment: .topLeading) {
@@ -347,15 +327,10 @@ private struct BranchView: View {
   }
 
   private var mark: some View {
-    // Only the working role stands out; finished ones fall back to the lines' tone.
+    // The working role reads in text color with its turning arc; the rest stay gray.
     Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(now ? Palette.trunk : Palette.fog, lineWidth: now ? 2 : 1.5))
-      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.trunk : Palette.fog))
-      .overlay(alignment: .bottomTrailing) {
-        if branch.state == .done && branch.endReason == .completed {
-          DoneBadge().offset(x: 4, y: 4).transition(.scale(scale: 0.2).combined(with: .opacity))
-        }
-      }
+      .overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.2))
+      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.ink : Palette.fog))
       .frame(width: Geometry.node, height: Geometry.node)
       .background { if streaming && !reduceMotion { NowRing() } }
       .animation(reduceMotion ? nil : Motion.spring, value: branch.state)
@@ -419,11 +394,9 @@ private struct BlockList: View {
   @ViewBuilder private var dot: some View {
     switch spine {
     case .none: EmptyView()
-    case .now:
-      Circle().fill(Palette.trunk).frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
-    case .done:
-      Circle().fill(Palette.sheet).overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.5))
-        .frame(width: 7, height: 7).offset(x: Geometry.branchX - Geometry.branchInset - 3.5, y: 6)
+    case .now, .done:
+      Circle().fill(Palette.branch).frame(width: 5, height: 5)
+        .offset(x: Geometry.branchX - Geometry.branchInset - 2.5, y: 7)
     }
   }
 
@@ -732,7 +705,7 @@ private struct CheckBlock: View {
       }
     }
     .clipShape(RoundedRectangle(cornerRadius: 10))
-    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.checkBackground).elevation(.card))
+    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.checkBackground))
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.checkEdge))
     .overlay {
       RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.checkFailureEdge.opacity(0.45 * flush), lineWidth: 4)
@@ -947,7 +920,7 @@ private struct Elapsed: View {
 // An arc that turns around a role mark while output streams.
 private struct NowRing: View {
   var body: some View {
-    TurningArc(length: 0.3, lineWidth: 2, period: 1, color: Palette.trunk, moving: true)
+    TurningArc(length: 0.3, lineWidth: 1.5, period: 1, color: Palette.ink, moving: true)
       .frame(width: Geometry.node + 8, height: Geometry.node + 8)
       .allowsHitTesting(false)
   }
