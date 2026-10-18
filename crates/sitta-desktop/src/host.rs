@@ -789,6 +789,8 @@ impl AppHost {
             }
         }
         client.account = Some(account.to_owned());
+        client.cli_version = Some(discovery.cli_version().to_owned());
+        client.compatibility = Some(discovery.compatibility());
         if client.label.is_none() {
             client.label = Some("Existing account".into());
         }
@@ -1035,6 +1037,8 @@ impl AppHost {
                 profile: Some(path),
                 account: None,
                 label: Some(label),
+                cli_version: None,
+                compatibility: None,
             }
         };
         if new_registration {
@@ -1167,6 +1171,14 @@ impl AppHost {
                 c.model.provider != provider.identity().0 || c.model.account != account
             });
             next.catalog.extend(discovery.capabilities());
+            let saved = next
+                .runtime
+                .clients
+                .iter_mut()
+                .find(|c| c.provider == provider && c.account.as_deref() == Some(account))
+                .context("The registered account was not found")?;
+            saved.cli_version = Some(discovery.cli_version().to_owned());
+            saved.compatibility = Some(discovery.compatibility());
         }
         next.runtime.policy.set_credits(provider, account, allowed);
         next.runtime.policy.revision = format!(

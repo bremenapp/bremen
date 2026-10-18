@@ -141,6 +141,8 @@ impl Connection {
                     account: pending.account.clone(),
                     profile: pending.profile.clone(),
                     label: pending.label.clone(),
+                    cli_version: None,
+                    compatibility: None,
                 };
                 state
                     .lock()

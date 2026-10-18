@@ -4049,6 +4049,100 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
 }
 
 #[test]
+fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let initial = host.home(None)?;
+    assert_eq!(initial["clients"][0]["cli_version"], "0.159.2");
+    assert_eq!(
+        initial["clients"][0]["compatibility"]["status"],
+        "tested_version"
+    );
+    for (fixture_provider, provider) in [
+        (FixtureProvider::Claude, Provider::Claude),
+        (FixtureProvider::Gemini, Provider::Gemini),
+    ] {
+        let client = p.fixture(fixture_provider)?;
+        let connected = host.connect(
+            Client::new(provider, client.executable),
+            Some(&p.workspace),
+            90.,
+            &BTreeMap::new(),
+        )?;
+        let saved = connected["home"]["clients"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(saved["cli_version"], connected["cli_version"]);
+        assert_eq!(saved["compatibility"], connected["compatibility"]);
+    }
+    let before = host.home(None)?;
+    let other_accounts: Vec<_> = before["clients"].as_array().unwrap()[1..].to_vec();
+    p.mode(FixtureProvider::Codex, "version-0.153.4")?;
+    host.dispatch(Request::BeginConnection {
+        account: host.settings.runtime.clients[0].account.clone(),
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let connected = connection_result(&mut host)?;
+    let clients = connected["clients"].as_array().unwrap();
+    assert_eq!(clients[..2], other_accounts);
+    assert_eq!(clients[2]["cli_version"], "0.153.4");
+    assert_eq!(
+        clients[2]["compatibility"],
+        connected["connection"]["compatibility"]
+    );
+    assert_eq!(
+        clients[2]["compatibility"]["status"],
+        "capabilities_verified"
+    );
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+
+    // Any attempted CLI launch leaves evidence, including at startup or on Home.
+    let marker = p.root.path().join("unexpected-cli-probe");
+    for client in clients {
+        fs::write(
+            client["executable"].as_str().unwrap(),
+            format!("#!/bin/sh\n/usr/bin/touch '{}'\nexit 1\n", marker.display()),
+        )?;
+    }
+    let mut reopened = AppHost::open(p.root.path())?;
+    for _ in 0..2 {
+        let home = reopened.dispatch(Request::Home { before: None })?;
+        assert!(home["connection"].is_null());
+        assert_eq!(home["clients"], connected["clients"]);
+    }
+    assert!(!marker.exists());
+    Ok(())
+}
+
+#[test]
+fn old_account_settings_have_no_connection_evidence() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let path = p.root.path().join("settings.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let client = saved["runtime"]["clients"][0].as_object_mut().unwrap();
+    client.remove("cli_version");
+    client.remove("compatibility");
+    let legacy = serde_json::to_vec(&saved)?;
+    fs::write(&path, &legacy)?;
+    let mut reopened = AppHost::open(p.root.path())?;
+    let home = reopened.dispatch(Request::Home { before: None })?;
+    assert!(reopened.settings.runtime.clients[0].cli_version.is_none());
+    assert!(reopened.settings.runtime.clients[0].compatibility.is_none());
+    assert!(home["clients"][0].get("cli_version").is_none());
+    assert!(home["clients"][0].get("compatibility").is_none());
+    assert_eq!(fs::read(&path)?, legacy);
+    Ok(())
+}
+
+#[test]
 fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     let (p, mut host) = fixture()?;
     let saved = fs::read(p.root.path().join("settings.json"))?;
