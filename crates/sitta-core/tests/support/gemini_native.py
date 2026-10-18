@@ -27,11 +27,16 @@ if '-p' in sys.argv and arg('-p') == '/hooks':
                     if 'matcher' in item: value['matcher'] = item['matcher']
                     actions.append(value)
         hooks.append({'name': name, 'enabled': True, 'source': str(root / 'config/hooks.json'), 'actions': actions})
-    if mode() == 'native-bad-hooks': hooks[0]['enabled'] = False
-    if mode().startswith('missing-hook-'): hooks[0]['actions'] = [a for a in hooks[0]['actions'] if a['event'] != mode().removeprefix('missing-hook-')]
+    if mode() == 'native-bad-hooks':
+        next(h for h in hooks if h['name'] == 'sitta-gate')['enabled'] = False
+    if mode().startswith('missing-hook-'):
+        gate = next(h for h in hooks if h['name'] == 'sitta-gate')
+        gate['actions'] = [a for a in gate['actions'] if a['event'] != mode().removeprefix('missing-hook-')]
     emit({'status': 'SUCCESS', 'num_turns': 0, 'command': {'name': 'hooks', 'data': {'hooks': hooks}}})
     sys.exit(0)
 
+assert '--dangerously-skip-permissions' not in sys.argv
+assert '--agent' not in sys.argv
 schema = json.loads(arg('--json-schema'))
 interrupted = False
 signal.signal(signal.SIGINT, lambda *_: globals().__setitem__('interrupted', True))
@@ -92,7 +97,8 @@ def tool(name, args):
     frame = {'conversation_id': session, 'step_index': index, 'state': 'ACTIVE', 'step_type': 'tool', 'tool_name': name, 'tool_info': {'name': name, 'parameters': parameters}}
     emit({'event': 'step_update', 'step_update': frame})
     allowed = mode() == 'native-no-hook' or hook({'stepIdx': index, 'toolCall': {'name': name, 'args': args}}).get('decision') == 'allow'
-    error = ''
+    if mode() == 'native-policy-deny': allowed = False
+    error = '' if allowed else 'denied by provider policy'
     output = ''
     if allowed:
         try:
@@ -122,7 +128,7 @@ def tool(name, args):
     return error or output
 
 def subagent(m):
-    global step_index
+    global step_index, deferred_child
     index = step_index
     step_index += 1
     child = str(uuid.uuid4())
@@ -143,6 +149,8 @@ def subagent(m):
     path = workspace / 'fixture.txt'
     if m == 'native-child-outside': path = base / 'skills/example/references/guide.md'
     call = {'stepIdx': 2, 'toolCall': {'name': name, 'args': {'AbsolutePath': str(path)}}}
+    if m == 'native-child-normalized-tool':
+        call['toolCall'] = {'name': 'view_file', 'args': {'AbsolutePath': str(path), 'IncludeMetadata': True}}
     if m == 'native-child-model': call['modelName'] = 'other-model'
     actual_id = 'foreign-child' if m == 'native-child-foreign' else child
     allowed = hook(call, actual_id).get('decision') == 'allow'
@@ -150,8 +158,9 @@ def subagent(m):
     report = 'declined'
     if allowed:
         report = path.read_text()
-        if m != 'native-child-no-post':
-            if m == 'native-child-post-args': call['toolCall']['args']['AbsolutePath'] += '.changed'
+        if m not in ('native-child-no-post', 'native-child-terminal-no-post'):
+            if m == 'native-child-normalized-tool': call['toolCall']['args']['IncludeMetadata'] = False
+            if m == 'native-child-post-name': call['toolCall']['name'] = 'different_tool'
             hook(call | {'error': ''}, child, post=True)
     if interrupted: return
     child_log = root / 'antigravity-cli/brain' / child / '.system_generated/logs/transcript_full.jsonl'
@@ -160,16 +169,19 @@ def subagent(m):
     if m == 'native-child-report-malformed': child_log.write_text('not-json\n')
     if m == 'native-child-report-partial': child_log.write_text('{"source":"MODEL"')
     if m == 'native-child-report-oversized': child_log.write_text('x' * (4 * 1024 * 1024 + 1) + '\n')
-    if m != 'native-child-no-stop':
+    if m.startswith('native-child-terminal'):
+        deferred_child = child
+    elif m != 'native-child-no-stop':
         hook({'executionNum': 0, 'fullyIdle': m != 'native-child-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, child)
 
-emit({'event': 'init', 'conversation_id': session, 'init': {'model': 'other-model' if mode()=='wrong-stream-model' else 'gemini-fixture', 'agent': 'sitta', 'permission_mode': 'always-proceed', 'cwd': str(Path.cwd()), 'json_schema': schema}})
+emit({'event': 'init', 'conversation_id': session, 'init': {'model': 'other-model' if mode()=='wrong-stream-model' else 'gemini-fixture', 'agent': 'default', 'permission_mode': 'strict', 'cwd': str(Path.cwd()), 'json_schema': schema}})
 if mode() == 'metadata-orphan':
     child = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (root / 'tmp/metadata-child.pid').write_text(str(child.pid))
     sys.exit(1)
 if mode()=='metadata-exit-fails': sys.exit(1)
 for line in sys.stdin:
+    deferred_child = None
     turn += 1
     total_turns += 1
     record(step_index, 'USER_EXPLICIT', 'USER_INPUT')
@@ -229,7 +241,7 @@ for line in sys.stdin:
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.
         # Command/workflow fixtures retain their missing-stop failure behavior.
-        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
+        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
     record(step_index, 'MODEL', 'PLANNER_RESPONSE', 'current thinking ' + str(total_turns))
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
@@ -237,4 +249,8 @@ for line in sys.stdin:
     if m not in ('no-usage', 'hold'):
         result['usage'] = {'input_tokens': total_turns * 100, 'output_tokens': total_turns * 10, 'thinking_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': total_turns * 110}
     emit({'event': 'result', 'result': result})
+    if deferred_child:
+        time.sleep(0.02)
+        hook({'stepIdx': 3, 'toolCall': {'name': 'native_internal_report', 'args': {}}}, 'internal-helper', post=True)
+        hook({'executionNum': 0, 'fullyIdle': True, 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, deferred_child)
     if interrupted: break

@@ -214,10 +214,22 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// The scope of a stop receipt. Missing scope in historical records retains
+/// the old requirement to confirm every external writer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopScope {
+    #[default]
+    AllWriters,
+    OwnedProcesses,
+}
+
 /// Evidence must come from a trusted adapter/supervisor, never model text.
 /// A provider turn completion or a vanished PGID alone is not sufficient.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StopEvidence {
+    #[serde(default)]
+    pub scope: StopScope,
     pub provider_finished: bool,
     pub owned_processes_stopped: bool,
     pub external_writers_stopped: bool,
@@ -227,7 +239,7 @@ impl StopEvidence {
     pub fn confirmed(&self) -> bool {
         self.provider_finished
             && self.owned_processes_stopped
-            && self.external_writers_stopped
+            && (self.scope == StopScope::OwnedProcesses || self.external_writers_stopped)
             && !self.detail.trim().is_empty()
     }
 }
@@ -372,6 +384,10 @@ pub struct ProviderTokenSubtotal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskReport {
     pub task: Task,
+    /// These meters cover provider model execution, excluding charges from
+    /// user-configured external services. Unknown external charges are not zero.
+    #[serde(default)]
+    pub external_service_costs_included: bool,
     /// Account names at task creation, never backfilled from current settings.
     #[serde(default)]
     pub account_labels: Vec<crate::AccountLabel>,
@@ -567,6 +583,7 @@ impl CommandOutput {
 /// Exit code zero cannot establish this. The default deliberately remains unknown.
 #[derive(Clone, Debug, Default)]
 pub struct CommandStop {
+    pub scope: StopScope,
     pub command_id: Option<i64>,
     pub external_writers_stopped: bool,
     pub detail: String,
@@ -575,6 +592,22 @@ pub struct CommandStop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_scope_preserves_historical_evidence_and_never_claims_external_cleanup() {
+        let old = serde_json::json!({"provider_finished":true,"owned_processes_stopped":true,"external_writers_stopped":false,"detail":"provider and owned processes stopped"});
+        let mut proof: StopEvidence = serde_json::from_value(old).unwrap();
+        assert_eq!(proof.scope, StopScope::AllWriters);
+        assert!(!proof.confirmed());
+        proof.scope = StopScope::OwnedProcesses;
+        assert!(proof.confirmed());
+        assert!(!proof.external_writers_stopped);
+        proof.owned_processes_stopped = false;
+        assert!(!proof.confirmed());
+        proof.owned_processes_stopped = true;
+        proof.provider_finished = false;
+        assert!(!proof.confirmed());
+    }
 
     #[test]
     fn execution_identity_preserves_legacy_work_but_separates_readonly_and_review() {

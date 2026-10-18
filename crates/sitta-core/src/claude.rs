@@ -8,6 +8,7 @@ mod subagents;
 use crate::providers::ApprovalDecision;
 pub use native::ClaudeApproval;
 mod protocol;
+mod scoped_quota;
 mod wire;
 use crate::{
     file_tools as files,
@@ -289,6 +290,33 @@ fn validate_settings(v: &Value, model: Option<(&str, Option<&str>)>) -> Result<(
                         v.pointer("/applied/effort").and_then(Value::as_str) == Some(effort),
                     None => v.pointer("/applied/effort").is_some_and(Value::is_null),
                 },
+            "The Claude model or effort changed"
+        );
+    }
+    Ok(())
+}
+fn validate_native_settings(
+    v: &Value,
+    model: Option<(&str, Option<&str>)>,
+    fast: bool,
+) -> Result<()> {
+    ensure!(
+        v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
+        "The Claude speed setting changed"
+    );
+    ensure!(
+        v.pointer("/effective/switchModelsOnFlag")
+            .and_then(Value::as_bool)
+            == Some(false)
+            && v.pointer("/effective/fallbackModel")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty),
+        "Claude automatic main model switching is still enabled"
+    );
+    if let Some((model, effort)) = model {
+        ensure!(
+            v.pointer("/applied/model").and_then(Value::as_str) == Some(model)
+                && v.pointer("/applied/effort").and_then(Value::as_str) == effort,
             "The Claude model or effort changed"
         );
     }
@@ -576,11 +604,16 @@ impl ClaudeDiscovery {
             workspace,
         )?;
         configure_speed(&mut spec, allow_credits)?;
-        native::configure(&mut spec)?;
-        let mut inherited_skills = check.require(
-            "instruction and skill settings isolation",
-            inheritance::configure(&mut spec, workspace, false),
-        )?;
+        // Exercise the native approval transport without loading user hooks or
+        // integrations during model-free discovery.
+        let permission = spec
+            .args
+            .iter()
+            .position(|v| v == "--permission-mode")
+            .context("missing Claude permission mode")?;
+        spec.args[permission + 1] = "default".into();
+        spec.args
+            .extend(["--permission-prompt-tool".into(), "stdio".into()]);
         let (_guard, mut wire) = check.require(
             "stream-json control protocol",
             metadata_wire(spec, workspace),
@@ -626,7 +659,20 @@ impl ClaudeDiscovery {
             "per-tool approval rules",
             wire.call("list_permission_rules", json!({}), wire::metadata),
         )?;
-        check.require("per-tool approval rules", native::validate_rules(&rules))?;
+        check.require(
+            "permission rule metadata",
+            if rules
+                .pointer("/state/rules")
+                .and_then(Value::as_array)
+                .is_some()
+            {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "Claude permission rule metadata is unavailable"
+                ))
+            },
+        )?;
         check.require(
             "host tool approval mode",
             if init.get("current_permission_mode").and_then(Value::as_str) == Some("default") {
@@ -639,14 +685,18 @@ impl ClaudeDiscovery {
             "external tool isolation",
             wire.call("mcp_status", json!({}), wire::metadata),
         )?;
-        check.require("external tool isolation", native::validate_mcp(&mcp))?;
+        check.require("external tool isolation", validate_mcp(&mcp))?;
         let skills = check.require(
             "inherited skill catalog",
             wire.call("get_skills_dialog", json!({}), wire::metadata),
         )?;
         check.require(
             "inherited skill catalog",
-            inherited_skills.update_catalog(&skills, &init),
+            if skills.get("skills").and_then(Value::as_array).is_some() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("Claude skill metadata is unavailable"))
+            },
         )?;
         let receipt = check.require(
             "queued-input cancellation receipt",
@@ -759,7 +809,7 @@ pub struct ClaudeAttempt {
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
     native: native::NativeState,
-    inherited_skills: inheritance::Skills,
+    _runtime: Option<tempfile::TempDir>,
     usage_baseline: Vec<Usage>,
 }
 impl ClaudeAttempt {
@@ -834,14 +884,10 @@ impl ClaudeAttempt {
         if native {
             native::configure(&mut spec)?;
         }
-        let inherited_skills = if native {
-            inheritance::configure(
-                &mut spec,
-                &store.task(attempt.task_id)?.workspace,
-                a.writes_workspace,
-            )?
+        let runtime = if native && !a.writes_workspace {
+            Some(inheritance::read_only(&mut spec)?)
         } else {
-            inheritance::Skills::default()
+            None
         };
         let session_persisted = native && a.writes_workspace;
         if session_persisted {
@@ -901,7 +947,7 @@ impl ClaudeAttempt {
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
             native: native::NativeState::default(),
-            inherited_skills,
+            _runtime: runtime,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
         };
         store.save_provider_state(id, &this.state)?;
@@ -965,18 +1011,8 @@ impl ClaudeAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
-        let mut params = json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}});
-        if self.state.native_tools {
-            params["agents"] = self.child_definition(store)?;
-        }
+        let params = json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
-        if self.state.native_tools {
-            self.check_child_definition(&init)?;
-            ensure!(
-                init.get("current_permission_mode").and_then(Value::as_str) == Some("default"),
-                "Claude did not apply the tool approval mode"
-            );
-        }
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
             "The signed-in Claude account changed"
@@ -1011,20 +1047,20 @@ impl ClaudeAttempt {
                 "Could not verify Claude Fast availability"
             );
         }
-        validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
+        if !self.state.native_tools {
+            validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
+        }
         let settings = self.rpc(store, "get_settings", json!({}))?;
-        validate_fast_settings(
-            &settings,
-            Some((&self.assignment.model.model, self.effort.as_deref())),
-            self.assignment
-                .selection
-                .as_ref()
-                .is_some_and(|s| s.preferences.speed == Speed::Fast),
-        )?;
+        let selected = Some((&*self.assignment.model.model, self.effort.as_deref()));
+        let fast = self
+            .assignment
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.preferences.speed == Speed::Fast);
         if self.state.native_tools {
-            native::validate_rules(&self.rpc(store, "list_permission_rules", json!({}))?)?;
-            let skills = self.rpc(store, "get_skills_dialog", json!({}))?;
-            self.inherited_skills.update_catalog(&skills, &init)?;
+            validate_native_settings(&settings, selected, fast)?;
+        } else {
+            validate_fast_settings(&settings, selected, fast)?;
         }
         self.refresh_quota_observation(store)
     }
@@ -1314,12 +1350,7 @@ impl ClaudeAttempt {
             "init" => {
                 ensure!(
                     text(v, "model")? == self.assignment.model.model
-                        && text(v, "permissionMode")?
-                            == if self.state.native_tools {
-                                "default"
-                            } else {
-                                "dontAsk"
-                            }
+                        && (self.state.native_tools || text(v, "permissionMode")? == "dontAsk")
                         && text(v, "apiKeySource")? == "none",
                     "The Claude model, permissions or authentication path changed"
                 );
@@ -1327,9 +1358,7 @@ impl ClaudeAttempt {
                     .get("tools")
                     .and_then(Value::as_array)
                     .context("The Claude tool list is unavailable")?;
-                if self.state.native_tools {
-                    native::validate_tools(names)?;
-                } else {
+                if !self.state.native_tools {
                     ensure!(
                         names.len() == 2
                             && names.iter().all(|n| matches!(
@@ -1342,9 +1371,10 @@ impl ClaudeAttempt {
                     );
                 }
                 ensure!(
-                    v.get("plugins")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty),
+                    self.state.native_tools
+                        || v.get("plugins")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty),
                     "Claude plugins are enabled"
                 );
                 ensure!(
@@ -1380,6 +1410,11 @@ impl ClaudeAttempt {
                 )?;
             }
             "status" | "compact_boundary" => {}
+            // Native hooks and status banners are platform lifecycle reports,
+            // including SessionStart hooks before init. They grant no permission
+            // and do not prove process termination.
+            "hook_started" | "hook_progress" | "hook_response" | "informational"
+                if self.state.native_tools => {}
             "permission_denied" if self.state.native_tools => self.native_denied(v)?,
             "task_started" | "task_updated" | "task_progress" | "task_notification"
                 if self.state.native_tools =>
@@ -1613,9 +1648,10 @@ impl ClaudeAttempt {
             usages.push(usage);
         }
         ensure!(
-            usages
-                .iter()
-                .all(|u| u.model == self.assignment.model.model),
+            self.state.native_tools
+                || usages
+                    .iter()
+                    .all(|u| u.model == self.assignment.model.model),
             "Claude reported usage for an unassigned model"
         );
         if !usages.is_empty() && !failed {
@@ -1754,7 +1790,8 @@ impl ClaudeAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        let provider = ProviderStop {
+        let mut provider = ProviderStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: Some(self.state.attempt_id),
             provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
                 && self.state.queue_cleared
@@ -1768,8 +1805,14 @@ impl ClaudeAttempt {
             detail: "Confirmed Claude tool permissions, turn completion, queue cancellation, write termination and output completion"
                 .into(),
         };
+        if self.state.native_tools {
+            provider.scope = StopScope::OwnedProcesses;
+            provider.provider_finished &= provider.external_writers_stopped;
+            provider.external_writers_stopped = false;
+            provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
+        }
         if provider.provider_finished
-            && provider.external_writers_stopped
+            && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)
             && self.state.turn_status == Some(TurnStatus::Completed)
             && self.state.usage_turn_id == self.state.turn_id
         {
@@ -1799,5 +1842,5 @@ mod tests;
 
 /// Instructions for the native tools enabled by this adapter.
 pub(crate) fn tool_instructions() -> &'static str {
-    "Use Claude's native Read, Write, Edit, Glob, Grep and Bash tools as available to inspect, implement and test within your role and workspace. Sitta asks its host to authorize each call. Keep commands in the foreground; read-only and review roles cannot run Bash or write files. Record actual checks in your final evidence; use a Check action for a separate host-supervised check when useful. For bounded read-only exploration or review within your current role, you may use Agent with subagent_type sitta-reader. It uses your assigned model and effort; omit overrides, resumption and background options. Its findings return to this conversation and do not count as another team role's contribution. Delegate only when useful. External integrations are not connected."
+    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another team role's contribution."
 }

@@ -205,16 +205,29 @@ fn read_frame_bytes(
 mod tests;
 
 /// Metadata discovery has no thread and cannot execute configured MCP tools.
-/// Execution additionally verifies every MCP server is disabled.
+/// The legacy transport isolates integrations; native execution preserves them.
 pub(super) fn settings(config: &Value, native: bool, executing: bool) -> Result<()> {
-    ensure!(
-        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
-        "Codex subagent isolation was not applied"
-    );
     ensure!(
         config.get("forced_login_method").and_then(Value::as_str) == Some("chatgpt")
             && config.get("model_provider").and_then(Value::as_str) == Some("openai"),
         "Codex subscription authentication isolation was not applied"
+    );
+    if native {
+        for feature in ["browser_use", "browser_use_external", "computer_use"] {
+            ensure!(
+                config
+                    .get("features")
+                    .and_then(|v| v.get(feature))
+                    .and_then(Value::as_bool)
+                    == Some(false),
+                "Codex Computer Use isolation was not applied: {feature}"
+            );
+        }
+        return Ok(());
+    }
+    ensure!(
+        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
+        "Codex subagent isolation was not applied"
     );
     for feature in DISABLED {
         ensure!(
@@ -222,7 +235,7 @@ pub(super) fn settings(config: &Value, native: bool, executing: bool) -> Result<
                 .get("features")
                 .and_then(|v| v.get(*feature))
                 .and_then(Value::as_bool)
-                == Some(native && NATIVE_FEATURES.contains(feature)),
+                == Some(false),
             "Codex feature isolation was not applied: {feature}"
         );
     }

@@ -1822,7 +1822,7 @@ pub(crate) fn create_task_in(
 }
 
 impl Store {
-    /// This creation-time contract is independent of saved tool permissions.
+    #[cfg(test)]
     pub(crate) fn observed_cleanup(&self, task_id: i64) -> Result<bool> {
         Ok(self.db.query_row(
             "SELECT observed_cleanup FROM tasks WHERE id=?1",

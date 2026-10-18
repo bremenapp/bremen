@@ -328,6 +328,7 @@ fn finish_fixture_model(
         attempt.id,
         Outcome::Succeeded,
         StopEvidence {
+            scope: crate::StopScope::AllWriters,
             provider_finished: true,
             owned_processes_stopped: true,
             external_writers_stopped: true,
@@ -453,6 +454,7 @@ impl CompletedCheck {
         let run = running.finish(
             &mut store,
             CommandStop {
+                scope: crate::StopScope::AllWriters,
                 command_id: Some(command),
                 external_writers_stopped: true,
                 detail: "true creates no detached work".into(),
@@ -748,6 +750,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
         let result = running.finish(
             store,
             CommandStop {
+                scope: crate::StopScope::AllWriters,
                 command_id: Some(command_id),
                 external_writers_stopped: true,
                 detail: "false creates no detached work".into(),
@@ -1241,18 +1244,14 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
     for (provider, product, expected) in [
         ("openai", "codex", "native"),
         ("anthropic", "claude-code", "native"),
-        ("google", "antigravity-cli", "run_command"),
+        ("google", "antigravity-cli", "native"),
     ] {
         request.model.provider = provider.into();
         request.model.product = product.into();
         let (text, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
         assert!(text.contains(expected));
         assert!(!text.contains("Do not invoke native shell"));
-        if provider == "google" {
-            assert!(text.contains("sitta-reader"));
-            assert!(text.contains("Cwd"));
-            assert!(text.contains("manage_task"));
-        }
+        assert!(!text.contains("sitta-reader"));
         request.model.product = "unsupported-product".into();
         assert!(prompt(&fixture.store, &fixture.flow, &request).is_err());
     }

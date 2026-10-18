@@ -457,6 +457,18 @@ enum ProcessOwner: Codable, Equatable, Sendable {
   }
 }
 
+// For pending.kind == "mcp_elicitation", detail.params preserves serverName,
+// message and mode. Form modes carry requestedSchema (properties/required);
+// URL mode carries url/elicitationId. Render provider text as untrusted content.
+// Submit respondElicitation with the current session, revision and prompt id.
+// Accept sends only entered fields; do not fill defaults as implicit consent.
+// Decline/cancel omit content. Cancel dismisses the request, not the task.
+// Invalid fields keep the prompt pending; stale/replayed responses are rejected.
+// Form answers stay in memory and are not persisted in task history.
+enum ElicitationDecision: String, Codable, Sendable {
+  case accept, decline, cancel
+}
+
 struct ApprovalPrompt: Codable, Equatable, Sendable {
   let id: UInt64
   let kind: String
@@ -1534,12 +1546,17 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       @RequiredNullable var selection: Selection?
     }
     struct Stop: Codable, Equatable, Sendable {
+      // Missing scope preserves the historical requirement for external writers.
+      // owned_processes confirms platform termination and Sitta process cleanup;
+      // it does not confirm remote services or application side effects stopped.
+      var scope: String? = nil
       let provider_finished: Bool
       let owned_processes_stopped: Bool
       let external_writers_stopped: Bool
       let detail: String
       var confirmed: Bool {
-        provider_finished && owned_processes_stopped && external_writers_stopped
+        provider_finished && owned_processes_stopped
+          && (scope == "owned_processes" || external_writers_stopped)
           && !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       }
     }
@@ -1570,6 +1587,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     let usage: [Meter]
     @RequiredNullable var submitted_turns: UInt64?
   }
+  // False excludes external MCP/plugin service charges; missing historical
+  // metadata does not imply those services were free or subscription-included.
+  var external_service_costs_included: Bool? = nil
   let attempts: [AttemptUsage]
   let tokens: [ProviderTokens]
 

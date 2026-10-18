@@ -106,6 +106,7 @@ impl Fixture {
             self.command,
             Outcome::Succeeded,
             StopEvidence {
+                scope: crate::StopScope::AllWriters,
                 provider_finished: true,
                 owned_processes_stopped: true,
                 external_writers_stopped: true,

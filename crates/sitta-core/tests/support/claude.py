@@ -96,6 +96,8 @@ def native_tool(name,args):
  global native_name,native_args
  native_name,native_args=name,args
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':name,'input':args}]}})
+ if mode() in ['native-preapproved','native-preapproved-mcp']:
+  native_result(True);return
  send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
  plan=workflow()
  if plan.get('approval_event')=='quota':
@@ -121,6 +123,7 @@ def child_start():
  (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
  send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'sitta-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
+ if mode()=='native-child-background':send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
  send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
  name='Write' if mode()=='native-child-write' else 'Read'
@@ -130,13 +133,17 @@ def child_start():
 def child_done(allowed,read=True):
  cid='child-'+str(turn);pid='tool-'+str(turn)
  if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
+ if mode()=='native-child-background':
+  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''});complete(not allowed);return
  send({'type':'system','subtype':'task_updated','session_id':session,'task_id':cid,'patch':{'status':'completed' if allowed else 'killed'}})
- send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':not allowed,'content':'child report' if allowed else 'child cancelled'}]},'tool_use_result':{'status':'completed','agentId':cid,'resolvedModel':model,'modelsUsed':[model],'totalTokens':45}})
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':not allowed,'content':'child report' if allowed else 'child cancelled'}]},'tool_use_result':{'status':'completed','agentId':cid,'resolvedModel':'child-model' if mode()=='native-child-model' else model,'modelsUsed':['child-model' if mode()=='native-child-model' else model],'totalTokens':45}})
  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'running' if mode()=='native-child-late' else ('completed' if allowed else 'stopped'),'tool_use_id':pid,'summary':'done','output_file':''})
  complete(not allowed)
 def tool():
  path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
  if mode()=='workflow':args=workflow()['write']
+ if mode()=='native-preapproved-mcp':
+  native_tool('mcp__fixture__read',{});return
  if native:
   native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
@@ -226,7 +233,7 @@ for line in sys.stdin:
    (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
- elif name=='list_permission_rules':reply(i,{'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+ elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})

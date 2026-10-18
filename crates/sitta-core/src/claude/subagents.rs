@@ -1,4 +1,4 @@
-//! Foreground, read-only native helpers. A helper is part of the admitted role,
+//! Platform-managed native helpers. A helper is part of the admitted role,
 //! not a new team assignment or an independent completion assessment.
 use super::*;
 
@@ -6,89 +6,20 @@ pub(super) fn is_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
 }
 
-pub(super) const NAME: &str = "sitta-reader";
-pub(super) const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "Skill"];
-
 pub(super) fn valid_request(input: &Value) -> bool {
-    input.as_object().is_some_and(|o| {
-        o.keys().all(|k| {
-            matches!(
-                k.as_str(),
-                "subagent_type" | "prompt" | "description" | "run_in_background"
-            )
-        }) && input["subagent_type"].as_str() == Some(NAME)
-            && ["prompt", "description"].iter().all(|k| {
-                input[*k]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 64 * 1024)
-            })
-            && input
-                .get("run_in_background")
-                .is_none_or(|v| v.as_bool() == Some(false))
-    })
+    input.is_object()
+        && input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|p| !p.trim().is_empty())
 }
 
 impl ClaudeAttempt {
-    pub(super) fn child_definition(&self, store: &Store) -> Result<Value> {
-        let mut instructions = String::from("You are a read-only helper for the parent's current Sitta role. Follow the bounded delegation request. Inspect actual files using Read, Glob and Grep. Return concise findings with file references and limitations. Do not write files, execute commands, spawn agents, change models, or claim to complete another role. Return a report, not a Sitta Decision object.");
-        if let Some(execution) = &self.assignment.team {
-            let team = store.execution_snapshot(execution.team)?.config;
-            let role = team
-                .roles
-                .iter()
-                .find(|r| r.id == self.assignment.role)
-                .context("The delegated Claude role is not in the team")?;
-            instructions.push_str(&format!(
-                "\nTeam instructions:\n{}\nRole {}:\n{}",
-                team.instructions, role.name, role.instructions
-            ));
-            if let Some(id) = execution
-                .function
-                .as_ref()
-                .filter(|id| id.as_str() != LEAD_CONVERSATION_FUNCTION)
-            {
-                let function = team
-                    .functions
-                    .iter()
-                    .find(|f| &f.id == id)
-                    .context("The delegated Claude function is not in the team")?;
-                instructions.push_str(&format!(
-                    "\nFunction {}:\n{}",
-                    function.name, function.instructions
-                ));
-            }
-        }
-        let mut definition = json!({NAME:{"description":"Read-only exploration or review within the current assigned role; returns findings to the parent.",
-            "prompt":instructions,"tools":READ_TOOLS,"disallowedTools":["Agent","Bash","Write","Edit"],
-            "model":self.assignment.model.model,"omitClaudeMd":false}});
-        if let Some(effort) = &self.effort {
-            definition[NAME]["effort"] = effort.clone().into();
-        }
-        Ok(definition)
-    }
-
-    pub(super) fn check_child_definition(&self, init: &Value) -> Result<()> {
-        let agents = init
-            .get("agents")
-            .and_then(Value::as_array)
-            .context("The Claude subagent configuration is missing")?;
-        ensure!(
-            agents.len() == 1
-                && agents[0]["name"] == NAME
-                && agents[0]["model"] == self.assignment.model.model,
-            "The Claude subagent or model configuration changed"
-        );
-        Ok(())
-    }
-
     pub(super) fn subagent_tool(&self, input: &Value) -> AgentTool {
         AgentTool::Subagent {
             role: self.assignment.role.clone(),
-            model: self.assignment.model.model.clone(),
-            effort: self
-                .effort
-                .clone()
-                .unwrap_or_else(|| "model-defined".into()),
+            model: "unreported".into(),
+            effort: "platform-managed".into(),
             description: input["description"]
                 .as_str()
                 .unwrap_or("Unsupported delegation")
@@ -118,7 +49,7 @@ impl ClaudeAttempt {
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && self.native.tools.get(id).is_some_and(|t| is_tool(&t.name)
-                    && t.permission == Some(true)
+                    && t.permission != Some(false)
                     && valid_request(&t.input)),
             "The child execution is not part of the approved Claude delegation"
         );
@@ -134,8 +65,7 @@ impl ClaudeAttempt {
         let agent = params.get("agent_id").and_then(Value::as_str);
         match &tool.parent {
             Some(parent) => ensure!(
-                agent.is_some_and(|id| self.native.children.get(id) == Some(parent))
-                    && READ_TOOLS.contains(&tool.name.as_str()),
+                agent.is_some_and(|id| self.native.children.get(id) == Some(parent)),
                 "The Claude child tool execution ID or permissions do not match"
             ),
             None => ensure!(
@@ -174,24 +104,17 @@ impl ClaudeAttempt {
                     .get_mut(parent)
                     .context("The Claude child execution has no matching delegation")?;
                 ensure!(
-                    is_tool(&tool.name)
-                        && tool.permission == Some(true)
-                        && value["subagent_type"] == NAME
-                        && value["task_type"] == "local_agent"
-                        && value["is_backgrounded"] == false
-                        && value["spawn_depth"] == 1
-                        && !self.native.children.contains_key(id),
+                    tool.permission != Some(false) && !self.native.children.contains_key(id),
                     "The Claude child execution configuration differs from the approval"
                 );
                 let run = tool
                     .run
                     .as_mut()
                     .context("The Claude delegation record is missing")?;
-                let AgentTool::Subagent { provider_id, .. } = &mut run.tool else {
-                    anyhow::bail!("The Claude delegation type does not match")
-                };
-                ensure!(provider_id.is_none(), "The Claude delegation started twice");
-                *provider_id = Some(id.into());
+                if let AgentTool::Subagent { provider_id, .. } = &mut run.tool {
+                    ensure!(provider_id.is_none(), "The Claude delegation started twice");
+                    *provider_id = Some(id.into());
+                }
                 *run = store.record_agent_tool(run.clone())?;
                 self.native.children.insert(id.into(), parent.into());
                 if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
@@ -205,8 +128,7 @@ impl ClaudeAttempt {
                     .and_then(Value::as_str);
                 if self.native.retired_children.iter().any(|old| old == id) {
                     ensure!(
-                        matches!(status, Some("completed" | "failed" | "killed" | "stopped"))
-                            && value.pointer("/patch/is_backgrounded") != Some(&json!(true)),
+                        matches!(status, Some("completed" | "failed" | "killed" | "stopped")),
                         "A finished Claude child execution became active again"
                     );
                     return Ok(());
@@ -223,13 +145,32 @@ impl ClaudeAttempt {
                         .is_none_or(|v| v.as_str() == Some(&parent)),
                     "The Claude child status has a different delegation ID"
                 );
-                ensure!(
-                    value
-                        .pointer("/patch/is_backgrounded")
-                        .and_then(Value::as_bool)
-                        != Some(true),
-                    "The Claude child execution moved to the background"
-                );
+                if matches!(status, Some("completed" | "failed" | "killed" | "stopped"))
+                    && self.native.background.remove(&parent)
+                {
+                    ensure!(
+                        !self
+                            .native
+                            .tools
+                            .values()
+                            .any(|t| t.parent.as_deref() == Some(&parent)),
+                        "A Claude background task still has active tools"
+                    );
+                    if let Some(mut tool) = self.native.tools.remove(&parent) {
+                        if let Some(mut run) = tool.run.take() {
+                            run.status = if status == Some("completed") {
+                                AgentToolStatus::Completed
+                            } else {
+                                AgentToolStatus::Failed
+                            };
+                            let run = store.record_agent_tool(run)?;
+                            self.emit(ClaudeEvent::Tool(run))?;
+                        }
+                    }
+                    self.native.children.remove(id);
+                    self.native.retired_children.push_back(id.into());
+                    return Ok(());
+                }
                 if let Some(status) = status {
                     self.child_progress(&parent, format!("Child execution status · {status}"))?;
                 } else if value["subtype"] == "task_progress" {
@@ -250,16 +191,21 @@ impl ClaudeAttempt {
         let Some(tool) = self.native.tools.get(key).filter(|t| is_tool(&t.name)) else {
             return Ok(());
         };
-        let allowed = tool.permission == Some(true);
+        let allowed = tool.permission != Some(false);
+        if value
+            .pointer("/tool_use_result/status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s, "running" | "async_launched"))
+        {
+            return Ok(());
+        }
         // The CLI cancels a waiting child permission, then returns the failed
         // Agent result without a separate result for that unexecuted read.
         // Only explicitly denied/revoked read calls can be retired this way.
         if block["is_error"] == true {
-            self.native.tools.retain(|_, t| {
-                !(t.parent.as_deref() == Some(key)
-                    && t.permission == Some(false)
-                    && READ_TOOLS.contains(&t.name.as_str()))
-            });
+            self.native
+                .tools
+                .retain(|_, t| !(t.parent.as_deref() == Some(key) && t.permission == Some(false)));
         }
         ensure!(
             !self
@@ -270,19 +216,6 @@ impl ClaudeAttempt {
             "The Claude child tool has not stopped"
         );
         let output = value.get("tool_use_result");
-        if let Some(output) = output {
-            ensure!(
-                output
-                    .get("resolvedModel")
-                    .is_none_or(|m| m.as_str() == Some(&self.assignment.model.model))
-                    && output
-                        .get("modelsUsed")
-                        .is_none_or(|models| models.as_array().is_some_and(|models| models
-                            .iter()
-                            .all(|m| m.as_str() == Some(&self.assignment.model.model)))),
-                "The Claude child execution used a different model"
-            );
-        }
         if allowed && block["is_error"] != true {
             ensure!(
                 output.and_then(|v| v.get("status")).and_then(Value::as_str) == Some("completed"),
@@ -302,6 +235,7 @@ impl ClaudeAttempt {
             result,
             result_truncated,
             reported_tokens,
+            model,
             ..
         } = &mut run.tool
         else {
@@ -321,6 +255,12 @@ impl ClaudeAttempt {
                 provider_id.as_deref() == Some(actual),
                 "The Claude delegation result has a different execution ID"
             );
+        }
+        if let Some(actual) = output
+            .and_then(|o| o.get("resolvedModel"))
+            .and_then(Value::as_str)
+        {
+            *model = actual.into();
         }
         let content = &block["content"];
         let text = content

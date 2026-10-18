@@ -86,11 +86,16 @@ impl<T: Read> Pipe<T> {
 fn proof(id: i64, owned: bool, finished: bool, external: CommandStop) -> StopEvidence {
     let described = external.command_id == Some(id) && !external.detail.trim().is_empty();
     StopEvidence {
+        scope: if described {
+            external.scope
+        } else {
+            StopScope::AllWriters
+        },
         provider_finished: finished,
         owned_processes_stopped: owned,
         external_writers_stopped: described && external.external_writers_stopped,
         detail: format!(
-            "local command {id}: terminal={finished}, group stopped={owned}; external cleanup: {}",
+            "local command {id}: terminal={finished}, group stopped={owned}; cleanup evidence: {}",
             if described {
                 &external.detail
             } else {
@@ -219,26 +224,18 @@ impl RunningCommand {
     pub(crate) fn observed_stop(
         &mut self,
         store: &mut Store,
-        run: &CommandRun,
+        _run: &CommandRun,
     ) -> Result<Option<CommandStop>> {
-        if !store.observed_cleanup(run.task_id)? {
-            return Ok(None);
-        }
         if self.stdout.reader.is_some()
             || self.stderr.reader.is_some()
-            || self.process.record().exit_code.is_none()
-                && self.process.record().exit_signal.is_none()
-            || supervisor::command_execution_hint(&run.request.program, &run.request.args)
-            || !self
-                .process
-                .observed_writers_stopped(store)
-                .unwrap_or(false)
+            || (self.process.record().exit_code.is_none()
+                && self.process.record().exit_signal.is_none())
+            || !self.process.cleanup_owned(store)?
         {
-            crate::store::state(&store.db, run.task_id, TaskState::Blocked)?;
             return Ok(None);
         }
-        Ok(Some(CommandStop { command_id: Some(self.id), external_writers_stopped: true,
-            detail: "owned process group terminated, output reached EOF, and two local process observations found no unexplained surviving writers".into() }))
+        Ok(Some(CommandStop { scope: StopScope::OwnedProcesses, command_id: Some(self.id), external_writers_stopped: false,
+            detail: "Command output reached EOF and Sitta-owned processes stopped. Remote service and application effects are outside this receipt.".into() }))
     }
 
     fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {
@@ -286,6 +283,7 @@ pub fn recover(store: &mut Store, id: i64, external: CommandStop) -> Result<Comm
         .is_none_or(|p| p.phase == ProcessPhase::NeverExecuted);
     let stop = if never_executed {
         StopEvidence {
+            scope: crate::StopScope::AllWriters,
             provider_finished: true,
             owned_processes_stopped: true,
             external_writers_stopped: true,

@@ -51,6 +51,7 @@ fn reconcile(store: &mut Store, target: ProcessOwner, confirmed: bool) -> Result
             store,
             attempt_id,
             supervisor::ProviderStop {
+                scope: crate::StopScope::AllWriters,
                 attempt_id: Some(attempt_id),
                 provider_finished: confirmed,
                 external_writers_stopped: confirmed,
@@ -61,6 +62,7 @@ fn reconcile(store: &mut Store, target: ProcessOwner, confirmed: bool) -> Result
             store,
             command_id,
             CommandStop {
+                scope: crate::StopScope::AllWriters,
                 command_id: Some(command_id),
                 external_writers_stopped: confirmed,
                 detail,

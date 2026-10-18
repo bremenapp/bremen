@@ -598,9 +598,6 @@ pub(super) fn models(
             })
         })();
         match parsed {
-            Ok(model) if model.efforts.iter().all(|e| e == "ultra") => {
-                report.exclude(id, Reason::NoSupportedEffort)
-            }
             Ok(model) => models.push(model),
             Err(_) => report.exclude(id, Reason::InvalidMetadata),
         }
@@ -699,6 +696,8 @@ pub enum CodexEvent {
         text: String,
     },
     Approval(super::native::CodexApproval),
+    /// The provider resolved this request elsewhere; its decision is not reported.
+    ApprovalRevoked(super::native::CodexApproval),
     ApprovalResolved {
         request_id: Value,
         decision: crate::providers::ApprovalDecision,

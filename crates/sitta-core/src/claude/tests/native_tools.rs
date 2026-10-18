@@ -19,6 +19,7 @@ fn settle(s: &mut ClaudeAttempt, store: &mut Store) -> Vec<AgentToolRun> {
     s.confirm_native_stop(
         store,
         &AgentStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: s.state.attempt_id,
             turn_id: s.state.turn_id.clone().unwrap(),
             external_writers_stopped: true,
@@ -132,12 +133,14 @@ fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
 }
 
 #[test]
-fn native_approval_rules_must_be_effective_before_any_turn() {
+fn native_connections_do_not_require_sitta_per_tool_ask_rules() {
     for mode in ["missing-native-rule", "inactive-native-rule"] {
         let mut p = Project::new();
         p.mode(mode);
-        assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+        let mut session =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
         assert!(!p.root.path().join("submitted").exists());
+        session.abort(&mut p.store, Outcome::Cancelled).unwrap();
     }
 }
 
@@ -157,6 +160,7 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
         .confirm_native_stop(
             &mut p.store,
             &AgentStop {
+                scope: crate::StopScope::AllWriters,
                 attempt_id: p.attempt.id,
                 turn_id: "stale".into(),
                 external_writers_stopped: true,
@@ -646,22 +650,31 @@ fn live_native_subscription_cancel_stops_delayed_write() {
 }
 
 #[test]
-fn native_launch_overrides_inherited_background_and_cwd_flags() {
+fn native_launch_preserves_platform_tools_permissions_and_background_settings() {
     let mut spec = command(Path::new("/fixture/claude"), None, None).unwrap();
-    for name in [
-        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
-        "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
-    ] {
-        spec.env_remove.push(name.into());
-    }
+    spec.env_remove
+        .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
     super::super::native::configure(&mut spec).unwrap();
-    for name in [
-        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
-        "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    for flag in [
+        "--tools",
+        "--allowedTools",
+        "--permission-mode",
+        "--safe-mode",
+        "--restricted",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "--disable-slash-commands",
     ] {
-        assert!(!spec.env_remove.iter().any(|v| v == name));
-        assert_eq!(spec.env.get(std::ffi::OsStr::new(name)).unwrap(), "1");
+        assert!(!spec.args.iter().any(|value| value == flag), "{flag}");
     }
+    assert!(!spec
+        .env_remove
+        .iter()
+        .any(|v| v == "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"));
+    assert!(!spec
+        .env
+        .contains_key(std::ffi::OsStr::new("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")));
+    assert!(spec.args.iter().any(|v| v == "--append-system-prompt"));
 }
 
 fn next_attempt(p: &mut Project, assignment: Assignment) {
@@ -965,7 +978,7 @@ fn a_continuation_rechecks_quota_before_sending_the_next_turn() {
 }
 
 #[test]
-fn inherited_skill_activation_keeps_host_approval_across_turns() {
+fn inherited_skills_keep_platform_configuration_across_turns() {
     for metadata in [
         "description: Read sources",
         "model: other-model",
@@ -989,12 +1002,37 @@ fn inherited_skill_activation_keeps_host_approval_across_turns() {
             s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
                 .unwrap();
             completed(&mut s, &mut p.store);
-            assert_eq!(
-                p.root.path().join("skill-loaded").exists(),
-                metadata.starts_with("description:")
-            );
+            assert!(p.root.path().join("skill-loaded").exists());
             settle(&mut s, &mut p.store);
         }
         assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn platform_preapproved_tools_complete_without_a_duplicate_host_prompt() {
+    for mode in ["native-preapproved", "native-preapproved-mcp"] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "use the configured tool")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            match s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                Some(ClaudeEvent::Approval(_)) => panic!("duplicate approval"),
+                Some(ClaudeEvent::Turn { .. }) => break,
+                _ => {}
+            }
+        }
+        settle(&mut s, &mut p.store);
+        let stop = s.close(&mut p.store).unwrap();
+        assert!(stop.confirmed());
+        assert_eq!(stop.scope, StopScope::OwnedProcesses);
+        assert!(!stop.external_writers_stopped);
     }
 }

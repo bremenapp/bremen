@@ -28,7 +28,7 @@ impl Provider {
         match self {
             Self::Codex => crate::codex::CLI_VERSIONS,
             Self::Claude => &[crate::claude::CLI_VERSION],
-            Self::Gemini => &[crate::gemini::CLI_VERSION],
+            Self::Gemini => crate::gemini::CLI_VERSIONS,
         }
     }
 

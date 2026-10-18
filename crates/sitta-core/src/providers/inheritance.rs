@@ -9,7 +9,7 @@ pub enum InheritanceState {
 }
 
 /// Adapter behavior, not an inventory of installed customizations. Inherited
-/// means the CLI resolves its own sources; Sitta does not copy or edit them.
+/// means the CLI resolves its own sources; Sitta does not edit the source configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InheritanceItem {
     pub item: String,
@@ -21,19 +21,14 @@ impl Provider {
     pub fn inheritance(self) -> Vec<InheritanceItem> {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
-            .map(|item| {
-                let inherited = matches!(item, "user_instructions" | "project_instructions" | "skills");
-                let reason = match (self, item) {
-                    (Self::Claude, "skills") => Some("Inherits instruction skills from user and workspace sources verified at connection. Nested discovery, model, effort or permission changes, separate executions, hooks and command substitution are not supported."),
-                    (_, "user_instructions" | "project_instructions" | "skills") => None,
-                    (_, "hooks") => Some("User hooks are disabled because they can approve actions before Sitta responds or start processes Sitta cannot track."),
-                    (_, _) => Some("Plugins and MCP are disabled because Sitta cannot enforce billing, permissions and termination confirmation for external tools."),
-                };
-                InheritanceItem {
-                    item: item.into(),
-                    state: if inherited { InheritanceState::Inherited } else { InheritanceState::Isolated },
-                    reason: reason.map(str::to_owned),
-                }
+            .map(|item| InheritanceItem {
+                item: item.into(),
+                state: InheritanceState::Inherited,
+                reason: match (self, item) {
+                    (_, "mcp" | "plugins") => Some("Uses configured platform integrations. External service charges are outside Sitta's model usage caps and are unreported unless the service provides them."),
+                    (Self::Gemini, "hooks") => Some("Preserves user hooks and adds a lifecycle observer. The current headless connection uses saved platform permissions; interactive permission prompts are not yet relayed."),
+                    _ => None,
+                }.map(str::to_owned),
             }).collect()
     }
 }
@@ -42,30 +37,22 @@ impl Provider {
 mod tests {
     use super::*;
     #[test]
-    fn every_isolated_source_explains_its_execution_boundary() {
+    fn native_connections_preserve_platform_customizations_and_explain_cost_scope() {
         for provider in [Provider::Codex, Provider::Claude, Provider::Gemini] {
             let items = provider.inheritance();
             assert_eq!(items.len(), 6);
-            for item in items {
-                if item.state == InheritanceState::Isolated {
-                    assert!(item.reason.is_some());
-                }
+            assert!(items
+                .iter()
+                .all(|item| item.state == InheritanceState::Inherited));
+            for item in items
+                .iter()
+                .filter(|item| matches!(item.item.as_str(), "mcp" | "plugins"))
+            {
                 assert!(item
                     .reason
-                    .as_ref()
-                    .is_none_or(|reason| reason.is_ascii() && !reason.is_empty()));
-                assert_eq!(
-                    item.state == InheritanceState::Inherited,
-                    matches!(
-                        item.item.as_str(),
-                        "user_instructions" | "project_instructions" | "skills"
-                    )
-                );
+                    .as_deref()
+                    .is_some_and(|r| r.contains("outside Sitta's model usage caps")));
             }
         }
-        assert_eq!(
-            Provider::Codex.inheritance()[0].state,
-            InheritanceState::Inherited
-        );
     }
 }

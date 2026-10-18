@@ -115,8 +115,9 @@ int main(int argc, char **argv) {
         printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":%.1f,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}\n", left);
         return 0;
     }
-    int native = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dangerously-skip-permissions")) native = 1;
+    char native_gate[PATH_MAX];
+    snprintf(native_gate, sizeof(native_gate), "%s/config/gate.sh", root);
+    int native = !access(native_gate, F_OK);
     if (native || (prompt && !strcmp(prompt, "/hooks"))) {
         char script[PATH_MAX];
         strlcpy(script, mode_path, sizeof(script));

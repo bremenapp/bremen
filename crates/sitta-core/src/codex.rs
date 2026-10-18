@@ -23,7 +23,7 @@ pub use protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -56,13 +56,6 @@ const DISABLED: &[&str] = &[
     "code_mode_only",
     "daemon_auto_start",
 ];
-const NATIVE_FEATURES: &[&str] = &[
-    "shell_tool",
-    "unified_exec",
-    "shell_snapshot",
-    "shell_snapshot_v2",
-    "skill_search",
-];
 
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
@@ -83,50 +76,42 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
     for value in [
         "forced_login_method=\"chatgpt\"",
         "model_provider=\"openai\"",
-        "notify=[]",
-        // Current CLIs use agents.enabled independently of the legacy flags.
-        "agents.enabled=false",
     ] {
         spec.args.extend(["-c".into(), value.into()]);
     }
-    spec.args.extend([
-        "-c".into(),
-        if native {
-            "web_search=\"cached\""
-        } else {
-            "web_search=\"disabled\""
-        }
-        .into(),
-    ]);
-    for feature in DISABLED {
-        let enabled = native && NATIVE_FEATURES.contains(feature);
-        spec.args.extend([
-            if enabled { "--enable" } else { "--disable" }.into(),
-            (*feature).into(),
-        ]);
-    }
+    // The legacy file-only transport has no native permission or tool bridge.
+    // Native sessions keep the selected profile's tools and authorization.
     if native {
-        for setting in [
-            "sandbox_workspace_write.writable_roots=[]",
-            "sandbox_workspace_write.network_access=false",
-        ] {
-            spec.args.extend(["-c".into(), setting.into()]);
+        for feature in ["browser_use", "browser_use_external", "computer_use"] {
+            spec.args.extend(["--disable".into(), feature.into()]);
         }
     }
-    spec.args
-        .extend(["--enable".into(), "code_mode_host".into()]);
-    for name in mcp_names {
-        ensure!(
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
-            "unsupported MCP server name in Codex configuration"
-        );
-        spec.args.extend([
-            "-c".into(),
-            format!("mcp_servers.{name}.enabled=false").into(),
-        ]);
+    if !native {
+        for value in [
+            "notify=[]",
+            "agents.enabled=false",
+            "web_search=\"disabled\"",
+        ] {
+            spec.args.extend(["-c".into(), value.into()]);
+        }
+        for feature in DISABLED {
+            spec.args.extend(["--disable".into(), (*feature).into()]);
+        }
+        spec.args
+            .extend(["--enable".into(), "code_mode_host".into()]);
+        for name in mcp_names {
+            ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "unsupported MCP server name in Codex configuration"
+            );
+            spec.args.extend([
+                "-c".into(),
+                format!("mcp_servers.{name}.enabled=false").into(),
+            ]);
+        }
     }
     spec.env_remove = [
         "OPENAI_API_KEY",
@@ -399,29 +384,14 @@ impl CodexDiscovery {
                 default_effort: Some(Effort::Level(model.default_effort.clone())),
                 speeds,
                 unavailable_speeds,
-                unavailable_efforts: if model.efforts.iter().any(|v| v == "ultra") {
-                    vec![UnavailableEffort {
-                        value: "ultra".into(),
-                        reason: EffortUnavailableReason::UncontrolledDelegation,
-                    }]
-                } else {
-                    Vec::new()
-                },
+                unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "openai".into(),
                     account: self.account.clone(),
                     product: "codex".into(),
                     model: model.model.clone(),
                 },
-                // MVP excludes ultra because Sitta cannot control its subagent delegation.
-                effort: EffortSupport::Levels(
-                    model
-                        .efforts
-                        .iter()
-                        .filter(|level| level.as_str() != "ultra")
-                        .cloned()
-                        .collect(),
-                ),
+                effort: EffortSupport::Levels(model.efforts.clone()),
             }
         }))
     }
@@ -633,6 +603,9 @@ pub struct CodexAttempt {
     turn_started: bool,
     approvals: Vec<CodexApproval>,
     native_inflight: HashSet<String>,
+    denied_items: HashSet<String>,
+    platform_inflight: HashSet<String>,
+    owned_children: BTreeMap<String, String>,
     message_background_items: HashSet<String>,
     commentary_items: HashSet<String>,
 }
@@ -690,7 +663,7 @@ impl CodexAttempt {
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut spec = command(&discovery.executable, &discovery.mcp_names, native)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
-        let native_policy = native
+        let native_policy = (native && !attempt.assignment.writes_workspace)
             .then(|| {
                 isolation::NativePolicy::apply(
                     &mut spec,
@@ -745,6 +718,9 @@ impl CodexAttempt {
             turn_started: false,
             approvals: Vec::new(),
             native_inflight: HashSet::new(),
+            denied_items: HashSet::new(),
+            platform_inflight: HashSet::new(),
+            owned_children: BTreeMap::new(),
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
         };
@@ -778,17 +754,13 @@ impl CodexAttempt {
             "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."});
         if native {
             params["ephemeral"] = json!(false);
-            params["approvalPolicy"] = json!("untrusted");
-            params["approvalsReviewer"] = json!("user");
-            params.as_object_mut().unwrap().remove("sandbox");
-            params["permissions"] = json!(
-                this.native_policy
-                    .as_ref()
-                    .context("missing native Codex policy")?
-                    .name
-            );
-            params.as_object_mut().unwrap().remove("dynamicTools");
-            params["developerInstructions"] = json!("Sitta coordinates this task's team, permissions, usage and handoffs. Use your native development tools to inspect, edit and test within the assigned workspace and role. Continue the work in this conversation. Report actual tool results separately from your assessment. Request permission for access outside the granted sandbox. Do not spawn other agents or invoke external integrations until Sitta can track their settings, usage and termination. A review or read-only role must remain read-only.");
+            for key in ["approvalPolicy", "sandbox", "dynamicTools"] {
+                params.as_object_mut().unwrap().remove(key);
+            }
+            if let Some(policy) = &this.native_policy {
+                params["permissions"] = json!(policy.name);
+            }
+            params["developerInstructions"] = json!("Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills and integrations within the assigned role and user authorization. Follow the platform's permission settings and approval flow. Report actual results separately from your assessment. A review or read-only role must remain read-only.");
         }
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);
@@ -814,45 +786,20 @@ impl CodexAttempt {
             Path::new(text(&response, "cwd")?).canonicalize()? == workspace,
             "Codex workspace changed"
         );
-        let sandbox = response
-            .get("sandbox")
-            .context("Codex sandbox is unavailable")?;
-        ensure!(
-            text(sandbox, "type")?
-                == if native && this.assignment.writes_workspace {
-                    "workspaceWrite"
-                } else {
-                    "readOnly"
-                },
-            "Codex workspace permissions changed"
-        );
-        if native {
+        if !this.assignment.writes_workspace || !native {
             ensure!(
-                response.get("approvalPolicy").and_then(Value::as_str) == Some("untrusted")
-                    && response.get("approvalsReviewer").and_then(Value::as_str) == Some("user")
-                    && response
-                        .pointer("/activePermissionProfile/id")
-                        .and_then(Value::as_str)
-                        == this
-                            .native_policy
-                            .as_ref()
-                            .map(|policy| policy.name.as_str()),
-                "Codex native approval policy changed"
+                response.pointer("/sandbox/type").and_then(Value::as_str) == Some("readOnly"),
+                "Codex read-only role permissions changed"
             );
+        }
+        if let Some(policy) = &this.native_policy {
             ensure!(
-                sandbox.get("networkAccess").and_then(Value::as_bool) == Some(false),
-                "Codex network permission changed"
+                response
+                    .pointer("/activePermissionProfile/id")
+                    .and_then(Value::as_str)
+                    == Some(&policy.name),
+                "Codex read-only permission profile changed"
             );
-            if let Some(roots) = sandbox.get("writableRoots").and_then(Value::as_array) {
-                for root in roots {
-                    ensure!(
-                        Path::new(root.as_str().context("invalid Codex writable root")?)
-                            .canonicalize()?
-                            .starts_with(&workspace),
-                        "Codex granted another writable root"
-                    );
-                }
-            }
         }
         let thread = response
             .get("thread")
@@ -995,15 +942,8 @@ impl CodexAttempt {
         let mut params = json!({"threadId":self.state.thread_id,
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
-        if self.state.native_tools {
-            params["approvalPolicy"] = json!("untrusted");
-            params["approvalsReviewer"] = json!("user");
-            params["permissions"] = json!(
-                self.native_policy
-                    .as_ref()
-                    .context("missing native Codex policy")?
-                    .name
-            );
+        if let Some(policy) = &self.native_policy {
+            params["permissions"] = json!(policy.name);
         }
         let mut sent = false;
         let submitted = store.activate_provider_action(
@@ -1119,11 +1059,24 @@ impl CodexAttempt {
             return self.native_approval(store, value);
         }
         if value.get("method").and_then(Value::as_str) == Some("item/tool/call") {
-            ensure!(
-                !self.state.native_tools,
-                "unexpected client tool in native Codex session"
-            );
+            if self.state.native_tools {
+                self.wire.send(&json!({"id":value["id"],"result":{"success":false,"contentItems":[{"type":"inputText","text":"This client-provided tool has no handler in the Sitta connection. Other platform tools remain available."}]}}))?;
+                return self.emit(CodexEvent::RequestDenied {
+                    method: "item/tool/call".into(),
+                });
+            }
             return self.file_tool(store, value);
+        }
+        if self.state.native_tools && value["method"] == "serverRequest/resolved" {
+            let params = &value["params"];
+            if let Some(index) = self.approvals.iter().position(|request| {
+                request.request_id == params["requestId"]
+                    && request.params["threadId"] == params["threadId"]
+            }) {
+                let request = self.approvals.remove(index);
+                self.emit(CodexEvent::ApprovalRevoked(request))?;
+            }
+            return Ok(());
         }
         if self.wire.deny_request(&value)? {
             self.emit(CodexEvent::RequestDenied {
@@ -1152,19 +1105,62 @@ impl CodexAttempt {
         }
         let method = text(&value, "method")?;
         let params = value.get("params").unwrap_or(&Value::Null);
+        if self.state.native_tools && self.state.thread_id.is_some() {
+            let event_thread = params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .or_else(|| params.pointer("/thread/id").and_then(Value::as_str));
+            if let Some(child) =
+                event_thread.filter(|id| Some(*id) != self.state.thread_id.as_deref())
+            {
+                if self.owned_children.contains_key(child) {
+                    if method == "turn/completed" {
+                        self.owned_children.insert(child.into(), "completed".into());
+                    }
+                    if method == "turn/started" {
+                        self.owned_children.insert(child.into(), "running".into());
+                    }
+                    if method == "item/completed" {
+                        if let Some(id) = params.pointer("/item/id").and_then(Value::as_str) {
+                            self.native_inflight.remove(id);
+                        }
+                    }
+                    if let Some(item) = params
+                        .get("item")
+                        .filter(|item| item["type"] == "collabAgentToolCall")
+                    {
+                        self.observe_children(item)?;
+                    }
+                }
+                // Internal agents have their own model, turns and usage events.
+                // Never attribute those events to the main role's selected model.
+                return Ok(());
+            }
+        }
+        if self.state.native_tools {
+            if let Some(item) = params
+                .get("item")
+                .filter(|item| item["type"] == "collabAgentToolCall")
+            {
+                self.observe_children(item)?;
+            }
+        }
         // This connection belongs to one attempt. Stale/foreign progress can
         // be ignored, but evidence of an unexpected writer cannot be ignored.
         if matches!(method, "item/started" | "item/completed") {
             let item = params.get("item").context("missing Codex item")?;
             let permitted = match text(item, "type")? {
-                "dynamicToolCall" => item
-                    .get("tool")
-                    .and_then(Value::as_str)
-                    .is_some_and(files::known),
+                "dynamicToolCall" => {
+                    self.state.native_tools
+                        || item
+                            .get("tool")
+                            .and_then(Value::as_str)
+                            .is_some_and(files::known)
+                }
                 "agentMessage" | "userMessage" | "reasoning" | "plan" | "contextCompaction" => true,
                 "commandExecution" | "fileChange" | "webSearch" | "imageView" | "sleep"
                 | "functionCallOutput" => self.state.native_tools,
-                _ => false,
+                _ => self.state.native_tools,
             };
             if !permitted {
                 self.state.external_writers_possible = true;
@@ -1220,7 +1216,7 @@ impl CodexAttempt {
                 }
             }
             state_changed = true;
-        } else if method == "hook/started" {
+        } else if method == "hook/started" && !self.state.native_tools {
             self.state.external_writers_possible = true;
             self.interrupt(store, Outcome::Fallback)?;
             state_changed = true;
@@ -1508,6 +1504,14 @@ impl CodexAttempt {
                                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                                 anyhow::bail!("read-only Codex role changed files");
                             }
+                            ensure!(
+                                !self.denied_items.contains(id)
+                                    || matches!(
+                                        run.status,
+                                        AgentToolStatus::Declined | AgentToolStatus::Failed
+                                    ),
+                                "Codex executed an explicitly denied tool"
+                            );
                             store.flush_timeline()?;
                             let run = store.record_agent_tool(run)?;
                             if method == "item/completed" {
@@ -1556,7 +1560,43 @@ impl CodexAttempt {
                                     == Some("final_answer"),
                             })?;
                         }
-                        _ => {} // Other permitted item types carry no saved progress.
+                        kind if self.state.native_tools
+                            && !matches!(
+                                kind,
+                                "userMessage" | "plan" | "contextCompaction" | "agentMessage"
+                            ) =>
+                        {
+                            let completed = method == "item/completed";
+                            let status = if !completed {
+                                AgentToolStatus::Running
+                            } else if item.get("status").and_then(Value::as_str) == Some("failed") {
+                                AgentToolStatus::Failed
+                            } else {
+                                AgentToolStatus::Completed
+                            };
+                            ensure!(
+                                !self.denied_items.contains(id)
+                                    || status == AgentToolStatus::Failed,
+                                "Codex executed an explicitly denied tool"
+                            );
+                            if completed {
+                                self.platform_inflight.remove(id);
+                            } else {
+                                self.platform_inflight.insert(id.into());
+                            }
+                            store.observe_native_tool(
+                                self.state.attempt_id,
+                                self.state
+                                    .turn_id
+                                    .as_deref()
+                                    .context("missing Codex turn")?,
+                                id,
+                                item.get("tool").and_then(Value::as_str).unwrap_or(kind),
+                                item.get("arguments").unwrap_or(item),
+                                status,
+                            )?;
+                        }
+                        _ => {}
                     }
                 }
                 _ => {} // Unused metadata/deltas are never interpreted as task instructions.
@@ -1722,7 +1762,7 @@ impl CodexAttempt {
                     )?;
                     self.confirm_native_stop(store, &receipt)?;
                 }
-                let provider = ProviderStop { attempt_id:Some(self.state.attempt_id),
+                let mut provider = ProviderStop { scope: crate::StopScope::AllWriters, attempt_id:Some(self.state.attempt_id),
             provider_finished:idle && !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
             external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
                 && !self.state.external_writers_possible
@@ -1731,10 +1771,17 @@ impl CodexAttempt {
                 && self.state.deferred_turns.is_empty(),
             detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
                 else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
+                if self.state.native_tools {
+                    provider.scope = StopScope::OwnedProcesses;
+                    provider.provider_finished &= provider.external_writers_stopped;
+                    provider.external_writers_stopped = false;
+                    provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
+                }
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id
                     && provider.provider_finished
-                    && provider.external_writers_stopped
+                    && (provider.scope == StopScope::OwnedProcesses
+                        || provider.external_writers_stopped)
                     && !self.state.protocol_failed
                 {
                     if let Some(usage) = &mut self.state.usage {

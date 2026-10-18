@@ -230,6 +230,7 @@ fn local_only(id: i64) -> ProviderStop {
     // This test fixture has no remote calls or detached children. The
     // supervisor still has to prove the actual local group has stopped.
     ProviderStop {
+        scope: crate::StopScope::AllWriters,
         attempt_id: Some(id),
         provider_finished: true,
         external_writers_stopped: true,
@@ -1110,6 +1111,7 @@ fn command_inspection_failure_blocks_poll_settle_cancel_and_recovery() {
             &mut reopened,
             id,
             CommandStop {
+                scope: crate::StopScope::AllWriters,
                 command_id: Some(id),
                 external_writers_stopped: true,
                 detail: "reviewed local fixture does not start other writers".into(),
@@ -1285,12 +1287,12 @@ fn simultaneous_launches_only_execute_one_command() {
 }
 
 #[test]
-fn process_query_failure_never_confirms_observed_writers() {
+fn owned_process_query_failure_keeps_cleanup_unconfirmed() {
     let mut p = Project::new();
     let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).unwrap();
     until(|| running.poll(&mut p.store).unwrap().is_some());
-    let denied = ObservationFailure::install(std::process::id() as i32);
-    assert!(running.observed_writers_stopped(&mut p.store).is_err());
+    let denied = ObservationFailure::install(running.record().leader.as_ref().unwrap().pid);
+    assert!(running.cleanup_owned(&mut p.store).is_err());
     drop(denied);
     assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
     assert!(running

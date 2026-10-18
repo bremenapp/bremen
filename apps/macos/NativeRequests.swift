@@ -343,13 +343,14 @@ enum TaskAction: Encodable, Sendable {
   case cancel(session: String, revision: UInt64)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
+  case respondElicitation(session: String, revision: UInt64, request: UInt64, decision: ElicitationDecision, content: JSON?)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
   case editPendingMessage(session: String, id: Int64, expectedText: String, text: String)
   case deletePendingMessage(session: String, id: Int64, expectedText: String)
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text,
-      reply_to, choice, expected_text
+      reply_to, choice, expected_text, decision, content
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
@@ -375,6 +376,13 @@ enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(owner, forKey: .owner)
+    case .respondElicitation(let session, let revision, let request, let decision, let content):
+      try fields.encode("respond_elicitation", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(request, forKey: .request_id)
+      try fields.encode(decision, forKey: .decision)
+      try fields.encodeIfPresent(content, forKey: .content)
     case .respond(let session, let revision, let request, let accept):
       try fields.encode("respond", forKey: .action)
       try fields.encode(session, forKey: .session)

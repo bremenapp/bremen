@@ -314,6 +314,24 @@ pub enum ApprovalDecision {
     Cancel,
 }
 
+/// A response to the exact pending request. Content is only for MCP elicitation;
+/// it stays in memory and is never reused for another request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovalResponse {
+    pub decision: ApprovalDecision,
+    pub content: Option<serde_json::Value>,
+}
+impl From<ApprovalDecision> for ApprovalResponse {
+    fn from(decision: ApprovalDecision) -> Self {
+        Self {
+            decision,
+            content: None,
+        }
+    }
+}
+
+pub(crate) mod elicitation;
+
 /// No approval was sent. Poll provider events, then retry the same receipt and
 /// decision if the request remains pending. Cancellation need not wait.
 #[derive(Debug)]
@@ -368,10 +386,13 @@ impl Event {
             Self::Gemini(e) => ProviderEvent::Gemini(e),
         }
     }
-    // Codex resolutions are produced only by answer_approval. Claude and Gemini
-    // can also revoke a request independently; retire those host prompts promptly.
+    // Retire host prompts when a provider resolves the matching request.
+    // Codex replies sent here are already retired by the session itself.
     pub fn revoked_approval(&self) -> Option<NativeApproval> {
         match self {
+            Self::Codex(CodexEvent::ApprovalRevoked(request)) => {
+                Some(NativeApproval::Codex(request.clone()))
+            }
             Self::Claude(ClaudeEvent::ApprovalResolved { request, .. }) => {
                 Some(NativeApproval::Claude(request.clone()))
             }
@@ -480,6 +501,26 @@ impl NativeSession {
             _ => anyhow::bail!("approval belongs to another provider"),
         }
     }
+    pub fn answer_response(
+        &mut self,
+        store: &mut Store,
+        request: &NativeApproval,
+        response: &ApprovalResponse,
+    ) -> Result<()> {
+        if let (Self::Codex(s), NativeApproval::Codex(r)) = (&mut *self, request) {
+            return s.answer_approval_content(
+                store,
+                r,
+                response.decision,
+                response.content.as_ref(),
+            );
+        }
+        anyhow::ensure!(
+            response.content.is_none(),
+            "This approval does not accept form content"
+        );
+        self.answer_approval(store, request, response.decision)
+    }
     pub fn settled(&self) -> bool {
         match self {
             Self::Codex(s) => {
@@ -539,13 +580,6 @@ impl NativeSession {
             Self::Codex(s) => s.defer_native_stop(store),
             Self::Claude(s) => s.defer_native_stop(store),
             Self::Gemini(s) => s.defer_native_stop(store),
-        }
-    }
-    pub fn confirm_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
-        match self {
-            Self::Codex(s) => s.confirm_native_stop(store, receipt),
-            Self::Claude(s) => s.confirm_native_stop(store, receipt),
-            Self::Gemini(s) => s.confirm_native_stop(store, receipt),
         }
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {

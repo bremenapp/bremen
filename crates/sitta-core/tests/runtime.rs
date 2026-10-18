@@ -86,6 +86,7 @@ fn observations() -> Vec<QuotaObservation> {
 fn stopped() -> StopEvidence {
     // Represents trusted supervisor evidence, not a claim that this test spawns providers.
     StopEvidence {
+        scope: sitta_core::StopScope::AllWriters,
         provider_finished: true,
         owned_processes_stopped: true,
         external_writers_stopped: true,

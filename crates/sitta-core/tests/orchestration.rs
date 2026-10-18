@@ -146,7 +146,7 @@ impl flow::Host for Host {
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         self.cleanup_requests += 1;
-        Ok(CommandStop { command_id: Some(command.id), external_writers_stopped: true,
+        Ok(CommandStop { scope: sitta_core::StopScope::AllWriters, command_id: Some(command.id), external_writers_stopped: true,
             detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
     }
     fn agent_stop(
@@ -156,7 +156,7 @@ impl flow::Host for Host {
         _: &[AgentToolRun],
     ) -> Result<Option<AgentStop>> {
         self.cleanup_requests += 1;
-        Ok(Some(AgentStop { attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
+        Ok(Some(AgentStop { scope: sitta_core::StopScope::AllWriters, attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
             detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
     }
     fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
@@ -546,7 +546,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
                     .filter(|e| e.kind == timeline::TimelineKind::Approval
                         && e.text == "Antigravity approval sent")
                     .count(),
-                2
+                0
             );
             assert!(!page.entries.iter().any(
                 |e| e.text.contains("must not reach display") || e.text.contains("\"action\"")
@@ -726,7 +726,7 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
                     &CommandPermission { allowed: true, policy_revision: "fixture".into(), reason: "new failure after assessment".into() },
                 )?;
                 while !run.poll(&mut p.store, std::time::Duration::from_millis(10))? {}
-                let stop = CommandStop { command_id: Some(run.id()), external_writers_stopped: true, detail: "false has no background work".into() };
+                let stop = CommandStop { scope: sitta_core::StopScope::AllWriters, command_id: Some(run.id()), external_writers_stopped: true, detail: "false has no background work".into() };
                 assert_eq!(run.finish(&mut p.store, stop)?.outcome, Some(Outcome::Failed));
             }
             _ => db.execute_batch("CREATE TRIGGER reject_assessment BEFORE UPDATE ON orchestrations WHEN json_extract(NEW.data,'$.verification') IS NOT NULL BEGIN SELECT RAISE(FAIL,'injected completion save failure'); END;")?,
@@ -1001,6 +1001,7 @@ fn stale_decisions_and_interrupted_command_dispatch_are_not_replayed() -> Result
         &mut p.store,
         id,
         CommandStop {
+            scope: sitta_core::StopScope::AllWriters,
             command_id: Some(id),
             external_writers_stopped: true,
             detail: "fixture creates no detached work".into(),
@@ -1141,7 +1142,7 @@ fn command_admission_rechecks_checkpoint_after_host_authorization() -> Result<()
 }
 
 #[test]
-fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
+fn cancelled_command_with_owned_cleanup_releases_the_workspace() -> Result<()> {
     struct UncertainHost;
     impl flow::Host for UncertainHost {
         fn command_permission(
@@ -1152,6 +1153,7 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
         }
         fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
             Ok(CommandStop {
+                scope: sitta_core::StopScope::AllWriters,
                 command_id: Some(command.id),
                 external_writers_stopped: false,
                 detail: "cleanup could not be confirmed".into(),
@@ -1188,13 +1190,14 @@ fn cancelled_command_with_unknown_cleanup_stays_blocked() -> Result<()> {
     models.advance(&mut p, &mut UncertainHost)?;
     assert!(matches!(
         models.advance(&mut p, &mut UncertainHost)?,
-        flow::Status::Paused(_)
+        flow::Status::Interrupted
     ));
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-    assert!(p
-        .store
-        .replan_workflow(p.task.id, review, "cannot bypass cleanup")
-        .is_err());
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+    assert!(p.store.commands(p.task.id)?[0]
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
     assert_eq!(
         p.store.commands(p.task.id)?[0].outcome,
         Some(Outcome::Cancelled)
@@ -1791,6 +1794,7 @@ fn independent_command(p: &mut Project, program: &str) -> Result<CommandRun> {
     running.finish(
         &mut p.store,
         CommandStop {
+            scope: sitta_core::StopScope::AllWriters,
             command_id: Some(id),
             external_writers_stopped: true,
             detail: "true/false creates no detached or remote work".into(),
@@ -2210,7 +2214,7 @@ fn continuation_plan(
 }
 
 #[test]
-fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
+fn native_continuation_preserves_owned_cleanup_at_the_handoff() -> Result<()> {
     struct BoundaryHost {
         cancel_between_turns: bool,
         confirmed: bool,
@@ -2275,6 +2279,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
                     .count(),
             );
             Ok(Some(AgentStop {
+                scope: sitta_core::StopScope::AllWriters,
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
                 external_writers_stopped: self.confirmed,
@@ -2314,22 +2319,21 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
             };
             let status = models.advance(&mut p, &mut host)?;
             let turns = provider_turns(&p, which)?;
+            assert_eq!(turns, if cancel { 1 } else { 2 });
+            assert!(host.receipts.is_empty());
             if cancel {
-                // No second provider turn starts; the deferred command turn
-                // stays unconfirmed because cancellation withdraws the prompt.
-                assert_eq!(turns, 1);
-                assert!(host.receipts.is_empty());
+                assert_eq!(status, flow::Status::Interrupted);
             } else {
-                // One receipt at the handoff covers both turns' commands.
-                assert_eq!(turns, 2);
-                assert_eq!(host.receipts, vec![1 + usize::from(second_command)]);
-            }
-            if confirmed && !cancel {
                 assert_eq!(status, flow::Status::AwaitingInput("Next?".into()));
-            } else {
-                assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
-                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
             }
+            let proof = p.store.report(p.task.id)?.attempts[0]
+                .attempt
+                .stop
+                .clone()
+                .unwrap();
+            assert!(proof.confirmed());
+            assert_eq!(proof.scope, sitta_core::StopScope::OwnedProcesses);
+            assert!(!proof.external_writers_stopped);
             assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
         }
     }
@@ -2337,7 +2341,7 @@ fn native_continuation_defers_writer_receipts_to_the_handoff() -> Result<()> {
 }
 
 #[test]
-fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -> Result<()> {
+fn message_between_native_turns_settles_owned_execution_before_closing() -> Result<()> {
     struct MessageHost {
         db: std::path::PathBuf,
         task: i64,
@@ -2363,6 +2367,14 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
                 Store::open(&self.db)
                     .and_then(|mut s| s.send_message(self.task, "between-turns", "Stop and ask me"))
                     .unwrap();
+            }
+            if self.delete_pending && matches!(activity, flow::Activity::Stopped { .. }) {
+                let mut store = Store::open(&self.db).unwrap();
+                let message = store.user_messages(self.task, 0, 10).unwrap()[0].id;
+                store
+                    .change_pending_message(self.task, message, "Stop and ask me", None)
+                    .unwrap();
+                self.delete_pending = false;
             }
         }
         fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
@@ -2392,12 +2404,6 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             turn: &str,
             tools: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
-            if self.delete_pending {
-                let mut store = Store::open(&self.db)?;
-                let message = store.user_messages(self.task, 0, 10)?[0].id;
-                store.change_pending_message(self.task, message, "Stop and ask me", None)?;
-                self.delete_pending = false;
-            }
             self.receipts.push(
                 tools
                     .iter()
@@ -2405,6 +2411,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
                     .count(),
             );
             Ok(Some(AgentStop {
+                scope: sitta_core::StopScope::AllWriters,
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
                 external_writers_stopped: true,
@@ -2435,7 +2442,7 @@ fn message_between_native_turns_collects_the_deferred_receipt_before_closing() -
             flow::Status::Advanced,
             "{which:?}"
         );
-        assert_eq!(host.receipts, vec![1], "{which:?}");
+        assert!(host.receipts.is_empty(), "{which:?}");
         assert_eq!(provider_turns(&p, which)?, 1, "{which:?}");
         let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
         assert!(attempt.stop.as_ref().unwrap().confirmed(), "{which:?}");
@@ -2917,6 +2924,7 @@ fn approval_metadata_tail_preserves_the_host_decision_and_delivers_progress() ->
             _: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
             Ok(Some(AgentStop {
+                scope: sitta_core::StopScope::AllWriters,
                 attempt_id: attempt.id,
                 turn_id: turn_id.into(),
                 external_writers_stopped: true,
@@ -4132,7 +4140,7 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
 }
 
 #[test]
-fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()> {
+fn remote_command_names_do_not_block_scoped_continuation_cleanup() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     struct Handoff {
         db: std::path::PathBuf,
@@ -4194,6 +4202,7 @@ fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()
             assert_eq!(tools.len(), 1);
             assert_eq!(tools[0].status, AgentToolStatus::Completed);
             Ok(Some(AgentStop {
+                scope: sitta_core::StopScope::AllWriters,
                 attempt_id: attempt.id,
                 turn_id: turn_id.into(),
                 external_writers_stopped: true,
@@ -4231,28 +4240,22 @@ fn uncertain_native_cleanup_survives_unsent_continuation_handoffs() -> Result<()
             cleanup_requests: 0,
         };
         let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(host.cleanup_requests, 0);
+        let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+        let proof = attempt.stop.as_ref().unwrap();
+        assert!(proof.confirmed());
+        assert!(!proof.external_writers_stopped);
         if boundary == "cancel" {
-            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
-            assert_eq!(host.cleanup_requests, 0);
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
+            assert_eq!(status, flow::Status::Interrupted);
             assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
-            assert!(!attempt.stop.as_ref().is_some_and(StopEvidence::confirmed));
+        } else if boundary == "quota" {
+            assert!(
+                matches!(status, flow::Status::AwaitingInput(_)),
+                "{status:?}"
+            );
         } else {
-            assert_eq!(host.cleanup_requests, 1, "{boundary}: {status:?}");
-            if boundary == "quota" {
-                assert!(
-                    matches!(status, flow::Status::AwaitingInput(_)),
-                    "{status:?}"
-                );
-            } else {
-                assert_eq!(status, flow::Status::Advanced);
-                assert_eq!(p.store.pending_messages(p.task.id)?, 0);
-            }
-            let attempt = &p.store.report(p.task.id)?.attempts[0].attempt;
-            assert!(attempt.stop.as_ref().unwrap().confirmed());
-            assert_eq!(attempt.outcome, Some(Outcome::Fallback));
-            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+            assert_eq!(status, flow::Status::Advanced);
+            assert_eq!(p.store.pending_messages(p.task.id)?, 0);
         }
     }
     Ok(())
@@ -4291,6 +4294,7 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
                 _: &[AgentToolRun],
             ) -> Result<Option<AgentStop>> {
                 Ok(Some(AgentStop {
+                    scope: sitta_core::StopScope::AllWriters,
                     attempt_id: attempt.id,
                     turn_id: turn_id.into(),
                     external_writers_stopped: self.confirmed,
@@ -4326,20 +4330,15 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
             continue;
         }
         let status = result?;
-        if confirmed {
-            assert!(
-                matches!(status, flow::Status::AwaitingInput(_)),
-                "{status:?}"
-            );
-            assert_eq!(
-                p.store.timeline(p.task.id, None, 100)?.chapters[0].end_reason,
-                Some(sitta_core::timeline::AttemptEndReason::AwaitingResponse)
-            );
-            assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
-        } else {
-            assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
-            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-        }
+        assert!(
+            matches!(status, flow::Status::AwaitingInput(_)),
+            "{status:?}"
+        );
+        assert_eq!(
+            p.store.timeline(p.task.id, None, 100)?.chapters[0].end_reason,
+            Some(sitta_core::timeline::AttemptEndReason::AwaitingResponse)
+        );
+        assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
     }
     Ok(())
 }

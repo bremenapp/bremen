@@ -1,4 +1,4 @@
-//! Keep native command approvals at every boundary without importing saved grants.
+//! Apply the role's read-only boundary without hiding platform permission rules.
 use super::*;
 use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
 
@@ -93,38 +93,10 @@ impl NativePolicy {
         ensure!(home.is_absolute(), "Codex home must be absolute");
         let mut roots = BTreeSet::from([home.to_owned(), PathBuf::from("/etc/codex")]);
         roots.extend(workspace.ancestors().map(|path| path.join(".codex")));
-        let mut sandbox = String::from(concat!(
-            "(version 1)\n(allow default)\n",
-            // Codex's trusted helper must install its own sandbox. This escape
-            // does not reach model commands: they inherit that new sandbox.
-            "(allow process-exec (with no-sandbox) (literal \"/usr/bin/sandbox-exec\"))\n",
-            "(deny file-read* (with errno 2) (regex #\"/\\.[cC][oO][dD][eE][xX]/rules(/|$)\"))\n"
-        ));
         let mut bindings = Vec::new();
         for root in roots {
-            for path in [&root, &root.join("rules")] {
-                bindings.push((path.clone(), binding(path)?));
-            }
-            for path in [
-                root.join("rules"),
-                root.canonicalize().unwrap_or(root).join("rules"),
-            ] {
-                sandbox.push_str(&format!(
-                    "(deny file-read* (with errno 2) (subpath {}))\n",
-                    quoted(&path)?
-                ));
-                if let Ok(real) = path.canonicalize() {
-                    sandbox.push_str(&format!(
-                        "(deny file-read* (with errno 2) (subpath {}))\n",
-                        quoted(&real)?
-                    ));
-                }
-            }
+            bindings.push((root.clone(), binding(&root)?));
         }
-        let program = std::mem::replace(&mut spec.program, "/usr/bin/sandbox-exec".into());
-        let args = std::mem::take(&mut spec.args);
-        spec.args = vec!["-p".into(), sandbox.into(), program.into_os_string()];
-        spec.args.extend(args);
         Ok(Self {
             name,
             profile,
@@ -200,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_rules_are_hidden_without_hiding_instructions_or_inner_sandbox() -> Result<()> {
+    fn readonly_profile_preserves_saved_rules_and_instructions() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         let workspace = root.join("workspace");
@@ -219,14 +191,11 @@ mod tests {
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false)?;
         policy.verify(&json!({"permissions":{&policy.name:policy.profile}}))?;
         let output = Command::new(&spec.program)
-            .args(&spec.args[..3])
             .args(["-c", r#"
 import pathlib, subprocess, sys
 workspace, rules = map(pathlib.Path, sys.argv[1:])
 for path in (workspace / '.codex/rules', rules):
-    try: list(path.iterdir())
-    except FileNotFoundError: pass
-    else: raise AssertionError('saved approval rules are still visible')
+    assert (path / 'allow.rules').read_text().startswith('prefix_rule')
 assert (workspace / 'AGENTS.md').read_text() == 'inherited instructions'
 profile = '(version 1)(allow default)(deny file-write*)'
 child = subprocess.run(['/usr/bin/sandbox-exec', '-p', profile, '/bin/sh', '-c',

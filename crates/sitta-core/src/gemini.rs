@@ -1,6 +1,6 @@
-//! Pinned Antigravity CLI subscription transport with host-gated native tools.
-//! The CLI keeps its Keychain login, but receives a private immutable configuration
-//! and a macOS write/exec sandbox. Native runs resolve the assigned workspace.
+//! Validated Antigravity CLI subscription transport. Native runs inherit platform
+//! configuration and permissions; Sitta observes lifecycle and enforces the
+//! admitted account, billing and read-only workspace boundary.
 mod bridge;
 mod inheritance;
 mod isolation;
@@ -25,7 +25,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-pub(crate) const CLI_VERSION: &str = "1.2.14";
+pub(crate) const CLI_VERSIONS: &[&str] = &["1.2.14", "1.4.2"];
+#[cfg(test)]
+const CLI_VERSION: &str = "1.2.14";
 fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -153,8 +155,8 @@ fn file_results(mut replies: Vec<Value>) -> Result<String> {
 }
 #[derive(Clone, Debug)]
 pub struct GeminiDiscovery {
-    pub(crate) cli_version: String,
     executable: PathBuf,
+    pub cli_version: String,
     pub account: String,
     pub models: Vec<String>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -232,13 +234,7 @@ impl GeminiDiscovery {
         let workspace = profile.cwd.clone();
         let _bridge = check.require(
             "per-tool approval, completion and Stop hooks",
-            profile.enable_native(
-                &workspace,
-                false,
-                None,
-                &account,
-                "Read-only metadata verification",
-            ),
+            profile.enable_native(&workspace, false, None, &account),
         )?;
         let (native_account, settings) = check.require(
             "native settings and account identity",
@@ -348,12 +344,11 @@ impl GeminiAttempt {
                 assignment.writes_workspace,
                 git_metadata.as_deref(),
                 &discovery.account,
-                &native::child_instructions(store, &assignment, &workspace)?,
             )?;
             if assignment.writes_workspace {
                 profile.protect(&session::directory(store))?;
             }
-            let mut native = native::NativeState::new(bridge, workspace);
+            let mut native = native::NativeState::new(bridge);
             native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
             Some(native)
         } else {
@@ -379,9 +374,8 @@ impl GeminiAttempt {
             "".into(),
         ];
         if native_tools {
-            // Headless cannot receive permission replies. Every tool is instead
-            // blocked by the verified, immutable PreToolUse socket gate.
-            args.push("--dangerously-skip-permissions".into());
+            args.drain(..2);
+            args.retain(|arg| arg != "--disable-slash-commands");
         }
         if let Some(state) = &previous {
             args.extend(["--conversation".into(), state.session_id.clone()]);
@@ -462,13 +456,11 @@ impl GeminiAttempt {
                         this.state.session_id.is_empty()
                             && v.pointer("/init/model").and_then(Value::as_str)
                                 == Some(this.assignment.model.model.as_str())
-                            && v.pointer("/init/agent").and_then(Value::as_str) == Some("sitta")
-                            && v.pointer("/init/permission_mode").and_then(Value::as_str)
-                                == Some(if native_tools {
-                                    "always-proceed"
-                                } else {
-                                    "strict"
-                                })
+                            && (native_tools
+                                || (v.pointer("/init/agent").and_then(Value::as_str)
+                                    == Some("sitta")
+                                    && v.pointer("/init/permission_mode").and_then(Value::as_str)
+                                        == Some("strict")))
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
                             && v.pointer("/init/json_schema") == Some(&protocol::schema()),
@@ -564,7 +556,7 @@ impl GeminiAttempt {
         if let Some(native) = &mut self.native {
             ensure!(
                 self.state.turns_started == 0
-                    || self.state.settled_turn == self.state.turn_id
+                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)
                     || deferred,
                 "Confirm that the previous Gemini turn has stopped writing"
             );
@@ -814,7 +806,6 @@ impl GeminiAttempt {
                 TurnStatus::Failed
             },
         );
-        self.retire_native_permissions()?;
         let mut summary = String::new();
         if status == "SUCCESS" && !stopping {
             ensure!(
@@ -987,7 +978,8 @@ impl GeminiAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        let provider = ProviderStop {
+        let mut provider = ProviderStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: Some(self.state.attempt_id),
             provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
                 && !self.state.protocol_failed,
@@ -995,12 +987,19 @@ impl GeminiAttempt {
                 && !self.state.protocol_failed
                 && (!self.state.native_tools
                     || self.state.turns_started == 0
-                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id))
+                    || (self.native_terminal_ready()
+                        && self.state.settled_turn == self.state.turn_id))
                 && self.state.deferred_turns.is_empty(),
             detail: "Confirmed restricted Gemini agents, isolation, turn completion and input/output completion".into(),
         };
+        if self.state.native_tools {
+            provider.scope = StopScope::OwnedProcesses;
+            provider.provider_finished &= provider.external_writers_stopped;
+            provider.external_writers_stopped = false;
+            provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
+        }
         if provider.provider_finished
-            && provider.external_writers_stopped
+            && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)
             && self.state.usage_current
             && self.state.turn_status == Some(TurnStatus::Completed)
         {
@@ -1019,6 +1018,7 @@ impl GeminiAttempt {
                     && outcome == Outcome::Succeeded
                     && self.state.native_tools
                     && self.assignment.writes_workspace
+                    && self.state.fully_idle
                     && self.state.usage_current
                     && self.state.turn_status == Some(TurnStatus::Completed)
                     && store
@@ -1049,5 +1049,5 @@ mod tests;
 
 /// Instructions for the native tools enabled by this adapter.
 pub(crate) fn tool_instructions() -> &'static str {
-    "Use Antigravity's native file and search tools and run_command within your role and assigned workspace. Use absolute paths and that workspace for command Cwd. Read inherited skills and references at their original paths, including outside the workspace. Sitta authorizes each development tool call. Read-only and review calls may run inspection commands; filesystem writes remain blocked. Keep commands in the foreground and use manage_task to wait for an admitted command's result. When useful, invoke sitta-reader for read-only inspection within your current role, using the inherited model and workspace. Wait for its automatic result; do not poll or message other agents. The helper's findings do not count as another team role's contribution. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. External integrations and persistent/background services are not connected."
+    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another team role's contribution."
 }

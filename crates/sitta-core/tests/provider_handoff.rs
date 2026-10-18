@@ -285,6 +285,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
             let result = running.finish(
                 &mut p.store,
                 CommandStop {
+                    scope: sitta_core::StopScope::AllWriters,
                     command_id: Some(id),
                     external_writers_stopped: true,
                     detail: "reviewed fixture only reads result.txt and starts no other work"
@@ -317,6 +318,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
                     attempt.id,
                     Outcome::Failed,
                     StopEvidence {
+                        scope: sitta_core::StopScope::AllWriters,
                         provider_finished: true,
                         owned_processes_stopped: true,
                         external_writers_stopped: true,

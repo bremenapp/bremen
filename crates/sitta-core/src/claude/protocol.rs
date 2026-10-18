@@ -174,6 +174,10 @@ pub struct ClaudeQuota {
     #[serde(default)]
     pub display_windows: Option<Vec<UsageWindow>>,
     pub observations: Vec<QuotaObservation>,
+    /// Documented Fable family allowance within the same weekly plan window.
+    /// Kept separate so it never limits unrelated main models.
+    #[serde(default)]
+    pub fable_weekly: Option<QuotaObservation>,
     pub overage: Option<OverageEvidence>,
     pub blocked: bool,
     /// Explicit ordinary exhaustion; unknown and historical blocks stay generic.
@@ -227,6 +231,15 @@ impl ClaudeQuota {
                 || (extra.observed_ms >= 0
                     && extra.observed_ms <= now
                     && now - extra.observed_ms > limit.max_age_ms);
+        }
+        if a.model.model.starts_with("claude-fable-") && self.plan.as_deref() == Some("max") {
+            let Some(scoped) = &self.fable_weekly else {
+                return true;
+            };
+            stale |= scoped.resets_ms <= now
+                || rule.limits.iter().any(|limit| {
+                    limit.window == "10080m" && now - scoped.observed_ms > limit.max_age_ms
+                });
         }
         stale
     }
@@ -287,7 +300,40 @@ impl ClaudeQuota {
                     .all(|l| now - extra.observed_ms <= l.max_age_ms),
             "Claude additional billing is enabled or its status needs refreshing"
         );
-        let admission = authorize(p, a, &self.observations, now);
+        let mut scoped_observations;
+        let observations = if a.model.model.starts_with("claude-fable-") {
+            ensure!(
+                self.plan.as_deref() == Some("max")
+                    || (p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
+                        && self.credits_enabled == Some(true)),
+                "Fable is not included in this plan; usage credit permission is required"
+            );
+            if self.plan.as_deref() == Some("max") {
+                let scoped = self
+                    .fable_weekly
+                    .as_ref()
+                    .context("The Fable weekly allowance is unavailable")?;
+                scoped_observations = self.observations.clone();
+                let weekly = scoped_observations
+                    .iter_mut()
+                    .find(|o| o.bucket.window == "10080m")
+                    .context("The Claude weekly allowance is unavailable")?;
+                ensure!(
+                    scoped.bucket == weekly.bucket
+                        && scoped.resets_ms.abs_diff(weekly.resets_ms) <= 1000,
+                    "The Fable and plan allowances do not share a verified weekly window"
+                );
+                weekly.used_percent = weekly.used_percent.max(scoped.used_percent);
+                weekly.observed_ms = weekly.observed_ms.min(scoped.observed_ms);
+                weekly.resets_ms = weekly.resets_ms.min(scoped.resets_ms);
+                &scoped_observations
+            } else {
+                &self.observations
+            }
+        } else {
+            &self.observations
+        };
+        let admission = authorize(p, a, observations, now);
         if self.blocked {
             let exhausted = admission.as_ref().err().is_some_and(|error| {
                 error
@@ -346,6 +392,20 @@ impl ClaudeQuota {
             if self.credits_enabled.is_none() {
                 self.credits_enabled = old.credits_enabled;
             }
+            let validated_scopes = self.fable_weekly.is_some() && self.credits_enabled.is_some();
+            match (&mut self.fable_weekly, &old.fable_weekly) {
+                (None, Some(previous)) => self.fable_weekly = Some(previous.clone()),
+                (Some(current), Some(previous)) if previous.resets_ms > now => {
+                    if current.resets_ms.abs_diff(previous.resets_ms) <= 1000 {
+                        current.used_percent = current.used_percent.max(previous.used_percent);
+                        current.resets_ms = current.resets_ms.min(previous.resets_ms);
+                    } else {
+                        // An incompatible new window cannot erase a live limit.
+                        *current = previous.clone();
+                    }
+                }
+                _ => {}
+            }
             let old_expiry = old.rejection_expiry();
             crate::presentation::merge_display_windows(
                 &mut self.display_windows,
@@ -361,6 +421,14 @@ impl ClaudeQuota {
                 }
                 self.blocked |= old.blocked;
                 for name in &old.unsupported {
+                    if validated_scopes
+                        && matches!(
+                            name.as_str(),
+                            "limits.weekly_scoped" | "model_scoped" | "weekly_scoped_shares"
+                        )
+                    {
+                        continue;
+                    }
                     if !self.unsupported.contains(name) {
                         self.unsupported.push(name.clone());
                     }
@@ -408,7 +476,7 @@ impl ClaudeQuota {
         self
     }
 }
-fn observation(
+pub(super) fn observation(
     account: &str,
     key: &str,
     used: f64,
@@ -504,6 +572,8 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             result.blocked = true;
         }
     }
+    let validated_fable = super::scoped_quota::parse(account, q, now)?;
+    result.fable_weekly = validated_fable.clone();
     for (name, value) in q {
         if value.is_null() {
             continue;
@@ -524,6 +594,12 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                 let mut seen = std::collections::BTreeSet::new();
                 for row in rows {
                     let kind = text(row, "kind")?;
+                    if kind == "weekly_scoped"
+                        && validated_fable.is_some()
+                        && super::scoped_quota::is_fable(row)
+                    {
+                        continue;
+                    }
                     let (key, group) = match kind {
                         "session" => ("300m", "session"),
                         "weekly_all" => ("10080m", "weekly"),
@@ -571,7 +647,9 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                     // mean the weekly limit has stopped applying.
                 }
             }
-            "model_scoped" if value.as_array().is_some_and(Vec::is_empty) => {}
+            "model_scoped" | "weekly_scoped_shares" if validated_fable.is_some() => {}
+            "model_scoped" | "weekly_scoped_shares"
+                if value.as_array().is_some_and(Vec::is_empty) => {}
             _ => result.unsupported.push(name.clone()),
         }
     }

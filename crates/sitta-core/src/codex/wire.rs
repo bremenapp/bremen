@@ -66,7 +66,7 @@ impl Wire {
                     "invalid Codex server request ID"
                 );
                 self.send(&json!({"id":id, "error":{"code":-32601,
-                    "message":"This capability is not enabled by Sitta"}}))?;
+                    "message":"This client request is not yet implemented by the Sitta adapter"}}))?;
                 return Ok(true);
             }
         }

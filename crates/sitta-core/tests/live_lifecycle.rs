@@ -174,7 +174,7 @@ macro_rules! exercise {
                 let tools = session.settle_native(&mut $store)?;
                 ensure!(tools.len() == 1 && tools[0].status == AgentToolStatus::Completed, "missing completed native command");
                 ensure!(gone(&writer)? && fs::read_to_string($root.join("late"))? == "late", "normal writer has not completed");
-                session.confirm_native_stop(&mut $store, &AgentStop { attempt_id: $attempt.id, turn_id: session.state().turn_id.clone().context("missing turn")?, external_writers_stopped: true, detail: "Only the exact approved foreground fixture command ran; its writer identity exited and the terminal result was observed. The command does not detach or start remote work.".into() })?;
+                session.confirm_native_stop(&mut $store, &AgentStop { scope: sitta_core::StopScope::AllWriters, attempt_id: $attempt.id, turn_id: session.state().turn_id.clone().context("missing turn")?, external_writers_stopped: true, detail: "Only the exact approved foreground fixture command ran; its writer identity exited and the terminal result was observed. The command does not detach or start remote work.".into() })?;
                 let stop = session.close(&mut $store)?;
                 ensure!(stop.confirmed(), "normal cleanup unconfirmed");
                 stop

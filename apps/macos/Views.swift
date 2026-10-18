@@ -354,6 +354,7 @@ private struct TaskUsageView: View {
       .buttonStyle(.tactile)
       if expanded {
         VStack(alignment: .leading, spacing: 12) {
+          Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
           ForEach(report.rows) { row in UsageRow(row: row, account: account(row.id.assigned), roleName: roleName) }
         }
         .padding(.leading, 20).textSelection(.enabled)

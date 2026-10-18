@@ -459,8 +459,8 @@ impl ToolMetadata {
             "list_dir" => (ToolKind::Read, "DirectoryPath"),
             "find_by_name" => (ToolKind::Search, "SearchDirectory"),
             "grep_search" => (ToolKind::Search, "SearchPath"),
-            "manage_task" => (ToolKind::Other, ""),
-            _ => return None,
+            "webSearch" | "WebSearch" | "WebFetch" | "read_url_content" => (ToolKind::Search, ""),
+            _ => (ToolKind::Other, ""),
         };
         let targets = input
             .get(key)
