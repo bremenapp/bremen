@@ -36,10 +36,15 @@ struct RolesCrewsScreen: View {
         Text("Roles & crews").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         if model.recommendations != nil {
-          Button("Recommended", action: showRecommendations)
-            .buttonStyle(.tactile(.ghost, radius: 7)).font(Typeface.text(12.5, .medium))
-            .foregroundStyle(Palette.ink).padding(.horizontal, 10).frame(height: 28)
-            .tip("Recommended models for each role")
+          // A button like the other secondary actions: a quiet fill, a ranked-list glyph.
+          Button(action: showRecommendations) {
+            Label("Recommended models", systemImage: "list.number")
+              .font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
+              .padding(.horizontal, 11).frame(height: 28)
+              .background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
+              .contentShape(RoundedRectangle(cornerRadius: 7))
+          }
+          .buttonStyle(.tactile)
         }
       }
       ScrollView {
@@ -1185,8 +1190,10 @@ private extension View {
   }
 }
 
-// Each role's recommendation beside what it uses now (canvas board 57). Apply
-// changes one role, in every crew that uses it; Apply all takes the rest.
+// Each role's candidates in rank order beside what it uses now (canvas board 57).
+// The outlined one is what Apply sets; a faded one this Mac's CLIs do not offer,
+// with why on hover. Apply changes one role in every crew using it; Apply all
+// takes the rest.
 private struct RecommendationsCard: View {
   @ObservedObject var model: AppModel
   let close: () -> Void
@@ -1204,10 +1211,10 @@ private struct RecommendationsCard: View {
       Text("Recommended").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
       VStack(spacing: 0) {
         HStack(spacing: 0) {
-          Text("Role").frame(width: 150, alignment: .leading)
-          Text("Now").frame(width: 210, alignment: .leading)
-          Text("Recommended").frame(maxWidth: .infinity, alignment: .leading)
-          Color.clear.frame(width: 92)
+          Text("Role").frame(width: 140, alignment: .leading)
+          Text("Now").frame(width: 214, alignment: .leading)
+          Text("Recommended, in order").frame(maxWidth: .infinity, alignment: .leading)
+          Color.clear.frame(width: 84)
         }
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.horizontal, 8).frame(height: 30)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
@@ -1221,44 +1228,52 @@ private struct RecommendationsCard: View {
           .keyboardShortcut(.defaultAction)
       }
     }
-    .padding(22).frame(width: 760)
+    .padding(22).frame(width: 980)
   }
 
   private func line(_ role: RoleRevision, _ recommendation: RoleRecommendation) -> some View {
     let now = ModelSetting(role.definition)
     let pick = model.recommendedPick(for: role.definition.name)
     let same = pick.map { !now.differs(from: $0) } ?? false
-    return HStack(alignment: .firstTextBaseline, spacing: 0) {
+    let picked = recommendation.selected.flatMap { recommendation.candidates.indices.contains($0) ? $0 : nil }
+    return HStack(alignment: .top, spacing: 0) {
       HStack(spacing: 9) {
         RoleMark(symbol: role.definition.symbol, size: 13, color: Palette.ink)
         Text(role.definition.name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
       }
-      .frame(width: 150, alignment: .leading)
-      setting(now.model?.provider, ModelSetting.text(now.model, now.effort), quiet: true)
-        .frame(width: 210, alignment: .leading)
-      VStack(alignment: .leading, spacing: 3) {
-        if let pick {
-          setting(pick.provider, ModelSetting.text(pick.model, pick.effort), quiet: same)
-        } else {
-          Text("None on this Mac").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+      .frame(width: 140, height: 26, alignment: .leading)
+      setting(now.model?.provider, ModelSetting.text(now.model, now.effort))
+        .padding(.trailing, 12).frame(width: 214, height: 26, alignment: .leading)
+      VStack(alignment: .leading, spacing: 4) {
+        Flow(spacing: 4) {
+          // Each arrow wraps with the candidate after it, so a line never ends on one.
+          ForEach(Array(recommendation.candidates.enumerated()), id: \.offset) { index, candidate in
+            HStack(spacing: 4) {
+              if index > 0 {
+                Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Palette.fog)
+              }
+              CandidateChip(candidate: candidate, picked: index == picked)
+            }
+          }
         }
         if let reason = recommendation.reason {
-          Text(reason).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).fixedSize(horizontal: false, vertical: true)
+          Text(reason).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.leading, 9)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      action(role, pick: pick, same: same).frame(width: 92, alignment: .trailing)
+      action(role, pick: pick, same: same).frame(width: 84, height: 26, alignment: .trailing)
     }
-    .padding(.horizontal, 8).padding(.vertical, 11)
+    .padding(.horizontal, 8).padding(.vertical, 10)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
   }
 
-  private func setting(_ provider: String?, _ text: String, quiet: Bool) -> some View {
+  private func setting(_ provider: String?, _ text: String) -> some View {
     HStack(spacing: 6) {
       if let provider { ProviderMark(provider: provider, size: 6) }
-      Text(text).foregroundStyle(quiet ? Palette.ink : Palette.black).lineLimit(1).truncationMode(.middle)
+      Text(text).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
     }
-    .font(Typeface.text(12.5, quiet ? .regular : .medium))
+    .font(Typeface.text(12.5))
   }
 
   @ViewBuilder private func action(_ role: RoleRevision, pick: RoleRecommendationCandidate?, same: Bool) -> some View {
@@ -1271,6 +1286,65 @@ private struct RecommendationsCard: View {
         .tip("Uses its recommendation").accessibilityLabel("Uses its recommendation")
     } else if pick != nil {
       SoftButton(title: "Apply") { model.applyRecommendations(roles: [role.id]) }.disabled(model.busy)
+    }
+  }
+}
+
+// One candidate; the outlined one is the role's recommendation, with its effort.
+private struct CandidateChip: View {
+  let candidate: RoleRecommendationCandidate
+  let picked: Bool
+  var body: some View {
+    HStack(spacing: 6) {
+      ProviderMark(provider: candidate.provider, size: 6).opacity(candidate.available ? 1 : 0.4)
+      Text(picked ? [candidate.name, EffortText.text(candidate.effort)].compactMap { $0 }.joined(separator: " · ") : candidate.name)
+    }
+    .font(Typeface.text(12.5, picked ? .semibold : .regular))
+    .foregroundStyle(picked ? Palette.black : candidate.available ? Palette.ink : Palette.fog)
+    .padding(.horizontal, 9).frame(height: 26)
+    .background {
+      if picked {
+        RoundedRectangle(cornerRadius: 7).fill(Palette.sheet)
+          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.brand, lineWidth: 1.5))
+      }
+    }
+    .tip(candidate.unavailable?.message ?? "")
+    .accessibilityLabel(
+      candidate.name + (picked ? ", recommended" : candidate.available ? "" : ", unavailable: " + (candidate.unavailable?.message ?? "")))
+  }
+}
+
+// Wraps its children onto new lines when the row runs out of width.
+private struct Flow: Layout {
+  var spacing: CGFloat = 4
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? .infinity
+    var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > 0 && x + size.width > width {
+        y += line + spacing
+        x = 0
+        line = 0
+      }
+      x += size.width + spacing
+      line = max(line, size.height)
+      widest = max(widest, x - spacing)
+    }
+    return CGSize(width: widest, height: y + line)
+  }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > bounds.minX && x + size.width > bounds.maxX {
+        y += line + spacing
+        x = bounds.minX
+        line = 0
+      }
+      view.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+      x += size.width + spacing
+      line = max(line, size.height)
     }
   }
 }

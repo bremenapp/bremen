@@ -578,7 +578,6 @@ struct TaskRowView: View {
 
 // Where a task works and the pull requests it opened, oldest first.
 struct TaskPlace: Equatable {
-  let project: String
   let branch: String?
   let base: String?
   let pullRequests: [TaskPullRequest]
@@ -626,7 +625,7 @@ private struct PlaceMark: View {
   }
 }
 
-// The task's project, branch and every pull request, newest first.
+// The task's branch and every pull request, newest first.
 struct PlaceCard: View {
   let title: String
   let place: TaskPlace
@@ -634,15 +633,14 @@ struct PlaceCard: View {
     VStack(alignment: .leading, spacing: 10) {
       Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-      VStack(alignment: .leading, spacing: 5) {
-        line("folder") { Text(place.project).font(Typeface.text(12)).foregroundStyle(Palette.ink) }
-        if let branch = place.branch {
-          line("arrow.triangle.branch") {
-            Text(branch).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
-            if let base = place.base { Text("→ \(base)").foregroundStyle(Palette.fog).fixedSize() }
-          }
-          .font(Typeface.mono(11.5))
+      // The project is the row's own group in the sidebar, so the card starts at the branch.
+      if let branch = place.branch {
+        HStack(spacing: 7) {
+          Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5)).foregroundStyle(Palette.fog)
+          Text(branch).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+          if let base = place.base { Text("→ \(base)").foregroundStyle(Palette.fog).fixedSize() }
         }
+        .font(Typeface.mono(11.5))
       }
       if !place.pullRequests.isEmpty {
         Rectangle().fill(Palette.rule).frame(height: 1)
@@ -652,12 +650,6 @@ struct PlaceCard: View {
       }
     }
     .padding(14).frame(width: 300, alignment: .leading)
-  }
-  private func line<Content: View>(_ symbol: String, @ViewBuilder _ content: () -> Content) -> some View {
-    HStack(spacing: 7) {
-      Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.fog).frame(width: 14)
-      content()
-    }
   }
   private func pullRequest(_ pr: TaskPullRequest) -> some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -782,7 +774,7 @@ extension AppModel {
     }
     guard branch != nil || !pullRequests.isEmpty else { return nil }
     return TaskPlace(
-      project: projectName(task.project), branch: branch,
+      branch: branch,
       base: task.base_branch ?? (worktree ? open?.base_branch : nil), pullRequests: pullRequests)
   }
 
