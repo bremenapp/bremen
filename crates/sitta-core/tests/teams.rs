@@ -3285,3 +3285,208 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     );
     assert!(p.store.report(task.id).unwrap().attempts.is_empty());
 }
+
+#[test]
+fn crew_conversation_overrides_survive_edits_and_reset_to_current_role() {
+    let mut p = Project::new();
+    let lead = configured_lead(&mut p.store, "a");
+    let initial = p.store.default_team().unwrap();
+    assert!(initial.config.roles[0].conversation.is_none());
+    assert!(initial.config.roles[0].inherits_role_conversation);
+    let other = p.store.copy_team(initial.reference, "Other crew").unwrap();
+    let writer = ConversationModel {
+        model: model("b"),
+        effort: Effort::ModelDefined,
+    };
+    let overridden = p
+        .store
+        .set_role_conversation(
+            initial.reference,
+            lead.reference.id,
+            Some(writer.clone()),
+            &catalog(),
+        )
+        .unwrap();
+    assert!(!overridden.config.roles[0].inherits_role_conversation);
+    assert_eq!(
+        overridden.config.roles[0].conversation,
+        Some(writer.clone())
+    );
+    let task = p.task("pinned-replies", None);
+    let pinned = p.store.task_execution_snapshot(task.id).unwrap();
+    let mut definition = lead.definition.clone();
+    definition.conversation = Some(ConversationModel {
+        model: model("a"),
+        effort: "low".into(),
+    });
+    let lead = p
+        .store
+        .update_role(lead.reference, definition, &catalog())
+        .unwrap();
+    p.reopen();
+    let current = p.store.default_team().unwrap();
+    assert_eq!(current.config.roles[0].conversation, Some(writer.clone()));
+    assert!(!current.config.roles[0].inherits_role_conversation);
+    let other = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == other.reference.id)
+        .unwrap();
+    assert!(other.config.roles[0].inherits_role_conversation);
+    assert_eq!(
+        other.config.roles[0].conversation,
+        lead.definition.conversation
+    );
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), pinned);
+    let current = p
+        .store
+        .set_role_execution(current.reference, lead.reference.id, None, None, &catalog())
+        .unwrap();
+    assert_eq!(current.config.roles[0].conversation, Some(writer.clone()));
+    let bindings: Vec<_> = current
+        .config
+        .roles
+        .iter()
+        .take(1)
+        .map(|r| RoleBinding {
+            role: r.definition.unwrap(),
+            model_unset: false,
+            model: None,
+            effort: None,
+            speed: None,
+            required: r.required,
+        })
+        .collect();
+    let current = p
+        .store
+        .update_role_team(current.reference, &bindings, None, &catalog())
+        .unwrap();
+    assert_eq!(current.config.roles[0].conversation, Some(writer.clone()));
+    assert!(!current.config.roles[0].inherits_role_conversation);
+    let copy = p
+        .store
+        .copy_team(current.reference, "Copy Replies")
+        .unwrap();
+    assert_eq!(copy.config.roles[0].conversation, Some(writer.clone()));
+    assert!(!copy.config.roles[0].inherits_role_conversation);
+    assert!(current
+        .config
+        .selected_models()
+        .unwrap()
+        .contains(&writer.model));
+    assert_eq!(
+        current
+            .config
+            .execution_preferences(
+                &current.config.roles[0].id,
+                Some(LEAD_CONVERSATION_FUNCTION)
+            )
+            .unwrap()
+            .model,
+        Preference::Fixed(writer.model.clone())
+    );
+    let reset = p
+        .store
+        .set_role_conversation(current.reference, lead.reference.id, None, &catalog())
+        .unwrap();
+    assert!(reset.config.roles[0].inherits_role_conversation);
+    assert_eq!(
+        reset.config.roles[0].conversation,
+        lead.definition.conversation
+    );
+    let mut definition = lead.definition;
+    definition.conversation = None;
+    p.store
+        .update_role(lead.reference, definition, &catalog())
+        .unwrap();
+    let cleared = p.store.default_team().unwrap();
+    assert!(cleared.config.roles[0].conversation.is_none());
+    assert!(cleared.config.roles[0].inherits_role_conversation);
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), pinned);
+
+    // Account removal reports the effective override and empties it without
+    // replacing it with another account. Pinned task history remains intact.
+    let uses = p.store.account_uses("b", "fixture").unwrap();
+    assert!(uses.iter().any(
+        |u| matches!(u, AccountUse::CrewConversation { crew, model: m, .. }
+        if crew.id == copy.reference.id && m == &writer.model)
+    ));
+    p.store
+        .remove_account_models("b", "fixture", Some(&uses), || Ok(()))
+        .unwrap();
+    let copy = p
+        .store
+        .teams()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.reference.id == copy.reference.id)
+        .unwrap();
+    assert!(copy.config.roles[0].conversation.is_none());
+    assert!(!copy.config.roles[0].inherits_role_conversation);
+    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), pinned);
+}
+
+#[test]
+fn crew_conversation_rejects_invalid_or_stale_choices_and_reads_old_snapshots() {
+    let mut p = Project::new();
+    let lead = configured_lead(&mut p.store, "a");
+    let team = p.store.default_team().unwrap();
+    let writer = ConversationModel {
+        model: model("a"),
+        effort: "low".into(),
+    };
+    for (role, conversation) in [
+        (
+            lead.reference.id,
+            Some(ConversationModel {
+                effort: "unsupported".into(),
+                ..writer.clone()
+            }),
+        ),
+        (
+            lead.reference.id,
+            Some(ConversationModel {
+                model: model("missing"),
+                ..writer.clone()
+            }),
+        ),
+        (
+            team.config.roles[1].definition.unwrap().id,
+            Some(writer.clone()),
+        ),
+        (team.config.roles[1].definition.unwrap().id, None),
+        (i64::MAX, None),
+    ] {
+        assert!(p
+            .store
+            .set_role_conversation(team.reference, role, conversation, &catalog())
+            .is_err());
+        assert_eq!(p.store.default_team().unwrap(), team);
+    }
+    let next = p
+        .store
+        .set_role_conversation(team.reference, lead.reference.id, Some(writer), &catalog())
+        .unwrap();
+    assert!(p
+        .store
+        .set_role_conversation(team.reference, lead.reference.id, None, &catalog())
+        .is_err());
+    assert_eq!(p.store.default_team().unwrap(), next);
+    let mut old = serde_json::to_value(&team).unwrap();
+    for role in old["config"]["roles"].as_array_mut().unwrap() {
+        role.as_object_mut()
+            .unwrap()
+            .remove("inherits_role_conversation");
+    }
+    let read: ExecutionSnapshot = serde_json::from_value(old.clone()).unwrap();
+    assert!(read.config.roles[0].inherits_role_conversation);
+    assert_eq!(
+        read.config.roles[0].conversation,
+        team.config.roles[0].conversation
+    );
+    old["config"]["roles"][0]["definition"] = serde_json::Value::Null;
+    let read: ExecutionSnapshot = serde_json::from_value(old).unwrap();
+    assert!(!read.config.roles[0].inherits_role_conversation);
+}

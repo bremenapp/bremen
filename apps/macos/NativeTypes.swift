@@ -368,8 +368,13 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let definition: RoleReference?
       let name: String
       let instructions: String
-      // Pinned optional prose model; decisions still belong to the Lead model.
+      // Replies shows this effective prose model. nil adds no call. Tasks pin
+      // the value at creation; decisions still belong to the Lead model.
       let conversation: ConversationModel?
+      // True follows the role definition, even when conversation is nil. False
+      // marks a crew override. Older snapshots may omit this field;
+      // core projects old saved crews as inherited without rewriting tasks.
+      let inherits_role_conversation: Bool?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
       // Same core tool blocker as RoleRevision.tool_unavailability. Display the

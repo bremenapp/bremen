@@ -42,6 +42,8 @@ pub struct ExecutionRole {
     pub requires_computer_use: bool,
     #[serde(default)]
     pub conversation: Option<ConversationModel>,
+    /// The resolved conversation value follows the role definition when true.
+    pub inherits_role_conversation: bool,
     pub symbol: RoleSymbol,
     /// False preserves explicit team execution in historical snapshots.
     #[serde(default)]
@@ -72,6 +74,7 @@ struct SavedExecutionRole {
     requires_computer_use: bool,
     #[serde(default)]
     conversation: Option<ConversationModel>,
+    inherits_role_conversation: Option<bool>,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
     inherits_role_model: bool,
@@ -103,6 +106,9 @@ impl From<SavedExecutionRole> for ExecutionRole {
         Self {
             requires_computer_use: saved.requires_computer_use,
             conversation: saved.conversation,
+            inherits_role_conversation: saved
+                .inherits_role_conversation
+                .unwrap_or(saved.definition.is_some()),
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -277,6 +283,7 @@ impl ExecutionConfig {
             .take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
                 requires_computer_use: id == "computer_use",
                 conversation: None,
+                inherits_role_conversation: false,
     inherits_role_speed: Default::default(),
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,

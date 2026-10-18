@@ -354,6 +354,7 @@ fn insert_default_lead(db: &Connection) -> Result<ExecutionRole> {
     member.inherits_role_model = true;
     member.inherits_role_effort = true;
     member.inherits_role_speed = true;
+    member.inherits_role_conversation = true;
     // Explicit unconfigured defaults must not fall back to legacy team choices.
     member.execution = overrides(role.execution());
     member.required = true;
@@ -442,11 +443,21 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
+            value.conversation = saved.definition.conversation.clone();
             ensure!(
                 saved.definition == value,
                 "edit the independent role instead of its team snapshot"
             );
             let expected = overrides(saved.execution());
+            ensure!(
+                !role.inherits_role_conversation
+                    || role.conversation == saved.definition.conversation,
+                "inherited conversation changed; use set_role_conversation for a team override"
+            );
+            ensure!(
+                role.conversation.is_none() || role.name == "Lead",
+                "Only the Lead role can have a conversation model"
+            );
             ensure!(
                 (!role.inherits_role_model || role.execution.model == expected.model)
                     && (!role.inherits_role_effort || role.execution.effort == expected.effort)
@@ -481,6 +492,9 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             seen.insert(reference.id),
             "a role can appear only once in a composition"
         );
+        if role.definition.is_none() {
+            config.roles[index].inherits_role_conversation = true;
+        }
         config.roles[index].definition = Some(reference);
     }
     Ok(())
@@ -537,6 +551,7 @@ pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
             role.inherits_role_model = false;
             role.inherits_role_effort = false;
             role.inherits_role_speed = false;
+            role.inherits_role_conversation = false;
         }
         normalize_definitions(db, &mut config)?;
         if fresh {
@@ -712,6 +727,7 @@ fn compose(
         config.roles.push(ExecutionRole {
             requires_computer_use: role.definition.requires_computer_use,
             conversation: role.definition.conversation.clone(),
+            inherits_role_conversation: true,
             symbol: role.definition.symbol,
             definition: Some(*reference),
             inherits_role_model: models
@@ -976,7 +992,9 @@ impl Store {
                 member.name = role.definition.name.clone();
                 member.symbol = role.definition.symbol;
                 member.requires_computer_use = role.definition.requires_computer_use;
-                member.conversation = role.definition.conversation.clone();
+                if member.inherits_role_conversation {
+                    member.conversation = role.definition.conversation.clone();
+                }
                 member.instructions = role.definition.instructions.clone();
                 member.kind = None;
             }
@@ -1057,6 +1075,20 @@ impl Store {
             Some(bindings),
             catalog,
         )?;
+        // Membership edits carry Replies independently of the role's execution
+        // controls. Only set_role_conversation changes or clears this override.
+        for member in &mut config.roles {
+            if let Some(old) = previous
+                .roles
+                .iter()
+                .find(|r| r.definition.map(|d| d.id) == member.definition.map(|d| d.id))
+            {
+                if !old.inherits_role_conversation {
+                    member.conversation = old.conversation.clone();
+                    member.inherits_role_conversation = false;
+                }
+            }
+        }
         for member in &config.roles {
             let Some(old) = previous
                 .roles
@@ -1170,6 +1202,42 @@ impl Store {
                     "Remove the function's speed override first"
                 );
             }
+        }
+        let saved = crate::teams::write_revision(&tx, expected, config)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    /// None restores the current role definition, including an unset value.
+    pub fn set_role_conversation(
+        &mut self,
+        expected: ExecutionRef,
+        role: i64,
+        conversation: Option<ConversationModel>,
+        catalog: &[ModelCapabilities],
+    ) -> Result<ExecutionSnapshot> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::teams::choose(&tx, Some(expected.id))? == expected,
+            "team changed; reload before editing"
+        );
+        let mut config = crate::teams::revision(&tx, expected)?.config;
+        require_lead(&config)?;
+        let member = config
+            .roles
+            .iter_mut()
+            .find(|r| r.definition.is_some_and(|d| d.id == role))
+            .context("role is not in this team")?;
+        ensure!(
+            member.name == "Lead",
+            "Only the Lead role can have a conversation model"
+        );
+        member.inherits_role_conversation = conversation.is_none();
+        member.conversation = conversation.or(current(&tx, role)?.definition.conversation);
+        if let Some(conversation) = &member.conversation {
+            conversation.validate(catalog)?;
         }
         let saved = crate::teams::write_revision(&tx, expected, config)?;
         tx.commit()?;

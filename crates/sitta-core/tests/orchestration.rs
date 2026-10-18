@@ -2668,6 +2668,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         config.roles.push(ExecutionRole {
             requires_computer_use: false,
             conversation: None,
+            inherits_role_conversation: false,
             inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             inherits_role_effort: false,

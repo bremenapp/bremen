@@ -1198,6 +1198,7 @@ fn native_contract_matches_swift() -> Result<()> {
         );
         question_host.dispatch(Request::Shutdown {})?;
     }
+    replies.extend(conversation_contract_replies()?);
     replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");
     fs::write(&path, serde_json::to_vec(&replies)?)?;
@@ -1208,7 +1209,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 85);
+    assert_eq!(requests.len(), 87);
     assert!(requests.iter().any(|r| matches!(r,
         Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
             == json!({"response_needed":"off","completed":"sound","failed":"silent"})
@@ -1367,6 +1368,15 @@ fn native_contract_matches_swift() -> Result<()> {
             ..
         }
     )));
+    let replies_override: ExecutionSnapshot =
+        serde_json::from_value(replies["conversation_override"].clone())?;
+    let replies_member = &replies_override.config.roles[0];
+    for conversation in [replies_member.conversation.clone(), None] {
+        assert!(requests.iter().any(|r| matches!(r,
+            Request::SetRoleConversation { expected, role, conversation: value }
+            if *expected == replies_override.reference
+                && *role == replies_member.definition.unwrap().id && *value == conversation)));
+    }
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -4941,5 +4951,98 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         Provider::Codex,
         host.settings.runtime.clients[0].account.as_deref().unwrap()
     ));
+    Ok(())
+}
+
+// These real host replies are also decoded by the Swift contract checker.
+fn conversation_contract_replies() -> Result<BTreeMap<String, Value>> {
+    let (_p, mut host) = fixture()?;
+    let lead = configured_host_lead(&mut host)?;
+    let mut replies = BTreeMap::new();
+    let team = host.store.create_role_team(
+        "Replies",
+        &[host_lead_binding(lead.reference)],
+        None,
+        &host.settings.catalog,
+    )?;
+    assert!(team.config.roles[0].conversation.is_none());
+    assert!(team.config.roles[0].inherits_role_conversation);
+    replies.insert("conversation_unset".into(), team.display_value()?);
+    let writer = ConversationModel {
+        model: host.settings.catalog[0].model.clone(),
+        effort: "low".into(),
+    };
+    let value = host.dispatch(Request::SetRoleConversation {
+        expected: team.reference,
+        role: lead.reference.id,
+        conversation: Some(writer.clone()),
+    })?;
+    let overridden: ExecutionSnapshot = serde_json::from_value(value.clone())?;
+    assert_eq!(overridden.config.roles[0].conversation, Some(writer));
+    assert!(!overridden.config.roles[0].inherits_role_conversation);
+    replies.insert("conversation_override".into(), value);
+    let mut definition = lead.definition;
+    definition.conversation = Some(ConversationModel {
+        model: host.settings.catalog[0].model.clone(),
+        effort: "high".into(),
+    });
+    host.dispatch(Request::UpdateRole {
+        expected: lead.reference,
+        definition: definition.clone(),
+    })?;
+    let current = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    assert_eq!(
+        current.config.roles[0].conversation,
+        overridden.config.roles[0].conversation
+    );
+    let reset = host.dispatch(Request::SetRoleConversation {
+        expected: current.reference,
+        role: lead.reference.id,
+        conversation: None,
+    })?;
+    let team: ExecutionSnapshot = serde_json::from_value(reset.clone())?;
+    assert!(team.config.roles[0].inherits_role_conversation);
+    assert_eq!(team.config.roles[0].conversation, definition.conversation);
+    replies.insert("conversation_reset".into(), reset);
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.reference.id == lead.reference.id)
+        .unwrap();
+    definition.conversation = None;
+    host.dispatch(Request::UpdateRole {
+        expected: lead.reference,
+        definition,
+    })?;
+    let current = host
+        .store
+        .teams()?
+        .into_iter()
+        .find(|t| t.reference.id == team.reference.id)
+        .unwrap();
+    let cleared = host.dispatch(Request::SetRoleConversation {
+        expected: current.reference,
+        role: lead.reference.id,
+        conversation: None,
+    })?;
+    assert!(cleared["config"]["roles"][0]["conversation"].is_null());
+    assert_eq!(
+        cleared["config"]["roles"][0]["inherits_role_conversation"],
+        true
+    );
+    replies.insert("conversation_cleared".into(), cleared);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(replies)
+}
+
+#[test]
+fn crew_conversation_native_requests_override_and_restore_inheritance() -> Result<()> {
+    conversation_contract_replies()?;
     Ok(())
 }
