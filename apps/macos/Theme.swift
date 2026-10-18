@@ -39,14 +39,14 @@ enum Palette {
   static let trunk = dynamic(light: 0x22252A, dark: 0xC2CBD8)
   static let branch = dynamic(light: 0xC9CDD3, dark: 0x3D4757)
 
-  // Sitta checks are terminal blocks in both appearances.
-  static let checkBackground = dynamic(light: 0x15171A, dark: 0x10131A)
-  static let checkEdge = dynamic(light: 0x15171A, dark: 0x2E3644)
-  static let checkText = rgb(0xC8CCD2)
-  static let checkCommand = rgb(0xF2F3F5)
-  static let checkMuted = rgb(0x8C929C)
-  static let checkFailure = rgb(0xFF8B7E)
-  static let checkFailureEdge = rgb(0xFF6B5B)
+  // Check output: a quiet gray panel in the light appearance, a terminal block in the dark.
+  static let checkBackground = dynamic(light: 0xF4F5F7, dark: 0x10131A)
+  static let checkEdge = dynamic(light: 0xE6E8EB, dark: 0x2E3644)
+  static let checkText = dynamic(light: 0x22252A, dark: 0xC8CCD2)
+  static let checkCommand = dynamic(light: 0x000000, dark: 0xF2F3F5)
+  static let checkMuted = dynamic(light: 0x6B7079, dark: 0x8C929C)
+  static let checkFailure = dynamic(light: 0xC8321A, dark: 0xFF8B7E)
+  static let checkFailureEdge = dynamic(light: 0xC8321A, dark: 0xFF6B5B)
 
   // Google's four colors, which the Antigravity mark also draws from.
   static let google: [Color] = [rgb(0x4285F4), rgb(0xEA4335), rgb(0xFBBC04), rgb(0x34A853)]
