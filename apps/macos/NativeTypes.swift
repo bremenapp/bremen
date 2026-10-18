@@ -718,6 +718,22 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let request: String
   let prepared: Bool
   let state: String
+  // Draft, until the core sends them (names to settle with it): a worktree task's
+  // branch and base, and every pull request it opened, newest last. Absent means
+  // unknown; the row then falls back to the status's single pull request.
+  var branch: String? = nil
+  var base_branch: String? = nil
+  var pull_requests: [TaskPullRequest]? = nil
+}
+// A pull request as last observed; its state can be stale until observed again.
+struct TaskPullRequest: Decodable, Equatable, Sendable {
+  enum State: String, Decodable, Sendable { case open, merged, closed }
+  let number: Int
+  let url: String
+  let state: State?
+  var title: String? = nil
+  var additions: UInt64? = nil
+  var deletions: UInt64? = nil
 }
 struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
   let reference: ExecutionReference

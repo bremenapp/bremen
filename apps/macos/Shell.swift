@@ -44,6 +44,7 @@ struct Sidebar: View {
     .onChange(of: searchRequested, initial: true) { _, requested in
       guard requested, !compact else { return }
       searchRequested = false
+      if settingsOpen { closeSettings() }
       startSearch()
     }
   }
@@ -57,6 +58,14 @@ struct Sidebar: View {
       selected: settingsOpen, alert: model.storage?.error != nil
     ) {
       if settingsOpen { closeSettings() } else { openSettings(.providers) }
+    }
+  }
+
+  // Search beside settings; the field opens under New task.
+  private var searchButton: some View {
+    FootButton(symbol: "magnifyingglass", label: "Search", help: "Search, ⌘K", selected: searching) {
+      if settingsOpen { closeSettings() }
+      if searching { endSearch() } else { startSearch() }
     }
   }
 
@@ -75,13 +84,15 @@ struct Sidebar: View {
 
   private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack {
+      HStack(spacing: 2) {
         if fullScreen {
           SidebarToggle(hidden: false, toggle: toggle)
+          searchButton
           settingsButton
           Spacer()
         } else {
           Spacer()  // traffic lights on the left
+          searchButton
           settingsButton
           SidebarToggle(hidden: false, toggle: toggle)
         }
@@ -94,11 +105,7 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 1) {
           NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
             .disabled(!model.opened || model.closing)
-          if searching {
-            searchField
-          } else {
-            NavRow(symbol: "magnifyingglass", title: "Search", key: "⌘K") { startSearch() }
-          }
+          if searching { searchField }
         }
         .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
         if !model.activeUsage.isEmpty {
@@ -131,7 +138,7 @@ struct Sidebar: View {
               ForEach(folded(project) ? [] : tasks) { task in
                 TaskRowView(
                   task: task, selected: model.selected == task.id, unread: unread(task),
-                  live: model.selected == task.id ? running : nil, selection: selection
+                  live: model.selected == task.id ? running : nil, place: model.place(task), selection: selection
                 ) {
                   markSeen(task)
                   opened()
@@ -515,6 +522,8 @@ struct TaskRowView: View {
   let selected: Bool
   let unread: Bool
   let live: (symbol: RoleSymbol, text: String)?
+  // Where it works and what it opened; nil for chats and folder tasks.
+  var place: TaskPlace? = nil
   let selection: Namespace.ID
   let open: () -> Void
   var body: some View {
@@ -525,10 +534,7 @@ struct TaskRowView: View {
           .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
           .lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 0)
-        // What a finished task produced, when there is a pull request to review.
-        if task.status?.kind == .done, let pullRequest {
-          Text("#\(pullRequest)").font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
-        }
+        if let place { PlaceMark(title: Self.title(task), place: place) }
       }
       .padding(.horizontal, 10).padding(.vertical, 6)
       .background {
@@ -563,16 +569,110 @@ struct TaskRowView: View {
     case (.responseNeeded, _): return "Confirm the previous run stopped"
     case (.waiting, _):
       return status.resets_ms.map { "Continues after the \(Stamp.time($0)) reset" } ?? "Waiting for reset"
-    case (.done, .pullRequestOpen): return pullRequest.map { "PR #\($0) open" } ?? "PR open"
+    case (.done, .pullRequestOpen): return place?.lead.map { "PR #\($0.number) open" } ?? "PR open"
     case (.stopped, .error): return "Stopped on an error"
     default: return StatusIcon.label(status)
     }
   }
-  private var pullRequest: String? {
-    guard let url = task.status?.pull_request_url, let last = url.split(separator: "/").last,
-      Int(last) != nil
-    else { return nil }
-    return String(last)
+}
+
+// Where a task works and the pull requests it opened, oldest first.
+struct TaskPlace: Equatable {
+  let project: String
+  let branch: String?
+  let base: String?
+  let pullRequests: [TaskPullRequest]
+  // The one the row names: open first, then unknown, merged, closed; newest within each.
+  var lead: TaskPullRequest? {
+    pullRequests.enumerated().max { a, b in
+      (Self.rank(a.element.state), a.offset) < (Self.rank(b.element.state), b.offset)
+    }?.element
+  }
+  private static func rank(_ state: TaskPullRequest.State?) -> Int {
+    switch state {
+    case .open: 3
+    case nil: 2
+    case .merged: 1
+    case .closed: 0
+    }
+  }
+}
+
+// The row's last mark: the lead pull request's number, or the branch glyph for a
+// worktree without one. Resting on it opens the place card.
+private struct PlaceMark: View {
+  let title: String
+  let place: TaskPlace
+  @State private var hovering = false
+  @State private var shown = false
+  var body: some View {
+    Group {
+      if let lead = place.lead {
+        Text("#\(lead.number)").font(Typeface.text(11.5)).monospacedDigit()
+      } else {
+        Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5))
+      }
+    }
+    .foregroundStyle(Palette.fog)
+    .frame(minWidth: 16, minHeight: 18).contentShape(Rectangle())
+    .onHover { hovering = $0 }
+    .task(id: hovering) {
+      guard hovering else { return shown = false }
+      try? await Task.sleep(for: .milliseconds(350))
+      if !Task.isCancelled { shown = true }
+    }
+    .popover(isPresented: $shown, arrowEdge: .trailing) { PlaceCard(title: title, place: place) }
+    .accessibilityHidden(true)
+  }
+}
+
+// The task's project, branch and every pull request, newest first.
+struct PlaceCard: View {
+  let title: String
+  let place: TaskPlace
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 5) {
+        line("folder") { Text(place.project).font(Typeface.text(12)).foregroundStyle(Palette.ink) }
+        if let branch = place.branch {
+          line("arrow.triangle.branch") {
+            Text(branch).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+            if let base = place.base { Text("→ \(base)").foregroundStyle(Palette.fog).fixedSize() }
+          }
+          .font(Typeface.mono(11.5))
+        }
+      }
+      if !place.pullRequests.isEmpty {
+        Rectangle().fill(Palette.rule).frame(height: 1)
+        VStack(alignment: .leading, spacing: 9) {
+          ForEach(place.pullRequests.reversed(), id: \.number) { pullRequest($0) }
+        }
+      }
+    }
+    .padding(14).frame(width: 300, alignment: .leading)
+  }
+  private func line<Content: View>(_ symbol: String, @ViewBuilder _ content: () -> Content) -> some View {
+    HStack(spacing: 7) {
+      Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.fog).frame(width: 14)
+      content()
+    }
+  }
+  private func pullRequest(_ pr: TaskPullRequest) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        Text("#\(pr.number)").foregroundStyle(Palette.fog).monospacedDigit()
+        Text(pr.title ?? "Pull request").foregroundStyle(Palette.black).lineLimit(1)
+      }
+      .font(Typeface.text(12.5))
+      HStack(spacing: 6) {
+        if let state = pr.state { Text(state.rawValue.capitalized).foregroundStyle(Palette.fog) }
+        if let added = pr.additions { Text("+\(added)").foregroundStyle(Palette.added) }
+        if let deleted = pr.deletions { Text("−\(deleted)").foregroundStyle(Palette.red) }
+      }
+      .font(Typeface.text(11.5)).monospacedDigit().padding(.leading, 1)
+    }
   }
 }
 
@@ -669,6 +769,23 @@ extension ProviderUsage {
 }
 
 extension AppModel {
+  // The open task's workspace fills in what its row doesn't carry yet.
+  func place(_ task: TaskRow) -> TaskPlace? {
+    let open = selected == task.id ? workspace : nil
+    let worktree = open?.mode == .gitWorktree
+    let branch = task.branch ?? (worktree ? open?.branch : nil)
+    var pullRequests = task.pull_requests ?? []
+    if pullRequests.isEmpty, let url = task.status?.pull_request_url,
+      let number = url.split(separator: "/").last.flatMap({ Int($0) })
+    {
+      pullRequests = [TaskPullRequest(number: number, url: url, state: nil)]
+    }
+    guard branch != nil || !pullRequests.isEmpty else { return nil }
+    return TaskPlace(
+      project: projectName(task.project), branch: branch,
+      base: task.base_branch ?? (worktree ? open?.base_branch : nil), pullRequests: pullRequests)
+  }
+
   // The name a project goes by: the user's, else its folder's.
   func projectName(_ path: String) -> String {
     home?.project_preferences[path]?.display_name ?? (path as NSString).lastPathComponent
@@ -966,8 +1083,9 @@ struct TaskHeader: View {
   private var titleText: some View {
     Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
   }
+  // The pull request the sidebar row names.
   private var pullRequest: URL? {
-    model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
+    model.taskRows.first { $0.id == model.selected }.flatMap(model.place)?.lead.flatMap { URL(string: $0.url) }
   }
 
 }

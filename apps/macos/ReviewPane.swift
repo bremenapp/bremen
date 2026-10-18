@@ -1,11 +1,10 @@
 import AppKit
 import SwiftUI
 
-// The review panel on the right: what changed, what the checks said, and what
-// the task runs with. A black pill on the toolbar opens it; once open, the same
+// The review panel on the right: what changed and what the checks said. A black pill on the toolbar opens it; once open, the same
 // slots are the panel's tabs, so there is one control for both.
 
-enum PaneTab: String, CaseIterable { case changes, checks, task }
+enum PaneTab: String, CaseIterable { case changes, checks }
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
@@ -92,7 +91,6 @@ struct TaskPane: View {
         slot(.checks, "Checks") {
           if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
         }
-        slot(.task, "Task") { EmptyView() }
         Spacer(minLength: 4)
         if tab == .changes, !facts.files.isEmpty {
           Button(action: model.diff) {
@@ -107,7 +105,6 @@ struct TaskPane: View {
       switch tab {
       case .changes: ChangesPane(changes: model.changes)
       case .checks: ChecksPane(checks: facts.checks)
-      case .task: ScrollView { TaskInfo(model: model).padding(16) }
       }
     }
     .frame(width: ReviewPane.clamp(width))

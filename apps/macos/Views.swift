@@ -189,7 +189,7 @@ struct WorkspaceView: View {
             ) { model.trashTask(task.id) }
           }
           TrunkView(
-            items: model.trunk, inspect: model.inspect, usage: model.report,
+            items: model.trunk, inspect: model.inspect,
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id))
             .id(id)
@@ -200,6 +200,7 @@ struct WorkspaceView: View {
             }
             ResponseCard(model: model)
             Composer(model: model)
+            UsageStrip(model: model)
           }
           .frame(maxWidth: column(id))
           .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
@@ -256,93 +257,48 @@ private struct ErrorLine: View {
   }
 }
 
-// Who works on the task with which model, where, and what it has used so far.
-struct TaskInfo: View {
+// What the task has used so far, quiet under the message box. Provider token
+// units differ, so totals stay per provider; each role's detail opens above.
+private struct UsageStrip: View {
   @ObservedObject var model: AppModel
+  @State private var open = false
   var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
-      if let crew = model.taskCrew {
-        section(crew.name ?? "Custom crew") {
-          ForEach(Array(crew.members.enumerated()), id: \.offset) { _, member in
-            HStack(spacing: 8) {
-              RoleMark(symbol: member.symbol, size: 13, color: member.lead ? Palette.black : Palette.ink)
-              Text(member.name).font(Typeface.text(12.5, member.lead ? .semibold : .regular))
-                .foregroundStyle(Palette.black).lineLimit(1)
-              Spacer(minLength: 6)
-              if let identity = member.model {
-                ProviderMark(provider: identity.provider, size: 6)
-                Text(identity.model).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.ink).lineLimit(1)
-                if let account = model.taskAccountLabel(identity) {
-                  Text("· \(account)").font(Typeface.text(11)).foregroundStyle(Palette.fog).lineLimit(1)
-                }
-              }
-              if let effort = member.effort, case .level(let level) = effort {
-                Text(level).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
-              }
-            }
-            .frame(height: 24)
-          }
-        }
-      }
-      if let workspace = model.workspace, !model.isChat(model.selected) {
-        section("Location") {
-          HStack(spacing: 8) {
-            Image(systemName: workspace.mode == .gitWorktree ? "arrow.triangle.branch" : "folder")
-              .font(.system(size: 11)).foregroundStyle(Palette.fog)
-            Text(workspace.mode == .gitWorktree ? (workspace.branch ?? workspace.path) : "Project folder")
-              .font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 6)
-            if workspace.mode == .gitWorktree, let base = workspace.base_branch {
-              Text("→ \(base)").font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+    if let report = model.report, !report.tokens.isEmpty {
+      Button { open.toggle() } label: {
+        HStack(spacing: 12) {
+          ForEach(report.tokens, id: \.provider) { entry in
+            HStack(spacing: 5) {
+              ProviderMark(provider: entry.provider, size: 6)
+              Text("\(Self.short(entry.tokens.input_tokens)) in ·")
+                .rolling(entry.tokens.input_tokens.map(Double.init))
+              Text("\(Self.short(entry.tokens.output_tokens)) out")
+                .rolling(entry.tokens.output_tokens.map(Double.init))
+              if entry.tokens.incomplete { Text("· partly unreported") }
             }
           }
-          .tip(workspace.path)
         }
+        .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
       }
-      if let report = model.report, !report.tokens.isEmpty {
-        section("Usage") {
-          TaskUsageView(report: report, account: { model.taskAccountLabel($0) }) { model.roleLabel($0).name }
-        }
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-  }
-  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-      content()
-    }
-  }
-}
-
-// Usage of the task so far; the detail opens below it.
-private struct TaskUsageView: View {
-  let report: TaskUsageReport
-  let account: (ModelIdentity) -> String?
-  let roleName: (String) -> String
-  @State private var expanded = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Button {
-        withAnimation(Motion.ease) { expanded.toggle() }
-      } label: {
-        HStack(spacing: 8) {
-          Chevron(open: expanded)
-          UsageTotals(report: report)
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile)
-      if expanded {
+      .buttonStyle(.tactile(.ghost, radius: 6))
+      .help("Tokens this task used. Click for each role")
+      .popover(isPresented: $open, arrowEdge: .top) {
         VStack(alignment: .leading, spacing: 12) {
           Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-          ForEach(report.rows) { row in UsageRow(row: row, account: account(row.id.assigned), roleName: roleName) }
+          ForEach(report.rows) { row in
+            UsageRow(row: row, account: model.taskAccountLabel(row.id.assigned), roleName: { model.roleLabel($0).name })
+          }
         }
-        .padding(.leading, 20).textSelection(.enabled)
+        .textSelection(.enabled).padding(16).frame(width: 480, alignment: .leading)
       }
+      .padding(.leading, 6)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityLabel("Task usage")
     }
-    .padding(.horizontal, 12).padding(.vertical, 9)
-    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.rule))
+  }
+  // 418K, 1.2M: the strip only needs the size; the detail has exact counts.
+  static func short(_ value: Int64?) -> String {
+    value.map { $0.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) } ?? "–"
   }
 }
 

@@ -1517,4 +1517,18 @@ private func checkRecommendationUndo() {
   let previousDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(before[1]["definition"]))
   precondition(restoredDefinition == previousDefinition)
   precondition(model.recommendationUndo == nil && native.count("update_role") == 0)
+  // Role-by-role applies add up; undoing one role leaves the other's undo.
+  native.reply("crews", crews([role(3, 4, applied: false), role(4, 4, applied: false)]))
+  model.applyRecommendations(roles: [3])
+  native.reply("apply_role_recommendations", .object(["roles":.array([role(3, 5, applied: true)]),"models":.array([])]))
+  native.reply("crews", crews([role(3, 5, applied: true), role(4, 4, applied: false)]))
+  model.applyRecommendations(roles: [4])
+  native.reply("apply_role_recommendations", .object(["roles":.array([role(4, 5, applied: true)]),"models":.array([])]))
+  native.reply("crews", crews([role(3, 5, applied: true), role(4, 5, applied: true)]))
+  precondition(model.recommendationUndo?.entries.count == 2 && model.canUndoRecommendation(role: 3))
+  model.undoRecommendations(roles: [4])
+  let single = native.reply("update_role", role(4, 6, applied: false))
+  precondition(single["expected"] == role(4, 5, applied: true)["reference"])
+  precondition(native.count("update_role") == 0 && model.recommendationUndo?.entries.count == 1)
+  precondition(model.canUndoRecommendation(role: 3) && !model.canUndoRecommendation(role: 4))
 }
