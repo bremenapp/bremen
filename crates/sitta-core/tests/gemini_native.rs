@@ -34,23 +34,19 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         }],
     };
     if matches!(mode, "native-messages" | "native-child-messages") {
-        let team = p.store.default_team()?;
-        let mut config = team.config;
-        config.preferences = ExecutionPreferences {
-            speed: Default::default(),
-            model: Preference::Fixed(assignment.model.clone()),
-            effort: Preference::Fixed(Effort::ModelDefined),
+        let support::Discovery::Gemini(d) = &discovery else {
+            unreachable!()
         };
-        for member in &mut config.roles {
-            member.execution = ExecutionOverrides {
-                speed: Default::default(),
-                model: Some(config.preferences.model.clone()),
-                effort: Some(config.preferences.effort.clone()),
-            };
+        for role in p.store.roles()? {
+            let mut definition = role.definition;
+            definition.model = Some(assignment.model.clone());
+            definition.effort = Some(Effort::ModelDefined);
+            p.store
+                .update_role(role.reference, definition, &d.capabilities())?;
         }
-        let role = config.orchestrator.clone().unwrap();
+        let saved = p.store.default_team()?;
+        let role = saved.config.orchestrator.clone().unwrap();
         assignment.role = role.clone();
-        let saved = p.store.update_team(team.reference, config)?;
         p.pin_fixture_team(saved.reference)?;
         p.store.start_workflow(
             p.task.id,

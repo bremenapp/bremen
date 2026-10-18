@@ -42,14 +42,7 @@ pub struct ExecutionRole {
     pub requires_computer_use: bool,
     #[serde(default)]
     pub conversation: Option<ConversationModel>,
-    /// The resolved conversation value follows the role definition when true.
-    pub inherits_role_conversation: bool,
     pub symbol: RoleSymbol,
-    /// False preserves explicit team execution in historical snapshots.
-    #[serde(default)]
-    pub inherits_role_model: bool,
-    pub inherits_role_effort: bool,
-    pub inherits_role_speed: bool,
     #[serde(default)]
     pub effort_requires_selection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,23 +55,19 @@ pub struct ExecutionRole {
     pub id: String,
     pub name: String,
     pub instructions: String,
+    #[serde(default)]
     pub execution: ExecutionOverrides,
     pub functions: Vec<String>,
 }
 
-// v20/v21 coupled effort inheritance to model inheritance. Project that contract
-// when reading old JSON while preserving the original task revision on disk.
+// Preserve the resolved speed of old task snapshots without rewriting their JSON.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
     #[serde(default)]
     requires_computer_use: bool,
     #[serde(default)]
     conversation: Option<ConversationModel>,
-    inherits_role_conversation: Option<bool>,
     symbol: Option<RoleSymbol>,
-    #[serde(default)]
-    inherits_role_model: bool,
-    inherits_role_effort: Option<bool>,
     #[serde(default)]
     inherits_role_speed: Option<bool>,
     #[serde(default)]
@@ -91,6 +80,7 @@ struct SavedExecutionRole {
     id: String,
     name: String,
     instructions: String,
+    #[serde(default)]
     execution: ExecutionOverrides,
     functions: Vec<String>,
 }
@@ -106,19 +96,9 @@ impl From<SavedExecutionRole> for ExecutionRole {
         Self {
             requires_computer_use: saved.requires_computer_use,
             conversation: saved.conversation,
-            inherits_role_conversation: saved
-                .inherits_role_conversation
-                .unwrap_or(saved.definition.is_some()),
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
-            inherits_role_effort: saved
-                .inherits_role_effort
-                .unwrap_or(saved.inherits_role_model),
-            inherits_role_model: saved.inherits_role_model,
-            inherits_role_speed: saved
-                .inherits_role_speed
-                .unwrap_or(saved.definition.is_some()),
             effort_requires_selection: saved.effort_requires_selection,
             definition: saved.definition,
             kind: saved.kind,
@@ -168,8 +148,10 @@ pub struct ExecutionConfig {
     pub name: String,
     pub instructions: String,
     pub orchestrator: Option<String>,
+    #[serde(default)]
     pub preferences: ExecutionPreferences,
     pub roles: Vec<ExecutionRole>,
+    #[serde(default)]
     pub functions: Vec<ExecutionFunction>,
 }
 
@@ -283,8 +265,6 @@ impl ExecutionConfig {
             .take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
                 requires_computer_use: id == "computer_use",
                 conversation: None,
-                inherits_role_conversation: false,
-    inherits_role_speed: Default::default(),
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
                     "Computer Use" => RoleSymbol::Cursor,
@@ -294,9 +274,7 @@ impl ExecutionConfig {
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,
-            inherits_role_model: false,
-            inherits_role_effort: false,
-            effort_requires_selection: false,
+                effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
                 kind: None,
                 required: false,
@@ -461,6 +439,30 @@ pub(crate) fn migrate_permissions(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn encode_config(db: &Connection, config: &ExecutionConfig) -> Result<String> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= 36 && config.composition == CompositionKind::SavedTeam {
+        return encode(&crate::roles::SavedComposition {
+            orchestrator: config.orchestrator.clone(),
+            role_bindings: config
+                .roles
+                .iter()
+                .map(|r| {
+                    Ok(crate::roles::SavedMember {
+                        id: r.id.clone(),
+                        functions: r.functions.clone(),
+                        role: r.definition.context("Saved crew has no role definition")?,
+                        required: r.required,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            name: config.name.clone(),
+            instructions: config.instructions.clone(),
+        });
+    }
+    encode(config)
+}
+
 pub(crate) fn insert(db: &Connection, config: ExecutionConfig) -> Result<ExecutionSnapshot> {
     config.validate()?;
     db.execute("INSERT INTO teams(revision) VALUES(1)", [])?;
@@ -470,7 +472,11 @@ pub(crate) fn insert(db: &Connection, config: ExecutionConfig) -> Result<Executi
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![reference.id, reference.revision, encode(&config)?],
+        params![
+            reference.id,
+            reference.revision,
+            encode_config(db, &config)?
+        ],
     )?;
     Ok(ExecutionSnapshot { reference, config })
 }
@@ -490,7 +496,11 @@ pub(crate) fn write_revision(
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![reference.id, reference.revision, encode(&config)?],
+        params![
+            reference.id,
+            reference.revision,
+            encode_config(db, &config)?
+        ],
     )?;
     ensure!(
         db.execute(
@@ -516,12 +526,22 @@ fn active(db: &Connection, id: i64) -> Result<ExecutionRef> {
 }
 
 pub(crate) fn revision(db: &Connection, reference: ExecutionRef) -> Result<ExecutionSnapshot> {
-    let config = decode(db.query_row(
+    let data: String = db.query_row(
         "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
         params![reference.id, reference.revision],
         |row| row.get(0),
-    )?)?;
+    )?;
+    let config = decode_config(db, &data)?;
     Ok(ExecutionSnapshot { reference, config })
+}
+
+fn decode_config(db: &Connection, data: &str) -> Result<ExecutionConfig> {
+    let value: serde_json::Value = serde_json::from_str(data)?;
+    if value.get("role_bindings").is_some() {
+        crate::roles::restore_composition(db, serde_json::from_value(value)?)
+    } else {
+        Ok(serde_json::from_value(value)?)
+    }
 }
 
 pub(crate) fn choose(db: &Connection, team: Option<i64>) -> Result<ExecutionRef> {
@@ -653,7 +673,7 @@ impl Store {
             let (reference, data) = row?;
             Ok(ExecutionSnapshot {
                 reference,
-                config: decode(data)?,
+                config: decode_config(&self.db, &data)?,
             })
         })
         .collect()
@@ -719,24 +739,6 @@ impl Store {
             "team changed; reload before editing"
         );
         let mut config = config;
-        let previous = revision(&tx, expected)?.config;
-        for member in &mut config.roles {
-            if let Some(old) = previous.roles.iter().find(|r| r.id == member.id) {
-                if old.execution.model != member.execution.model {
-                    member.inherits_role_model = false;
-                }
-                if old.execution.speed != member.execution.speed {
-                    member.inherits_role_speed = false;
-                }
-                if old.execution.effort != member.execution.effort {
-                    member.inherits_role_effort = false;
-                }
-                ensure!(
-                    !old.effort_requires_selection || member.effort_requires_selection,
-                    "use set_role_execution to resolve an unsupported effort"
-                );
-            }
-        }
         ensure!(
             config.composition == CompositionKind::SavedTeam,
             "cannot turn a saved team into an ad-hoc composition"
@@ -855,6 +857,21 @@ impl Store {
         proposal.selected_effort(catalog)?;
         Ok(proposal)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn materialize_legacy_fixture(db: &Connection) -> Result<()> {
+    let rows = db.prepare("SELECT team_id,revision FROM team_revisions WHERE json_type(data,'$.role_bindings') IS NOT NULL")?
+        .query_map([], |r| Ok(ExecutionRef { id:r.get(0)?, revision:r.get(1)? }))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for reference in rows {
+        let config = revision(db, reference)?.config;
+        db.execute(
+            "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+            params![reference.id, reference.revision, encode(&config)?],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

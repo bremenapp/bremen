@@ -93,7 +93,7 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
   let effort: EffortSupport
-  // CLI-advertised default, absent when the CLI or older settings omit it.
+  // CLI-advertised default; absent when the CLI or older settings omit it.
   var default_effort: Effort? = nil
   // Reported by the provider, but display-only: never offer as executable choices.
   let unavailable_efforts: [UnavailableEffort]
@@ -210,28 +210,15 @@ struct RolesReply: Decodable, Sendable {
   let models: [ModelCapability]
 }
 
-// Each nil inherits its role default, except an explicitly empty model_unset.
+// A crew stores role membership only. Edit or duplicate the role to change settings.
 struct RoleBinding: Encodable, Sendable {
   let role: RoleReference
-  // Explicit "Choose model" after removal; false + nil inherits the role.
-  var model_unset = false
-  var model: ModelIdentity? = nil
-  var effort: Effort? = nil
-  var speed: Speed? = nil
   var required = false
 }
 extension RoleBinding {
-  // A saved member as a binding, keeping only the crew's own overrides.
-  // Members without a role definition cannot be rebound.
   init?(_ member: ExecutionSnapshot.Configuration.Member) {
     guard let role = member.definition else { return nil }
-    self.init(
-      role: role,
-      model_unset: !member.inherits_role_model && member.execution.model == .sitta,
-      model: member.inherits_role_model ? nil : member.execution.model?.model,
-      effort: member.inherits_role_effort ? nil : member.execution.effort?.effort,
-      speed: member.inherits_role_speed == false ? member.execution.speed : nil,
-      required: member.required)
+    self.init(role: role, required: member.required)
   }
 }
 
@@ -363,20 +350,16 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       struct Execution: Decodable, Sendable {
         let model: ModelPreference?
         let effort: EffortPreference?
-        // A crew's own speed; older snapshots have none.
+        // The role speed pinned when the task started; older snapshots may omit it.
         let speed: Speed?
       }
       let id: String
       let definition: RoleReference?
       let name: String
       let instructions: String
-      // Replies shows this effective prose model. nil adds no call. Tasks pin
-      // the value at creation; decisions still belong to the Lead model.
+      // Task snapshots pin the Lead role’s Replies value at creation; nil adds
+      // no call. Crews omit it and use the role definition. Decisions stay with Lead.
       let conversation: ConversationModel?
-      // True follows the role definition, even when conversation is nil. False
-      // marks a crew override. Older snapshots may omit this field;
-      // core projects old saved crews as inherited without rewriting tasks.
-      let inherits_role_conversation: Bool?
       // Only historical execution snapshots carry a fixed role kind.
       let kind: RoleKind?
       // Same core tool blocker as RoleRevision.tool_unavailability. Display the
@@ -387,29 +370,27 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let requires_computer_use: Bool?
       let symbol: RoleSymbol
       let required: Bool
-      let inherits_role_model: Bool
-      let inherits_role_effort: Bool
-      let inherits_role_speed: Bool?
       // A model/effort mismatch blocks new tasks until the user selects a supported value.
       let effort_requires_selection: Bool
-      let execution: Execution
+      // Present only in a task snapshot; a saved crew uses its role definition.
+      let execution: Execution?
     }
     let name: String
     let instructions: String
     let permission_contract: PermissionContract
     // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
     let orchestrator: String?
-    let preferences: Preferences
+    let preferences: Preferences?
     let roles: [Member]
     let composition: Composition
     // Explicit limit-answer changes for this task; the original configuration stays pinned.
     let runtime_models: [String: Preferences]?
     func model(for member: Member) -> ModelIdentity? {
-      (runtime_models?[member.id]?.model ?? member.execution.model ?? preferences.model).model
+      (runtime_models?[member.id]?.model ?? member.execution?.model ?? preferences?.model)?.model
     }
     func effort(for member: Member) -> Effort? {
       guard !member.effort_requires_selection else { return nil }
-      return (runtime_models?[member.id]?.effort ?? member.execution.effort ?? preferences.effort).effort
+      return (runtime_models?[member.id]?.effort ?? member.execution?.effort ?? preferences?.effort)?.effort
     }
   }
   let reference: ExecutionReference
@@ -762,26 +743,17 @@ struct AccountLabel: Codable, Equatable, Sendable {
 }
 
 // Current saved settings affected by account removal. Names are for the dialog;
-// role/crew revisions and model identities form the confirmation receipt.
-// Inherited crew choices appear alongside their role defaults. Legacy crew and
-// function defaults are included too. Historical/ad-hoc task snapshots are absent.
+// Role revisions and model identities form the confirmation receipt.
+// Account removal lists role settings only. Crews use these definitions; pinned
+// task snapshots retain their historical models and never appear in this list.
 enum AccountUse: Codable, Equatable, Sendable {
   case roleModel(role: RoleReference, name: String, model: ModelIdentity)
   case roleConversation(role: RoleReference, name: String, model: ModelIdentity)
-  case crewModel(crew: ExecutionReference, name: String, model: ModelIdentity)
-  case crewRoleModel(crew: ExecutionReference, crewName: String, role: String, roleName: String,
-                     inherited: Bool, model: ModelIdentity)
-  case crewConversation(crew: ExecutionReference, crewName: String, role: String, roleName: String,
-                        model: ModelIdentity)
-  case crewFunctionModel(crew: ExecutionReference, crewName: String, function: String, name: String,
-                         model: ModelIdentity)
   private enum Key: String, CodingKey {
-    case kind, role, crew, name, model, crew_name, role_name, inherited, function
+    case kind, role, name, model
   }
   private enum Kind: String, Codable {
-    case roleModel = "role_model", roleConversation = "role_conversation", crewModel = "crew_model"
-    case crewRoleModel = "crew_role_model", crewConversation = "crew_conversation"
-    case crewFunctionModel = "crew_function_model"
+    case roleModel = "role_model", roleConversation = "role_conversation"
   }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
@@ -793,25 +765,6 @@ enum AccountUse: Codable, Equatable, Sendable {
     case .roleConversation:
       self = .roleConversation(role: try fields.decode(RoleReference.self, forKey: .role),
                                name: try fields.decode(String.self, forKey: .name), model: model)
-    case .crewModel:
-      self = .crewModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
-                        name: try fields.decode(String.self, forKey: .name), model: model)
-    case .crewRoleModel:
-      self = .crewRoleModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
-        crewName: try fields.decode(String.self, forKey: .crew_name),
-        role: try fields.decode(String.self, forKey: .role),
-        roleName: try fields.decode(String.self, forKey: .role_name),
-        inherited: try fields.decode(Bool.self, forKey: .inherited), model: model)
-    case .crewConversation:
-      self = .crewConversation(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
-        crewName: try fields.decode(String.self, forKey: .crew_name),
-        role: try fields.decode(String.self, forKey: .role),
-        roleName: try fields.decode(String.self, forKey: .role_name), model: model)
-    case .crewFunctionModel:
-      self = .crewFunctionModel(crew: try fields.decode(ExecutionReference.self, forKey: .crew),
-        crewName: try fields.decode(String.self, forKey: .crew_name),
-        function: try fields.decode(String.self, forKey: .function),
-        name: try fields.decode(String.self, forKey: .name), model: model)
     }
   }
   func encode(to encoder: Encoder) throws {
@@ -821,33 +774,6 @@ enum AccountUse: Codable, Equatable, Sendable {
       let kind: Kind = if case .roleModel = self { .roleModel } else { .roleConversation }
       try fields.encode(kind, forKey: .kind)
       try fields.encode(role, forKey: .role)
-      try fields.encode(name, forKey: .name)
-      try fields.encode(model, forKey: .model)
-    case .crewModel(let crew, let name, let model):
-      try fields.encode(Kind.crewModel, forKey: .kind)
-      try fields.encode(crew, forKey: .crew)
-      try fields.encode(name, forKey: .name)
-      try fields.encode(model, forKey: .model)
-    case .crewRoleModel(let crew, let crewName, let role, let roleName, let inherited, let model):
-      try fields.encode(Kind.crewRoleModel, forKey: .kind)
-      try fields.encode(crew, forKey: .crew)
-      try fields.encode(crewName, forKey: .crew_name)
-      try fields.encode(role, forKey: .role)
-      try fields.encode(roleName, forKey: .role_name)
-      try fields.encode(inherited, forKey: .inherited)
-      try fields.encode(model, forKey: .model)
-    case .crewConversation(let crew, let crewName, let role, let roleName, let model):
-      try fields.encode(Kind.crewConversation, forKey: .kind)
-      try fields.encode(crew, forKey: .crew)
-      try fields.encode(crewName, forKey: .crew_name)
-      try fields.encode(role, forKey: .role)
-      try fields.encode(roleName, forKey: .role_name)
-      try fields.encode(model, forKey: .model)
-    case .crewFunctionModel(let crew, let crewName, let function, let name, let model):
-      try fields.encode(Kind.crewFunctionModel, forKey: .kind)
-      try fields.encode(crew, forKey: .crew)
-      try fields.encode(crewName, forKey: .crew_name)
-      try fields.encode(function, forKey: .function)
       try fields.encode(name, forKey: .name)
       try fields.encode(model, forKey: .model)
     }
@@ -1032,7 +958,6 @@ struct RecommendationUnavailable: Decodable, Sendable {
 }
 
 struct HomeReply: Decodable, Sendable {
-  // Missing only with an older host. Reading home never applies recommendations.
   var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?

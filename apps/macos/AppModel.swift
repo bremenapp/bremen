@@ -737,7 +737,9 @@ final class AppModel: ObservableObject {
     }
   }
   private func submit<Request: NativeRequest>(
-    _ request: Request, taskScoped: Bool = false, success: @escaping @MainActor @Sendable (Request.Reply) -> Void
+    _ request: Request, taskScoped: Bool = false,
+    onFailure: (@MainActor @Sendable () -> Void)? = nil,
+    success: @escaping @MainActor @Sendable (Request.Reply) -> Void
   ) {
     guard !busy && !closing else { return }
     busy = true
@@ -749,7 +751,9 @@ final class AppModel: ObservableObject {
       guard !self.closing && (!taskScoped || (self.generation == epoch && self.visible)) else { return }
       switch result {
       case .success(let data): success(data)
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure):
+        self.failed(failure)
+        onFailure?()
       }
     }
   }
@@ -994,7 +998,8 @@ final class AppModel: ObservableObject {
     }
   }
   func updateRole(_ role: RoleRevision, _ definition: RoleDefinition) {
-    submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { _ in
+    submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { saved in
+      self.receiveRoles([saved])
       self.crewEdited()
     }
   }
@@ -1035,23 +1040,6 @@ final class AppModel: ObservableObject {
       self.loadCrews()
     }
   }
-  // Nil values restore the role's own setting for that field.
-  func setCrewExecution(
-    _ team: ExecutionSnapshot, role: Int64, model: ModelIdentity?, effort: Effort?, speed: Speed?
-  ) {
-    submit(
-      NativeRequests.SetRoleExecution(
-        expected: team.reference, role: role, model: model, effort: effort, speed: speed)
-    ) { _ in self.crewEdited() }
-  }
-
-  // nil follows the Lead role's own Replies model again.
-  func setCrewConversation(_ team: ExecutionSnapshot, role: Int64, conversation: ConversationModel?) {
-    submit(NativeRequests.SetRoleConversation(expected: team.reference, role: role, conversation: conversation)) { _ in
-      self.crewEdited()
-    }
-  }
-
   // MARK: Recommendations
 
   // Missing with an older host; every recommendation surface hides then.
@@ -1067,46 +1055,62 @@ final class AppModel: ObservableObject {
     return pick.model != nil && pick.effort != nil ? pick : nil
   }
 
-  // What each role had before a crew took its recommendations: nil where it
-  // followed the role, so undo follows the role again.
   struct RecommendationUndo {
     struct Entry {
-      let role: Int64
-      let model: ModelIdentity?
-      let effort: Effort?
-      let speed: Speed?
+      let expected: RoleReference
+      let definition: RoleDefinition
     }
-    let reference: ExecutionReference
     let entries: [Entry]
   }
   @Published private(set) var recommendationUndo: RecommendationUndo?
 
-  func applyRecommendations(_ team: ExecutionSnapshot, roles: [Int64]) {
-    let entries = roles.compactMap { id -> RecommendationUndo.Entry? in
-      guard let member = team.config.roles.first(where: { $0.definition?.id == id }) else { return nil }
-      return RecommendationUndo.Entry(
-        role: id,
-        model: member.inherits_role_model ? nil : member.execution.model?.model,
-        effort: member.inherits_role_effort ? nil : member.execution.effort?.effort,
-        speed: member.inherits_role_speed == false ? member.execution.speed : nil)
+  private var recommendationRoles: [RoleRevision] {
+    (crews?.crews ?? []).compactMap { if case .role(let role) = $0 { role } else { nil } }
+  }
+
+  private func receiveRoles(_ roles: [RoleRevision]) {
+    guard let current = crews else { return }
+    crews = CrewsReply(
+      crews: current.crews.map { crew in
+        guard case .role(let old) = crew, let saved = roles.first(where: { $0.id == old.id }) else { return crew }
+        return .role(saved)
+      }, models: current.models, default_team: current.default_team)
+  }
+
+  var canUndoRecommendations: Bool {
+    guard let undo = recommendationUndo, !undo.entries.isEmpty else { return false }
+    return undo.entries.allSatisfy { entry in
+      recommendationRoles.contains { $0.reference == entry.expected }
     }
-    submit(NativeRequests.ApplyRoleRecommendations(expected: team.reference, roles: roles)) { snapshot in
-      self.recommendationUndo = RecommendationUndo(reference: snapshot.reference, entries: entries)
+  }
+
+  func applyRecommendations(roles: [Int64]) {
+    let before = recommendationRoles.filter { roles.contains($0.id) }
+    guard before.count == roles.count else { return }
+    submit(NativeRequests.ApplyRoleRecommendations(roles: roles)) { reply in
+      let entries = reply.roles.compactMap { role -> RecommendationUndo.Entry? in
+        guard let previous = before.first(where: { $0.id == role.id }),
+              previous.definition != role.definition else { return nil }
+        return RecommendationUndo.Entry(expected: role.reference, definition: previous.definition)
+      }
+      self.recommendationUndo = entries.isEmpty ? nil : RecommendationUndo(entries: entries)
+      self.receiveRoles(reply.roles)
       self.crewEdited()
     }
   }
-  // Each restore makes a new crew revision, so the next one starts from its reply.
+  // Keep un-restored entries if a request fails. Every role uses the revision
+  // returned by apply, so undo cannot overwrite a later role edit.
   func undoRecommendations() {
-    guard let undo = recommendationUndo else { return }
-    recommendationUndo = nil
-    restore(undo.entries[...], from: undo.reference)
-  }
-  private func restore(_ entries: ArraySlice<RecommendationUndo.Entry>, from reference: ExecutionReference) {
-    guard let entry = entries.first else { return crewEdited() }
+    guard !busy && !closing, let entry = recommendationUndo?.entries.first else { return }
     submit(
-      NativeRequests.SetRoleExecution(
-        expected: reference, role: entry.role, model: entry.model, effort: entry.effort, speed: entry.speed)
-    ) { snapshot in self.restore(entries.dropFirst(), from: snapshot.reference) }
+      NativeRequests.UpdateRole(expected: entry.expected, definition: entry.definition),
+      onFailure: { self.crewEdited() }
+    ) { saved in
+      self.receiveRoles([saved])
+      let remaining = Array(self.recommendationUndo?.entries.dropFirst() ?? [])
+      self.recommendationUndo = remaining.isEmpty ? nil : RecommendationUndo(entries: remaining)
+      if remaining.isEmpty { self.crewEdited() } else { self.undoRecommendations() }
+    }
   }
 
   // Saved crews and roles for the new-task picker; read when the picker opens.

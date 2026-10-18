@@ -440,10 +440,6 @@ enum AccountUseText {
       let line: String? = switch use {
       case .roleModel(_, let name, _): "\(name) · role default"
       case .roleConversation(_, let name, _): "\(name) · conversation"
-      case .crewModel(_, let name, _): "\(name) crew"
-      case .crewRoleModel(_, let crew, _, let role, let inherited, _): inherited ? nil : "\(crew) · \(role)"
-      case .crewConversation(_, let crew, _, let role, _): "\(crew) · \(role) conversation"
-      case .crewFunctionModel(_, let crew, _, let name, _): "\(crew) · \(name)"
       }
       if let line, !seen.contains(line) { seen.append(line) }
     }

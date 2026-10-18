@@ -1454,8 +1454,8 @@ private func checkQueuedMessageEdits() {
   precondition(model.queued.isEmpty && model.trunk.isEmpty)
 }
 
-// Undo restores each role's previous override, or nil where it followed the
-// role, one request after another from the revision the previous reply returned.
+// Undo restores full role definitions, including an empty model. Partial failure
+// retains the remaining role and its expected revision for a safe retry.
 @MainActor
 private func checkRecommendationUndo() {
   let native = FakeNative()
@@ -1463,34 +1463,58 @@ private func checkRecommendationUndo() {
   model.shown()
   model.open()
   native.reply("open", fixtureHome())
-  func team(_ revision: Int) -> JSON {
-    fixtureJSON(#"""
-      {"reference":{"id":2,"revision":\#(revision)},"config":{"name":"T","instructions":"","permission_contract":"per_call",
-       "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
-       "roles":[{"id":"impl","definition":{"id":3,"revision":1},"name":"Implementation","instructions":"","conversation":null,
-         "kind":null,"symbol":"code","required":false,"inherits_role_model":true,"inherits_role_effort":true,
-         "effort_requires_selection":false,"execution":{"model":null,"effort":null}},
-        {"id":"ver","definition":{"id":4,"revision":1},"name":"Verification","instructions":"","conversation":null,
-         "kind":null,"symbol":"shield_check","required":false,"inherits_role_model":false,"inherits_role_effort":false,
-         "inherits_role_speed":true,"effort_requires_selection":false,
-         "execution":{"model":{"mode":"fixed","value":{"provider":"openai","account":"b","product":"codex","model":"gpt-6-astra"}},
-           "effort":{"mode":"fixed","value":{"kind":"level","value":"high"}},"speed":null}}],
-       "composition":"saved_team","runtime_models":null}}
-      """#)
+  func role(_ id: Int, _ revision: Int, applied: Bool) -> JSON {
+    let selected = applied ? #"{"provider":"openai","account":"b","product":"codex","model":"recommended"}"#
+      : (id == 3 ? "null" : #"{"provider":"openai","account":"b","product":"codex","model":"previous"}"#)
+    let effort = !applied && id == 3 ? "null" : #"{"kind":"level","value":"high"}"#
+    return fixtureJSON("""
+      {"reference":{"id":\(id),"revision":\(revision)},"definition":{
+        "name":"Role \(id)","symbol":"code","instructions":"Keep me","speed":"fast",
+        "model":\(selected),"effort":\(effort),"conversation":null,"functions":[]}}
+      """)
   }
-  let snapshot = try! JSONDecoder().decode(ExecutionSnapshot.self, from: JSONEncoder().encode(team(1)))
-  model.applyRecommendations(snapshot, roles: [3, 4])
-  let apply = native.reply("apply_role_recommendations", team(2))
-  precondition(apply["expected"]["revision"].int == 1 && apply["roles"] == fixtureJSON("[3,4]"))
-  precondition(model.recommendationUndo?.reference.revision == 2)
+  func crews(_ roles: [JSON]) -> JSON {
+    .object(["crews": .array(roles.map { .object(["kind":.string("role"),"value":$0]) }),
+             "models": .array([]), "default_team": fixtureJSON(#"{"id":1,"revision":1}"#)])
+  }
+  var before = [role(3, 1, applied: false), role(4, 2, applied: false)]
+  model.loadCrews()
+  native.reply("crews", crews(before))
+  let original = try! JSONDecoder().decode(RoleRevision.self, from: JSONEncoder().encode(before[0]))
+  var edited = original.definition
+  edited.instructions = "Just edited before recommendations"
+  model.updateRole(original, edited)
+  guard case .object(var editedFields) = role(3, 2, applied: false) else { preconditionFailure() }
+  editedFields["definition"] = try! JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(edited))
+  before[0] = .object(editedFields)
+  native.reply("update_role", before[0])
+  // Leave the crew refresh pending: apply must capture the saved edit immediately.
+  model.applyRecommendations(roles: [3, 4])
+  let after = [role(3, 3, applied: true), role(4, 3, applied: true)]
+  let apply = native.reply("apply_role_recommendations", .object(["roles":.array(after),"models":.array([])]))
+  precondition(apply["expected"] == .null && apply["roles"] == fixtureJSON("[3,4]"))
+  native.reply("crews", crews(after))
+  precondition(model.canUndoRecommendations)
   model.undoRecommendations()
-  precondition(model.recommendationUndo == nil)
-  let first = native.reply("set_role_execution", team(3))
-  precondition(first["expected"]["revision"].int == 2 && first["role"].int == 3)
-  precondition(first["model"] == .null && first["effort"] == .null)
-  let second = native.reply("set_role_execution", team(4))
-  precondition(second["expected"]["revision"].int == 3 && second["role"].int == 4)
-  precondition(second["model"]["model"].text == "gpt-6-astra" && second["effort"]["value"].text == "high")
-  precondition(second["speed"] == .null)
-  precondition(native.count("set_role_execution") == 0)
+  guard case .object(var restoredFields) = before[0] else { preconditionFailure() }
+  restoredFields["reference"] = fixtureJSON(#"{"id":3,"revision":4}"#)
+  let first = native.reply("update_role", .object(restoredFields))
+  precondition(first["expected"] == after[0]["reference"])
+  precondition(first["definition"] == before[0]["definition"])
+  let refreshes = native.sentCount("crews")
+  let second = native.reply("update_role", error: "temporary failure")
+  precondition(native.sentCount("crews") == refreshes + 1)
+  precondition(second["expected"] == after[1]["reference"])
+  precondition(model.recommendationUndo?.entries.count == 1)
+  let restored = model.crews!.crews.compactMap { crew -> RoleRevision? in
+    if case .role(let role) = crew, role.id == 3 { return role }; return nil
+  }.first!
+  precondition(restored.reference.revision == 4 && restored.definition == edited)
+  model.undoRecommendations()
+  let retry = native.reply("update_role", role(4, 4, applied: false))
+  precondition(retry["expected"] == after[1]["reference"])
+  let restoredDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(retry["definition"]))
+  let previousDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(before[1]["definition"]))
+  precondition(restoredDefinition == previousDefinition)
+  precondition(model.recommendationUndo == nil && native.count("update_role") == 0)
 }

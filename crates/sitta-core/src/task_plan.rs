@@ -524,13 +524,9 @@ mod tests {
         team.roles.push(ExecutionRole {
             requires_computer_use: false,
             conversation: None,
-            inherits_role_conversation: false,
-            inherits_role_speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
-            inherits_role_effort: false,
             effort_requires_selection: false,
             definition: None,
-            inherits_role_model: false,
             id: "compatibility".into(),
             name: "Compatibility".into(),
             kind: None,

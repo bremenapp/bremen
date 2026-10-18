@@ -119,11 +119,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .create_role_team(
                 "Gemini crew",
                 &[RoleBinding {
-                    model_unset: false,
                     role: lead.reference,
-                    model: None,
-                    effort: None,
-                    speed: None,
                     required: false,
                 }],
                 None,
@@ -136,9 +132,6 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .is_err());
         definition.name = "Unsupported speed".into();
         assert!(store.create_role(definition, &catalog).is_err());
-        assert!(store
-            .set_role_speed(team.reference, lead.reference.id, Some(speed), &catalog)
-            .is_err());
         assert_eq!(store.execution_snapshot(team.reference).unwrap(), team);
 
         // Simulate a stale configuration that previously admitted this speed.
@@ -147,9 +140,18 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut config = stale.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
-            role.inherits_role_speed = false;
         }
-        store.update_team(stale.reference, config).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![
+                    stale.reference.id,
+                    stale.reference.revision,
+                    serde_json::to_string(&config).unwrap()
+                ],
+            )
+            .unwrap();
         let task = store
             .create_task("reject unsupported speed", &workspace)
             .unwrap();

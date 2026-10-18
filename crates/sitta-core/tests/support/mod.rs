@@ -466,7 +466,7 @@ impl Project {
     #[allow(dead_code)] // Shared by test binaries that do not all load historical tasks.
     pub fn use_legacy_permissions(&self) -> Result<()> {
         self.use_legacy_cleanup()?;
-        let team = self.store.task_execution_snapshot(self.task.id)?;
+        let mut team = self.store.task_execution_snapshot(self.task.id)?;
         if team.config.permission_contract == PermissionContract::LegacyRoles {
             return Ok(());
         }
@@ -475,14 +475,41 @@ impl Project {
                 && self.store.commands(self.task.id)?.is_empty(),
             "historical permission fixture must precede execution"
         );
+        team.config.permission_contract = PermissionContract::LegacyRoles;
         let db = rusqlite::Connection::open(&self.db)?;
         ensure!(
             db.execute(
-                "UPDATE team_revisions SET data=json_set(data,'$.permission_contract','legacy_roles') WHERE team_id=?1 AND revision=?2",
-                rusqlite::params![team.reference.id, team.reference.revision],
+                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![
+                    team.reference.id,
+                    team.reference.revision,
+                    serde_json::to_string(&team.config)?
+                ],
             )? == 1,
             "historical permission fixture is missing its pinned team"
         );
+        Ok(())
+    }
+
+    /// Old-schema fixtures store full configurations before role tables existed.
+    #[allow(dead_code)] // Shared by binaries that do not all build old-schema fixtures.
+    pub fn materialize_legacy_teams(&self) -> Result<()> {
+        let db = rusqlite::Connection::open(&self.db)?;
+        let refs = db
+            .prepare("SELECT team_id,revision FROM team_revisions WHERE json_type(data,'$.role_bindings') IS NOT NULL")?
+            .query_map([], |r| Ok(ExecutionRef { id: r.get(0)?, revision: r.get(1)? }))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for reference in refs {
+            let config = self.store.execution_snapshot(reference)?.config;
+            db.execute(
+                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+                rusqlite::params![
+                    reference.id,
+                    reference.revision,
+                    serde_json::to_string(&config)?
+                ],
+            )?;
+        }
         Ok(())
     }
 

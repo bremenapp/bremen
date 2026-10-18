@@ -56,9 +56,22 @@ fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<
         label: "Personal".into(),
     };
     p.store.set_account_labels(std::slice::from_ref(&label))?;
-    let mut team = p.store.default_team()?;
-    team.config.roles[0].execution.model = Some(Preference::Fixed(model.clone()));
-    p.store.update_team(team.reference, team.config)?;
+    let team = p.store.default_team()?;
+    let role = p
+        .store
+        .role_revision(team.config.roles[0].definition.unwrap())?;
+    let mut definition = role.definition;
+    definition.model = Some(model.clone());
+    definition.effort = Some("high".into());
+    let catalog = [ModelCapabilities {
+        model: model.clone(),
+        effort: EffortSupport::Levels(vec!["high".into()]),
+        default_effort: None,
+        unavailable_efforts: vec![],
+        speeds: vec![],
+        unavailable_speeds: vec![],
+    }];
+    p.store.update_role(role.reference, definition, &catalog)?;
     let task = p.create();
     let snapshot = p.store.task_execution_snapshot(task.id)?;
     assert_eq!(p.store.report(task.id)?.account_labels, vec![label.clone()]);
@@ -1455,7 +1468,7 @@ fn v6_independent_snapshots_remain_readable_without_conversion() {
             .db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        35
+        36
     );
     assert!(p
         .store
@@ -1920,7 +1933,18 @@ fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
     let team = p.store.default_team().unwrap();
     let mut config = team.config;
     config.roles[0].effort_requires_selection = true;
-    let team = p.store.update_team(team.reference, config).unwrap();
+    // Simulate an immutable legacy snapshot that still requires effort selection.
+    p.store
+        .db
+        .execute(
+            "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
+            rusqlite::params![
+                team.reference.id,
+                team.reference.revision,
+                serde_json::to_string(&config).unwrap()
+            ],
+        )
+        .unwrap();
     let branches = p.git(&["branch", "--list"]);
     let error = p
         .store

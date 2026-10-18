@@ -1,8 +1,7 @@
 import SwiftUI
 
-// Crews and roles as a list and a table. Where a value is changed decides its
-// scope: in a crew it applies to that crew only, in the role list it changes
-// the role's default. Name, symbol and instructions open in a role editor.
+// Crews store role membership. Settings are edited in the role list and shared
+// by every crew using the role. Name, symbol and instructions open in a role editor.
 
 private typealias Member = ExecutionSnapshot.Configuration.Member
 
@@ -160,8 +159,9 @@ struct CrewScreen: View {
         .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
         .foregroundStyle(Palette.fog).accessibilityLabel("\(team.config.name) crew menu")
       }
-      // Undo stays offered until the crew changes again.
-      if let undo = model.recommendationUndo, undo.reference == team.reference {
+      // Undo tracks role revisions, including changes made from another crew.
+      if let undo = model.recommendationUndo, model.canUndoRecommendations,
+         undo.entries.contains(where: { inside.contains($0.expected.id) }) {
         HStack(spacing: 10) {
           Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
           Text(undo.entries.count == 1 ? "1 role uses its recommendation" : "\(undo.entries.count) roles use their recommendation")
@@ -178,17 +178,11 @@ struct CrewScreen: View {
           MemberLine(
             model: model, team: team, member: lead, role: role(of: lead), place: others.isEmpty ? .alone : .lead,
             speed: showsSpeed, edit: { openEditor(role(of: lead)) }, remove: nil)
-          let base = role(of: lead)?.definition.conversation
           RepliesLine(
-            capabilities: model.crews?.models ?? [], value: lead.conversation,
-            fallback: base, following: lead.inherits_role_conversation ?? true,
-            lead: lead.inherits_role_model ? role(of: lead)?.definition.model : lead.execution.model?.model,
-            trunk: !others.isEmpty, speed: showsSpeed, disabled: model.busy || role(of: lead) == nil
-          ) { next in
-            guard let id = lead.definition?.id else { return }
-            // Choosing the role's own value follows it again, like the other cells.
-            model.setCrewConversation(team, role: id, conversation: next == base ? nil : next)
-          }
+            capabilities: model.crews?.models ?? [], value: role(of: lead)?.definition.conversation,
+            fallback: nil, following: false, lead: role(of: lead)?.definition.model,
+            trunk: !others.isEmpty, speed: showsSpeed, disabled: true
+          ) { _ in }
         }
         ForEach(others) { member in
           MemberLine(
@@ -229,6 +223,10 @@ struct CrewScreen: View {
         Spacer()
         SoftButton(title: "New role") { openEditor(nil) }
       }
+      if model.canUndoRecommendations {
+        Button("Undo recommendations") { model.undoRecommendations() }
+          .buttonStyle(.tactile).disabled(model.busy)
+      }
       RoleTable(
         model: model, roles: roles, speed: showsSpeed, edit: { openEditor($0) },
         delete: { role in
@@ -259,9 +257,11 @@ struct CrewScreen: View {
       "\(change.member.name): \(ModelSetting.text(change.now.model, change.now.effort)) → \(ModelSetting.text(change.pick.model, change.pick.effort))"
     }
     modal.confirm(
-      title: "Use recommended models?", message: lines.joined(separator: "\n"), action: "Use recommended",
+      title: "Use recommended models?",
+      message: "These role settings will apply to every crew using them.\n\n" + lines.joined(separator: "\n"),
+      action: "Use recommended",
       destructive: false
-    ) { model.applyRecommendations(team, roles: changes.compactMap { $0.member.definition?.id }) }
+    ) { model.applyRecommendations(roles: changes.compactMap { $0.member.definition?.id }) }
   }
 }
 
@@ -416,8 +416,7 @@ private struct TrunkMark: View {
   }
 }
 
-// One role in a crew. Its cells start from the role's defaults; a value changed
-// here applies to this crew only and reads dark until it is reset.
+// One role in a crew. Settings are read from the role definition.
 private struct MemberLine: View {
   @ObservedObject var model: AppModel
   let team: ExecutionSnapshot
@@ -430,26 +429,15 @@ private struct MemberLine: View {
   @State private var hover = false
 
   private var base: ModelSetting? { role.map { ModelSetting($0.definition) } }
-  private var value: ModelSetting { Self.setting(member, role) }
-  private var changed: Bool { base.map { $0 != value } ?? false }
-  private var pick: RoleRecommendationCandidate? {
-    model.recommendedPick(for: member.name).flatMap { Self.differs(value, $0) ? $0 : nil }
-  }
+  private var value: ModelSetting { base ?? ModelSetting(model: nil, effort: nil, speed: nil) }
 
   static func setting(_ member: Member, _ role: RoleRevision?) -> ModelSetting {
-    let base = role.map { ModelSetting($0.definition) }
-    return ModelSetting(
-      model: member.inherits_role_model ? base?.model : member.execution.model?.model,
-      effort: member.inherits_role_effort ? base?.effort : member.execution.effort?.effort,
-      speed: member.inherits_role_speed == false ? member.execution.speed : base?.speed)
+    role.map { ModelSetting($0.definition) } ?? ModelSetting(model: nil, effort: nil, speed: nil)
   }
   static func differs(_ setting: ModelSetting, _ pick: RoleRecommendationCandidate) -> Bool {
     setting.model != pick.model || setting.effort != pick.effort
   }
-  private func useRecommended() {
-    guard let id = member.definition?.id else { return }
-    model.applyRecommendations(team, roles: [id])
-  }
+
 
   var body: some View {
     HStack(spacing: 0) {
@@ -461,7 +449,7 @@ private struct MemberLine: View {
       .buttonStyle(.plain).disabled(role == nil).accessibilityHint("Edit role")
       ModelCells(
         capabilities: model.crews?.models ?? [], role: member.name, value: value, base: base, speed: speed,
-        disabled: model.busy || role == nil, recommended: pick, useRecommended: useRecommended, commit: commit)
+        disabled: true, commit: { _ in })
       RowMenu(visible: hover, label: member.name) { items }.padding(.leading, 8)
     }
     .padding(.horizontal, 8).frame(height: 40)
@@ -475,23 +463,10 @@ private struct MemberLine: View {
 
   @ViewBuilder private var items: some View {
     Button("Edit role…", action: edit).disabled(role == nil)
-    if changed {
-      Button("Reset to role defaults") { commit(base ?? value) }
-    }
     if let remove {
       Divider()
       Button("Remove from crew", action: remove)
     }
-  }
-
-  // Only differences from the role are stored; a value equal to the role's follows it.
-  private func commit(_ next: ModelSetting) {
-    guard let id = member.definition?.id, let base else { return }
-    model.setCrewExecution(
-      team, role: id,
-      model: next.model == base.model ? nil : next.model,
-      effort: next.effort == base.effort ? nil : next.effort,
-      speed: next.speed == base.speed ? nil : next.speed)
   }
 }
 
@@ -590,15 +565,8 @@ private struct RoleLine: View {
       MemberLine.differs(ModelSetting(role.definition), $0) ? $0 : nil
     }
   }
-  // Model and effort together, as the table gives them; a speed the model lacks falls back to Standard.
   private func useRecommended() {
-    guard let pick, let next = pick.model else { return }
-    let speeds = model.crews?.models.first { $0.model == next }?.speeds ?? []
-    var definition = role.definition
-    definition.model = next
-    definition.effort = pick.effort
-    if definition.speed != .standard && !speeds.contains(definition.speed) { definition.speed = .standard }
-    model.updateRole(role, definition)
+    model.applyRecommendations(roles: [role.id])
   }
 
   private func save(_ next: ModelSetting) {

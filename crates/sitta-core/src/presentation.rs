@@ -7,6 +7,21 @@ use std::path::PathBuf;
 mod file_authorship;
 
 impl ExecutionSnapshot {
+    /// Saved crews expose membership only. Execution values are pinned separately
+    /// for task display; current settings are read from the referenced role.
+    pub fn crew_display_value(&self) -> anyhow::Result<serde_json::Value> {
+        let mut value = self.display_value()?;
+        let config = value["config"].as_object_mut().unwrap();
+        config.remove("preferences");
+        config.remove("functions");
+        for role in config["roles"].as_array_mut().unwrap() {
+            let member = role.as_object_mut().unwrap();
+            member.remove("execution");
+            member.remove("conversation");
+        }
+        Ok(value)
+    }
+
     /// Current tool support is display data, not part of a saved configuration.
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
         let mut value = serde_json::to_value(self)?;
@@ -23,7 +38,9 @@ impl Crew {
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
             Self::Role(role) => serde_json::json!({"kind":"role", "value": role}),
-            Self::Team(team) => serde_json::json!({"kind":"team", "value": team.display_value()?}),
+            Self::Team(team) => {
+                serde_json::json!({"kind":"team", "value": team.crew_display_value()?})
+            }
         })
     }
 }

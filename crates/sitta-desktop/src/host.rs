@@ -142,40 +142,12 @@ pub(super) enum Request {
         bindings: Vec<RoleBinding>,
         planner: Option<i64>,
     },
-    SetRoleModel {
-        expected: ExecutionRef,
-        role: i64,
-        model: Option<ModelId>,
-    },
-    SetRoleSpeed {
-        expected: ExecutionRef,
-        role: i64,
-        speed: Option<Speed>,
-    },
-    SetRoleConversation {
-        expected: ExecutionRef,
-        role: i64,
-        conversation: Option<ConversationModel>,
-    },
     ApplyRoleRecommendations {
-        expected: ExecutionRef,
         roles: Vec<i64>,
-    },
-    SetRoleExecution {
-        expected: ExecutionRef,
-        role: i64,
-        model: Option<ModelId>,
-        effort: Option<Effort>,
-        speed: Option<Speed>,
     },
     TaskExecution {
         task_id: i64,
         session: String,
-    },
-    ConfigureTeam {
-        expected: ExecutionRef,
-        model: ModelId,
-        effort: Effort,
     },
     CopyTeam {
         source: ExecutionRef,
@@ -559,7 +531,7 @@ impl AppHost {
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.catalog),
@@ -1835,7 +1807,7 @@ impl AppHost {
                 self.store
                     .teams()?
                     .iter()
-                    .map(ExecutionSnapshot::display_value)
+                    .map(ExecutionSnapshot::crew_display_value)
                     .collect::<Result<Vec<_>>>()?,
             )?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
@@ -1867,7 +1839,7 @@ impl AppHost {
             } => self
                 .store
                 .update_role_team(expected, &bindings, planner, &self.settings.catalog)?
-                .display_value(),
+                .crew_display_value(),
             Request::CreateRoleTeam {
                 name,
                 bindings,
@@ -1876,114 +1848,23 @@ impl AppHost {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store
                     .create_role_team(name, &bindings, planner, &self.settings.catalog)?
-                    .display_value()
+                    .crew_display_value()
             }
-            Request::SetRoleModel {
-                expected,
-                role,
-                model,
-            } => self
-                .store
-                .set_role_model(expected, role, model, &self.settings.catalog)?
-                .display_value(),
-            Request::SetRoleSpeed {
-                expected,
-                role,
-                speed,
-            } => self
-                .store
-                .set_role_speed(expected, role, speed, &self.settings.catalog)?
-                .display_value(),
-            Request::SetRoleConversation {
-                expected,
-                role,
-                conversation,
-            } => self
-                .store
-                .set_role_conversation(expected, role, conversation, &self.settings.catalog)?
-                .display_value(),
-            Request::ApplyRoleRecommendations { expected, roles } => {
+            Request::ApplyRoleRecommendations { roles } => {
                 let recommendations = sitta_core::recommendations::calculate(
                     &self.settings.runtime.clients,
                     &self.settings.catalog,
                 );
-                self.store
-                    .apply_role_recommendations(
-                        expected,
-                        &roles,
-                        &recommendations,
-                        &self.settings.catalog,
-                    )?
-                    .display_value()
-            }
-            Request::SetRoleExecution {
-                expected,
-                role,
-                model,
-                effort,
-                speed,
-            } => self
-                .store
-                .set_role_execution_with_speed(
-                    expected,
-                    role,
-                    model,
-                    effort,
-                    speed,
+                let roles = self.store.apply_role_recommendations(
+                    &roles,
+                    &recommendations,
                     &self.settings.catalog,
-                )?
-                .display_value(),
+                )?;
+                Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
+            }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 self.store.task_execution_snapshot(task_id)?.display_value()
-            }
-            Request::ConfigureTeam {
-                expected,
-                model,
-                effort,
-            } => {
-                ExecutionSelection::resolve(
-                    ExecutionPreferences {
-                        speed: Default::default(),
-                        model: Preference::Fixed(model.clone()),
-                        effort: Preference::Fixed(effort.clone()),
-                    },
-                    &model,
-                    effort.clone(),
-                    "User-selected team model",
-                    &self.settings.catalog,
-                )?;
-                let mut team = self.store.execution_snapshot(expected)?;
-                team.config.preferences = ExecutionPreferences {
-                    speed: Default::default(),
-                    model: Preference::Fixed(model),
-                    effort: Preference::Fixed(effort),
-                };
-                // The existing team editor configures unconfigured starter roles
-                // through shared team values until the role editor is available.
-                for role in &mut team.config.roles {
-                    if role.inherits_role_model && role.execution.model == Some(Preference::Sitta) {
-                        role.execution.model = None;
-                        role.inherits_role_model = false;
-                    }
-                    if role.inherits_role_effort && role.execution.effort == Some(Preference::Sitta)
-                    {
-                        role.execution.effort = None;
-                        role.inherits_role_effort = false;
-                    }
-                }
-                for role in &team.config.roles {
-                    let (model, effort) = team.config.configured_execution(&role.id, None)?;
-                    ExecutionSelection::resolve(
-                        team.config.execution_preferences(&role.id, None)?,
-                        &model,
-                        effort,
-                        "User-selected crew execution settings",
-                        &self.settings.catalog,
-                    )?;
-                }
-                self.store.update_team(expected, team.config)?;
-                self.home(None)
             }
             Request::CopyTeam { source, name } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
