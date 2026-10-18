@@ -65,6 +65,7 @@ fn permission() -> CommandPermission {
 }
 fn local_only(id: i64) -> CommandStop {
     CommandStop {
+        scope: crate::StopScope::AllWriters,
         command_id: Some(id),
         external_writers_stopped: true,
         detail: "reviewed fixture does not detach children or delegate remote work".into(),
@@ -515,7 +516,7 @@ fn schema_v16_upgrade_preserves_command_results_and_message_history() {
 }
 
 #[test]
-fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
+fn new_command_receipts_cover_owned_processes_in_existing_and_new_tasks() {
     for (legacy, external_stopped) in [(false, true), (false, false), (true, true), (true, false)] {
         let _observation = supervisor::WriterObservationFixture::install(external_stopped);
         let mut p = Project::new();
@@ -536,7 +537,9 @@ fn observed_cleanup_requires_terminal_output_and_preserves_legacy_tasks() {
         });
         let stopped = running.settle(&mut p.store).unwrap();
         let observed = running.observed_stop(&mut p.store, &stopped).unwrap();
-        assert_eq!(observed.is_some(), !legacy && external_stopped);
+        assert!(observed.is_some());
+        assert_eq!(observed.as_ref().unwrap().scope, StopScope::OwnedProcesses);
+        assert!(!observed.as_ref().unwrap().external_writers_stopped);
         if let Some(receipt) = observed {
             assert!(running
                 .finish(&mut p.store, receipt)
@@ -588,7 +591,7 @@ while not Path('child-ready').exists(): time.sleep(.01)
 }
 
 #[test]
-fn hidden_detached_child_keeps_the_workspace_blocked() {
+fn owned_receipt_does_not_claim_unobserved_detached_work_stopped() {
     let mut p = Project::new();
     fs::write(
         p.task.workspace.join("worker.py"),
@@ -619,15 +622,11 @@ while not Path('escaped-pid').exists(): time.sleep(.01)
     // strand a detached process. Its write happened while the lease was retained.
     fs::write(p.task.workspace.join("escaped-write"), "").unwrap();
     until(|| p.task.workspace.join("late-write").exists());
-    assert!(receipt.is_none());
-    let run = running
-        .finish(&mut p.store, CommandStop::default())
-        .unwrap();
-    assert!(!run.stop.unwrap().confirmed());
-    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
-    assert!(
-        RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
-    );
+    let receipt = receipt.unwrap();
+    assert_eq!(receipt.scope, StopScope::OwnedProcesses);
+    assert!(!receipt.external_writers_stopped);
+    let run = running.finish(&mut p.store, receipt).unwrap();
+    assert!(run.stop.unwrap().confirmed());
 }
 
 #[test]
@@ -647,58 +646,6 @@ fn v27_tasks_keep_manual_cleanup_while_new_tasks_use_observations() {
     p.reopen();
     assert!(!p.store.observed_cleanup(p.task.id).unwrap());
     assert!(p.store.observed_cleanup(new_task.id).unwrap());
-}
-
-#[test]
-fn execution_hints_distinguish_invocations_from_literal_arguments() {
-    for command in [
-        "/usr/bin/ssh host",
-        "'/usr/bin/ssh' host",
-        "printf done; tmux new-session -d work",
-        "true && ssh host",
-        "cat file | ssh host",
-        "printf '%s' \"$(ssh host)\"",
-        "printf '%s' `ssh host`",
-        "env FOO=1 command exec /usr/bin/ssh host",
-        "/bin/sh -lc 'tmux new-session -d work'",
-        "env -S 'ssh host'",
-        "2>/dev/null ssh host",
-        "2>&1 ssh host",
-        ">out <in '/usr/bin/ssh' host",
-        "cat <(ssh host)",
-    ] {
-        assert!(supervisor::external_execution_hint(command), "{command}");
-    }
-    for command in [
-        "git add docs/screen.md docs/ssh.md",
-        "rg 'ssh' README.md",
-        "echo 'tmux; ssh host'",
-        "printf '%s' '$(ssh host)'",
-        "printf '%s' \"screen; ssh\"",
-        "command -v ssh",
-        "env -u ssh /usr/bin/true",
-        "env NAME=ssh /usr/bin/true",
-        "/bin/sh -lc 'git add docs/screen.md'",
-        "bash script.sh -c ssh",
-        "'' ssh",
-        "env -u",
-        "exec -a",
-        "env -S",
-        ">ssh /usr/bin/true",
-        "echo done >ssh",
-        "cat <(echo data) ssh",
-        "echo done # ssh host",
-    ] {
-        assert!(!supervisor::external_execution_hint(command), "{command}");
-    }
-    assert!(!supervisor::command_execution_hint(
-        std::path::Path::new("/usr/bin/true"),
-        &["ssh".into(), "docs/screen.md".into()],
-    ));
-    assert!(supervisor::command_execution_hint(
-        std::path::Path::new("/bin/sh"),
-        &["-lc".into(), "ssh host".into()],
-    ));
 }
 
 #[test]
@@ -744,7 +691,7 @@ fn observed_cleanup_accepts_git_paths_and_literal_execution_names() {
 }
 
 #[test]
-fn explicit_daemon_delegation_cannot_confirm_a_preexisting_writer() {
+fn owned_receipt_does_not_claim_preexisting_daemon_work_stopped() {
     use std::{os::unix::fs::PermissionsExt, process::Command};
     let mut p = Project::new();
     let request = p._root.path().join("daemon-request");
@@ -813,10 +760,13 @@ written.write_text('delegated after client exit')
     // Prove the preexisting daemon can still write after the owned client exits.
     fs::write(&release, "").unwrap();
     until(|| written.exists());
-    assert!(
-        receipt.is_none(),
-        "a daemon client's exit cannot prove its delegated writer stopped"
-    );
-    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
-    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
+    let receipt = receipt.unwrap();
+    assert_eq!(receipt.scope, StopScope::OwnedProcesses);
+    assert!(!receipt.external_writers_stopped);
+    assert!(running
+        .finish(&mut p.store, receipt)
+        .unwrap()
+        .stop
+        .unwrap()
+        .confirmed());
 }

@@ -495,6 +495,7 @@ mod tests {
                             command.id,
                             crate::Outcome::Succeeded,
                             crate::StopEvidence {
+                                scope: crate::StopScope::AllWriters,
                                 provider_finished: true,
                                 owned_processes_stopped: true,
                                 external_writers_stopped: true,

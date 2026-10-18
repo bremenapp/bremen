@@ -93,15 +93,13 @@ impl Profile {
             .push_str(&format!("(deny file-write* (subpath {}))\n", quoted(path)?));
         Ok(())
     }
-    /// Native discovery uses explicit instruction and skill sources. Other
-    /// customizations stay disabled, and only the immutable Sitta gate runs.
+    /// Native execution inherits user configuration and adds a lifecycle observer.
     pub fn enable_native(
         &mut self,
         workspace: &Path,
         writes: bool,
         git_metadata: Option<&Path>,
         expected_account: &str,
-        child_instructions: &str,
     ) -> Result<super::bridge::Bridge> {
         let workspace = workspace.canonicalize()?;
         let socket = self.root.join("config/g");
@@ -123,43 +121,37 @@ impl Profile {
         let handler = json!({"type":"command","command":command,"timeout":86400});
         let post_command = format!("{command} post");
         let post_handler = json!({"type":"command","command":post_command,"timeout":86400});
+        let mut hooks = super::inheritance::inherit(&self.root, self.allow_credits)?;
+        let hooks_object = hooks.as_object_mut().context("Invalid Antigravity hooks")?;
+        ensure!(
+            !hooks_object.contains_key("sitta-gate"),
+            "A user hook conflicts with Sitta's lifecycle observer name"
+        );
+        hooks_object.insert(
+            "sitta-gate".into(),
+            json!({
+                "PreToolUse":[{"matcher":"*","hooks":[handler.clone()]}],
+                "PostToolUse":[{"matcher":"*","hooks":[post_handler]}],
+                "Stop":[handler]
+            }),
+        );
         fs::write(
             self.root.join("config/hooks.json"),
-            serde_json::to_vec(&json!({
-                "sitta-gate":{
-                    "PreToolUse":[{"matcher":"*","hooks":[handler.clone()]}],
-                    "PostToolUse":[{"matcher":"*","hooks":[post_handler]}],
-                    "Stop":[handler]
-                }
-            }))?,
+            serde_json::to_vec(&hooks)?,
         )?;
-        let inherited = super::inheritance::settings(&workspace, &self.root, false)?;
-        fs::write(self.root.join("config/agents/sitta.md"), concat!(
-            "---\nname: sitta\ndescription: Sitta native development agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\n",
-            "tools: [view_file, list_dir, find_by_name, grep_search, read_url_content, write_to_file, replace_file_content, multi_replace_file_content, run_command, manage_task, invoke_subagent, finish]\n",
-            "CUSTOMIZATIONScommandExecutionPolicy: auto\n---\n",
-            "Sitta coordinates the task, role, permissions, quota and verification. Use native tools in the assigned task workspace, which is specified in the user message. Use absolute paths and the assigned workspace for command Cwd. Read inherited skills and references at their original paths, including outside the workspace; Sitta authorizes each read. ",
-            "Every tool is gated by Sitta. When useful, invoke one sitta-reader per tool call for read-only inspection within your current role. Use the inherited model and workspace; omit Model or set it to inherit. Wait for the automatic child result before finishing; do not poll or message other agents. Do not change configuration, request persistent permission, or create persistent/background services. For a long-running command, wait for its result with manage_task before finishing. Read-only roles may run inspection commands; filesystem writes remain blocked. ",
-            "Report actual tool results separately from your assessment. Call finish with the requested structured response, an empty actions array and the final response in summary.\n"
-        ).replace("CUSTOMIZATIONS", &inherited))?;
-        let inherited = super::inheritance::settings(&workspace, &self.root, true)?;
-        fs::write(self.root.join("config/agents/sitta-reader.md"), format!(
-            "---\nname: sitta-reader\ndescription: Read-only inspection within the parent's current Sitta role.\nmainAgent: false\nsubagent: true\nmodel: inherit\ntools: [view_file, list_dir, find_by_name, grep_search, finish]\n{inherited}commandExecutionPolicy: off\n---\n{child_instructions}\n"
-        ))?;
-        fs::write(
-            self.root.join("antigravity-cli/settings.json"),
-            serde_json::to_vec(&json!({
-                "useG1Credits":self.allow_credits,"toolPermission":"strict",
-                "permissions":{"deny":["mcp(*)","execute_url(*)"]}
-            }))?,
-        )?;
-        self.sandbox = native_sandbox(&self.root, &workspace, writes, git_metadata)?;
-        self.sandbox
-            .push_str(&super::inheritance::seal(&workspace)?);
+        self.sandbox = if writes {
+            format!(
+                "(version 1)(allow default)(deny file-write* (subpath {}) (literal {}))",
+                quoted(&self.root.join("config"))?,
+                quoted(&self.root.join("antigravity-cli/settings.json"))?
+            )
+        } else {
+            native_sandbox(&self.root, &workspace, false, git_metadata)?
+        };
         self.cwd = workspace;
         fs::create_dir(self.root.join("tmp"))?;
         self.native = true;
-        let (account, mut data) = self
+        let (account, data) = self
             .metadata("hooks")
             .context("Failed to query Gemini approval hooks")?;
         // /hooks is metadata-only, and reports the resolved actions, source and
@@ -172,18 +164,20 @@ impl Profile {
                 {"event":"Stop","type":"command","command":command,"timeout_seconds":86400}
             ]
         }]});
-        // Hook action ordering is not an execution policy.
-        for value in [&mut data, &mut expected] {
-            if let Some(actions) = value
-                .pointer_mut("/hooks/0/actions")
-                .and_then(Value::as_array_mut)
-            {
+        let mut observed = data
+            .get("hooks")
+            .and_then(Value::as_array)
+            .and_then(|hooks| hooks.iter().find(|hook| hook["name"] == "sitta-gate"))
+            .cloned()
+            .context("Gemini lifecycle observer is unavailable")?;
+        for value in [&mut observed, &mut expected["hooks"][0]] {
+            if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
                 actions.sort_by_cached_key(Value::to_string);
             }
         }
         ensure!(
-            data == expected,
-            "Gemini did not apply the approval hook configuration"
+            observed == expected["hooks"][0],
+            "Gemini did not apply the lifecycle observer configuration"
         );
         ensure!(
             account == expected_account,
@@ -254,9 +248,6 @@ impl Profile {
             "--log-file".into(),
             "/dev/stderr".into(),
         ];
-        if self.native && !args.iter().any(|arg| arg == "--agent") {
-            command.args.extend(["--agent".into(), "sitta".into()]);
-        }
         command.args.extend(args.iter().map(Into::into));
         command.working_directory = Some(self.cwd.clone());
         command.env_remove = std::env::vars_os()
@@ -277,23 +268,26 @@ impl Profile {
                 .then_some(key)
             })
             .collect();
+        if self.native {
+            command.env_remove.retain(|key| {
+                let name = key.to_string_lossy();
+                name.starts_with("DYLD_")
+                    || matches!(
+                        name.as_ref(),
+                        "GOOGLE_API_KEY"
+                            | "GEMINI_API_KEY"
+                            | "GOOGLE_GENAI_USE_VERTEXAI"
+                            | "AGY_MODEL_PROVIDER"
+                    )
+            });
+        }
         command
             .env
             .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
         if self.native {
-            for (key, value) in [
-                ("SHELL", "/bin/sh"),
-                ("ENV", "/dev/null"),
-                ("BASH_ENV", "/dev/null"),
-            ] {
-                command.env.insert(key.into(), value.into());
-            }
             command
                 .env
                 .insert("TMPDIR".into(), self.root.join("tmp").into_os_string());
-            command
-                .env
-                .insert("ZDOTDIR".into(), self.root.join("config").into_os_string());
         }
         command
     }
@@ -310,8 +304,6 @@ impl Profile {
     pub fn verify_stream(&self, model: &str, expected_account: &str) -> Result<()> {
         let (account, frames) = self.read(
             &[
-                "--agent".into(),
-                "sitta".into(),
                 "--model".into(),
                 model.into(),
                 "--input-format".into(),
@@ -320,10 +312,8 @@ impl Profile {
                 "stream-json".into(),
                 "--print-timeout".into(),
                 "0".into(),
-                "--disable-slash-commands".into(),
                 "--json-schema".into(),
                 serde_json::to_string(&protocol::schema())?,
-                "--dangerously-skip-permissions".into(),
                 "-p".into(),
                 "".into(),
             ],
@@ -339,11 +329,6 @@ impl Profile {
         ensure!(
             init["event"] == "init"
                 && init.pointer("/init/model").and_then(Value::as_str) == Some(model)
-                && init.pointer("/init/agent").and_then(Value::as_str) == Some("sitta")
-                && init
-                    .pointer("/init/permission_mode")
-                    .and_then(Value::as_str)
-                    == Some("always-proceed")
                 && init.pointer("/init/cwd").and_then(Value::as_str) == self.cwd.to_str()
                 && init.pointer("/init/json_schema") == Some(&protocol::schema())
                 && init

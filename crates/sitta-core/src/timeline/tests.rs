@@ -591,6 +591,7 @@ fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() 
     a.ended_ms = Some(300);
     a.outcome = Some(Outcome::Failed);
     a.stop = Some(StopEvidence {
+        scope: crate::StopScope::AllWriters,
         provider_finished: true,
         owned_processes_stopped: true,
         external_writers_stopped: true,

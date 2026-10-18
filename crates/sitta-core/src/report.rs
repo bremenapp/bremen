@@ -171,6 +171,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
         });
     }
     Ok(TaskReport {
+        external_service_costs_included: false,
         account_labels: crate::accounts::task_labels(tx, id)?,
         task: task(tx, id)?,
         attempts,

@@ -69,6 +69,16 @@ pub(super) fn settings(v: &Value, native: bool) -> Result<()> {
     settings_with_credits(v, native, false)
 }
 pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool) -> Result<()> {
+    if native {
+        let c = &v["config"];
+        ensure!(
+            c["useG1Credits"].as_bool() == Some(allow_credits)
+                && c["modelProvider"].as_str().is_some_and(str::is_empty)
+                && c["gcp"].is_null(),
+            "Gemini did not apply subscription billing settings"
+        );
+        return Ok(());
+    }
     let c = &v["config"];
     ensure!(
         c["useG1Credits"].as_bool() == Some(allow_credits)

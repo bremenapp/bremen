@@ -79,6 +79,7 @@ impl flow::Host for PublicationHost {
         )?;
         assert_eq!(owner, attempt.id);
         Ok(Some(AgentStop {
+            scope: sitta_core::StopScope::AllWriters,
             attempt_id: attempt.id,
             turn_id: turn_id.into(),
             external_writers_stopped: true,
@@ -156,8 +157,7 @@ fn lead_native_delivery_preserves_unchanged_proof_and_records_observed_pr() -> R
 }
 
 #[test]
-fn lead_native_delivery_requires_cleanup_receipt_when_external_writers_are_uncertain() -> Result<()>
-{
+fn lead_native_delivery_does_not_claim_unrelated_processes_are_stopped() -> Result<()> {
     lead_native_delivery(true)
 }
 
@@ -189,15 +189,13 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     };
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     if force_uncertain {
-        assert_eq!(host.cleanup_requests, 1);
+        assert_eq!(host.cleanup_requests, 0);
         host.orphan
             .take()
             .expect("orphan was not started")
             .finish()?;
     } else {
-        // A live machine can contain unrelated processes with unknown ancestry.
-        // The host validates the blocked cleanup boundary before confirming it.
-        assert!(host.cleanup_requests <= 1);
+        assert_eq!(host.cleanup_requests, 0);
     }
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(saved.verification, original);

@@ -26,15 +26,13 @@ fn native_cleanup() -> Result<(Project, Models, TaskController, Snapshot)> {
     let path = p.root.path().join("codex/workflow.json");
     let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     payload["native_commands"] = json!([["/usr/bin/touch", "native-once"]]);
+    payload["wait_before_complete"] = json!(true);
     fs::write(path, serde_json::to_vec(&payload)?)?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
     approve_codex_commands(&mut c, &mut p, 1)?;
-    let prompt = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "agent_cleanup")
-    })?;
+    let prompt = wait(&c, &p, |_| p.root.path().join("codex/turn-ready").exists())?;
+    p.mode(Provider::Codex, "unclean")?;
     Ok((p, models, c, prompt))
 }
 
@@ -44,6 +42,7 @@ fn blocked_native() -> Result<(Project, Models, TaskController)> {
         session: prompt.session,
         revision: prompt.revision,
     })?;
+    fs::write(p.root.path().join("codex/turn-release"), "release")?;
     let stopped = wait(&c, &p, |s| !s.running)?;
     assert!(stopped.recovery.is_some());
     assert!(!stopped.can_run);
@@ -165,6 +164,7 @@ fn recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow() -> Result<()
         session: cleanup.session,
         revision: cleanup.revision,
     })?;
+    fs::write(p.root.path().join("codex/turn-release"), "release")?;
     wait(&live, &p, |s| !s.running)?;
     let s = second.snapshot()?;
     for (owner, workflow_revision) in [
@@ -194,65 +194,6 @@ fn recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow() -> Result<()
     let lost = wait(&second, &p, |s| !s.running)?;
     assert!(lost.status.unwrap().contains("target changed"));
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn command_recovery_releases_cancelled_command_without_accepting_a_check() -> Result<()> {
-    let (mut p, models, first) = fixture()?;
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Check {
-                commands: vec![check()],
-                on_success: None,
-                on_failure: first,
-            },
-        ),
-        None,
-    )?;
-    let mut c = controller(&p, &models)?;
-    run(&mut c, &mut p)?;
-    let permission = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_permission")
-    })?;
-    respond(&mut c, &mut p, &permission, true)?;
-    let cleanup = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_cleanup")
-    })?;
-    c.apply(Action::Cancel {
-        session: cleanup.session,
-        revision: cleanup.revision,
-    })?;
-    let cleanup = c.snapshot()?;
-    respond(&mut c, &mut p, &cleanup, false)?;
-    wait(&c, &p, |s| !s.running)?;
-    assert!(matches!(
-        c.snapshot()?.recovery,
-        Some(ProcessOwner::Command { .. })
-    ));
-    recover(&mut c)?;
-    let prompt = recovery_prompt(&c, &p)?;
-    respond(&mut c, &mut p, &prompt, true)?;
-    let done = wait(&c, &p, |s| !s.running)?;
-    assert!(done.recovery.is_none());
-    assert!(!done.can_run);
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
-    let commands = p.store.commands(p.task.id)?;
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].outcome, Some(Outcome::Cancelled));
-    assert!(commands[0].stop.as_ref().unwrap().confirmed());
-    complete_response(&p)?;
-    send_message(&mut c, "resume-command", "Inspect and finish")?;
-    wait(&c, &p, |s| !s.running)?;
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert_eq!(p.store.commands(p.task.id)?.len(), 1);
     Ok(())
 }
 

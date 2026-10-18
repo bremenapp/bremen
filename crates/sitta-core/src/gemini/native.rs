@@ -2,29 +2,9 @@ use super::*;
 use crate::providers::ApprovalDecision;
 use std::collections::BTreeMap;
 mod subagents;
-pub(super) use subagents::child_instructions;
-
-const TOOLS: &[&str] = &[
-    "view_file",
-    "list_dir",
-    "find_by_name",
-    "grep_search",
-    "read_url_content",
-    "write_to_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "run_command",
-    "manage_task",
-    "invoke_subagent",
-    "finish",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeminiApproval {
-    identity: String,
-    channel: u64,
-    step: u64,
-    child: Option<String>,
     pub attempt_id: i64,
     pub turn_id: String,
     pub params: Value,
@@ -32,12 +12,11 @@ pub struct GeminiApproval {
 
 pub(super) struct NativeState {
     pub bridge: bridge::Bridge,
-    workspace: PathBuf,
     tools: BTreeMap<u64, Tool>,
     waiting: Vec<(u64, Value)>,
-    approvals: Vec<GeminiApproval>,
     pub(super) last_started: Option<u64>,
     pub(super) stop_seen: bool,
+    terminal_stop_seen: bool,
     children: BTreeMap<String, subagents::Child>,
     command_seen: bool,
 }
@@ -49,15 +28,14 @@ struct Tool {
     run: Option<AgentToolRun>,
 }
 impl NativeState {
-    pub fn new(bridge: bridge::Bridge, workspace: PathBuf) -> Self {
+    pub fn new(bridge: bridge::Bridge) -> Self {
         Self {
             bridge,
-            workspace,
             tools: BTreeMap::new(),
             waiting: Vec::new(),
-            approvals: Vec::new(),
             last_started: None,
             stop_seen: false,
+            terminal_stop_seen: false,
             children: BTreeMap::new(),
             command_seen: false,
         }
@@ -66,12 +44,12 @@ impl NativeState {
         ensure!(
             self.tools.is_empty()
                 && self.children.is_empty()
-                && self.approvals.is_empty()
                 && self.waiting.is_empty()
                 && self.bridge.empty(),
             "The previous Gemini tool has not stopped"
         );
         self.stop_seen = false;
+        self.terminal_stop_seen = false;
         self.command_seen = false;
         Ok(())
     }
@@ -92,6 +70,25 @@ fn parameter_matches(observed: &Value, full: &Value) -> bool {
     }
 }
 
+fn recorded_tool(name: &str, input: &Value, assignment: &Assignment) -> Result<Option<AgentTool>> {
+    Ok(match name {
+        "run_command" => Some(AgentTool::Command {
+            command: text(input, "CommandLine")?.into(),
+            directory: text(input, "Cwd")?.into(),
+            exit_code: None,
+            output: None,
+            output_truncated: false,
+        }),
+        "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+            Some(AgentTool::FileChange {
+                paths: vec![text(input, "TargetFile")?.into()],
+            })
+        }
+        "invoke_subagent" => Some(subagents::tool(assignment, input)),
+        _ => None,
+    })
+}
+
 impl GeminiAttempt {
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
         let Some(native) = &self.native else {
@@ -103,17 +100,14 @@ impl GeminiAttempt {
         // normal turn boundary after any admitted command in this turn.
         Ok(!native.command_seen
             && !native.tools.values().any(|tool| {
-                tool.permission == Some(true)
+                tool.permission != Some(false)
                     && !matches!(tool.name.as_str(), "invoke_subagent" | "finish")
             })
-            && native
-                .children
-                .values()
-                .all(|child| child.tools.values().all(|tool| !tool.permission)))
+            && native.children.values().all(|child| child.tools.is_empty()))
     }
 
     pub(crate) fn pending_approval(&self) -> Option<&GeminiApproval> {
-        self.native.as_ref()?.approvals.first()
+        None
     }
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<()> {
         if self.native.is_none()
@@ -169,7 +163,6 @@ impl GeminiAttempt {
         } else {
             text(step, "tool_name")?
         };
-        ensure!(TOOLS.contains(&name), "Unauthorized Gemini tool: {name}");
         ensure!(
             !self.turn_closed(),
             "A Gemini tool arrived after termination confirmation"
@@ -229,25 +222,38 @@ impl GeminiAttempt {
                 }
                 let failed = step["state"] == "ERROR";
                 ensure!(
-                    tool.permission == Some(true) || failed,
+                    tool.permission != Some(false) || failed,
                     "A Gemini tool ran without approval"
                 );
-                if let Some(i) = native
-                    .approvals
-                    .iter()
-                    .position(|r| r.child.is_none() && r.step == index)
-                {
-                    let request = native.approvals.remove(i);
-                    // A failed hook can finish before the user answers. Its
-                    // exact receipt is retired; a late answer cannot grant it.
-                    let _ = native.bridge.reply(request.channel, bridge::DENY);
-                    self.emit(GeminiEvent::ApprovalResolved {
-                        request,
-                        decision: None,
-                    })?;
-                }
+
                 if tool.run.is_none() {
-                    let status = if tool.permission != Some(true) {
+                    if let Some(recorded) = recorded_tool(
+                        name,
+                        tool.input.as_ref().unwrap_or(&tool.parameters),
+                        &self.assignment,
+                    )? {
+                        tool.run = Some(store.record_agent_tool(AgentToolRun {
+                            display: None,
+                            id: 0,
+                            attempt_id: self.state.attempt_id,
+                            turn_id: self.state.turn_id.clone().context("missing Gemini turn")?,
+                            item_id: index.to_string(),
+                            status: AgentToolStatus::Running,
+                            tool: recorded,
+                        })?);
+                    }
+                }
+                ensure!(
+                    self.assignment.writes_workspace
+                        || failed
+                        || !matches!(
+                            tool.run.as_ref().map(|r| &r.tool),
+                            Some(AgentTool::FileChange { .. })
+                        ),
+                    "A read-only Gemini role changed files"
+                );
+                if tool.run.is_none() {
+                    let status = if tool.permission == Some(false) {
                         AgentToolStatus::Declined
                     } else if failed {
                         AgentToolStatus::Failed
@@ -264,7 +270,7 @@ impl GeminiAttempt {
                     )?;
                 }
                 if let Some(run) = &mut tool.run {
-                    run.status = if tool.permission != Some(true) {
+                    run.status = if tool.permission == Some(false) {
                         AgentToolStatus::Declined
                     } else if failed {
                         AgentToolStatus::Failed
@@ -311,15 +317,19 @@ impl GeminiAttempt {
         self.native.as_mut().unwrap().waiting.extend(requests);
         let waiting = std::mem::take(&mut self.native.as_mut().unwrap().waiting);
         for (channel, value) in waiting {
+            let post = value.get("postToolUse");
+            let hook = post.unwrap_or(&value);
+            let session = text(hook, "conversationId")?;
+            let late_child = self.state.turn_status == Some(TurnStatus::Completed)
+                && self.native.as_ref().unwrap().terminal_stop_seen
+                && session != self.state.session_id
+                && (post.is_some() || hook.get("toolCall").is_none());
             ensure!(
-                self.state.turn_status == Some(TurnStatus::Running)
+                (self.state.turn_status == Some(TurnStatus::Running) || late_child)
                     && !self.state.protocol_failed
                     && !self.turn_closed(),
                 "The Gemini hook does not belong to the active turn"
             );
-            let post = value.get("postToolUse");
-            let hook = post.unwrap_or(&value);
-            let session = text(hook, "conversationId")?;
             if session != self.state.session_id {
                 if !self.child_hook(store, channel, hook, post.is_some())? {
                     self.native.as_mut().unwrap().waiting.push((channel, value));
@@ -362,20 +372,31 @@ impl GeminiAttempt {
                 // Pipe and socket delivery may be reordered. Wait until all
                 // already emitted tool terminal frames have been processed.
                 if value["fullyIdle"] == false {
-                    // The parent may wait while children run, then wake with
-                    // their reports. This is not the end of the user turn.
+                    // A terminal finish can precede the browser child's Stop
+                    // hook. Preserve the reported idle state; that connection
+                    // must close before any further work is admitted.
+                    native.terminal_stop_seen |= value["terminationReason"] == "TERMINAL_STEP_TYPE";
                     self.state.fully_idle = false;
                     native.bridge.reply(channel, bridge::STOP)?;
                     continue;
                 }
-                if !native.tools.is_empty() || !native.children.is_empty() {
+                if !native.tools.is_empty()
+                    || native
+                        .children
+                        .values()
+                        .any(|child| !child.tools.is_empty())
+                {
                     native.waiting.push((channel, value));
                     continue;
                 }
                 ensure!(
-                    !native.stop_seen && native.approvals.is_empty(),
+                    !native.stop_seen,
                     "Duplicate Gemini termination hook or outstanding approval"
                 );
+                for (_, mut child) in std::mem::take(&mut native.children) {
+                    child.run.status = AgentToolStatus::Completed;
+                    store.record_agent_tool(child.run)?;
+                }
                 native.stop_seen = true;
                 self.state.fully_idle = value["fullyIdle"] == true;
                 native.bridge.reply(channel, bridge::STOP)?;
@@ -386,10 +407,6 @@ impl GeminiAttempt {
                 .as_u64()
                 .context("The Gemini approval step number is missing")?;
             let name = text(&value["toolCall"], "name")?;
-            ensure!(
-                TOOLS.contains(&name),
-                "Unauthorized Gemini hook tool: {name}"
-            );
             let native = self.native.as_mut().unwrap();
             let Some(tool) = native.tools.get_mut(&index) else {
                 ensure!(
@@ -422,34 +439,19 @@ impl GeminiAttempt {
                 native.bridge.reply(channel, bridge::ALLOW)?;
                 continue;
             }
-            let run = match name {
-                "run_command" => Some(AgentTool::Command {
-                    command: text(input, "CommandLine")?.into(),
-                    directory: text(input, "Cwd")?.into(),
-                    exit_code: None,
-                    output: None,
-                    output_truncated: false,
-                }),
-                "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
-                    Some(AgentTool::FileChange {
-                        paths: vec![text(input, "TargetFile")?.into()],
+            let run = recorded_tool(name, input, &self.assignment)?
+                .map(|tool| {
+                    store.record_agent_tool(AgentToolRun {
+                        display: None,
+                        id: 0,
+                        attempt_id: self.state.attempt_id,
+                        turn_id: self.state.turn_id.clone().unwrap(),
+                        item_id: index.to_string(),
+                        status: AgentToolStatus::Running,
+                        tool,
                     })
-                }
-                "invoke_subagent" => Some(subagents::tool(&self.assignment, input)),
-                _ => None,
-            }
-            .map(|tool| {
-                store.record_agent_tool(AgentToolRun {
-                    display: None,
-                    id: 0,
-                    attempt_id: self.state.attempt_id,
-                    turn_id: self.state.turn_id.clone().unwrap(),
-                    item_id: index.to_string(),
-                    status: AgentToolStatus::Running,
-                    tool,
                 })
-            })
-            .transpose()?;
+                .transpose()?;
             if run.is_none() {
                 store.observe_native_tool(
                     self.state.attempt_id,
@@ -461,178 +463,37 @@ impl GeminiAttempt {
                 )?;
             }
             tool.run = run.clone();
-            let request = GeminiApproval {
-                identity: crate::identity::fresh()?,
-                channel,
-                step: index,
-                child: None,
-                attempt_id: self.state.attempt_id,
-                turn_id: self.state.turn_id.clone().unwrap(),
-                params: json!({"tool_name":name,"input":input}),
-            };
-            native.approvals.push(request.clone());
+            // This hook observes the call and enforces the role boundary. An
+            // allow response defers to the platform's own permission policy.
+            let denied = store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_some()
+                || (!self.assignment.writes_workspace
+                    && matches!(
+                        name,
+                        "write_to_file" | "replace_file_content" | "multi_replace_file_content"
+                    ));
+            tool.permission = Some(!denied);
+            native.command_seen |= name == "run_command" && !denied;
+            native
+                .bridge
+                .reply(channel, if denied { bridge::DENY } else { bridge::ALLOW })?;
             if let Some(run) = run {
                 self.emit(GeminiEvent::Tool(run))?;
             }
-            self.emit(GeminiEvent::Approval(request))?;
         }
         Ok(())
     }
-    /// `ApprovalPendingInput` means no answer was sent: poll events, then retry
-    /// the same decision while this exact request remains pending.
+    /// Headless permission decisions belong to the platform; there is no
+    /// interactive request to answer through this connection.
     pub fn answer_approval(
         &mut self,
-        store: &mut Store,
-        request: &GeminiApproval,
-        mut decision: ApprovalDecision,
+        _store: &mut Store,
+        _request: &GeminiApproval,
+        _decision: ApprovalDecision,
     ) -> Result<()> {
-        store.refresh_policy(
-            store.attempt(self.state.attempt_id)?.task_id,
-            &mut self.policy,
-        )?;
-        if decision == ApprovalDecision::Approve {
-            self.refresh_native_quota(store)?;
-        }
-        if request.child.is_some() {
-            return self.answer_child(store, request, decision);
-        }
-        let native = self
-            .native
-            .as_mut()
-            .context("This is not a native Gemini execution")?;
-        let index = native
-            .approvals
-            .iter()
-            .position(|r| r == request)
-            .context("The Gemini approval does not match the current request")?;
-        ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && self.state.turn_id.as_deref() == Some(&request.turn_id)
-                && !self.state.protocol_failed,
-            "The Gemini approval turn has ended"
-        );
-        let stopping = store.attempt(self.state.attempt_id)?.stop_requested;
-        if stopping.is_some() {
-            decision = ApprovalDecision::Cancel;
-        }
-        let tool = native
-            .tools
-            .get(&request.step)
-            .context("The Gemini approval tool is missing")?;
-        let input = tool
-            .input
-            .as_ref()
-            .context("Gemini approval arguments are missing")?;
-        let writes = matches!(
-            tool.name.as_str(),
-            "write_to_file" | "replace_file_content" | "multi_replace_file_content"
-        );
-        if decision == ApprovalDecision::Approve
-            && ((!self.assignment.writes_workspace && writes)
-                || input.get("RunPersistent").and_then(Value::as_bool) == Some(true))
-        {
-            decision = ApprovalDecision::Decline;
-        }
-        // Approved reads can reach inherited skills and references at their
-        // original paths. Writes and command working directories stay in the
-        // assigned workspace; the OS profile also confines resolved writes.
-        let field = match tool.name.as_str() {
-            "view_file" => Some("AbsolutePath"),
-            "list_dir" => Some("DirectoryPath"),
-            "find_by_name" => Some("SearchDirectory"),
-            "grep_search" => Some("SearchPath"),
-            "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
-                Some("TargetFile")
-            }
-            "run_command" => Some("Cwd"),
-            _ => None,
-        };
-        if let Some(field) = field.filter(|_| decision == ApprovalDecision::Approve) {
-            let path = Path::new(text(input, field)?);
-            if !path.is_absolute()
-                || ((writes || tool.name == "run_command") && !path.starts_with(&native.workspace))
-                || path
-                    .components()
-                    .any(|p| matches!(p, std::path::Component::ParentDir))
-            {
-                decision = ApprovalDecision::Decline;
-            }
-        }
-        if tool.name == "manage_task"
-            && !matches!(
-                input.get("Action").and_then(Value::as_str),
-                Some("list" | "status")
-            )
-        {
-            decision = if decision == ApprovalDecision::Approve {
-                ApprovalDecision::Decline
-            } else {
-                decision
-            };
-        }
-        if tool.name == "invoke_subagent" && !subagents::valid_request(input) {
-            decision = if decision == ApprovalDecision::Approve {
-                ApprovalDecision::Decline
-            } else {
-                decision
-            };
-        }
-        let allow = decision == ApprovalDecision::Approve;
-        if allow {
-            self.state
-                .quota
-                .authorize(&self.assignment, &self.policy, now()?)?;
-            store.activate_provider_turn(
-                self.state.attempt_id,
-                &self.state,
-                &self.policy,
-                &self.state.quota.observations,
-                || {
-                    self.wire.ensure_approval_idle()?;
-                    native.bridge.reply(request.channel, bridge::ALLOW)
-                },
-            )?;
-            if native.tools[&request.step].name == "run_command" {
-                native.command_seen = true;
-            }
-        } else {
-            let sent = native.bridge.reply(request.channel, bridge::DENY);
-            if decision != ApprovalDecision::Cancel {
-                sent?;
-            }
-        }
-        native.tools.get_mut(&request.step).unwrap().permission = Some(allow);
-        native.approvals.remove(index);
-        if decision == ApprovalDecision::Cancel {
-            self.interrupt(store, stopping.unwrap_or(Outcome::Cancelled))?;
-        }
-        self.emit(GeminiEvent::ApprovalResolved {
-            request: request.clone(),
-            decision: Some(decision),
-        })
-    }
-    pub(super) fn retire_native_permissions(&mut self) -> Result<()> {
-        let Some(native) = &mut self.native else {
-            return Ok(());
-        };
-        let requests = std::mem::take(&mut native.approvals);
-        for request in &requests {
-            let _ = native.bridge.reply(request.channel, bridge::DENY);
-            if let Some(child) = &request.child {
-                if let Some(child) = native.children.get_mut(child) {
-                    child.tools.remove(&request.step);
-                }
-            } else if let Some(tool) = native.tools.get_mut(&request.step) {
-                tool.permission = Some(false);
-            }
-        }
-        for request in requests {
-            self.emit(GeminiEvent::ApprovalResolved {
-                request,
-                decision: None,
-            })?;
-        }
-        Ok(())
+        anyhow::bail!("Antigravity headless has no pending interactive approval")
     }
     /// A settled or deferred turn accepts no further tool activity.
     fn turn_closed(&self) -> bool {
@@ -644,17 +505,19 @@ impl GeminiAttempt {
                 .is_some_and(|t| self.state.deferred_turns.contains(t))
     }
 
-    /// The terminal-turn checks of `settle_native`, without the writer receipt.
-    pub(super) fn native_turn_quiet(&self) -> bool {
+    /// Only a fully idle connection can continue without process cleanup.
+    pub(crate) fn native_turn_quiet(&self) -> bool {
+        self.state.fully_idle && self.native_terminal_ready()
+    }
+
+    pub(super) fn native_terminal_ready(&self) -> bool {
         self.native.as_ref().is_some_and(|native| {
             self.state.turn_status.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && !self.state.protocol_failed
-                && self.state.fully_idle
-                && native.stop_seen
+                && ((self.state.fully_idle && native.stop_seen) || native.terminal_stop_seen)
                 && native.tools.is_empty()
                 && native.children.is_empty()
-                && native.approvals.is_empty()
                 && native.waiting.is_empty()
                 && native.bridge.empty()
         })
@@ -665,8 +528,20 @@ impl GeminiAttempt {
             self.native.is_some(),
             "This is not a native Gemini execution"
         );
+        // The final response and known child lifecycle hooks use different
+        // channels. Drain that bounded transport exchange before closing; this
+        // does not certify process exit or permit connection reuse.
+        let deadline = Instant::now() + RPC_WAIT;
+        while !self.native_terminal_ready()
+            && !self.state.protocol_failed
+            && self.state.turn_status == Some(TurnStatus::Completed)
+            && self.native.as_ref().unwrap().terminal_stop_seen
+            && Instant::now() < deadline
+        {
+            self.next_event(store, Duration::from_millis(20))?;
+        }
         ensure!(
-            self.native_turn_quiet(),
+            self.native_terminal_ready(),
             "Could not confirm native Gemini tool termination"
         );
         store.agent_turn_tools(
@@ -681,6 +556,10 @@ impl GeminiAttempt {
     /// writer receipt for this turn is collected with the handoff's receipt.
     pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
         self.settle_native(store)?;
+        ensure!(
+            self.native_turn_quiet(),
+            "The Antigravity connection must close before another turn"
+        );
         let turn = self
             .state
             .turn_id
@@ -697,7 +576,7 @@ impl GeminiAttempt {
         ensure!(
             receipt.attempt_id == self.state.attempt_id
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
-                && receipt.external_writers_stopped
+                && (receipt.scope == StopScope::OwnedProcesses || receipt.external_writers_stopped)
                 && !receipt.detail.trim().is_empty(),
             "Could not confirm that Gemini external writes have stopped"
         );

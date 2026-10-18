@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodexApproval {
     identity: String,
+    turn_id: String,
     pub request_id: Value,
     pub attempt_id: i64,
     pub method: String,
@@ -17,6 +18,7 @@ pub(super) fn approval_method(method: &str) -> bool {
         "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval"
+            | "mcpServer/elicitation/request"
     )
 }
 
@@ -227,6 +229,93 @@ pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool
 }
 
 impl CodexAttempt {
+    pub(super) fn observe_children(&mut self, item: &Value) -> Result<()> {
+        if matches!(item["tool"].as_str(), Some("spawnAgent" | "resumeAgent")) {
+            if let Some(ids) = item["receiverThreadIds"].as_array() {
+                for id in ids {
+                    let id = id.as_str().context("invalid Codex child identity")?;
+                    self.owned_children
+                        .entry(id.into())
+                        .or_insert_with(|| "pendingInit".into());
+                }
+            }
+        }
+        if let Some(states) = item["agentsStates"].as_object() {
+            for (id, state) in states {
+                if let Some(status) = self.owned_children.get_mut(id) {
+                    *status = text(state, "status")?.into();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn settle_children(&mut self, store: &mut Store) -> Result<()> {
+        let children: Vec<_> = self
+            .owned_children
+            .iter()
+            .filter(|(_, state)| !matches!(state.as_str(), "shutdown" | "notFound"))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for child in children {
+            let current = self.rpc(
+                store,
+                "thread/read",
+                json!({"threadId":child,"includeTurns":true}),
+            )?;
+            ensure!(
+                current.pointer("/thread/id").and_then(Value::as_str) == Some(&child),
+                "Codex child identity changed"
+            );
+            if current
+                .pointer("/thread/status/type")
+                .and_then(Value::as_str)
+                != Some("idle")
+            {
+                let turn = current
+                    .pointer("/thread/turns")
+                    .and_then(Value::as_array)
+                    .and_then(|turns| turns.last())
+                    .and_then(|turn| turn.get("id"))
+                    .and_then(Value::as_str)
+                    .context("Active Codex child has no interruptible turn")?;
+                self.rpc(
+                    store,
+                    "turn/interrupt",
+                    json!({"threadId":child,"turnId":turn}),
+                )?;
+                let deadline = Instant::now() + RPC_WAIT;
+                loop {
+                    let current = self.rpc(
+                        store,
+                        "thread/read",
+                        json!({"threadId":child,"includeTurns":false}),
+                    )?;
+                    if current.pointer("/thread/id").and_then(Value::as_str) == Some(&child)
+                        && current
+                            .pointer("/thread/status/type")
+                            .and_then(Value::as_str)
+                            == Some("idle")
+                    {
+                        break;
+                    }
+                    ensure!(
+                        Instant::now() < deadline,
+                        "Codex child remains active after interruption"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            self.rpc(
+                store,
+                "thread/backgroundTerminals/clean",
+                json!({"threadId":child}),
+            )?;
+            self.owned_children.insert(child, "interrupted".into());
+        }
+        Ok(())
+    }
+
     /// The supported CLI lists only processes that have not exited. A model
     /// turn may complete while a yielded command remains in this list, so a
     /// pending user message must wait before cleanup can terminate terminals.
@@ -269,7 +358,7 @@ impl CodexAttempt {
     /// Approval-waiting items have started records but have not executed.
     /// Let other running tools finish before interrupting for pending input.
     pub(crate) fn message_boundary_ready(&self, store: &Store) -> Result<bool> {
-        if !self.native_inflight.is_empty() {
+        if !self.native_inflight.is_empty() || !self.platform_inflight.is_empty() {
             return Ok(false);
         }
         let Some(turn) = self.state.turn_id.as_deref() else {
@@ -302,9 +391,16 @@ impl CodexAttempt {
             .context("invalid Codex approval ID")?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
-                && params.get("threadId").and_then(Value::as_str)
+                && ((params.get("threadId").and_then(Value::as_str)
                     == self.state.thread_id.as_deref()
-                && params.get("turnId").and_then(Value::as_str) == self.state.turn_id.as_deref(),
+                    && (params.get("turnId").and_then(Value::as_str)
+                        == self.state.turn_id.as_deref()
+                        || (value["method"] == "mcpServer/elicitation/request"
+                            && params.get("turnId").is_none_or(Value::is_null))))
+                    || params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| self.owned_children.contains_key(id))),
             "Codex approval does not belong to the active turn"
         );
         ensure!(
@@ -314,6 +410,11 @@ impl CodexAttempt {
         );
         let request = CodexApproval {
             identity: crate::identity::fresh()?,
+            turn_id: self
+                .state
+                .turn_id
+                .clone()
+                .context("missing active Codex turn")?,
             request_id: request_id.clone(),
             attempt_id: self.state.attempt_id,
             method: text(&value, "method")?.into(),
@@ -334,8 +435,26 @@ impl CodexAttempt {
         &mut self,
         store: &mut Store,
         request: &CodexApproval,
-        mut decision: ApprovalDecision,
+        decision: ApprovalDecision,
     ) -> Result<()> {
+        self.answer_approval_content(store, request, decision, None)
+    }
+
+    pub fn answer_approval_content(
+        &mut self,
+        store: &mut Store,
+        request: &CodexApproval,
+        mut decision: ApprovalDecision,
+        content: Option<&Value>,
+    ) -> Result<()> {
+        if request.method == "mcpServer/elicitation/request" {
+            crate::providers::elicitation::validate(&request.params, decision, content)?;
+        } else {
+            ensure!(
+                content.is_none(),
+                "This approval does not accept form content"
+            );
+        }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
             &mut self.policy,
@@ -347,25 +466,22 @@ impl CodexAttempt {
         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
-        } else if decision == ApprovalDecision::Cancel {
-            self.interrupt(store, Outcome::Cancelled)?;
-        }
-        // A turn-wide grant can preapprove later patches and skip their host
-        // boundary. Keep grants scoped to the current command instead.
-        if request.method == "item/permissions/requestApproval"
-            && decision == ApprovalDecision::Approve
+        } else if decision == ApprovalDecision::Cancel
+            && request.method != "mcpServer/elicitation/request"
         {
-            decision = ApprovalDecision::Decline;
+            self.interrupt(store, Outcome::Cancelled)?;
         }
         // Native commands retain the named read-only profile, including after
         // sandbox failure. Patch and additional grants cannot broaden a review.
         if !self.assignment.writes_workspace
             && decision == ApprovalDecision::Approve
-            && (request.method != "item/commandExecution/requestApproval"
-                || request
-                    .params
-                    .get("additionalPermissions")
-                    .is_some_and(|v| !v.is_null()))
+            && (matches!(
+                request.method.as_str(),
+                "item/fileChange/requestApproval" | "item/permissions/requestApproval"
+            ) || request
+                .params
+                .get("additionalPermissions")
+                .is_some_and(|v| !v.is_null()))
         {
             decision = ApprovalDecision::Decline;
         }
@@ -403,15 +519,17 @@ impl CodexAttempt {
         ensure!(
             !self.state.protocol_failed
                 && self.state.turn_status == Some(TurnStatus::Running)
-                && request.params.get("turnId").and_then(Value::as_str)
-                    == self.state.turn_id.as_deref(),
+                && Some(request.turn_id.as_str()) == self.state.turn_id.as_deref(),
             "Codex approval turn ended"
         );
         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
         }
-        let result = if request.method == "item/permissions/requestApproval" {
+        let result = if request.method == "mcpServer/elicitation/request" {
+            json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
+                "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
+        } else if request.method == "item/permissions/requestApproval" {
             json!({"permissions":if decision == ApprovalDecision::Approve {
                 request.params.get("permissions").cloned().context("missing requested Codex permissions")?
             } else { json!({}) },"scope":"turn"})
@@ -441,6 +559,11 @@ impl CodexAttempt {
         } else {
             self.wire.send(&response)?;
         }
+        if decision != ApprovalDecision::Approve {
+            if let Some(item) = request.params.get("itemId").and_then(Value::as_str) {
+                self.denied_items.insert(item.into());
+            }
+        }
         self.approvals.remove(index);
         self.emit(CodexEvent::ApprovalResolved {
             request_id: request.request_id.clone(),
@@ -458,6 +581,7 @@ impl CodexAttempt {
                 && self.state.turn_status != Some(TurnStatus::Running),
             "native Codex turn is not terminal"
         );
+        self.settle_children(store)?;
         let thread = self
             .state
             .thread_id
@@ -497,7 +621,8 @@ impl CodexAttempt {
         ensure!(
             !self.state.protocol_failed
                 && !self.state.external_writers_possible
-                && self.approvals.is_empty(),
+                && self.approvals.is_empty()
+                && self.platform_inflight.is_empty(),
             "native Codex activity remains unconfirmed"
         );
         let tools = store.agent_turn_tools(
@@ -532,6 +657,11 @@ impl CodexAttempt {
             && !self.state.external_writers_possible
             && self.approvals.is_empty()
             && self.native_inflight.is_empty()
+            && self.platform_inflight.is_empty()
+            && self
+                .owned_children
+                .values()
+                .all(|status| !matches!(status.as_str(), "running" | "pendingInit"))
     }
 
     /// After `settle_native`, lets the same attempt start another turn. The
@@ -552,7 +682,7 @@ impl CodexAttempt {
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && receipt.attempt_id == self.state.attempt_id
                 && Some(receipt.turn_id.as_str()) == self.state.turn_id.as_deref()
-                && receipt.external_writers_stopped
+                && (receipt.scope == StopScope::OwnedProcesses || receipt.external_writers_stopped)
                 && !receipt.detail.trim().is_empty(),
             "native Codex writer termination remains unconfirmed"
         );

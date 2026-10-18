@@ -24,7 +24,7 @@ pub enum AgentTool {
     FileChange {
         paths: Vec<String>,
     },
-    /// A read-only native helper within its parent's role. Reported child tokens
+    /// A platform-managed helper within its parent's role. Reported child tokens
     /// are observational; accounting uses the adapter's provider usage meters.
     Subagent {
         role: String,
@@ -58,6 +58,7 @@ pub struct AgentToolRun {
 /// deserialize model text into it. It covers the named turn and deferred turns.
 #[derive(Clone, Debug)]
 pub struct AgentStop {
+    pub scope: crate::StopScope,
     pub attempt_id: i64,
     pub turn_id: String,
     pub external_writers_stopped: bool,
@@ -258,7 +259,8 @@ impl Store {
             {
                 ensure!(
                     role == next_role
-                        && model == next_model
+                        && (model == next_model
+                            || (model == "unreported" && !next_model.is_empty()))
                         && effort == next_effort
                         && description == next_description
                         && prompt == next_prompt

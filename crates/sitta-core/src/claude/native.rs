@@ -1,9 +1,5 @@
 use super::*;
 
-const TOOLS: &[&str] = &[
-    "Read", "Write", "Edit", "Glob", "Grep", "Bash", "Agent", "Skill",
-];
-
 /// Provider context plus a connection-local identity. Never reconstruct approval
 /// from saved JSON or a model response; answer the exact emitted request.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +16,7 @@ pub(super) struct NativeState {
     approvals: Vec<ClaudeApproval>,
     pub(super) tools: BTreeMap<String, Tool>,
     pub(super) children: BTreeMap<String, String>,
+    pub(super) background: std::collections::HashSet<String>,
     pub(super) retired_children: VecDeque<String>,
     pub(super) stop_requests: BTreeMap<String, String>,
 }
@@ -32,109 +29,85 @@ pub(super) struct Tool {
 }
 
 pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
-    let replace = |args: &mut Vec<std::ffi::OsString>, flag: &str, value: &str| -> Result<()> {
-        let index = args
-            .iter()
-            .position(|v| v == flag)
-            .context("missing Claude flag")?;
-        args[index + 1] = value.into();
-        Ok(())
-    };
-    replace(&mut spec.args, "--tools", &TOOLS.join(","))?;
-    replace(&mut spec.args, "--permission-mode", "default")?;
-    replace(&mut spec.args, "--allowedTools", "")?;
-    replace(&mut spec.args, "--system-prompt", "Sitta coordinates the task, role, permissions, usage and verification. Use native development tools within the assigned workspace. Each tool request is authorized by the host. When useful, use Agent with subagent_type sitta-reader for a bounded read-only exploration or review within your current role. It uses your assigned model and effort; omit model, resume, isolation and background options. Wait for the result. The helper's report informs your judgment and does not satisfy another team's role. Keep commands in the foreground, report actual results separately from your assessment, and do not change configuration. A review or read-only call must remain read-only.")?;
-    let i = spec.args.iter().position(|v| v == "--settings").unwrap() + 1;
+    for flag in [
+        "--tools",
+        "--permission-mode",
+        "--allowedTools",
+        "--setting-sources",
+        "--mcp-config",
+    ] {
+        if let Some(index) = spec.args.iter().position(|v| v == flag) {
+            spec.args.drain(index..=index + 1);
+        }
+    }
+    spec.args.retain(|v| {
+        ![
+            "--safe-mode",
+            "--restricted",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+        ]
+        .iter()
+        .any(|flag| v == flag)
+    });
+    let index = spec
+        .args
+        .iter()
+        .position(|v| v == "--system-prompt")
+        .context("missing Claude prompt")?;
+    spec.args[index] = "--append-system-prompt".into();
+    spec.args[index + 1] = "Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into();
+    let index = spec
+        .args
+        .iter()
+        .position(|v| v == "--settings")
+        .context("missing Claude settings")?
+        + 1;
     let mut settings: Value =
-        serde_json::from_str(spec.args[i].to_str().context("invalid settings")?)?;
-    settings["permissions"] = json!({"ask":TOOLS});
-    spec.args[i] = serde_json::to_string(&settings)?.into();
-    spec.args
-        .extend(["--permission-prompt-tool".into(), "stdio".into()]);
-    spec.args.push("--forward-subagent-text".into());
-    spec.env
-        .insert("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS".into(), "1".into());
-    spec.env
-        .insert("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS".into(), "1".into());
-    spec.env
-        .insert("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into());
-    spec.env.insert(
-        "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR".into(),
-        "1".into(),
-    );
-    spec.env_remove.retain(|key| !spec.env.contains_key(key));
+        serde_json::from_str(spec.args[index].to_str().context("invalid settings")?)?;
+    for key in ["disableAllHooks", "autoMemoryEnabled", "enabledPlugins"] {
+        settings.as_object_mut().unwrap().remove(key);
+    }
+    spec.args[index] = serde_json::to_string(&settings)?.into();
+    spec.args.extend([
+        "--permission-prompt-tool".into(),
+        "stdio".into(),
+        "--forward-subagent-text".into(),
+    ]);
+    spec.env_remove.retain(|key| {
+        matches!(
+            key.to_str(),
+            Some(
+                "ANTHROPIC_API_KEY"
+                    | "ANTHROPIC_AUTH_TOKEN"
+                    | "ANTHROPIC_BASE_URL"
+                    | "ANTHROPIC_MODEL"
+                    | "CLAUDE_CODE_USE_BEDROCK"
+                    | "CLAUDE_CODE_USE_VERTEX"
+                    | "CLAUDE_CODE_USE_FOUNDRY"
+                    | "CLAUDE_CODE_OAUTH_TOKEN"
+                    | "CLAUDE_CONFIG_DIR"
+                    | "CLAUDECODE"
+            )
+        )
+    });
+    for key in [
+        "CLAUDE_CODE_DISABLE_ADVISOR_TOOL",
+        "CLAUDE_CODE_DISABLE_WORKFLOWS",
+    ] {
+        spec.env.remove(std::ffi::OsStr::new(key));
+    }
     Ok(())
 }
 
-pub(super) fn validate_rules(value: &Value) -> Result<()> {
-    let state = value
-        .get("state")
-        .context("Claude permission rules are missing")?;
-    let rules = state
-        .get("rules")
-        .and_then(Value::as_array)
-        .context("Claude permission rules are missing")?;
-    ensure!(
-        state
-            .get("errors")
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-            && TOOLS.iter().all(|name| rules.iter().any(|r| r
-                .get("behavior")
-                .and_then(Value::as_str)
-                == Some("ask")
-                && r.get("source").and_then(Value::as_str) == Some("flagSettings")
-                && r.get("rule").and_then(Value::as_str) == Some(name)
-                && r.get("notInEffect").and_then(Value::as_bool) != Some(true))),
-        "Claude did not apply the per-tool approval rules"
-    );
-    Ok(())
-}
-pub(super) fn validate_tools(names: &[Value]) -> Result<()> {
-    // The pinned CLI emits its internal Task name in init, while SDK tool
-    // frames and permission rules may use the public Agent alias.
-    let names: Vec<Value> = names
-        .iter()
-        .map(|name| {
-            if name == "Task" {
-                json!("Agent")
-            } else {
-                name.clone()
-            }
-        })
-        .collect();
-    // Native distributions can provide search through Bash instead of Glob/Grep.
-    ensure!(
-        !names.is_empty()
-            && names.len() <= TOOLS.len()
-            && names
-                .iter()
-                .all(|n| n.as_str().is_some_and(|s| TOOLS.contains(&s)))
-            && names
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == names.len(),
-        "The Claude tool configuration exceeds the approved scope: {:?}",
-        names
-            .iter()
-            .take(32)
-            .filter_map(Value::as_str)
-            .map(|s| s.chars().take(128).collect::<String>())
-            .collect::<Vec<_>>()
-    );
-    Ok(())
-}
 pub(super) fn validate_mcp(value: &Value) -> Result<bool> {
     ensure!(
-        value
-            .get("mcpServers")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty),
-        "External Claude MCP tools are enabled"
+        value.get("mcpServers").and_then(Value::as_array).is_some(),
+        "Claude MCP status is unavailable"
     );
     Ok(true)
 }
+
 fn clipped(text: &str) -> String {
     let mut end = text.len().min(16 * 1024);
     while !text.is_char_boundary(end) {
@@ -179,13 +152,13 @@ impl ClaudeAttempt {
     }
 
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
-        // Every tool is gated. An approval still waiting for an answer has not
-        // executed, and the Agent wrapper can wait on its own child's gate.
+        // Wait for observed calls; a helper can remain open while its child
+        // is waiting for a platform approval.
         Ok(!self
             .native
             .tools
             .values()
-            .any(|tool| tool.permission == Some(true) && !subagents::is_tool(&tool.name)))
+            .any(|tool| tool.permission != Some(false) && !subagents::is_tool(&tool.name)))
     }
 
     pub(crate) fn pending_approval(&self) -> Option<&ClaudeApproval> {
@@ -201,7 +174,7 @@ impl ClaudeAttempt {
         );
         if let Some(model) = value.pointer("/message/model").and_then(Value::as_str) {
             ensure!(
-                model == self.assignment.model.model,
+                parent.is_some() || model == self.assignment.model.model,
                 "Claude responded with a different model"
             );
         }
@@ -224,14 +197,6 @@ impl ClaudeAttempt {
                 "A Claude tool arrived after termination confirmation"
             );
             let name = text(block, "name")?;
-            if !(TOOLS.contains(&name) || subagents::is_tool(name))
-                || (parent.is_some() && !subagents::READ_TOOLS.contains(&name))
-            {
-                self.state.external_writers_possible = true;
-                store.save_provider_state(self.state.attempt_id, &self.state)?;
-                self.interrupt(store, Outcome::Fallback)?;
-                anyhow::bail!("Unauthorized Claude tool: {name}");
-            }
             let id = text(block, "id")?;
             let input = block
                 .get("input")
@@ -429,26 +394,13 @@ impl ClaudeAttempt {
             .tools
             .get(key)
             .context("The Claude tool is missing")?;
-        // The launch profile confines read-only shell calls to private runtime
-        // writes. File edits and background execution remain unavailable.
-        if (!self.assignment.writes_workspace && matches!(tool.name.as_str(), "Write" | "Edit"))
-            || tool.input.get("run_in_background").and_then(Value::as_bool) == Some(true)
-            || request
-                .params
-                .get("requires_user_interaction")
-                .and_then(Value::as_bool)
-                == Some(true)
-            || (subagents::is_tool(&tool.name) && !subagents::valid_request(&tool.input))
-            || (tool.name == "Skill" && !self.inherited_skills.permits(&tool.input))
+        if !self.assignment.writes_workspace
+            && matches!(tool.name.as_str(), "Write" | "Edit" | "NotebookEdit")
         {
             decision = ApprovalDecision::Decline;
         }
         let allow = decision == ApprovalDecision::Approve;
-        let denial = if tool.name == "Skill" {
-            "Sitta could not verify a safe execution configuration for this skill. Only user and project skills without model overrides, permission grants or separate execution settings can run."
-        } else {
-            "Sitta did not authorize this tool execution"
-        };
+        let denial = "Sitta did not authorize this tool execution";
         let response = if allow {
             json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
         } else {
@@ -564,7 +516,52 @@ impl ClaudeAttempt {
                 "A Claude tool result arrived after termination confirmation"
             );
             let key = text(block, "tool_use_id")?;
+            let output = value.get("tool_use_result");
+            let background = output
+                .and_then(|o| o.get("backgroundTaskId"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    output
+                        .filter(|o| {
+                            o.get("status")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| matches!(s, "running" | "async_launched"))
+                        })
+                        .and_then(|o| o.get("agentId"))
+                        .and_then(Value::as_str)
+                });
+            if let Some(task) = background {
+                let tool = self
+                    .native
+                    .tools
+                    .get(key)
+                    .context("Unknown Claude background task")?;
+                ensure!(
+                    matches!(tool.name.as_str(), "Bash" | "Agent" | "Task"),
+                    "Unexpected Claude background result type"
+                );
+                ensure!(
+                    tool.permission != Some(false)
+                        && !self
+                            .native
+                            .approvals
+                            .iter()
+                            .any(|a| a.params["tool_use_id"] == key),
+                    "Claude background task bypassed a pending or denied approval"
+                );
+                ensure!(
+                    self.native
+                        .children
+                        .get(task)
+                        .is_none_or(|parent| parent == key),
+                    "Claude background task identity changed"
+                );
+                self.native.children.insert(task.into(), key.into());
+                self.native.background.insert(key.into());
+                continue;
+            }
             self.finish_subagent(key, value, block)?;
+            self.native.background.remove(key);
             let mut tool = self
                 .native
                 .tools
@@ -579,11 +576,16 @@ impl ClaudeAttempt {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             ensure!(
-                tool.permission == Some(true) || (tool.permission == Some(false) && failed),
+                (tool.permission != Some(false) || failed)
+                    && !self.native.approvals.iter().any(|a| a
+                        .params
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        == Some(key)),
                 "A Claude tool ran without approval"
             );
             if tool.run.is_none() {
-                let status = if tool.permission != Some(true) {
+                let status = if tool.permission == Some(false) {
                     AgentToolStatus::Declined
                 } else if failed {
                     AgentToolStatus::Failed
@@ -600,13 +602,8 @@ impl ClaudeAttempt {
                 )?;
             }
             let output = value.get("tool_use_result");
-            if output.is_some_and(|o| o.get("backgroundTaskId").is_some_and(|v| !v.is_null())) {
-                self.state.external_writers_possible = true;
-                store.save_provider_state(self.state.attempt_id, &self.state)?;
-                anyhow::bail!("Could not confirm Claude background command termination");
-            }
             if let Some(run) = &mut tool.run {
-                run.status = if tool.permission != Some(true) {
+                run.status = if tool.permission == Some(false) {
                     AgentToolStatus::Declined
                 } else if failed
                     || output.is_some_and(|o| {
@@ -636,6 +633,12 @@ impl ClaudeAttempt {
                         || output.is_some_and(|o| o.get("persistedOutputPath").is_some());
                     *saved = Some(clipped(&text));
                 }
+                ensure!(
+                    self.assignment.writes_workspace
+                        || run.status != AgentToolStatus::Completed
+                        || !matches!(run.tool, AgentTool::FileChange { .. }),
+                    "A read-only Claude role changed files"
+                );
                 let run = store.record_agent_tool(run.clone())?;
                 self.emit(ClaudeEvent::Tool(run))?;
             }
@@ -728,7 +731,7 @@ impl ClaudeAttempt {
                 && self.native.stop_requests.is_empty()
                 && receipt.attempt_id == self.state.attempt_id
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
-                && receipt.external_writers_stopped
+                && (receipt.scope == StopScope::OwnedProcesses || receipt.external_writers_stopped)
                 && !receipt.detail.trim().is_empty(),
             "Could not confirm that Claude external writes have stopped"
         );

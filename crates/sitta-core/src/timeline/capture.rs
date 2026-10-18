@@ -418,6 +418,12 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
+                    ProviderEvent::Codex(C::ApprovalRevoked(_)) => {
+                        let mut e =
+                            entry(TimelineKind::Approval, "Provider resolved approval request");
+                        e.source = Some(source(&self.db, a.id)?);
+                        self.observe_timeline(a.task_id, e)?;
+                    }
                     ProviderEvent::Codex(C::ApprovalResolved { decision, .. }) => {
                         use crate::providers::ApprovalDecision;
                         let mut e = entry(

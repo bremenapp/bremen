@@ -17,6 +17,7 @@ fn settle(s: &mut ClaudeAttempt, store: &mut Store) {
     s.confirm_native_stop(
         store,
         &AgentStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: s.state.attempt_id,
             turn_id: s.state.turn_id.clone().unwrap(),
             external_writers_stopped: true,
@@ -47,8 +48,7 @@ fn native_children_preserve_model_defined_effort() {
     );
     let init: Value =
         serde_json::from_slice(&fs::read(p.root.path().join("initialize")).unwrap()).unwrap();
-    assert_eq!(init["agents"]["sitta-reader"]["model"], "fixture-model");
-    assert!(init["agents"]["sitta-reader"].get("effort").is_none());
+    assert!(init.get("agents").is_none());
     s.start_turn(&mut p.store, "delegate one read-only inspection")
         .unwrap();
     for name in ["Agent", "Read"] {
@@ -63,7 +63,7 @@ fn native_children_preserve_model_defined_effort() {
     let tool = &p.store.agent_tools(p.task.id, 0, 10).unwrap()[0];
     assert!(
         matches!(&tool.tool, AgentTool::Subagent { effort, model, .. }
-        if effort == "model-defined" && model == "fixture-model")
+        if effort == "platform-managed" && model == "fixture-model")
     );
     assert_eq!(
         p.store.report(p.task.id).unwrap().attempts[0]
@@ -78,19 +78,13 @@ fn native_children_preserve_model_defined_effort() {
 }
 
 #[test]
-fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage() {
+fn native_children_preserve_platform_configuration_and_do_not_double_count_usage() {
     let mut p = Project::with_effort("high");
     p.mode("native-child");
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
     let init: Value =
         serde_json::from_slice(&fs::read(p.root.path().join("initialize")).unwrap()).unwrap();
-    assert_eq!(init["agents"]["sitta-reader"]["model"], "fixture-model");
-    assert_eq!(init["agents"]["sitta-reader"]["effort"], "high");
-    assert_eq!(
-        init["agents"]["sitta-reader"]["tools"],
-        json!(["Read", "Glob", "Grep", "Skill"])
-    );
-    assert_eq!(init["agents"]["sitta-reader"]["omitClaudeMd"], false);
+    assert!(init.get("agents").is_none());
     for _ in 0..2 {
         s.start_turn(&mut p.store, "delegate one read-only inspection")
             .unwrap();
@@ -113,7 +107,7 @@ fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage(
     for tool in &tools {
         assert_eq!(tool.status, AgentToolStatus::Completed);
         assert!(
-            matches!(&tool.tool,AgentTool::Subagent { model, effort, result:Some(result), reported_tokens:Some(45), provider_id:Some(_), .. } if model == "fixture-model" && effort == "high" && result == "child report")
+            matches!(&tool.tool,AgentTool::Subagent { model, effort, result:Some(result), reported_tokens:Some(45), provider_id:Some(_), .. } if model == "fixture-model" && effort == "platform-managed" && result == "child report")
         );
     }
     let report = reopened.report(p.task.id).unwrap();
@@ -129,7 +123,7 @@ fn native_children_use_the_assigned_configuration_and_do_not_double_count_usage(
 }
 
 #[test]
-fn native_spawn_overrides_are_declined_even_if_the_host_approves() {
+fn platform_delegation_options_are_preserved_after_approval() {
     for (key, value) in [
         ("model", json!("other")),
         ("resume", json!("old")),
@@ -151,24 +145,23 @@ fn native_spawn_overrides_are_declined_even_if_the_host_approves() {
         let a = request(&mut s, &mut p.store);
         s.answer_approval(&mut p.store, &a, ApprovalDecision::Approve)
             .unwrap();
+        let child = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &child, ApprovalDecision::Approve)
+            .unwrap();
         completed(&mut s, &mut p.store);
         settle(&mut s, &mut p.store);
-        assert!(!p.root.path().join("child-started").exists(), "{key}");
+        assert!(p.root.path().join("child-started").exists(), "{key}");
         assert_eq!(
             p.store.agent_tools(p.task.id, 0, 10).unwrap()[0].status,
-            AgentToolStatus::Declined
+            AgentToolStatus::Completed
         );
         assert!(s.close(&mut p.store).unwrap().confirmed());
     }
 }
 
 #[test]
-fn native_child_writes_model_drift_and_foreign_permissions_fail_closed() {
-    for mode in [
-        "native-child-write",
-        "native-child-model",
-        "native-child-identity",
-    ] {
+fn foreign_child_permission_identity_fails_closed() {
+    for mode in ["native-child-identity"] {
         let mut p = Project::new();
         p.mode(mode);
         let mut s =
@@ -469,4 +462,48 @@ fn live_native_child_cancel_stops_pending_read() {
         fs::read_to_string(workspace.join("sample.txt")).unwrap(),
         "before\n"
     );
+}
+
+#[test]
+fn child_models_and_write_tools_follow_platform_delegation() {
+    for mode in ["native-child-model", "native-child-write"] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut s =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        s.start_turn(&mut p.store, "delegate").unwrap();
+        for _ in 0..2 {
+            let approval = request(&mut s, &mut p.store);
+            s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+                .unwrap();
+        }
+        completed(&mut s, &mut p.store);
+        settle(&mut s, &mut p.store);
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn platform_background_child_waits_for_terminal_notification() {
+    let mut p = Project::with_effort("high");
+    p.mode("native-child-background");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate a background inspection")
+        .unwrap();
+    for name in ["Agent", "Read"] {
+        let approval = request(&mut s, &mut p.store);
+        assert_eq!(approval.params["tool_name"], name);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    completed(&mut s, &mut p.store);
+    settle(&mut s, &mut p.store);
+    assert!(s.native.background.is_empty());
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    assert!(p
+        .store
+        .agent_tools(p.task.id, 0, 10)
+        .unwrap()
+        .iter()
+        .all(|run| run.status == AgentToolStatus::Completed));
 }

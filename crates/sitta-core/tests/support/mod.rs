@@ -234,7 +234,7 @@ impl Session {
                 || matches!(r.tool, AgentTool::FileChange { .. })),
             "handoff fixture cannot confirm commands or child writers"
         );
-        let receipt = AgentStop {attempt_id:id, turn_id:turn, external_writers_stopped:true,
+        let receipt = AgentStop {scope: sitta_core::StopScope::AllWriters,attempt_id:id, turn_id:turn, external_writers_stopped:true,
             detail:"native handoff fixture admitted only synchronous file tools; no commands or child agents executed".into()};
         match self {
             Self::Codex(s) => s.confirm_native_stop(store, &receipt),

@@ -86,6 +86,7 @@ impl Drop for Host {
                             &mut store,
                             command.id,
                             CommandStop {
+                                scope: sitta_core::StopScope::AllWriters,
                                 command_id: Some(command.id),
                                 external_writers_stopped: true,
                                 detail:

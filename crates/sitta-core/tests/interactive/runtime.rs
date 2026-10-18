@@ -62,14 +62,7 @@ fn views_share_one_worker_and_live_approval_after_every_view_detaches() -> Resul
     assert!(respond(&mut other, &mut p, &duplicate, true).is_err());
     drop(view);
     drop(other);
-    let mut view = app.open_task(p.task.id)?;
-    let cleanup = wait(&view, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_cleanup")
-    })?;
-    assert_eq!(p.store.commands(p.task.id)?.len(), 1);
-    respond(&mut view, &mut p, &cleanup, true)?;
+    let view = app.open_task(p.task.id)?;
     wait(&view, &p, |s| !s.running)?;
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
     drop(view);
@@ -128,7 +121,7 @@ fn dropping_runtime_stops_workers_even_when_views_remain() -> Result<()> {
 }
 
 #[test]
-fn shutdown_stops_multiple_tasks_and_keeps_uncertain_writers_blocked() -> Result<()> {
+fn shutdown_stops_owned_tasks_without_claiming_unrelated_processes_stopped() -> Result<()> {
     let (mut p, models, first) = fixture()?;
     let other_workspace = p.root.path().join("other-workspace");
     fs::create_dir(&other_workspace)?;
@@ -181,16 +174,18 @@ fn shutdown_stops_multiple_tasks_and_keeps_uncertain_writers_blocked() -> Result
     assert!(!stop.external_writers_stopped, "{stop:?}");
     assert!(commands[0].ended_ms.is_some());
     assert_eq!(commands[0].outcome, Some(Outcome::Cancelled));
-    assert!(commands[0].final_revision.is_none());
-    assert_eq!(p.store.task(other_task.id)?.state, TaskState::Blocked);
-    assert!(second_view.snapshot()?.recovery.is_some());
+    assert!(commands[0].final_revision.is_some());
+    assert_eq!(p.store.task(other_task.id)?.state, TaskState::Interrupted);
+    assert!(second_view.snapshot()?.recovery.is_none());
+    assert!(stop.confirmed());
+    assert_eq!(stop.scope, sitta_core::StopScope::OwnedProcesses);
     let db = rusqlite::Connection::open(&p.db)?;
     let retained: i64 = db.query_row(
-        "SELECT command_id FROM command_leases WHERE task_id=?1",
+        "SELECT COUNT(*) FROM command_leases WHERE task_id=?1",
         [other_task.id],
         |row| row.get(0),
     )?;
-    assert_eq!(retained, commands[0].id);
+    assert_eq!(retained, 0);
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!other_workspace.join("late-write").exists());
     unclassified.finish()?;
@@ -258,7 +253,7 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
 
 #[test]
 fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Result<()> {
-    for provider in PROVIDERS {
+    for provider in [Provider::Codex, Provider::Claude] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[provider])?;
         let first = request(

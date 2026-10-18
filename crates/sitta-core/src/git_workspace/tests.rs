@@ -169,6 +169,7 @@ fn request(script: &str) -> CommandRequest {
 }
 fn proof(id: i64) -> CommandStop {
     CommandStop {
+        scope: crate::StopScope::AllWriters,
         command_id: Some(id),
         external_writers_stopped: true,
         detail: "reviewed fixture starts no detached or remote work".into(),
@@ -696,6 +697,7 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
                         command.id,
                         Outcome::Succeeded,
                         StopEvidence {
+                            scope: crate::StopScope::AllWriters,
                             provider_finished: true,
                             owned_processes_stopped: true,
                             external_writers_stopped: true,

@@ -53,8 +53,8 @@ fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
 }
 
 #[test]
-fn subagent_isolation_is_required_before_starting_a_thread() {
-    for native in [false, true] {
+fn legacy_file_transport_requires_delegation_isolation() {
+    for native in [false] {
         for mode in [
             "agents-enabled",
             "agents-missing",
@@ -95,8 +95,8 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
             serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
         assert_eq!(params["ephemeral"], false);
         assert_eq!(params["threadSource"], HIDDEN_THREAD_SOURCE);
-        assert_eq!(params["approvalPolicy"], "untrusted");
-        assert_eq!(params["approvalsReviewer"], "user");
+        assert!(params.get("approvalPolicy").is_none());
+        assert!(params.get("approvalsReviewer").is_none());
         assert!(!p.root.path().join("turn-requests").exists());
         if mode == "normal" {
             let mut session = connected?;
@@ -114,7 +114,7 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
 }
 
 #[test]
-fn selected_account_home_preserves_instructions_and_hides_saved_grants() -> Result<()> {
+fn selected_account_home_preserves_instructions_and_saved_grants() -> Result<()> {
     for changed_home in [false, true] {
         let mut p = Project::new("normal");
         let profile = p.root.path().join("selected-account");
@@ -128,13 +128,12 @@ fn selected_account_home_preserves_instructions_and_hides_saved_grants() -> Resu
         // answers initialization. Discovery remains an ordinary metadata call.
         let server = SERVER.replace(
             "thread_id = 'fixture-thread'",
-            r#"if any(arg.startswith('default_permissions=') for arg in sys.argv):
+            r#"if 'app-server' in sys.argv and profile is not None:
  assert profile is not None
  assert (profile/'AGENTS.md').read_text() == 'selected account instructions'
- try: (profile/'rules/allow.rules').read_text()
- except FileNotFoundError: pass
- else: raise AssertionError('selected account saved grants are visible')
- (root/'selected-home-isolated').touch()
+ if (profile/'rules/allow.rules').exists():
+  assert 'prefix_rule' in (profile/'rules/allow.rules').read_text()
+ (root/'selected-home-visible').touch()
 thread_id = 'fixture-thread'"#,
         );
         fs::write(&p.discovery.executable, server)?;
@@ -158,7 +157,7 @@ thread_id = 'fixture-thread'"#,
             discovery.profile = Some(replacement);
         }
         let connected = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &discovery);
-        assert!(p.root.path().join("selected-home-isolated").exists());
+        assert!(p.root.path().join("selected-home-visible").exists());
         if changed_home {
             assert!(connected
                 .err()
@@ -193,6 +192,7 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         session.confirm_native_stop(
             &mut p.store,
             &AgentStop {
+                scope: crate::StopScope::AllWriters,
                 attempt_id: p.attempt.id,
                 turn_id: session.state.turn_id.clone().unwrap(),
                 external_writers_stopped: true,
@@ -408,28 +408,17 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
     let catalog = p.discovery.capabilities();
     assert_eq!(
         catalog[0].effort,
-        EffortSupport::Levels(vec!["low".into(), "high".into()])
+        EffortSupport::Levels(vec!["low".into(), "high".into(), "ultra".into()])
     );
-    assert_eq!(
-        catalog[0].unavailable_efforts,
-        vec![UnavailableEffort {
-            value: "ultra".into(),
-            reason: EffortUnavailableReason::UncontrolledDelegation
-        }]
-    );
-    let display = serde_json::to_value(&catalog[0]).unwrap();
-    assert_eq!(
-        display["unavailable_efforts"][0]["reason"],
-        "uncontrolled_delegation"
-    );
+    assert!(catalog[0].unavailable_efforts.is_empty());
     assert!(ExecutionSelection::resolve(
         ExecutionPreferences::default(),
         &catalog[0].model,
         "ultra".into(),
-        "unsupported proposal",
+        "platform-supported effort",
         &catalog
     )
-    .is_err());
+    .is_ok());
     let mut reopened = Store::open(&p.store.path).unwrap();
     let mut session = CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).unwrap();
     for _ in 0..2 {
@@ -451,11 +440,10 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
             .selection,
         p.attempt.assignment.selection
     );
-    // Even though the provider advertises ultra, this adapter cannot run it.
     p = Project::with_effort("normal", "ultra");
-    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
-    assert!(p.store.process(p.attempt.id).unwrap().is_none());
-    assert!(!p.root.path().join("thread-params").exists());
+    let mut native =
+        CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    native.abort(&mut p.store, Outcome::Cancelled).unwrap();
     p = Project::with_effort("normal", "high");
     p.discovery.models[0].efforts = vec!["low".into()];
     assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
@@ -970,7 +958,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
                     assert_eq!(*exit_code, Some(0));
                 }
             }
-            session.confirm_native_stop(store, &AgentStop { attempt_id:session.state.attempt_id,
+            session.confirm_native_stop(store, &AgentStop { scope: crate::StopScope::AllWriters, attempt_id:session.state.attempt_id,
                 turn_id:session.state.turn_id.clone().unwrap(), external_writers_stopped:true,
                 detail:"only synchronous native patches and a checked literal /usr/bin/true invocation ran".into() }).unwrap();
             let seq = store.attempt(session.state.attempt_id).unwrap().last_seq + 1;
@@ -1597,6 +1585,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                     p.attempt.id,
                     Outcome::Failed,
                     StopEvidence {
+                        scope: crate::StopScope::AllWriters,
                         provider_finished: true,
                         owned_processes_stopped: true,
                         external_writers_stopped: true,
@@ -1672,7 +1661,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
         assert_eq!(
             resolved,
             vec![match mode {
-                "allow" | "review" => ApprovalDecision::Approve,
+                "allow" | "review" | "turn-grant" => ApprovalDecision::Approve,
                 "cancel" => ApprovalDecision::Cancel,
                 _ => ApprovalDecision::Decline,
             }]
@@ -1681,9 +1670,9 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
         assert_eq!(tools.len(), 1);
         assert_eq!(
             p.task.workspace.join("native-effect.txt").exists(),
-            mode == "allow"
+            matches!(mode, "allow" | "turn-grant")
         );
-        if mode == "allow" {
+        if matches!(mode, "allow" | "turn-grant") {
             assert!(
                 matches!(&tools[0].tool, AgentTool::Command { exit_code:Some(0), output:Some(output), output_truncated:true, .. } if output.len() <= 16 * 1024)
             );
@@ -1697,6 +1686,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
             assert_eq!(tools[0].status, AgentToolStatus::Declined);
         }
         let receipt = AgentStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: p.attempt.id,
             turn_id: session.state().turn_id.clone().unwrap(),
             external_writers_stopped: true,
@@ -1753,6 +1743,7 @@ fn native_continuation_requires_each_turn_stop_receipt() {
         .start_turn(&mut p.store, "provider cleanup alone is insufficient")
         .is_err());
     let mut receipt = AgentStop {
+        scope: crate::StopScope::AllWriters,
         attempt_id: p.attempt.id,
         turn_id: first_turn,
         external_writers_stopped: false,
@@ -1839,6 +1830,7 @@ fn approval_receipts_cannot_cross_requests_or_turns_with_reused_provider_ids() {
             .confirm_native_stop(
                 &mut p.store,
                 &AgentStop {
+                    scope: crate::StopScope::AllWriters,
                     attempt_id: p.attempt.id,
                     turn_id: session.state().turn_id.clone().unwrap(),
                     external_writers_stopped: true,
@@ -2652,23 +2644,6 @@ fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
 }
 
 #[test]
-fn changed_approval_reviewer_is_rejected_before_model_input() {
-    let mut p = Project::new("normal");
-    p.mode("changed-reviewer");
-    let error = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
-        .err()
-        .unwrap();
-    assert!(error.to_string().contains("native approval policy"));
-    assert!(!p.root.path().join("turn-requests").exists());
-    assert!(
-        !CodexAttempt::saved(&p.store, p.attempt.id)
-            .unwrap()
-            .unwrap()
-            .isolation_verified
-    );
-}
-
-#[test]
 fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
     use crate::providers::ModelExclusionReason as Reason;
     let good = json!({"model":"gpt-6.1-sol", "defaultReasoningEffort":"high",
@@ -2685,14 +2660,193 @@ fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
     ultra["defaultReasoningEffort"] = "ultra".into();
     ultra["supportedReasoningEfforts"] = json!([{"reasoningEffort":"ultra"}]);
     let (models, report) = protocol::models(&json!({"data":[bad,hidden,null,ultra,good]})).unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].model, "gpt-6.1-sol");
-    for reason in [
-        Reason::InvalidMetadata,
-        Reason::HiddenByCli,
-        Reason::NoSupportedEffort,
-    ] {
+    assert_eq!(models.len(), 2);
+    assert!(models.iter().any(|m| m.model == "ultra-only"));
+    assert!(models.iter().any(|m| m.model == "gpt-6.1-sol"));
+    for reason in [Reason::InvalidMetadata, Reason::HiddenByCli] {
         assert!(report.excluded.iter().any(|e| e.reason == reason));
     }
     assert!(protocol::models(&json!({"data":{}})).is_err());
+}
+
+#[test]
+fn native_platform_tools_preserve_grants_and_stop_known_children() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(p.root.path().join("workflow.json"), json!({
+        "text":"done", "preapproved":true,
+        "write":{"path":"native.txt","content":"platform approved"},
+        "native_commands":[["/usr/bin/true"]],
+        "platform_items":[
+            {"id":"mcp-call","type":"mcpToolCall","server":"configured","tool":"read"},
+            {"id":"image-call","type":"imageGeneration"},
+            {"id":"child-call","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["child-fixture"],"agentsStates":{"child-fixture":{"status":"running"}}}
+        ]
+    }).to_string())?;
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    session.start_turn(&mut p.store, "use configured platform tools")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.state.turn_status == Some(TurnStatus::Running) {
+        ensure!(Instant::now() < deadline);
+        assert!(!matches!(
+            session.next_event(&mut p.store, Duration::from_millis(20))?,
+            Some(CodexEvent::Approval(_))
+        ));
+    }
+    let runs = session.settle_native(&mut p.store)?;
+    assert_eq!(runs.len(), 2);
+    assert!(p.root.path().join("child-interrupted").exists());
+    assert_eq!(
+        fs::read_to_string(p.task.workspace.join("native.txt"))?,
+        "platform approved"
+    );
+    session.confirm_native_stop(
+        &mut p.store,
+        &AgentStop {
+            scope: StopScope::OwnedProcesses,
+            attempt_id: p.attempt.id,
+            turn_id: session.state.turn_id.clone().unwrap(),
+            external_writers_stopped: false,
+            detail: "platform children and owned processes settled".into(),
+        },
+    )?;
+    let proof = session.close(&mut p.store)?;
+    assert!(proof.confirmed());
+    assert_eq!(proof.scope, StopScope::OwnedProcesses);
+    assert!(!proof.external_writers_stopped);
+    Ok(())
+}
+
+#[test]
+fn mcp_confirmation_uses_the_platform_request_and_response() -> Result<()> {
+    for mode in ["url", "form"] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"), json!({
+            "text":"done", "native_commands":[["/usr/bin/true"]],
+            "approval":{"method":"mcpServer/elicitation/request", "params":{
+                "mode":mode, "serverName":"configured", "turnId":null,
+                "message":"Confirm the requested action", "url":"https://example.test/authorize",
+                "elicitationId":"fixture", "requestedSchema":{"type":"object","properties":{},"required":null}
+            }}
+        }).to_string())?;
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        s.start_turn(&mut p.store, "use configured MCP")?;
+        completed(&mut s, &mut p.store);
+        let answer: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("native-approval-answer"))?)?;
+        assert_eq!(answer["result"]["action"], "accept");
+        s.settle_native(&mut p.store)?;
+        s.confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: p.attempt.id,
+                turn_id: s.state.turn_id.clone().unwrap(),
+                external_writers_stopped: false,
+                detail: "fixture provider and owned processes settled".into(),
+            },
+        )?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_form_content_reaches_only_its_live_request() -> Result<()> {
+    for decision in [
+        ApprovalDecision::Approve,
+        ApprovalDecision::Decline,
+        ApprovalDecision::Cancel,
+    ] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"), json!({"text":"done","native_commands":[["/usr/bin/true"]],
+            "approval":{"method":"mcpServer/elicitation/request","params":{"mode":"form","serverName":"configured",
+                "requestedSchema":{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}}}
+        }).to_string())?;
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        s.start_turn(&mut p.store, "use configured MCP")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.pending_approval().is_none() {
+            assert!(Instant::now() < deadline);
+            s.next_event(&mut p.store, Duration::from_millis(10))?;
+        }
+        let request = s.pending_approval().unwrap().clone();
+        assert!(s
+            .answer_approval_content(
+                &mut p.store,
+                &request,
+                ApprovalDecision::Approve,
+                Some(&json!({"answer":false}))
+            )
+            .is_err());
+        assert!(s.pending_approval().is_some());
+        let content =
+            (decision == ApprovalDecision::Approve).then(|| json!({"answer":"user choice"}));
+        loop {
+            match s.answer_approval_content(&mut p.store, &request, decision, content.as_ref()) {
+                Ok(()) => break,
+                Err(e) if e.is::<crate::providers::ApprovalPendingInput>() => {
+                    s.next_event(&mut p.store, Duration::from_millis(10))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        completed(&mut s, &mut p.store);
+        let answer: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("native-approval-answer"))?)?;
+        assert_eq!(
+            answer["result"]["action"],
+            match decision {
+                ApprovalDecision::Approve => "accept",
+                ApprovalDecision::Decline => "decline",
+                ApprovalDecision::Cancel => "cancel",
+            }
+        );
+        assert_eq!(answer["result"]["content"], content.unwrap_or(Value::Null));
+        assert!(s
+            .answer_approval_content(&mut p.store, &request, ApprovalDecision::Decline, None)
+            .is_err());
+        s.settle_native(&mut p.store)?;
+        s.confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: p.attempt.id,
+                turn_id: s.state.turn_id.clone().unwrap(),
+                external_writers_stopped: false,
+                detail: "fixture settled".into(),
+            },
+        )?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_resolution_retires_only_the_matching_form_receipt() -> Result<()> {
+    let mut p = Project::new("native-hold");
+    let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    s.start_turn(&mut p.store, "wait for form input")?;
+    let thread = s.state.thread_id.clone().unwrap();
+    let turn = s.state.turn_id.clone().unwrap();
+    s.handle(
+        &mut p.store,
+        json!({"id":"form-a","method":"mcpServer/elicitation/request","params":{
+            "threadId":thread,"turnId":turn,"mode":"form","serverName":"test",
+            "requestedSchema":{"type":"object","properties":{}}
+        }}),
+    )?;
+    let request = s.pending_approval().unwrap().clone();
+    s.handle(&mut p.store, json!({"method":"serverRequest/resolved","params":{"threadId":"other","requestId":"form-a"}}))?;
+    assert_eq!(s.pending_approval(), Some(&request));
+    s.handle(&mut p.store, json!({"method":"serverRequest/resolved","params":{"threadId":thread,"requestId":"form-a"}}))?;
+    assert!(s.pending_approval().is_none());
+    assert!(s
+        .answer_approval_content(&mut p.store, &request, ApprovalDecision::Approve, None)
+        .is_err());
+    assert!(s
+        .events
+        .iter()
+        .any(|event| matches!(event, CodexEvent::ApprovalRevoked(r) if r == &request)));
+    s.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
 }

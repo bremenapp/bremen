@@ -188,6 +188,8 @@ fn subscription_identity_is_hashed_and_auth_changes_fail_closed() {
                 .is_err()
         );
     }
+    assert!(protocol::diagnostic(moved.replace("consumer", "enterprise").as_bytes()).is_err());
+    assert!(protocol::diagnostic(format!("{moved}paid-project").as_bytes()).is_err());
     assert!(!v.to_string().contains("example"));
     assert_eq!(v["account"].as_str().unwrap().len(), 64);
     assert!(protocol::diagnostic(b"unrelated model diagnostics")
@@ -246,11 +248,16 @@ fn all_applicable_quota_windows_and_credits_must_be_known() {
             config["config"]["permissions"]["deny"] = json!(["mcp(*)", "execute_url(*)"]);
         }
         protocol::settings(&config, native).unwrap();
-        assert!(protocol::settings(&config, !native).is_err());
+        if native {
+            assert!(protocol::settings(&config, false).is_err());
+        }
         for key in ["useG1Credits", "allowNonWorkspaceAccess"] {
             let mut changed = config.clone();
             changed["config"][key] = true.into();
-            assert!(protocol::settings(&changed, native).is_err());
+            assert_eq!(
+                protocol::settings(&changed, native).is_err(),
+                key == "useG1Credits" || !native
+            );
         }
         let mut missing = config;
         missing["config"]
@@ -1042,7 +1049,7 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     let mut profile = Profile::new(&client.executable)?;
     let (account, _) = profile.metadata("config")?;
     let workspace = profile.cwd.clone();
-    let _bridge = profile.enable_native(&workspace, false, None, &account, "Inspect metadata")?;
+    let _bridge = profile.enable_native(&workspace, false, None, &account)?;
     p.mode(Provider::Gemini, "metadata-orphan")?;
     assert!(profile.verify_stream("gemini-fixture", &account).is_err());
     let pid: i32 = fs::read_to_string(profile.root.join("tmp/metadata-child.pid"))?.parse()?;
@@ -1068,7 +1075,6 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
 
 #[test]
 fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
-    use crate::providers::ApprovalDecision;
     use provider_fixture::{Discovery, Project, Provider};
     let mut p = Project::new()?;
     let client = p.fixture(Provider::Gemini)?;
@@ -1092,33 +1098,21 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
     let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
     s.start_turn(&mut p.store, "run the command before the next write")?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut saw_done = false;
-    let next = loop {
-        ensure!(Instant::now() < deadline, "next approval did not arrive");
+    loop {
+        ensure!(
+            Instant::now() < deadline,
+            "command completion did not arrive"
+        );
         match s.next_event(&mut p.store, Duration::from_millis(20))? {
-            Some(GeminiEvent::Approval(request)) => {
-                if request.params["tool_name"] == "run_command" {
-                    assert!(s.message_boundary_ready(&p.store)?);
-                    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
-                } else {
-                    break request;
-                }
-            }
-            Some(GeminiEvent::Tool(run)) if run.status == AgentToolStatus::Completed => {
-                saw_done = true;
+            Some(GeminiEvent::Tool(run)) if run.status == AgentToolStatus::Completed => break,
+            Some(GeminiEvent::Approval(_)) => {
+                panic!("platform permissions must not be asked twice")
             }
             _ => {}
         }
-    };
-    assert!(
-        saw_done,
-        "fixture must report DONE before the next approval"
-    );
+    }
     assert!(!p.workspace.join("current-finished").exists());
     assert!(!s.message_boundary_ready(&p.store)?);
-    // The pending-message path declines the next call, then lets this turn
-    // finish naturally. It must not turn the message into cancellation.
-    s.answer_approval(&mut p.store, &next, ApprovalDecision::Decline)?;
     assert!(p.store.attempt(attempt.id)?.stop_requested.is_none());
     fs::write(p.workspace.join("finish-current"), "release")?;
     loop {
@@ -1131,12 +1125,13 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
         }
     }
     assert!(p.workspace.join("current-finished").exists());
-    assert!(!p.workspace.join("stale-next.txt").exists());
+    assert!(p.workspace.join("stale-next.txt").exists());
     assert!(p.store.attempt(attempt.id)?.stop_requested.is_none());
     assert!(!s.message_boundary_ready(&p.store)?);
     s.confirm_native_stop(
         &mut p.store,
         &AgentStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: attempt.id,
             turn_id: s.state.turn_id.clone().unwrap(),
             external_writers_stopped: true,
@@ -1151,20 +1146,8 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
 }
 
 #[test]
-fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race() -> Result<()> {
-    use crate::providers::ApprovalDecision;
+fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> Result<()> {
     use provider_fixture::{Discovery, Project, Provider};
-    fn approval(s: &mut GeminiAttempt, store: &mut Store) -> Result<GeminiApproval> {
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            ensure!(Instant::now() < end, "approval did not arrive");
-            if let Some(GeminiEvent::Approval(r)) =
-                s.next_event(store, Duration::from_millis(20))?
-            {
-                return Ok(r);
-            }
-        }
-    }
     for child in [false, true] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
@@ -1191,14 +1174,6 @@ fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race()
         };
         let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
         s.start_turn(&mut p.store, "read the fixture")?;
-        let mut request = approval(&mut s, &mut p.store)?;
-        if child {
-            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
-            request = approval(&mut s, &mut p.store)?;
-            assert!(request.params["child_id"].is_string());
-        }
-        // Expire only after the exact approval is pending. Setup speed and
-        // CPU load do not determine which boundary this test exercises.
         let expired = now()? - 60_001;
         for observation in &mut s.state.quota.observations {
             observation.observed_ms = expired;
@@ -1209,104 +1184,16 @@ fn expired_quota_rechecks_parent_and_child_approvals_without_a_wall_clock_race()
                 Ok(s.state.quota.clone())
             })?;
         p.mode(Provider::Gemini, "high")?;
-        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)?;
+        s.refresh_native_quota(&mut p.store)?;
         assert_eq!(
             p.store.attempt(attempt.id)?.stop_requested,
             Some(Outcome::Fallback)
         );
-        assert!(s
-            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
-            .is_err());
         assert!(
             s.abort(&mut p.store, Outcome::Fallback)?
                 .owned_processes_stopped
         );
         assert!(!p.workspace.join("result.txt").exists());
-    }
-    Ok(())
-}
-
-#[test]
-fn metadata_refresh_cannot_approve_parent_or_child_before_pending_account_events() -> Result<()> {
-    use crate::providers::{ApprovalDecision, ApprovalPendingInput};
-    use provider_fixture::{Discovery, Project, Provider};
-    for child in [false, true] {
-        let mut p = Project::new()?;
-        fs::write(p.workspace.join("fixture.txt"), "child observation")?;
-        let client = p.fixture(Provider::Gemini)?;
-        p.mode(
-            Provider::Gemini,
-            if child {
-                "native-child"
-            } else {
-                "native-write"
-            },
-        )?;
-        let discovery = client.discover(&mut p.store, &p.workspace)?;
-        let assignment = discovery.assignment(&client);
-        let attempt = p.store.start_attempt(
-            p.task.id,
-            assignment.clone(),
-            &policy(&assignment),
-            discovery.observations(),
-            "approval event boundary",
-        )?;
-        let Discovery::Gemini(d) = discovery else {
-            unreachable!()
-        };
-        let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
-        s.start_turn(&mut p.store, "read the fixture")?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let request = loop {
-            ensure!(Instant::now() < deadline);
-            if let Some(GeminiEvent::Approval(r)) =
-                s.next_event(&mut p.store, Duration::from_millis(20))?
-            {
-                if child && r.params["child_id"].is_null() {
-                    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)?;
-                } else {
-                    break r;
-                }
-            }
-        };
-        let expired = now()? - 60_001;
-        for observation in &mut s.state.quota.observations {
-            observation.observed_ms = expired;
-        }
-        s.state.quota.credits_checked_ms = expired;
-        p.store
-            .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
-                Ok(s.state.quota.clone())
-            })?;
-        fs::write(
-            p.workspace.join("approval-tail.json"),
-            serde_json::to_vec(&json!({"event":"sitta_account","account":"different"}))?,
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !p.workspace.join("approval-tail-ready").exists() {
-            ensure!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let error = s
-            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
-            .unwrap_err();
-        assert!(error.is::<ApprovalPendingInput>(), "{error:#}");
-        assert!(s.pending_approval().is_some_and(|r| r == &request));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            ensure!(Instant::now() < deadline);
-            if s.next_event(&mut p.store, Duration::from_millis(20))
-                .is_err()
-            {
-                break;
-            }
-        }
-        assert!(s.state.protocol_failed);
-        assert!(!p.workspace.join("result.txt").exists());
-        assert!(
-            s.abort(&mut p.store, Outcome::Cancelled)?
-                .owned_processes_stopped
-        );
     }
     Ok(())
 }
@@ -1636,4 +1523,48 @@ fn model_catalog_keeps_gemini_rows_when_another_row_is_invalid() {
         .iter()
         .any(|e| e.reason == Reason::InvalidMetadata));
     assert!(!serde_json::to_string(&report).unwrap().contains("private@"));
+}
+
+#[test]
+fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<()> {
+    use provider_fixture::{Project, Provider};
+    for version in ["1.2.14", "1.4.2", "1.4.1", "1.4.3"] {
+        let mut p = Project::new()?;
+        let client = p.fixture(Provider::Gemini)?;
+        p.mode(Provider::Gemini, &format!("version-{version}"))?;
+        let discovery = GeminiDiscovery::read(&mut p.store, &client.executable);
+        let discovery = discovery?;
+        assert_eq!(discovery.cli_version, version);
+        assert_eq!(
+            crate::providers::Discovery::Gemini(discovery.clone()).cli_version(),
+            version
+        );
+        let mut assignment = assignment();
+        assignment.model.account = discovery.account.clone();
+        let policy = policy(&assignment);
+        let attempt = p.store.start_attempt(
+            p.task.id,
+            assignment,
+            &policy,
+            &discovery.quota.observations,
+            "version compatibility",
+        )?;
+        let replacement = if version == "1.4.2" {
+            "1.2.14"
+        } else {
+            "1.4.2"
+        };
+        p.mode(Provider::Gemini, &format!("version-{replacement}"))?;
+        let error = GeminiAttempt::connect_native(&mut p.store, attempt.id, &discovery)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("changed after capability verification"),
+            "{error:#}"
+        );
+        assert!(p.store.process(attempt.id)?.is_none());
+    }
+    Ok(())
 }

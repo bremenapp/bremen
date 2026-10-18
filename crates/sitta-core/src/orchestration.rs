@@ -305,6 +305,13 @@ pub trait Host {
             NativeApproval::Gemini(r) => self.gemini_approval(r),
         }
     }
+    /// Form-capable hosts return user content with the same live receipt.
+    fn approval_response(
+        &mut self,
+        request: &crate::providers::NativeApproval,
+    ) -> Result<Option<crate::providers::ApprovalResponse>> {
+        Ok(self.approval(request)?.map(Into::into))
+    }
     /// Retire this exact request, including provider revocation or supersession.
     fn approval_resolved(&mut self, request: &crate::providers::NativeApproval) -> Result<()> {
         use crate::providers::NativeApproval;
@@ -849,6 +856,7 @@ fn model_step(
                         attempt.id,
                         Outcome::Failed,
                         StopEvidence {
+                            scope: crate::StopScope::AllWriters,
                             provider_finished: true,
                             owned_processes_stopped: true,
                             external_writers_stopped: true,
@@ -923,6 +931,9 @@ fn model_step(
                             },
                         )?;
                         ensure!(evidence.confirmed(), "provider cleanup remains unconfirmed");
+                        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                            return Ok(Status::Interrupted);
+                        }
                         flow.active = Some(ActiveStep::Dispatching);
                         store.save_workflow(flow)?;
                         candidate_failed(
@@ -1025,7 +1036,8 @@ fn model_step(
             let pending_messages = store.pending_messages(flow.task_id)? != 0;
             let continuation = decision.as_ref().ok().and_then(|d| match &d.action {
                 Action::Model { request }
-                    if flow.completed_followup.is_none()
+                    if session.can_continue()
+                        && flow.completed_followup.is_none()
                         && !pending_messages
                         && (request.purpose != Purpose::Review
                             || request.note_refs == flow.source.note_refs

@@ -161,6 +161,7 @@ impl Fixture {
 }
 fn stopped() -> StopEvidence {
     StopEvidence {
+        scope: crate::StopScope::AllWriters,
         provider_finished: true,
         owned_processes_stopped: true,
         external_writers_stopped: true,

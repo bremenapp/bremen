@@ -212,83 +212,36 @@ fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
 }
 
 #[test]
-fn delegated_native_tools_preserve_approval_and_cleanup_boundaries() -> Result<()> {
+fn delegated_native_tools_use_platform_permissions_and_scoped_cleanup() -> Result<()> {
     for provider in PROVIDERS {
-        for (observed, confirm_cleanup) in [(true, true), (false, false), (false, true)] {
+        for old_task in [false, true] {
             let (mut p, models, _) = delegated_fixture(provider, flow::Purpose::Work)?;
-            if !observed {
+            if old_task {
                 p.use_legacy_cleanup()?;
             }
             delegated_native_command(&p, provider)?;
             let mut c = controller_with_saved_contract(&p, &models)?;
             run(&mut c, &mut p)?;
-            // Stop at the first input boundary: a native approval prompt fails
-            // this assertion instead of being answered by the fixture.
-            let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-            let automatic = observed && cleanup.pending.is_none();
-            assert_eq!(
-                cleanup.pending.as_ref().map(|r| r.kind),
-                if automatic {
-                    None
-                } else {
-                    Some("agent_cleanup")
-                },
-                "{provider:?}: {cleanup:?}"
-            );
-            assert!(p.workspace.join("delegated-marker").exists());
-            let tools = p.store.agent_tools(p.task.id, 0, 10)?;
-            assert!(tools
-                .iter()
-                .any(|tool| tool.status == AgentToolStatus::Completed
-                    && matches!(tool.tool, AgentTool::Command { .. })));
-            assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-            if automatic {
-                assert!(!cleanup.running);
-            } else {
-                // Live user-process observations can be uncertain. New tasks
-                // must retain the same cleanup boundary instead of inventing
-                // proof; decline it so the persisted lease remains testable.
-                if observed {
-                    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-                }
-                respond(&mut c, &mut p, &cleanup, !observed && confirm_cleanup)?;
+            if provider != Provider::Gemini {
+                let prompt = wait(&c, &p, |s| s.pending.is_some())?;
+                assert!(!p.workspace.join("delegated-marker").exists());
+                respond(&mut c, &mut p, &prompt, true)?;
             }
             let stopped = wait(&c, &p, |s| !s.running)?;
-            assert!(stopped.pending.is_none());
+            assert!(stopped.pending.is_none(), "{provider:?}: {stopped:?}");
+            assert_eq!(stopped.question.as_deref(), Some("Next?"));
+            assert!(p.workspace.join("delegated-marker").exists());
             let report = p.store.report(p.task.id)?;
-            assert_eq!(report.attempts.len(), 1);
-            let confirmed = automatic || !observed && confirm_cleanup;
-            let attempt = &report.attempts[0].attempt;
-            if let Some(stop) = &attempt.stop {
-                assert!(stop.owned_processes_stopped, "{stop:?}");
-            } else {
-                // Rejecting the observed-cleanup receipt can leave the attempt
-                // open for recovery. Physical cleanup is recorded separately;
-                // never require or fabricate a completed provider receipt.
-                assert!(observed && !automatic, "{attempt:?}");
-                assert!(attempt.ended_ms.is_none(), "{attempt:?}");
-            }
-            assert_eq!(
-                attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
-                confirmed
-            );
-            assert_eq!(
-                p.store.process(attempt.id)?.unwrap().phase,
-                ProcessPhase::GroupStopped
-            );
-            let db = rusqlite::Connection::open(&p.db)?;
-            let retained: i64 = db.query_row(
-                "SELECT COUNT(*) FROM leases WHERE task_id=?1 AND attempt_id=?2",
-                rusqlite::params![p.task.id, attempt.id],
-                |row| row.get(0),
-            )?;
-            assert_eq!(retained, i64::from(!confirmed));
-            if confirmed {
-                assert_eq!(stopped.question.as_deref(), Some("Next?"));
-            } else {
-                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-                assert!(stopped.recovery.is_some());
-            }
+            let proof = report.attempts[0].attempt.stop.as_ref().unwrap();
+            assert!(proof.confirmed());
+            assert_eq!(proof.scope, sitta_core::StopScope::OwnedProcesses);
+            assert!(!proof.external_writers_stopped);
+            assert!(p
+                .store
+                .agent_tools(p.task.id, 0, 10)?
+                .iter()
+                .any(|t| t.status == AgentToolStatus::Completed
+                    && matches!(t.tool, AgentTool::Command { .. })));
         }
     }
     Ok(())
@@ -304,12 +257,12 @@ fn delegated_native_approval_cannot_authorize_read_only_writes() -> Result<()> {
         delegated_native_command(&p, provider)?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        let cleanup = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-        assert_eq!(
-            cleanup.pending.as_ref().map(|request| request.kind),
-            Some("agent_cleanup"),
-            "{provider:?}: {cleanup:?}"
-        );
+        if provider != Provider::Gemini {
+            let prompt = wait(&c, &p, |s| s.pending.is_some())?;
+            respond(&mut c, &mut p, &prompt, true)?;
+        }
+        let cleanup = wait(&c, &p, |s| !s.running)?;
+        assert!(cleanup.pending.is_none(), "{provider:?}: {cleanup:?}");
         assert!(!p.workspace.join("delegated-marker").exists());
         let tools = p.store.agent_tools(p.task.id, 0, 10)?;
         let command = tools
@@ -340,7 +293,6 @@ fn delegated_native_approval_cannot_authorize_read_only_writes() -> Result<()> {
             .attempts
             .iter()
             .all(|run| !run.attempt.assignment.writes_workspace));
-        respond(&mut c, &mut p, &cleanup, true)?;
         wait(&c, &p, |s| !s.running)?;
         assert!(!p.workspace.join("delegated-marker").exists());
     }
@@ -409,12 +361,12 @@ fn delegated_approval_cannot_overtake_queued_quota_terminal_or_disconnect() -> R
         let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         payload["during_approval"] = json!(event);
         fs::write(path, serde_json::to_vec(&payload)?)?;
-        // Queue the provider event immediately after the approval request,
-        // without a human prompt delaying the host's authorization.
+        // Provider cancellation and quota events continue while a user prompt
+        // is pending; they must retire that exact prompt.
         fs::write(root.join("release-approval-event"), "release")?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        let stopped = wait(&c, &p, |s| !s.running || s.pending.is_some())?;
+        let stopped = wait(&c, &p, |s| !s.running)?;
         assert!(
             !stopped.running && stopped.pending.is_none(),
             "{event}: {stopped:?}"
@@ -434,14 +386,7 @@ fn delegated_approval_cannot_overtake_queued_quota_terminal_or_disconnect() -> R
 
 #[test]
 fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
-    for outcome in [
-        "accept",
-        "decline",
-        "cancel",
-        "cancel_store",
-        "unconfirmed",
-        "cancel_cleanup",
-    ] {
+    for outcome in ["accept", "decline", "cancel", "cancel_store"] {
         let (mut p, models, first) = fixture()?;
         response(
             &p,
@@ -495,22 +440,6 @@ fn control_commands_require_current_approval_and_cleanup() -> Result<()> {
             respond(&mut c, &mut p, &s, outcome != "decline")?;
         }
         assert!(respond(&mut c, &mut p, &s, true).is_err());
-        if matches!(outcome, "accept" | "unconfirmed" | "cancel_cleanup") {
-            let mut cleanup = wait(&c, &p, |s| {
-                s.pending
-                    .as_ref()
-                    .is_some_and(|p| p.kind == "command_cleanup")
-            })?;
-            if outcome == "cancel_cleanup" {
-                c.apply(Action::Cancel {
-                    session: cleanup.session.clone(),
-                    revision: cleanup.revision,
-                })?;
-                cleanup = c.snapshot()?;
-                assert_eq!(cleanup.pending.as_ref().unwrap().kind, "command_cleanup");
-            }
-            respond(&mut c, &mut p, &cleanup, outcome != "unconfirmed")?;
-        }
         wait(&c, &p, |s| !s.running)?;
         p.reopen()?;
         let task = p.store.task(p.task.id)?;
@@ -610,20 +539,6 @@ fn control_native_approval_cancel_and_close_preserve_writer_ownership() -> Resul
             respond(&mut c, &mut p, &s, outcome == "accept")?;
         }
         assert!(respond(&mut c, &mut p, &s, true).is_err());
-        let cleanup = wait(&c, &p, |s| {
-            !s.running
-                || s.pending
-                    .as_ref()
-                    .is_some_and(|p| p.kind == "agent_cleanup")
-        })?;
-        if cleanup.pending.is_some() {
-            respond(&mut c, &mut p, &cleanup, true)?;
-        } else {
-            assert_ne!(
-                outcome, "accept",
-                "executed native command requires external-writer confirmation"
-            );
-        }
         wait(&c, &p, |s| !s.running)?;
         assert_eq!(
             p.workspace.join("approved-marker").exists(),
@@ -753,67 +668,6 @@ fn export_control_fixture_when_requested() -> Result<()> {
 }
 
 #[test]
-fn cancel_stops_owned_children_before_waiting_for_external_confirmation() -> Result<()> {
-    let (mut p, models, first) = fixture()?;
-    let command = CommandRequest {
-        program:"/usr/bin/python3".into(),
-        args:vec!["-B".into(),"-c".into(),"import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(1); open('after-cancel','w').write('still running'); time.sleep(30)\"])".into()],
-        directory:".".into(),
-    };
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Check {
-                commands: vec![command],
-                on_success: None,
-                on_failure: first,
-            },
-        ),
-        None,
-    )?;
-    let mut c = controller(&p, &models)?;
-    run(&mut c, &mut p)?;
-    let permission = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_permission")
-    })?;
-    respond(&mut c, &mut p, &permission, true)?;
-    let before_cancel = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_cleanup")
-    })?;
-    c.apply(Action::Cancel {
-        session: before_cancel.session.clone(),
-        revision: before_cancel.revision,
-    })?;
-    let cleanup = c.snapshot()?;
-    std::thread::sleep(Duration::from_millis(1500));
-    let wrote_after_cancel = p.workspace.join("after-cancel").exists();
-    let run = p.store.commands(p.task.id)?.remove(0);
-    assert_eq!(run.stop_requested, Some(Outcome::Cancelled));
-    assert_eq!(
-        run.process.as_ref().unwrap().phase,
-        ProcessPhase::GroupStopped
-    );
-    assert!(run.ended_ms.is_none());
-    assert!(p
-        .store
-        .reconcile_workspace(p.task.id, Progress::default())
-        .is_err());
-    respond(&mut c, &mut p, &cleanup, false)?;
-    wait(&c, &p, |s| !s.running)?;
-    ensure!(
-        !wrote_after_cancel,
-        "cancelled command kept writing while cleanup dialog awaited user input"
-    );
-    Ok(())
-}
-
-#[test]
 fn replaced_controller_rejects_old_approval_for_a_different_command() -> Result<()> {
     let (mut p, models, first) = fixture()?;
     response(
@@ -892,58 +746,6 @@ fn replaced_controller_rejects_old_approval_for_a_different_command() -> Result<
         !accepted_old,
         "old approval authorized a different command in a replacement controller"
     );
-    Ok(())
-}
-
-#[test]
-fn cancel_during_native_cleanup_stops_owned_children_without_another_answer() -> Result<()> {
-    for external_cancel in [false, true] {
-        let (mut p, models, _) = fixture()?;
-        response(
-            &p,
-            Provider::Codex,
-            &decision(
-                &p,
-                flow::Action::Ask {
-                    options: Vec::new(),
-                    question: "Next?".into(),
-                },
-            ),
-            None,
-        )?;
-        let path = p.root.path().join("codex/workflow.json");
-        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        payload["native_commands"] = json!([["/usr/bin/python3", "-c", "import subprocess; subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('native-after-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"]]);
-        fs::write(path, serde_json::to_vec(&payload)?)?;
-        let mut c = controller(&p, &models)?;
-        run(&mut c, &mut p)?;
-        approve_codex_commands(&mut c, &mut p, 1)?;
-        let cleanup = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "agent_cleanup")
-        })?;
-        if external_cancel {
-            p.store.cancel_task(p.task.id)?;
-        } else {
-            c.apply(Action::Cancel {
-                session: cleanup.session.clone(),
-                revision: cleanup.revision,
-            })?;
-        }
-        let stopped = wait(&c, &p, |s| !s.running)?;
-        assert!(stopped.pending.is_none());
-        let report = p.store.report(p.task.id)?;
-        let attempt = &report.attempts[0].attempt;
-        assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
-        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
-        assert!(!attempt.stop.as_ref().unwrap().external_writers_stopped);
-        assert_eq!(report.task.state, TaskState::Blocked);
-        std::thread::sleep(Duration::from_millis(2200));
-        assert!(!p.workspace.join("native-after-cancel").exists());
-        assert!(p.store.resume_task(p.task.id).is_err());
-        assert!(respond(&mut c, &mut p, &cleanup, true).is_err());
-    }
     Ok(())
 }
 
@@ -1198,65 +1000,6 @@ fn followup_during_command_permission_supersedes_the_unstarted_command() -> Resu
 }
 
 #[test]
-fn followup_waits_for_command_cleanup_and_keeps_unknown_writers_blocked() -> Result<()> {
-    for confirmed in [true, false] {
-        let (mut p, models, first) = fixture()?;
-        response(
-            &p,
-            Provider::Codex,
-            &decision(
-                &p,
-                flow::Action::Check {
-                    commands: vec![check()],
-                    on_failure: first,
-                    on_success: None,
-                },
-            ),
-            None,
-        )?;
-        let mut c = controller(&p, &models)?;
-        run(&mut c, &mut p)?;
-        let permission = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "command_permission")
-        })?;
-        respond(&mut c, &mut p, &permission, true)?;
-        wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "command_cleanup")
-        })?;
-        complete_response(&p)?;
-        send_message(&mut c, "after-command", "Now inspect the next case")?;
-        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
-        let cleanup = c.snapshot()?;
-        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "command_cleanup");
-        respond(&mut c, &mut p, &cleanup, confirmed)?;
-        wait(&c, &p, |s| !s.running)?;
-        assert_eq!(
-            p.store.report(p.task.id)?.attempts.len(),
-            if confirmed { 2 } else { 1 }
-        );
-        assert_eq!(
-            p.store.pending_messages(p.task.id)?,
-            if confirmed { 0 } else { 1 }
-        );
-        assert_eq!(
-            p.store.task(p.task.id)?.state,
-            if confirmed {
-                TaskState::Completed
-            } else {
-                TaskState::Blocked
-            },
-            "{:?}",
-            c.snapshot()?
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn followup_during_native_approval_rejects_the_old_command() -> Result<()> {
     let (mut p, models, _) = fixture()?;
     complete_response(&p)?;
@@ -1425,128 +1168,6 @@ fn idle_cancel_withdraws_unconsumed_messages_after_admission_failure() -> Result
 }
 
 #[test]
-fn followup_after_native_command_requires_fresh_cleanup_not_the_old_approval() -> Result<()> {
-    for outcome in ["confirm", "decline", "cancel", "cancel_store", "close"] {
-        let (mut p, models, _) = fixture()?;
-        complete_response(&p)?;
-        let plan = p.root.path().join("codex/workflow.json");
-        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
-        let delayed_writer = matches!(outcome, "cancel" | "cancel_store" | "close");
-        let first_command = if delayed_writer {
-            json!(["/usr/bin/python3", "-c", "import subprocess; open('first-done','w').close(); subprocess.Popen(['/usr/bin/python3', '-c', \"import time; time.sleep(2); open('after-superseded-cancel','w').write('still running'); time.sleep(30)\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"])
-        } else {
-            json!(["/usr/bin/touch", "first-done"])
-        };
-        payload["native_commands"] = json!([first_command, ["/usr/bin/touch", "second-unwanted"]]);
-        payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
-        fs::write(plan, serde_json::to_vec(&payload)?)?;
-        let mut c = controller(&p, &models)?;
-        run(&mut c, &mut p)?;
-        let first = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "codex_approval")
-        })?;
-        respond(&mut c, &mut p, &first, true)?;
-        let second = wait(&c, &p, |s| {
-            s.pending.as_ref().is_some_and(|p| {
-                p.kind == "codex_approval" && p.id != first.pending.as_ref().unwrap().id
-            })
-        })?;
-        assert!(p.workspace.join("first-done").exists());
-        complete_response(&p)?;
-        send_message(
-            &mut c,
-            "new-intent",
-            "Skip the next command and inspect the next case",
-        )?;
-        let cleanup = wait(&c, &p, |s| {
-            !s.running
-                || s.pending
-                    .as_ref()
-                    .is_some_and(|p| p.kind == "agent_cleanup")
-        })?;
-        assert!(cleanup.running, "{outcome}: {cleanup:?}");
-        assert_eq!(cleanup.pending.as_ref().unwrap().kind, "agent_cleanup");
-        assert_ne!(
-            cleanup.pending.as_ref().unwrap().id,
-            second.pending.as_ref().unwrap().id
-        );
-        assert!(!p.workspace.join("second-unwanted").exists());
-        assert_eq!(p.store.pending_messages(p.task.id)?, 1);
-        // Even the current control revision cannot rebind the old approval ID
-        // to the new external-writer confirmation.
-        assert!(c
-            .apply(Action::Respond {
-                session: cleanup.session.clone(),
-                revision: cleanup.revision,
-                request_id: second.pending.as_ref().unwrap().id,
-                accept: true,
-            })
-            .is_err());
-        assert!(respond(&mut c, &mut p, &second, true).is_err());
-        assert_eq!(
-            c.snapshot()?.pending.as_ref().unwrap().id,
-            cleanup.pending.as_ref().unwrap().id
-        );
-        if outcome == "close" {
-            drop(c);
-            let end = Instant::now() + Duration::from_secs(15);
-            while p.store.report(p.task.id)?.attempts[0]
-                .attempt
-                .ended_ms
-                .is_none()
-            {
-                ensure!(
-                    Instant::now() < end,
-                    "superseded provider did not stop after controller close"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        } else {
-            match outcome {
-                "confirm" | "decline" => respond(&mut c, &mut p, &cleanup, outcome == "confirm")?,
-                "cancel" => c.apply(Action::Cancel {
-                    session: cleanup.session.clone(),
-                    revision: cleanup.revision,
-                })?,
-                "cancel_store" => p.store.cancel_task(p.task.id)?,
-                _ => unreachable!(),
-            }
-            let stopped = wait(&c, &p, |s| !s.running)?;
-            assert!(stopped.pending.is_none());
-            assert!(respond(&mut c, &mut p, &cleanup, true).is_err());
-        }
-        let report = p.store.report(p.task.id)?;
-        let attempt = &report.attempts[0].attempt;
-        let evidence = attempt.stop.as_ref().unwrap();
-        assert!(evidence.owned_processes_stopped);
-        if outcome == "confirm" {
-            assert!(evidence.confirmed());
-            assert_eq!(report.task.state, TaskState::Completed);
-            assert_eq!(report.attempts.len(), 2);
-            assert_eq!(p.store.pending_messages(p.task.id)?, 0);
-        } else {
-            assert!(!evidence.external_writers_stopped);
-            assert_eq!(report.task.state, TaskState::Blocked);
-            assert_eq!(report.attempts.len(), 1);
-            assert_eq!(
-                p.store.pending_messages(p.task.id)?,
-                usize::from(outcome == "decline")
-            );
-            assert!(p.store.resume_task(p.task.id).is_err());
-        }
-        if delayed_writer {
-            assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
-            assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
-            std::thread::sleep(Duration::from_millis(2200));
-            assert!(!p.workspace.join("after-superseded-cancel").exists());
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
     let (mut p, models, _) = fixture()?;
     fs::remove_file(p.root.path().join("codex/codex-code-mode-host"))?;
@@ -1573,9 +1194,9 @@ fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
 }
 
 #[test]
-fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Result<()> {
-    for provider in [Provider::Claude, Provider::Gemini] {
-        for outcome in ["accept", "decline", "cancel", "followup", "unknown-cleanup"] {
+fn claude_native_permissions_follow_controller_input() -> Result<()> {
+    for provider in [Provider::Claude] {
+        for outcome in ["accept", "decline", "cancel", "followup"] {
             let mut p = Project::new()?;
             let models = setup(&mut p, &[provider])?;
             let first = request(
@@ -1647,24 +1268,12 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
             } else {
                 respond(&mut c, &mut p, &approval, outcome != "decline")?;
             }
-            if matches!(outcome, "accept" | "unknown-cleanup") {
-                let cleanup = wait(&c, &p, |s| {
-                    s.pending
-                        .as_ref()
-                        .is_some_and(|r| r.kind == "agent_cleanup")
-                })?;
-                assert!(respond(&mut c, &mut p, &approval, true).is_err());
-                respond(&mut c, &mut p, &cleanup, outcome == "accept")?;
-            }
             let stopped = wait(&c, &p, |s| !s.running)?;
             assert!(stopped.pending.is_none());
             assert_eq!(
                 p.workspace.join("approved-marker").exists(),
                 matches!(outcome, "accept" | "unknown-cleanup")
             );
-            if outcome == "unknown-cleanup" {
-                assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-            }
             if outcome == "accept" {
                 assert_eq!(
                     p.store.agent_tools(p.task.id, 0, 10)?[0].status,
@@ -1677,7 +1286,8 @@ fn claude_and_gemini_native_approval_and_cleanup_follow_controller_input() -> Re
 }
 
 #[test]
-fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation() -> Result<()> {
+fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cancellation(
+) -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Gemini])?;
     let first = request(
@@ -1703,19 +1313,6 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
     fs::write(&command, "touch first-marker")?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
-    let old = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|r| r.kind == "gemini_approval")
-    })?;
-    assert!(!p.workspace.join("first-marker").exists());
-    respond(&mut c, &mut p, &old, true)?;
-    let cleanup = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|r| r.kind == "agent_cleanup")
-    })?;
-    respond(&mut c, &mut p, &cleanup, true)?;
     wait(&c, &p, |s| !s.running)?;
     assert!(p.workspace.join("first-marker").exists());
     let before = p.store.report(p.task.id)?.attempts[0].attempt.id;
@@ -1723,15 +1320,14 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
     assert!(saved.session_digest.is_some());
     drop(c);
     p.reopen()?;
-    fs::write(&command, "touch second-marker")?;
+    fs::write(
+        &command,
+        "touch second-started; sleep 30; touch second-marker",
+    )?;
     let mut c = controller(&p, &models)?;
     assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
     send_message(&mut c, "after-restart", "Continue with the next command")?;
-    let pending = wait(&c, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|r| r.kind == "gemini_approval")
-    })?;
+    let pending = wait(&c, &p, |_| p.workspace.join("second-started").exists())?;
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
     let after = report.attempts[1].attempt.id;
@@ -1741,7 +1337,6 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
             .session_id,
         saved.session_id
     );
-    assert!(respond(&mut c, &mut p, &old, true).is_err());
     assert!(!p.workspace.join("second-marker").exists());
     c.apply(Action::Cancel {
         session: pending.session,
@@ -1759,126 +1354,6 @@ fn gemini_controller_restart_resumes_context_with_new_approval_and_cancellation(
         "cancelled"
     );
     Ok(())
-}
-
-#[test]
-fn native_cleanup_prompt_stays_bounded_while_full_tool_history_is_preserved() -> Result<()> {
-    let (mut p, models, _) = fixture()?;
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Ask {
-                options: Vec::new(),
-                question: "Next?".into(),
-            },
-        ),
-        None,
-    )?;
-    let plan = p.root.path().join("codex/workflow.json");
-    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&plan)?)?;
-    payload["native_commands"] =
-        json!(vec![vec!["/usr/bin/python3", "-c", "print('x'*16384)"]; 17]);
-    fs::write(plan, serde_json::to_vec(&payload)?)?;
-    let mut c = controller(&p, &models)?;
-    run(&mut c, &mut p)?;
-    approve_codex_commands(&mut c, &mut p, 17)?;
-    let cleanup = wait(&c, &p, |s| {
-        !s.running
-            || s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "agent_cleanup")
-    })?;
-    let prompt = cleanup.pending.as_ref().expect("missing cleanup prompt");
-    assert_eq!(prompt.kind, "agent_cleanup");
-    assert_eq!(prompt.detail["tool_count"], 17);
-    assert_eq!(prompt.detail["executed_commands"], 17);
-    assert!(serde_json::to_vec(&prompt.detail)?.len() < 16 * 1024);
-    assert_eq!(prompt.detail["targets"].as_array().unwrap().len(), 8);
-    assert_eq!(prompt.detail["targets_omitted"], true);
-    assert!(prompt.detail["targets"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains("print"));
-    assert_eq!(
-        prompt.detail["targets"][0]["working_directory"],
-        p.workspace.canonicalize()?.to_string_lossy().as_ref()
-    );
-    let tools = p.store.agent_tools(p.task.id, 0, 100)?;
-    assert_eq!(tools.len(), 17);
-    assert_eq!(
-        prompt.detail["targets"][0]["tool_id"],
-        tools.last().unwrap().id
-    );
-    assert!(serde_json::to_vec(&tools)?.len() > 256 * 1024);
-    assert_eq!(prompt.detail["first_tool_id"], tools.first().unwrap().id);
-    assert_eq!(prompt.detail["last_tool_id"], tools.last().unwrap().id);
-    respond(&mut c, &mut p, &cleanup, true)?;
-    wait(&c, &p, |s| !s.running)?;
-    assert_eq!(c.snapshot()?.question.as_deref(), Some("Next?"));
-    assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?, tools);
-    Ok(())
-}
-
-#[test]
-fn ordinary_script_with_detached_writer_requires_external_cleanup_evidence() -> Result<()> {
-    let (mut p, models, first) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
-    let script = p.root.path().join("check.py");
-    fs::write(
-        &script,
-        r#"import subprocess, sys
-from pathlib import Path
-child = subprocess.Popen([sys.executable, '-c', "import time; from pathlib import Path; end=time.monotonic()+30; p=Path('release-writer');\nwhile not p.exists() and time.monotonic()<end: time.sleep(.01)\nif p.exists(): Path('detached-write').write_text('writer survived')"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-Path('writer-pid').write_text(str(child.pid))
-"#,
-    )?;
-    let command = CommandRequest {
-        program: "/usr/bin/python3".into(),
-        args: vec![script.display().to_string()],
-        directory: ".".into(),
-    };
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Check {
-                commands: vec![command],
-                on_success: None,
-                on_failure: first,
-            },
-        ),
-        None,
-    )?;
-    let mut c = controller_with_saved_contract(&p, &models)?;
-    let result = (|| -> Result<()> {
-        run(&mut c, &mut p)?;
-        let cleanup = wait(&c, &p, |s| {
-            s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "command_cleanup")
-        })?;
-        fs::write(p.workspace.join("release-writer"), "release")?;
-        wait(&c, &p, |_| p.workspace.join("detached-write").exists())?;
-        respond(&mut c, &mut p, &cleanup, false)?;
-        wait(&c, &p, |s| !s.running)?;
-        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-        let runs = p.store.commands(p.task.id)?;
-        let evidence = runs[0].stop.as_ref().unwrap();
-        assert!(evidence.owned_processes_stopped);
-        assert!(!evidence.external_writers_stopped);
-        Ok(())
-    })();
-    // Stop the test-owned escaped child if a receipt or wait returned an error.
-    if let Ok(pid) = fs::read_to_string(p.workspace.join("writer-pid")) {
-        if let Ok(pid) = pid.parse::<i32>() {
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-        }
-    }
-    result
 }
 
 #[test]
@@ -1934,64 +1409,69 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
 }
 
 #[test]
-fn new_task_asks_only_when_a_hidden_detached_writer_survives() -> Result<()> {
-    let (mut p, models, _) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
-    let script = p.root.path().join("worker.py");
-    fs::write(
-        &script,
-        r#"
-import os, time
-from pathlib import Path
-if os.fork() == 0:
-    os.setsid()
-    os.close(1)
-    os.close(2)
-    Path('escaped-ready').touch()
-    deadline = time.monotonic() + 20
-    while not Path('release-escaped').exists() and time.monotonic() < deadline: time.sleep(.01)
-    os._exit(0)
-while not Path('escaped-ready').exists(): time.sleep(.01)
-"#,
-    )?;
-    struct Release(std::path::PathBuf);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            let _ = fs::write(&self.0, "release");
-        }
+fn mcp_forms_preserve_pending_input_and_return_user_values_through_the_runtime() -> Result<()> {
+    use sitta_core::interactive::ElicitationDecision;
+    for decision in [
+        ElicitationDecision::Accept,
+        ElicitationDecision::Decline,
+        ElicitationDecision::Cancel,
+    ] {
+        let (mut p, models, _) = delegated_fixture(Provider::Codex, flow::Purpose::Work)?;
+        delegated_native_command(&p, Provider::Codex)?;
+        let path = p.root.path().join("codex/workflow.json");
+        let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        payload["approval"] = json!({"method":"mcpServer/elicitation/request","params":{
+            "mode":"form","serverName":"local-fixture","message":"Choose a fixture value",
+            "requestedSchema":{"type":"object","required":["choice"],"properties":{"choice":{"type":"string","enum":["verify"]}}}
+        }});
+        fs::write(&path, serde_json::to_vec(&payload)?)?;
+        let mut c = controller_with_saved_contract(&p, &models)?;
+        run(&mut c, &mut p)?;
+        let pending = wait(&c, &p, |s| s.pending.is_some())?;
+        let prompt = pending.pending.as_ref().unwrap();
+        assert_eq!(prompt.kind, "mcp_elicitation");
+        assert!(!p.workspace.join("delegated-marker").exists());
+        assert!(c
+            .apply(Action::RespondElicitation {
+                session: pending.session.clone(),
+                revision: pending.revision,
+                request_id: prompt.id,
+                decision: ElicitationDecision::Accept,
+                content: Some(json!({"choice":false}))
+            })
+            .is_err());
+        assert_eq!(c.snapshot()?.pending.unwrap().id, prompt.id);
+        let content =
+            matches!(decision, ElicitationDecision::Accept).then(|| json!({"choice":"verify"}));
+        c.apply(Action::RespondElicitation {
+            session: pending.session.clone(),
+            revision: pending.revision,
+            request_id: prompt.id,
+            decision,
+            content: content.clone(),
+        })?;
+        let stopped = wait(&c, &p, |s| !s.running)?;
+        assert_eq!(stopped.question.as_deref(), Some("Next?"));
+        assert!(stopped.pending.is_none());
+        assert_eq!(
+            p.workspace.join("delegated-marker").exists(),
+            matches!(decision, ElicitationDecision::Accept)
+        );
+        let answer: serde_json::Value = serde_json::from_slice(&fs::read(
+            p.root.path().join("codex/native-approval-answer"),
+        )?)?;
+        assert_eq!(
+            answer["result"]["content"],
+            content.unwrap_or(serde_json::Value::Null)
+        );
+        assert_eq!(
+            answer["result"]["action"],
+            match decision {
+                ElicitationDecision::Accept => "accept",
+                ElicitationDecision::Decline => "decline",
+                ElicitationDecision::Cancel => "cancel",
+            }
+        );
     }
-    let _release = Release(p.workspace.join("release-escaped"));
-    delegated_native_command(&p, Provider::Codex)?;
-    let path = p.root.path().join("codex/workflow.json");
-    let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    payload["native_commands"] = json!([["/usr/bin/python3", script]]);
-    fs::write(path, serde_json::to_vec(&payload)?)?;
-    let mut c = controller_with_saved_contract(&p, &models)?;
-    run(&mut c, &mut p)?;
-    let prompt = wait(&c, &p, |s| s.pending.is_some() || !s.running)?;
-    assert_eq!(
-        prompt.pending.as_ref().map(|r| r.kind),
-        Some("agent_cleanup"),
-        "{prompt:?}"
-    );
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
-    assert!(sitta_core::commands::RunningCommand::start(
-        &mut p.store,
-        p.task.id,
-        CommandRequest {
-            program: "/usr/bin/true".into(),
-            args: vec![],
-            directory: ".".into()
-        },
-        &CommandPermission {
-            allowed: true,
-            policy_revision: "fixture".into(),
-            reason: "must remain locked".into()
-        }
-    )
-    .is_err());
-    respond(&mut c, &mut p, &prompt, false)?;
-    let stopped = wait(&c, &p, |s| !s.running)?;
-    assert!(stopped.recovery.is_some());
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
     Ok(())
 }

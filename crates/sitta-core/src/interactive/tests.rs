@@ -551,3 +551,68 @@ fn question_options_follow_question_visibility_and_keep_free_form_reply_guards()
     );
     Ok(())
 }
+
+#[test]
+fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let mut host = InteractiveHost {
+        shared: controller.execution.shared.clone(),
+        policy_revision: "fixture".into(),
+        delegated_tools: true,
+        input_request: None,
+    };
+    let detail = json!({"params":{"mode":"form","serverName":"test","requestedSchema":{
+        "type":"object","required":["choice"],"properties":{"choice":{"type":"string","enum":["a","b"]}}
+    }}});
+    assert!(host
+        .poll_response("mcp_elicitation", || Ok(detail))?
+        .is_none());
+    let snapshot = controller.snapshot()?;
+    let id = snapshot.pending.unwrap().id;
+    for content in [json!({}), json!({"choice":"invalid"})] {
+        assert!(controller
+            .apply(Action::RespondElicitation {
+                session: snapshot.session.clone(),
+                revision: snapshot.revision,
+                request_id: id,
+                decision: ElicitationDecision::Accept,
+                content: Some(content)
+            })
+            .is_err());
+        assert_eq!(controller.snapshot()?.pending.unwrap().id, id);
+    }
+    // An old approve button cannot silently satisfy a required field.
+    assert!(controller
+        .apply(Action::Respond {
+            session: snapshot.session.clone(),
+            revision: snapshot.revision,
+            request_id: id,
+            accept: true
+        })
+        .is_err());
+    controller.apply(Action::RespondElicitation {
+        session: snapshot.session.clone(),
+        revision: snapshot.revision,
+        request_id: id,
+        decision: ElicitationDecision::Accept,
+        content: Some(json!({"choice":"b"})),
+    })?;
+    assert!(controller
+        .apply(Action::RespondElicitation {
+            session: snapshot.session,
+            revision: snapshot.revision,
+            request_id: id,
+            decision: ElicitationDecision::Accept,
+            content: Some(json!({"choice":"a"}))
+        })
+        .is_err());
+    assert_eq!(
+        host.poll_response("mcp_elicitation", || unreachable!())?,
+        Some(ApprovalResponse {
+            decision: ApprovalDecision::Approve,
+            content: Some(json!({"choice":"b"}))
+        })
+    );
+    assert!(controller.snapshot()?.pending.is_none());
+    Ok(())
+}

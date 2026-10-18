@@ -13,7 +13,7 @@ pub use runtime::TaskRuntime;
 
 use crate::{
     orchestration as flow,
-    providers::{ApprovalDecision, NativeApproval},
+    providers::{ApprovalDecision, ApprovalResponse, NativeApproval},
     *,
 };
 use anyhow::{ensure, Context, Result};
@@ -142,12 +142,36 @@ pub enum Action {
         session: String,
         revision: u64,
     },
+    RespondElicitation {
+        session: String,
+        revision: u64,
+        request_id: u64,
+        decision: ElicitationDecision,
+        #[serde(default)]
+        content: Option<Value>,
+    },
     Respond {
         session: String,
         revision: u64,
         request_id: u64,
         accept: bool,
     },
+}
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationDecision {
+    Accept,
+    Decline,
+    Cancel,
+}
+impl From<ElicitationDecision> for ApprovalDecision {
+    fn from(value: ElicitationDecision) -> Self {
+        match value {
+            ElicitationDecision::Accept => Self::Approve,
+            ElicitationDecision::Decline => Self::Decline,
+            ElicitationDecision::Cancel => Self::Cancel,
+        }
+    }
 }
 impl Action {
     fn session(&self) -> &str {
@@ -160,6 +184,7 @@ impl Action {
             | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
             | Self::Cancel { session, .. }
+            | Self::RespondElicitation { session, .. }
             | Self::Respond { session, .. } => session,
         }
     }
@@ -173,6 +198,7 @@ impl Action {
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
             | Self::Cancel { revision, .. }
+            | Self::RespondElicitation { revision, .. }
             | Self::Respond { revision, .. } => Some(*revision),
         }
     }
@@ -190,7 +216,7 @@ struct State {
     closed: bool,
     next_request: u64,
     pending: Option<Prompt>,
-    answer: Option<bool>,
+    answer: Option<ApprovalResponse>,
     status: Option<String>,
     waiting_until: Option<i64>,
     reset_ms: Option<i64>,
@@ -479,8 +505,44 @@ impl TaskController {
                 state.cancelling = true;
                 if state.pending.as_ref().is_some_and(|p| !p.survives_cancel()) {
                     state.pending = None;
-                    state.answer = Some(false);
+                    state.answer = Some(ApprovalDecision::Cancel.into());
                 }
+                state.changed();
+                self.execution.shared.ready.notify_all();
+                return Ok(());
+            }
+            Action::RespondElicitation {
+                request_id,
+                decision,
+                content,
+                ..
+            } => {
+                let prompt = state
+                    .pending
+                    .as_ref()
+                    .context("This request has already been handled")?;
+                ensure!(
+                    prompt.kind == "mcp_elicitation"
+                        && prompt.id == request_id
+                        && state.answer.is_none(),
+                    "This form response belongs to another request"
+                );
+                ensure!(
+                    !state.cancelling,
+                    "A cancelled execution cannot be answered"
+                );
+                ensure!(
+                    serde_json::to_vec(&content)?.len() <= 256 * 1024,
+                    "The form response exceeds the input limit"
+                );
+                let decision = decision.into();
+                crate::providers::elicitation::validate(
+                    &prompt.detail["params"],
+                    decision,
+                    content.as_ref(),
+                )?;
+                state.pending = None;
+                state.answer = Some(ApprovalResponse { decision, content });
                 state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());
@@ -500,8 +562,26 @@ impl TaskController {
                     !state.cancelling || prompt.survives_cancel(),
                     "A cancelled execution cannot be approved"
                 );
+                if prompt.kind == "mcp_elicitation" {
+                    crate::providers::elicitation::validate(
+                        &prompt.detail["params"],
+                        if accept {
+                            ApprovalDecision::Approve
+                        } else {
+                            ApprovalDecision::Decline
+                        },
+                        None,
+                    )?;
+                }
                 state.pending = None;
-                state.answer = Some(accept);
+                state.answer = Some(
+                    if accept {
+                        ApprovalDecision::Approve
+                    } else {
+                        ApprovalDecision::Decline
+                    }
+                    .into(),
+                );
                 state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());
@@ -909,17 +989,7 @@ struct InputRequest {
     approval: Option<NativeApproval>,
 }
 impl InteractiveHost {
-    fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalDecision>> {
-        if self.delegated_tools {
-            let state = self.shared.state.lock().unwrap();
-            return Ok(Some(if state.closed || state.cancelling {
-                ApprovalDecision::Cancel
-            } else {
-                // The adapter still validates this exact live request, admitted
-                // call purpose, quota, pending messages and cancellation.
-                ApprovalDecision::Approve
-            }));
-        }
+    fn native_approval(&mut self, request: NativeApproval) -> Result<Option<ApprovalResponse>> {
         ensure!(
             self.input_request
                 .as_ref()
@@ -929,7 +999,11 @@ impl InteractiveHost {
         );
         let (kind, detail) = match &request {
             NativeApproval::Codex(r) => (
-                "codex_approval",
+                if r.method == "mcpServer/elicitation/request" {
+                    "mcp_elicitation"
+                } else {
+                    "codex_approval"
+                },
                 json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params}),
             ),
             NativeApproval::Claude(r) => (
@@ -941,20 +1015,14 @@ impl InteractiveHost {
                 json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
             ),
         };
-        let accepted = self.poll_request(kind, || Ok(detail))?;
+        let accepted = self.poll_response(kind, || Ok(detail))?;
         if let Some(input) = &mut self.input_request {
             input.approval = Some(request.clone());
         }
         if self.shared.state.lock().unwrap().cancelling {
-            return Ok(Some(ApprovalDecision::Cancel));
+            return Ok(Some(ApprovalDecision::Cancel.into()));
         }
-        Ok(accepted.map(|accepted| {
-            if accepted {
-                ApprovalDecision::Approve
-            } else {
-                ApprovalDecision::Decline
-            }
-        }))
+        Ok(accepted)
     }
     fn native_approval_resolved(&mut self, request: NativeApproval) -> Result<()> {
         if self
@@ -1012,6 +1080,16 @@ impl InteractiveHost {
         kind: &'static str,
         detail: impl FnOnce() -> Result<Value>,
     ) -> Result<Option<bool>> {
+        Ok(self
+            .poll_response(kind, detail)?
+            .map(|response| response.decision == ApprovalDecision::Approve))
+    }
+
+    fn poll_response(
+        &mut self,
+        kind: &'static str,
+        detail: impl FnOnce() -> Result<Value>,
+    ) -> Result<Option<ApprovalResponse>> {
         if self.input_request.is_none() {
             self.input_request = self.request(kind, detail()?)?.map(|id| InputRequest {
                 id,
@@ -1027,7 +1105,7 @@ impl InteractiveHost {
         );
         let mut state = self.shared.state.lock().unwrap();
         let answer = if state.closed || state.cancelling {
-            false
+            ApprovalDecision::Cancel.into()
         } else if let Some(answer) = state.answer.take() {
             answer
         } else {
@@ -1053,7 +1131,7 @@ impl InteractiveHost {
                 return Ok(false);
             }
             if let Some(answer) = state.answer.take() {
-                return Ok(answer);
+                return Ok(answer.decision == ApprovalDecision::Approve);
             }
             state = self.shared.ready.wait(state).unwrap();
         }
@@ -1089,7 +1167,7 @@ impl flow::Host for InteractiveHost {
             .into(),
         }))
     }
-    fn approval(&mut self, request: &NativeApproval) -> Result<Option<ApprovalDecision>> {
+    fn approval_response(&mut self, request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
         self.native_approval(request.clone())
     }
     fn approval_resolved(&mut self, request: &NativeApproval) -> Result<()> {
@@ -1103,6 +1181,7 @@ impl flow::Host for InteractiveHost {
             .extend(cleanup::command(command).as_object().unwrap().clone());
         let confirmed = self.ask("command_cleanup", detail)?;
         Ok(CommandStop {
+            scope: crate::StopScope::AllWriters,
             command_id: Some(command.id),
             external_writers_stopped: confirmed,
             detail: if confirmed {
@@ -1134,6 +1213,7 @@ impl flow::Host for InteractiveHost {
             return Ok(None);
         };
         Ok(Some(AgentStop {
+            scope: crate::StopScope::AllWriters,
             attempt_id: attempt.id,
             turn_id: turn.into(),
             external_writers_stopped: confirmed,

@@ -461,14 +461,15 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
     assert!(!host.runtime.has_active_work());
     let commands = host.store.commands(p.task.id)?;
     assert!(commands[0].stop.as_ref().unwrap().owned_processes_stopped);
-    assert!(!commands[0].stop.as_ref().unwrap().confirmed());
+    assert!(commands[0].stop.as_ref().unwrap().confirmed());
+    assert!(!commands[0].stop.as_ref().unwrap().external_writers_stopped);
     drop(host);
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!p.workspace.join("late-write").exists());
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
-    assert!(snapshot(&host)?.recovery.is_some());
+    assert!(snapshot(&host)?.recovery.is_none());
     assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
     Ok(())
 }
@@ -1121,21 +1122,13 @@ fn native_contract_matches_swift() -> Result<()> {
         host.dispatch(Request::ShutdownStatus {})?,
     );
     replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
-    let (cleanup_project, mut cleanup_host) = fixture()?;
-    command(&cleanup_project, &cleanup_host, "print('cleanup target')")?;
-    run(&mut cleanup_host)?;
-    let permission = wait(&cleanup_host, |s| s.pending.is_some())?;
-    respond(&mut cleanup_host, &permission)?;
-    let cleanup = wait(&cleanup_host, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_cleanup")
-    })?;
-    replies.insert(
-        "cleanup_prompt".into(),
-        serde_json::to_value(cleanup.pending.as_ref().unwrap())?,
-    );
-    cleanup_host.dispatch(Request::Shutdown {})?;
+    // Stored recovery prompts from older executions remain decodable.
+    replies.insert("cleanup_prompt".into(), serde_json::to_value(sitta_core::interactive::Prompt {
+        id: 42, kind: "command_cleanup", detail: serde_json::json!({
+            "targets":[{"command":"python3 -c \"print('cleanup target')\"", "working_directory":p.workspace, "truncated":false}],
+            "targets_omitted":false
+        })
+    })?);
     let (limit_project, mut limit_host) = fixture()?;
     limit_project.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut limit_host)?;
@@ -1205,7 +1198,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 79);
+    assert_eq!(requests.len(), 81);
     assert!(requests.iter().any(|r| matches!(r,
         Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
             == json!({"response_needed":"off","completed":"sound","failed":"silent"})
@@ -1361,6 +1354,20 @@ fn native_contract_matches_swift() -> Result<()> {
     let restored: RoleRevision =
         serde_json::from_value(replies["recommendation_restored"].clone())?;
     assert!(requests.iter().any(|r| matches!(r, Request::UpdateRole { definition, .. } if *definition == restored.definition)));
+    assert!(requests.iter().any(|r| matches!(r, Request::Action {
+        action: Action::RespondElicitation { decision: sitta_core::interactive::ElicitationDecision::Accept, content: Some(content), .. }, ..
+    } if content == &json!({"choice":"verify"}))));
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::RespondElicitation {
+                decision: sitta_core::interactive::ElicitationDecision::Cancel,
+                content: None,
+                ..
+            },
+            ..
+        }
+    )));
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -2533,47 +2540,33 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
 }
 
 #[test]
-fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
+fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<()> {
     let (p, mut host) = fixture()?;
     let model = host.settings.catalog[0].model.clone();
-    let team = host.store.default_team()?;
-    let roles = host.store.roles()?;
-    let lead = roles.iter().find(|r| r.definition.name == "Lead").unwrap();
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap();
     let home = host.dispatch(Request::Home { before: None })?;
-    let unavailable = &home["catalog"][0]["unavailable_efforts"][0];
-    assert_eq!(unavailable["value"], "ultra");
-    assert_eq!(unavailable["reason"], "uncontrolled_delegation");
-    for request in [
-        Request::CreateRole {
-            definition: RoleDefinition {
-                conversation: None,
-                name: "Unsupported".into(),
-                model: Some(model.clone()),
-                effort: Some("ultra".into()),
-                ..lead.definition.clone()
-            },
+    assert_eq!(home["catalog"][0]["unavailable_efforts"], json!([]));
+    let created: RoleRevision = serde_json::from_value(host.dispatch(Request::CreateRole {
+        definition: RoleDefinition {
+            name: "Platform effort".into(),
+            model: Some(model),
+            effort: Some("ultra".into()),
+            ..lead.definition
         },
-        Request::UpdateRole {
-            expected: lead.reference,
-            definition: RoleDefinition {
-                model: Some(model.clone()),
-                effort: Some("ultra".into()),
-                ..lead.definition.clone()
-            },
-        },
-    ] {
-        assert!(host.dispatch(request).is_err());
-        assert_eq!(host.store.default_team()?, team);
-        assert_eq!(host.store.roles()?, roles);
-    }
+    })?)?;
+    assert_eq!(created.definition.effort, Some("ultra".into()));
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let reopened = AppHost::open(p.root.path())?;
-    assert_eq!(reopened.store.default_team()?, team);
-    assert_eq!(
-        reopened.settings.catalog[0].unavailable_efforts[0].value,
-        "ultra"
+    assert!(
+        matches!(&reopened.settings.catalog[0].effort, EffortSupport::Levels(levels) if levels.iter().any(|v| v == "ultra"))
     );
+    assert_eq!(reopened.store.role_revision(created.reference)?, created);
     Ok(())
 }
 
@@ -2802,6 +2795,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
         attempt.ended_ms = Some(200);
         attempt.outcome = Some(outcome);
         attempt.stop = Some(StopEvidence {
+            scope: sitta_core::StopScope::AllWriters,
             provider_finished: true,
             owned_processes_stopped: true,
             external_writers_stopped: true,

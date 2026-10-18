@@ -487,15 +487,20 @@ fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();
     command(&p, &host, "print('cleanup target')")?;
+    let plan = p.root.path().join("codex/workflow.json");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    payload["wait_before_complete"] = json!(true);
+    fs::write(plan, serde_json::to_vec(&payload)?)?;
     run(&mut host)?;
-    let permission = wait(&host, |s| s.pending.is_some())?;
-    respond(&mut host, &permission)?;
-    wait(&host, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_cleanup")
-    })?;
+    wait(&host, |_| p.root.path().join("codex/turn-ready").exists())?;
+    p.mode(FixtureProvider::Codex, "unclean")?;
+    let release = p.root.path().join("codex/turn-release");
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        fs::write(release, "release").unwrap();
+    });
     host.dispatch(Request::Shutdown {})?;
+    writer.join().unwrap();
     drop(host);
     let mut host = AppHost::open(p.root.path())?;
     assert!(!host.runtime.has_active_work());

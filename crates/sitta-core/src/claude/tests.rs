@@ -1797,6 +1797,7 @@ fn additional_models_are_disabled_per_call_without_changing_user_settings() {
                 .confirm_native_stop(
                     &mut p.store,
                     &AgentStop {
+                        scope: crate::StopScope::AllWriters,
                         attempt_id: p.attempt.id,
                         turn_id: session.state.turn_id.clone().unwrap(),
                         external_writers_stopped: true,
@@ -1814,11 +1815,8 @@ fn additional_models_are_disabled_per_call_without_changing_user_settings() {
 }
 
 #[test]
-fn additional_models_still_enabled_are_rejected_with_feature_specific_errors() {
-    for (mode, feature) in [
-        ("advisor-still-enabled", "advisorModel"),
-        ("ultracode-still-enabled", "ultracode"),
-    ] {
+fn metadata_isolation_does_not_turn_auxiliary_models_into_a_native_ban() {
+    for mode in ["advisor-still-enabled", "ultracode-still-enabled"] {
         let mut p = Project::new();
         p.mode(mode);
         let error = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
@@ -1827,10 +1825,9 @@ fn additional_models_still_enabled_are_rejected_with_feature_specific_errors() {
             error.to_string().contains("settings isolation"),
             "{error:#}"
         );
-        let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains(feature), "{error:#}");
+        let mut native =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        native.abort(&mut p.store, Outcome::Cancelled).unwrap();
         assert!(!p.root.path().join("submitted").exists());
         assert!(!p.task.workspace.join("result.txt").exists());
     }
@@ -1977,9 +1974,8 @@ fn claude_fast_availability_is_scoped_to_each_advertised_model() {
     let probes = fs::read_to_string(p.root.path().join("metadata-models")).unwrap();
     assert_eq!(
         probes.lines().collect::<Vec<_>>(),
-        // The initial catalog query runs in the isolated native runtime; only
-        // these additional model-specific metadata probes use the fixture home.
-        ["opus-fast", "opus-blocked"]
+        // One catalog query and one probe for each advertised Fast model.
+        ["sonnet-model", "opus-fast", "opus-blocked"]
     );
     assert!(!p.root.path().join("session-launches").exists());
     assert!(!p.root.path().join("submitted").exists());
@@ -2167,4 +2163,124 @@ fn model_catalog_preserves_explicit_ids_and_isolates_bad_rows() {
     .unwrap();
     assert!(models.is_empty());
     assert_eq!(report.excluded[0].reason, Reason::InvalidMetadata);
+}
+
+fn fable_quota_reply(used: f64) -> Value {
+    let mut value = quota_reply(10., 20.);
+    value["subscription_type"] = json!("max");
+    value["rate_limits"]["limits"].as_array_mut().unwrap().push(json!({
+        "kind":"weekly_scoped","group":"weekly","percent":used,
+        "resets_at":"2099-01-01T00:00:00Z","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":false
+    }));
+    value["rate_limits"]["model_scoped"] =
+        json!([{"display_name":"Fable","utilization":used,"resets_at":"2099-01-01T00:00:00Z"}]);
+    value["rate_limits"]["weekly_scoped_shares"] = json!([{"limit_index":2,"used_percent_of_weekly":used/2.,"allowance_percent_of_weekly":50.}]);
+    value
+}
+
+#[test]
+fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() {
+    let p = Project::new();
+    let at = now().unwrap();
+    let mut assignment = p.attempt.assignment.clone();
+    assignment.model.model = "claude-fable-5-1".into();
+    let mut policy = p.policy.clone();
+    policy.models[0].model = assignment.model.clone();
+    let parse = |v: &Value| protocol::quota(&p.discovery.account, v, at).unwrap();
+    let q = parse(&fable_quota_reply(40.));
+    assert!(q.unsupported.is_empty());
+    q.authorize(&assignment, &policy, at).unwrap();
+    let q = parse(&fable_quota_reply(100.));
+    assert!(q
+        .authorize(&assignment, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
+    q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
+    let mut pro = fable_quota_reply(1.);
+    pro["subscription_type"] = json!("pro");
+    assert!(parse(&pro).authorize(&assignment, &policy, at).is_err());
+    let mut missing = q.clone();
+    missing.fable_weekly = None;
+    assert!(missing.authorize(&assignment, &policy, at).is_err());
+    let mut stale = q.clone();
+    stale.fable_weekly.as_mut().unwrap().observed_ms = 0;
+    assert!(stale.refresh_required(&assignment, &policy, at));
+    assert!(stale.authorize(&assignment, &policy, at).is_err());
+    let mut mismatch = q.clone();
+    mismatch.fable_weekly.as_mut().unwrap().resets_ms += 2000;
+    assert!(mismatch.authorize(&assignment, &policy, at).is_err());
+    mismatch
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+}
+
+#[test]
+fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
+    let at = now().unwrap();
+    let parse = |v: &Value| protocol::quota("fixture", v, at).unwrap();
+    let high = parse(&fable_quota_reply(95.));
+    let low = parse(&fable_quota_reply(4.));
+    assert_eq!(
+        low.clone()
+            .merge(Some(high.clone()), at)
+            .fable_weekly
+            .unwrap()
+            .used_percent,
+        95.
+    );
+    assert_eq!(
+        parse(&quota_reply(10., 20.))
+            .merge(Some(high.clone()), at)
+            .fable_weekly
+            .unwrap()
+            .used_percent,
+        95.
+    );
+    for pointer in [
+        "/rate_limits/model_scoped/0/utilization",
+        "/rate_limits/weekly_scoped_shares/0/limit_index",
+    ] {
+        let mut malformed = fable_quota_reply(4.);
+        *malformed.pointer_mut(pointer).unwrap() = json!(99);
+        assert!(protocol::quota("fixture", &malformed, at).is_err());
+    }
+    let mut unknown = fable_quota_reply(4.);
+    unknown["rate_limits"]["model_scoped"][0]["display_name"] = json!("Unknown");
+    assert!(!parse(&unknown).unsupported.is_empty());
+    let mut old = parse(&quota_reply(10., 20.));
+    old.unsupported = vec![
+        "limits.weekly_scoped".into(),
+        "model_scoped".into(),
+        "weekly_scoped_shares".into(),
+    ];
+    assert!(low
+        .clone()
+        .merge(Some(old.clone()), at)
+        .unsupported
+        .is_empty());
+    old.unsupported.push("unknown_meter".into());
+    assert_eq!(low.merge(Some(old), at).unsupported, vec!["unknown_meter"]);
+}
+
+#[test]
+fn native_hook_lifecycle_does_not_interrupt_startup_or_claim_termination() {
+    let mut p = Project::new();
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    for subtype in [
+        "hook_started",
+        "hook_progress",
+        "hook_response",
+        "informational",
+    ] {
+        s.handle(&mut p.store,json!({"type":"system","subtype":subtype,"session_id":s.state.session_id,"hook_id":"startup","hook_event":"SessionStart","stdout":"fixture","exit_code":0})).unwrap();
+    }
+    assert!(!s.state.external_writers_possible);
+    assert!(p
+        .store
+        .attempt(p.attempt.id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    assert!(s.state.settled_turn.is_none());
+    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
 }

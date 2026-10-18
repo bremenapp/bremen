@@ -94,6 +94,7 @@ def usage(n, tid=None):
     notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
       'tokenUsage':{'total':{'inputTokens':n,'outputTokens':n//10,'cachedInputTokens':n//5,'reasoningOutputTokens':n//20,'totalTokens':n+n//10},'last':{}}})
 background_processes = []
+child_status = {}
 def complete(state):
     global status
     status = 'idle'
@@ -164,13 +165,18 @@ def native_permission(plan, item, method):
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'
     (root/'native-approval-answer').write_text(json.dumps(answer))
-    if answer['result'].get('decision') != 'accept' and not answer['result'].get('permissions'):
+    if answer['result'].get('decision') != 'accept' and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
         item['status'] = 'declined'
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         return False
     return True
 
 def native_work(plan):
+    for item in plan.get('platform_items', []):
+        if item.get('tool') == 'spawnAgent':
+            for child in item.get('receiverThreadIds', []): child_status[child] = 'active'
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item | {'status':'completed'}})
     if plan.get("native_plan"):
         notify("turn/plan/updated", {"threadId":thread_id,"turnId":turn,"plan":plan["native_plan"]})
     if plan.get('progress'):
@@ -193,7 +199,7 @@ def native_work(plan):
                 'changes':[{'path':str(path.absolute()),'kind':{'type':'update'},'diff':''}]}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
         allowed = True
-        if thread_params.get('approvalPolicy') == 'untrusted':
+        if not plan.get('preapproved') and thread_params.get('approvalPolicy') == 'untrusted':
             allowed = native_permission(plan, item, 'item/fileChange/requestApproval')
             if allowed is None: return
         if allowed:
@@ -219,7 +225,7 @@ def native_work(plan):
         item = {'type':'commandExecution','id':turn+'-command-'+str(index),'status':'inProgress',
                 'command':shlex.join(command),'cwd':os.getcwd(),'aggregatedOutput':None,'exitCode':None}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
-        if plan.get('approval') or thread_params.get('approvalPolicy') == 'untrusted':
+        if not plan.get('preapproved') and (plan.get('approval') or thread_params.get('approvalPolicy') == 'untrusted'):
             allowed = native_permission(plan, item, 'item/commandExecution/requestApproval')
             if allowed is None: return
             if not allowed: continue
@@ -336,9 +342,9 @@ for line in sys.stdin:
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
     elif method in ['thread/start', 'thread/resume']:
-        thread_params = p
+        thread_params = dict(p, approvalPolicy=p.get("approvalPolicy", "untrusted"))
         selected_profile = permissions.get(p.get('permissions'), {})
-        thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'read-only')
+        thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = 'dynamicTools' not in p
         if native:
             ledger = root/'native-threads.json'
@@ -360,7 +366,7 @@ for line in sys.stdin:
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})
         reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
-          'approvalPolicy':p['approvalPolicy'], 'approvalsReviewer':'auto_review' if mode()=='changed-reviewer' else p.get('approvalsReviewer','user'), 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
+          'approvalPolicy':thread_params['approvalPolicy'], 'approvalsReviewer':'auto_review' if mode()=='changed-reviewer' else p.get('approvalsReviewer','user'), 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
           'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
         (root/'turn-params').write_text(json.dumps(p))
@@ -430,6 +436,8 @@ for line in sys.stdin:
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
         send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':{'path':str(path),'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else ('product tool' if mode()=='file-tool' else str(count)),'expected_sha256':expected}}})
     elif method == 'turn/interrupt':
+        if p['threadId'] in child_status:
+            child_status[p['threadId']] = 'idle'; (root/'child-interrupted').touch(); reply(i,{}); continue
         db = sqlite3.connect(root/'tasks.sqlite')
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
@@ -446,7 +454,9 @@ for line in sys.stdin:
         if active_backgrounds: Path('background-observed').touch()
         elif Path('background-process-exited').exists(): Path('background-empty-before-result').touch()
         reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else active_backgrounds,'nextCursor':None})
-    elif method == 'thread/read': reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
+    elif method == 'thread/read':
+        if p['threadId'] in child_status: reply(i, {'thread':{'id':p['threadId'],'status':{'type':child_status[p['threadId']]},'turns':[{'id':'child-turn'}]}})
+        else: reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
     else: send({'id':i,'error':{'code':-32601,'message':'unsupported fixture RPC'}})
 if mode() == 'late-usage': usage(350)
 if mode() == 'late-command': notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution','id':'late-command'}})

@@ -485,10 +485,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
     let crews = try decode(CrewsReply.self, "crews")
     let capability = crews.models.first!
-    precondition(capability.unavailable_efforts == [.init(value: "ultra", reason: .uncontrolledDelegation)])
-    precondition(!capability.effort.supports(.level("ultra")))
+    precondition(capability.unavailable_efforts.isEmpty)
+    precondition(capability.effort.supports(.level("ultra")))
     precondition(capability.effort.supports(.level("high")))
-    precondition(!capability.unavailable_efforts[0].reason.message.isEmpty)
     precondition(Set(crews.crews.map(\.id)).count == crews.crews.count)
     precondition(crews.crews.contains { $0.id == .role(1) })
     precondition(crews.crews.contains { $0.id == .team(1) })
@@ -568,7 +567,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let screenRole = try decode(RoleRevision.self, "computer_use_role")
     precondition(screenRole.definition.symbol == .cursor)
     precondition(screenRole.definition.requires_computer_use == true)
-    precondition(screenRole.tool_unavailability?.contains("Computer Use") == true)
+    precondition(screenRole.tool_unavailability == nil)
     let marker = try decode(TimelinePayload.self, "model_change_payload")
     precondition(marker == .taskModelChanged)
     let roundTrip = try JSONDecoder().decode(TimelinePayload.self, from: JSONEncoder().encode(marker))
@@ -660,6 +659,15 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
           action: .respond(
             session: snapshot.session, revision: snapshot.revision, request: prompt.id,
             accept: false))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id, action: .respondElicitation(session: snapshot.session,
+            revision: snapshot.revision, request: prompt.id, decision: .accept,
+            content: .object(["choice": .string("verify")])))),
+      requestJSON(
+        NativeRequests.Action(
+          task_id: id, action: .respondElicitation(session: snapshot.session,
+            revision: snapshot.revision, request: prompt.id, decision: .cancel, content: nil))),
       requestJSON(
         NativeRequests.Action(
           task_id: id, action: .cancel(session: snapshot.session, revision: snapshot.revision))),

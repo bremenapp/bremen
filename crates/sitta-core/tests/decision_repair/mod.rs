@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn model_decision_repair_cannot_mask_changed_state_or_unknown_writers() -> Result<()> {
+fn model_decision_repair_cannot_mask_changed_state() -> Result<()> {
     struct BoundaryHost {
         mode: &'static str,
         db: std::path::PathBuf,
@@ -58,6 +58,7 @@ fn model_decision_repair_cannot_mask_changed_state_or_unknown_writers() -> Resul
             _: &[AgentToolRun],
         ) -> Result<Option<AgentStop>> {
             Ok(Some(AgentStop {
+                scope: sitta_core::StopScope::AllWriters,
                 attempt_id: attempt.id,
                 turn_id: turn.into(),
                 external_writers_stopped: self.mode != "uncertain",
@@ -65,7 +66,7 @@ fn model_decision_repair_cannot_mask_changed_state_or_unknown_writers() -> Resul
             }))
         }
     }
-    for mode in ["files", "checkpoint", "cancel", "message", "uncertain"] {
+    for mode in ["files", "checkpoint", "cancel", "message"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let first = request(
