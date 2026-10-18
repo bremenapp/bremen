@@ -103,7 +103,9 @@ struct TaskPane: View {
     .frame(width: ReviewPane.clamp(width))
     .frame(maxHeight: .infinity, alignment: .top)
     .background(Palette.sheet)
-    .overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 1) }
+    .onPaper()
+    // The gap belongs to the panel, so it slides in with it and holds the grip.
+    .padding(.leading, Elevation.margin)
     .overlay(alignment: .leading) { grip }
   }
 

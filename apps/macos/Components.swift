@@ -67,8 +67,7 @@ private struct ModalHost: ViewModifier {
           // also fall from every field and fill inside it.
           card
             .background(
-              RoundedRectangle(cornerRadius: 12).fill(Palette.sheet)
-                .shadow(color: .black.opacity(0.16), radius: 20, y: 12))
+              RoundedRectangle(cornerRadius: 12).fill(Palette.sheet).elevation(.modal))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
             .transition(.scale(scale: 0.96).combined(with: .opacity))
             .onExitCommand { center.dismiss() }
@@ -169,8 +168,7 @@ struct SlidingSegments<Value: Hashable>: View {
             .padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: 24)
             .background {
               if on {
-                RoundedRectangle(cornerRadius: 6).fill(Palette.sheet)
-                  .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                RoundedRectangle(cornerRadius: 6).fill(Palette.sheet).elevation(.card)
                   .matchedGeometryEffect(id: "pill", in: pill)
               }
             }
@@ -514,12 +512,19 @@ struct DetailCard: View {
 // marks a reply the Lead is waiting for.
 extension View {
   func inputCard(emphasis: Bool = false) -> some View {
-    background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet))
-      .clipShape(RoundedRectangle(cornerRadius: 20))
+    clipShape(RoundedRectangle(cornerRadius: 20))
+      .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet).elevation(.floating))
       .overlay(
         RoundedRectangle(cornerRadius: 20).strokeBorder(
           emphasis ? Palette.black : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
-      .shadow(color: .black.opacity(0.1), radius: 14, y: 8)
+  }
+
+  // A screen laid on the window's paper, one level below the cards on it.
+  func onPaper() -> some View {
+    let shape = RoundedRectangle(cornerRadius: Elevation.radius, style: .continuous)
+    return clipShape(shape)
+      .background(shape.fill(Palette.sheet).elevation(.sheet))
+      .overlay(shape.strokeBorder(Palette.rule, lineWidth: 0.5))
   }
 }
 

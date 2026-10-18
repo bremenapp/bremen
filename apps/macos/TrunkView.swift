@@ -720,11 +720,11 @@ private struct CheckBlock: View {
       }
     }
     .frame(maxWidth: 600, alignment: .leading)
-    .background(Palette.checkBackground)
     .overlay(alignment: .leading) {
       if check.state == .failed { Rectangle().fill(Palette.checkFailureEdge).frame(width: 3) }
     }
     .clipShape(RoundedRectangle(cornerRadius: 10))
+    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.checkBackground).elevation(.card))
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.checkEdge))
   }
 

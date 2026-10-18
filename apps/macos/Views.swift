@@ -35,11 +35,12 @@ struct WorkspaceView: View {
           onboarded = true
           onboarding = false
         }
+        .onPaper().padding(Elevation.margin)
       } else {
         workspace
       }
     }
-    .background(Palette.sheet)
+    .background(Palette.paper)
     .ignoresSafeArea(.container, edges: .top)
     .onAppear(perform: decideOnboarding)
     .onChange(of: model.home?.clients.isEmpty) { _, _ in decideOnboarding() }
@@ -89,7 +90,7 @@ struct WorkspaceView: View {
   // Below this width the sidebar, a 440pt column and the changes pane no longer
   // fit together; an open pane folds the sidebar to its rail until the user asks.
   private static let column: CGFloat = 440
-  private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth
+  private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth + 2 * Elevation.margin
   private var sidebarShown: Bool {
     guard !sidebarHidden else { return false }
     guard width < Self.roomy, let id = model.selected, !newTask, !crewOpen, !showingTrash, !settingsOpen else {
@@ -118,8 +119,10 @@ struct WorkspaceView: View {
     GeometryReader { proxy in
       HStack(spacing: 0) {
         sidebar
-        screen
+        screen.padding(EdgeInsets(top: Elevation.margin, leading: 0, bottom: Elevation.margin, trailing: Elevation.margin))
       }
+      // The paper above the sheets still moves the window.
+      .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
       .onChange(of: proxy.size.width) { _, value in width = value }
@@ -174,13 +177,13 @@ struct WorkspaceView: View {
 
   @ViewBuilder private var screen: some View {
     if settingsOpen && !newTask {
-      SettingsScreen(model: model)
+      SettingsScreen(model: model).onPaper()
     } else if showingTrash && !newTask {
-      TrashScreen(model: model)
+      TrashScreen(model: model).onPaper()
     } else if crewOpen && !newTask {
-      CrewScreen(model: model)
+      CrewScreen(model: model).onPaper()
     } else if newTask || model.selected == nil {
-      NewTaskScreen(model: model, connect: openSettings) { newTask = false }
+      NewTaskScreen(model: model, connect: openSettings) { newTask = false }.onPaper()
     } else if let id = model.selected {
       HStack(spacing: 0) {
         VStack(spacing: 0) {
@@ -213,6 +216,7 @@ struct WorkspaceView: View {
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .background(Palette.sheet)
+        .onPaper()
         if paneBinding(id).wrappedValue {
           TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
             withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
@@ -223,11 +227,11 @@ struct WorkspaceView: View {
     }
   }
 
-  // The centre's width decides the column: the window less the sidebar and pane.
+  // The centre's width decides the column: the window less the sidebar, pane and margins.
   private func column(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
-    let pane: CGFloat = paneBinding(id).wrappedValue ? ReviewPane.clamp(paneWidth) : 0
-    return TrunkView.column(for: width - side - pane - 48)
+    let pane: CGFloat = paneBinding(id).wrappedValue ? ReviewPane.clamp(paneWidth) + Elevation.margin : 0
+    return TrunkView.column(for: width - side - pane - Elevation.margin - 48)
   }
   private func project(_ id: Int64) -> String {
     if model.isChat(id) { return "" }
