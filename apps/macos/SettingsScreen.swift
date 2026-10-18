@@ -202,6 +202,13 @@ private struct AccountRow: View {
   }
   private var name: String { client.label ?? "Default" }
 
+  // A version outside the tested list that passed Sitta's checks when it connected.
+  static func untested(_ compatibility: CLICompatibility) -> String {
+    let tested = compatibility.tested_versions.joined(separator: ", ")
+    return "Untested version. Required checks passed when this account connected."
+      + (tested.isEmpty ? "" : " Tested: \(tested).")
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 10) {
@@ -256,8 +263,13 @@ private struct AccountRow: View {
         withAnimation(Motion.ease) { details.toggle() }
       } label: {
         HStack(spacing: 6) {
-          Text(client.profile == nil ? "\(client.executable) · default login" : client.profile ?? "")
+          Text(([client.profile ?? client.executable, client.cli_version].compactMap { $0 }
+            + (client.profile == nil ? ["default login"] : [])).joined(separator: " · "))
             .font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
+          if let compatibility = client.compatibility, compatibility.status == .capabilitiesVerified {
+            Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint)
+              .tip(Self.untested(compatibility)).accessibilityLabel(Self.untested(compatibility))
+          }
           Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 7.5, weight: .semibold))
             .foregroundStyle(Palette.faint)
         }
