@@ -732,6 +732,16 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   // Rename changes this display name and catalog.account_label. Execution
   // identity, model choices, permissions, limits and saved history stay intact.
   var label: String? = nil
+  // Last successful connection, persisted per account and returned by HomeReply.
+  // These are historical results, not a live CLI probe or execution permission.
+  // Failed/cancelled connections retain them; older settings/hosts omit them.
+  // A successful credit-permission metadata refresh updates them with its catalog;
+  // disabling credits retains the last result without probing the CLI.
+  // Never infer verification from a version alone. Model recommendation reasons
+  // may use this account's version, e.g. "Not offered by your Codex CLI 0.153.4";
+  // when absent, omit the version. CLI change detection/rechecking belongs to core.
+  var cli_version: String? = nil
+  var compatibility: CLICompatibility? = nil
   // A profile without an account is a durable registration awaiting login.
   // It is never an executable model choice. No credential is included here.
 }
@@ -886,8 +896,8 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // English error naming the unverified capability and tested versions.
 // Older hosts omit compatibility; do not infer verification from cli_version.
 // Swift presentation is owned by the UI implementation, not this wire contract.
-struct CLICompatibility: Decodable, Sendable {
-  enum Status: String, Decodable, Sendable {
+struct CLICompatibility: Codable, Equatable, Sendable {
+  enum Status: String, Codable, Sendable {
     case testedVersion = "tested_version"
     case capabilitiesVerified = "capabilities_verified"
   }

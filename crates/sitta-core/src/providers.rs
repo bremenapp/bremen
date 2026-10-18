@@ -61,6 +61,11 @@ pub struct Client {
     pub profile: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Last accepted connection evidence; never an execution permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<CLICompatibility>,
 }
 
 /// Metadata-only connection progress. No stage starts a model turn.
@@ -83,6 +88,8 @@ impl Client {
             account: None,
             profile: None,
             label: None,
+            cli_version: None,
+            compatibility: None,
         }
     }
 

@@ -698,6 +698,40 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
 }
 
 #[test]
+fn credit_refresh_saves_connection_evidence_only_for_the_verified_account() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let account = first.account.as_deref().unwrap();
+    let second = register_second(&mut host, &first.executable, first.provider)?;
+    let second_before = serde_json::to_value(&second)?;
+    p.mode(FixtureProvider::Codex, "version-0.153.4")?;
+    let refreshed = host.set_account_credits(first.provider, account, true)?;
+    let clients = refreshed["clients"].as_array().unwrap();
+    let verified = clients.iter().find(|c| c["account"] == account).unwrap();
+    assert_eq!(verified["cli_version"], "0.153.4");
+    assert_eq!(verified["compatibility"]["status"], "capabilities_verified");
+    assert_eq!(
+        clients.iter().find(|c| c["account"] != account).unwrap(),
+        &second_before
+    );
+    let path = p.root.path().join("settings.json");
+    let saved = fs::read(&path)?;
+    let settings: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(settings["runtime"]["clients"], refreshed["clients"]);
+
+    p.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
+    assert!(host
+        .set_account_credits(first.provider, account, true)
+        .is_err());
+    assert_eq!(fs::read(&path)?, saved);
+    assert_eq!(host.home(None)?["clients"], refreshed["clients"]);
+    // Revocation works without discovery and retains the last successful result.
+    let revoked = host.set_account_credits(first.provider, account, false)?;
+    assert_eq!(revoked["clients"], refreshed["clients"]);
+    Ok(())
+}
+
+#[test]
 fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
     for (provider, fixture_provider, field) in [
         (
