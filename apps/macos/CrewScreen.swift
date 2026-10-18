@@ -459,12 +459,6 @@ private struct MemberLine: View {
           .padding(.leading, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
       }
       .buttonStyle(.plain).disabled(role == nil).accessibilityHint("Edit role")
-      .overlay(alignment: .trailing) {
-        if hover, let pick, let next = pick.model {
-          SuggestionChip(model: next, effort: pick.effort, sameModel: next == value.model) { useRecommended() }
-            .padding(.trailing, 8).disabled(model.busy)
-        }
-      }
       ModelCells(
         capabilities: model.crews?.models ?? [], role: member.name, value: value, base: base, speed: speed,
         disabled: model.busy || role == nil, recommended: pick, useRecommended: useRecommended, commit: commit)
@@ -481,9 +475,6 @@ private struct MemberLine: View {
 
   @ViewBuilder private var items: some View {
     Button("Edit role…", action: edit).disabled(role == nil)
-    if pick != nil {
-      Button("Use Recommended", action: useRecommended)
-    }
     if changed {
       Button("Reset to role defaults") { commit(base ?? value) }
     }
@@ -1364,35 +1355,6 @@ private extension View {
   // Inputs sit on a quiet fill without an outline.
   func boxed() -> some View {
     background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
-  }
-}
-
-// Hovering a crew row that differs from its recommendation: one click uses it.
-// It names only what would change, the model or just the effort.
-private struct SuggestionChip: View {
-  let model: ModelIdentity
-  let effort: Effort?
-  let sameModel: Bool
-  let action: () -> Void
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 5) {
-        Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold))
-        if sameModel {
-          Text(EffortText.text(effort) ?? "").lineLimit(1)
-        } else {
-          ProviderMark(provider: model.provider, size: 6)
-          Text(model.model).lineLimit(1)
-        }
-      }
-      .font(Typeface.text(12)).foregroundStyle(Palette.ink)
-      .padding(.horizontal, 8).frame(height: 24)
-      .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
-      .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.brand, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.tactile)
-    .tip("Use the recommended model").accessibilityLabel("Use recommended model \(model.model)")
   }
 }
 
