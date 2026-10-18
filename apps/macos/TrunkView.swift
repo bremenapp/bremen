@@ -37,12 +37,13 @@ struct TrunkView: View {
       }
     }
     let rest = items.dropFirst(opening.count)
+    let lastUser = items.last { if case .user = $0 { true } else { false } }?.id
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        ForEach(Array(opening)) { item in row(item) }
+        ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
         if !rest.isEmpty {
           VStack(alignment: .leading, spacing: 16) {
-            ForEach(Array(rest)) { item in row(item) }
+            ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
           }
           .background(alignment: .topLeading) {
             Rectangle().fill(Palette.trunk).frame(width: 2)
@@ -69,7 +70,7 @@ struct TrunkView: View {
     return Date() >= until && !known.contains(id)
   }
 
-  @ViewBuilder private func row(_ item: TrunkItem) -> some View {
+  @ViewBuilder private func row(_ item: TrunkItem, lastUser: String?) -> some View {
     switch item {
     case .gap(_, let text):
       HStack(spacing: 8) {
@@ -83,8 +84,8 @@ struct TrunkView: View {
           Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
       )
       .padding(.leading, Geometry.leadInset)
-    case .user(_, let text, let delivery):
-      UserBubble(text: text, delivery: delivery)
+    case .user(let id, let text, let delivery):
+      UserBubble(text: text, delivery: delivery, flight: id == lastUser ? UserBubble.flight(text) : "bubble-" + id)
     case .notice(_, let text):
       TrunkKnot(fill: Palette.sheet, edge: Palette.faint) {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -754,6 +755,9 @@ private struct CheckBlock: View {
 struct UserBubble: View {
   let text: String
   let delivery: String?
+  // The newest reply is where a chosen option or a delivered message lands.
+  var flight = "draft"
+  static func flight(_ text: String) -> String { "reply-" + text }
   var body: some View {
     VStack(alignment: .trailing, spacing: 4) {
       Text(text).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.black)
@@ -764,6 +768,7 @@ struct UserBubble: View {
             topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4,
             topTrailingRadius: 14
           ).fill(Palette.paper))
+        .flight(flight)
       if let delivery {
         Label(delivery, systemImage: "clock").font(Typeface.text(11)).foregroundStyle(Palette.fog)
           .labelStyle(.titleAndIcon)

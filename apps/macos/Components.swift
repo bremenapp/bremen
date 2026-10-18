@@ -520,9 +520,11 @@ extension View {
   }
 
   // A screen laid on the window's paper, one level below the cards on it.
-  func onPaper() -> some View {
+  // The task column and review panel scroll inside their own frames and leave
+  // the sheet unclipped, so the review capsule can fly between them.
+  func onPaper(clip: Bool = true) -> some View {
     let shape = RoundedRectangle(cornerRadius: Elevation.radius, style: .continuous)
-    return clipShape(shape)
+    return Group { if clip { clipShape(shape) } else { self } }
       .background(shape.fill(Palette.sheet).elevation(.sheet))
       .overlay(shape.strokeBorder(Palette.rule, lineWidth: 0.5))
   }

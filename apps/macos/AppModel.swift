@@ -412,7 +412,6 @@ final class AppModel: ObservableObject {
       else { return nil }
       return QueuedMessage(id: reference.id, text: message.text ?? row.detail, editable: message.editable)
     }
-    if waiting != queued { queued = waiting }
     let rows = timeline.rows
     var input = TrunkInput(
       task: timeline.task, rows: rows, chapters: timeline.chapters,
@@ -423,7 +422,16 @@ final class AppModel: ObservableObject {
     input.running = control?.running ?? false
     input.question = control?.question
     let items = TrunkBuilder.items(input)
-    if trunk != items { trunk = items }
+    // In an open thread, a message the Lead just received moves from the tray
+    // into the thread and a newly queued one rises into the tray. Other
+    // refreshes, including opening a task, do not animate.
+    let delivered = queued.first.map { first in !waiting.contains { $0.id == first.id } } ?? false
+    let motion = trunk.isEmpty ? nil : delivered ? Motion.spring : waiting.count > queued.count ? Motion.ease : nil
+    let publish = {
+      if waiting != self.queued { self.queued = waiting }
+      if self.trunk != items { self.trunk = items }
+    }
+    if let motion { withAnimation(motion, publish) } else { publish() }
   }
   private var currentChangesKey: String? {
     selected.map { "\($0)-\(timeline.changesRevision)" }
@@ -490,7 +498,15 @@ final class AppModel: ObservableObject {
       self.rebuildTrunk()
     }
   }
+  // An answer that clears the question flies from its option into the thread.
   private func applyView(_ value: TaskViewReply) {
+    if control?.question != nil, value.control.question == nil, !trunk.isEmpty {
+      withAnimation(Motion.spring) { applyViewNow(value) }
+    } else {
+      applyViewNow(value)
+    }
+  }
+  private func applyViewNow(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
     applyReport(value.report, revision: value.report_revision)
     guard !browsingHistory else { rebuildTrunk(); return }
