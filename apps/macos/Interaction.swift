@@ -136,3 +136,40 @@ private struct ToolTipView: NSViewRepresentable {
     if view.toolTip != text { view.toolTip = text }
   }
 }
+
+// A check that draws itself when it replaces another state on screen. The
+// first render, and Reduce Motion, show it already drawn.
+struct DrawnCheck: View {
+  var size: CGFloat = 11
+  var weight: CGFloat = 1.7
+  var color = Palette.ink
+  @State private var progress: CGFloat
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(size: CGFloat = 11, weight: CGFloat = 1.7, color: Color = Palette.ink, draws: Bool) {
+    self.size = size
+    self.weight = weight
+    self.color = color
+    _progress = State(initialValue: draws ? 0 : 1)
+  }
+
+  var body: some View {
+    Tick().trim(from: 0, to: progress)
+      .stroke(color, style: StrokeStyle(lineWidth: weight, lineCap: .round, lineJoin: .round))
+      .frame(width: size, height: size)
+      .onAppear {
+        guard progress < 1 else { return }
+        if reduceMotion { progress = 1 } else { withAnimation(Motion.ease.delay(0.06)) { progress = 1 } }
+      }
+  }
+
+  private struct Tick: Shape {
+    func path(in rect: CGRect) -> Path {
+      var p = Path()
+      p.move(to: CGPoint(x: rect.minX + rect.width * 0.1, y: rect.minY + rect.height * 0.53))
+      p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.39, y: rect.minY + rect.height * 0.8))
+      p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.92, y: rect.minY + rect.height * 0.2))
+      return p
+    }
+  }
+}

@@ -473,6 +473,10 @@ extension CLIConnectionProgress {
 
 private struct ConnectionSteps: View {
   let progress: CLIConnectionProgress
+  // After the first render, a finished step draws its check and the line to
+  // the next step fills in.
+  @State private var appeared = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private var steps: [(CLIConnectionProgress.Stage, String)] {
     let signing = progress.stage == .signingIn || progress.stages.contains(.signingIn)
       || progress.failed_stage == .signingIn
@@ -485,13 +489,21 @@ private struct ConnectionSteps: View {
   var body: some View {
     HStack(spacing: 6) {
       ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-        if index > 0 { Rectangle().fill(Palette.rule).frame(width: 12, height: 1) }
+        if index > 0 {
+          Rectangle().fill(Palette.rule).frame(width: 12, height: 1)
+            .overlay(alignment: .leading) {
+              Rectangle().fill(Palette.ink)
+                .scaleEffect(x: state(steps[index - 1].0) == 1 ? 1 : 0, anchor: .leading)
+            }
+        }
         HStack(spacing: 5) {
           mark(step.0)
           Text(step.1).font(Typeface.text(12)).foregroundStyle(tone(step.0))
         }
       }
     }
+    .animation(reduceMotion ? nil : Motion.spring, value: progress.stage)
+    .onAppear { appeared = true }
     .accessibilityElement(children: .combine)
   }
 
@@ -502,8 +514,8 @@ private struct ConnectionSteps: View {
   }
   @ViewBuilder private func mark(_ stage: CLIConnectionProgress.Stage) -> some View {
     switch state(stage) {
-    case 1: Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink).frame(width: 14)
-    case 2: WorkingDot()
+    case 1: DrawnCheck(size: 10, weight: 1.6, draws: appeared).frame(width: 14)
+    case 2: WorkingDot().transition(.scale(scale: 0.4).combined(with: .opacity))
     case 3: Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.red).frame(width: 14)
     default: Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 7, height: 7).frame(width: 14)
     }

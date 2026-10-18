@@ -52,6 +52,7 @@ struct NewTaskScreen: View {
   var connect: () -> Void = {}
   let created: () -> Void
   @State private var picking = false
+  @State private var launches = 0
   @FocusState private var focused: Bool
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -83,7 +84,7 @@ struct NewTaskScreen: View {
       ScreenBar()
       Spacer(minLength: 24)
       VStack(spacing: 14) {
-        Mascot(size: 64)
+        Mascot(size: 64, listening: model.newRequest.count, launches: launches)
         Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
           .kerning(-0.5)
         projectChip
@@ -301,6 +302,7 @@ struct NewTaskScreen: View {
 
   private func send() {
     guard let selection else { return }
+    launches += 1
     model.createTask(crew: selection) { created() }
   }
 
