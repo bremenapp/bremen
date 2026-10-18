@@ -578,7 +578,7 @@ struct StatusIcon: View {
   // unchanged polls do not animate.
   var body: some View {
     ZStack {
-      glyph.id(key).transition(.scale(scale: 0.4).combined(with: .opacity))
+      glyph.id(key).transition(.mark)
     }
     .animation(reduceMotion ? nil : Motion.spring, value: key)
   }

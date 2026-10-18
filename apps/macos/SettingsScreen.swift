@@ -530,7 +530,7 @@ private struct ConnectionSteps: View {
   @ViewBuilder private func mark(_ stage: CLIConnectionProgress.Stage) -> some View {
     switch state(stage) {
     case 1: DrawnCheck(size: 10, weight: 1.6, draws: appeared).frame(width: 14)
-    case 2: Spinner(size: 12).transition(.scale(scale: 0.4).combined(with: .opacity))
+    case 2: Spinner(size: 12).transition(.mark)
     case 3: Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.red).frame(width: 14)
     default: Circle().strokeBorder(Palette.fog, lineWidth: 1).frame(width: 7, height: 7).frame(width: 14)
     }
