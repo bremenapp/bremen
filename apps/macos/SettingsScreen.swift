@@ -1,9 +1,11 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 // Settings in the main window (canvas boards 26–29): one Providers page where
 // each account carries its connection, usage caps and its own extra
-// credits. First run shows the same list. Crews and roles live on the crew screen.
+// credits, then how task notifications arrive. First run shows the same
+// provider list. Crews and roles live on the crew screen.
 struct SettingsScreen: View {
   @ObservedObject var model: AppModel
   var body: some View {
@@ -17,6 +19,11 @@ struct SettingsScreen: View {
           ProvidersList(model: model)
           Text("At a cap, Sitta asks before starting new work. API billing is never used.")
             .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
+          if let notifications = model.home?.notifications {
+            Text("Notifications").font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
+              .padding(.top, 18)
+            NotificationSettings(model: model, preferences: notifications)
+          }
         }
         .frame(maxWidth: 680, alignment: .leading)
         .padding(EdgeInsets(top: 22, leading: 24, bottom: 32, trailing: 24))
@@ -572,5 +579,73 @@ private struct CreditsSwitch: View {
         .accessibilityLabel("Use extra credits for \(ProviderName.text(provider)) · \(label)")
     }
 
+  }
+}
+
+// How each kind of task change reaches the user. The tasks on screen in an
+// active window never notify; macOS can still turn all of them off.
+private struct NotificationSettings: View {
+  @ObservedObject var model: AppModel
+  let preferences: NotificationPreferences
+  @State private var blocked = false
+  private typealias Delivery = NotificationPreferences.Delivery
+  private let deliveries: [(value: Delivery, title: String)] = [(.off, "Off"), (.silent, "Silent"), (.sound, "Sound")]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      row("Waiting for you", help: "Questions, approvals, usage caps and stop checks", \.response_needed)
+      Divider().overlay(Palette.rule).padding(.horizontal, 14)
+      row("Finished", help: nil, \.completed)
+      Divider().overlay(Palette.rule).padding(.horizontal, 14)
+      row("Stopped on an error", help: nil, \.failed)
+      if blocked {
+        HStack(spacing: 8) {
+          Image(systemName: "bell.slash").font(.system(size: 11)).foregroundStyle(Palette.fog)
+          Text("Notifications for Sitta are off in macOS").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          Spacer()
+          SoftButton(title: "Open System Settings…") {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+          }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Palette.paper)
+      }
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 14))
+    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet).elevation(.card))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.rule))
+    .task { await readAuthorization() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      Task { await readAuthorization() }
+    }
+  }
+
+  private func row(_ title: String, help: String?, _ key: WritableKeyPath<NotificationPreferences, Delivery>) -> some View {
+    HStack(spacing: 12) {
+      Text(title).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
+        .help(help ?? "")
+      Spacer(minLength: 12)
+      SlidingSegments(
+        options: deliveries,
+        selection: Binding(
+          get: { preferences[keyPath: key] },
+          set: { value in
+            var next = preferences
+            next[keyPath: key] = value
+            model.setNotifications(next)
+          })
+      )
+      .frame(width: 210)
+    }
+    .padding(.horizontal, 14).frame(height: 48)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(title)
+  }
+
+  // A bare executable has no notification center; only a bundled app asks macOS.
+  private func readAuthorization() async {
+    guard Bundle.main.bundleIdentifier != nil else { return }
+    let settings = await UNUserNotificationCenter.current().notificationSettings()
+    blocked = settings.authorizationStatus == .denied
   }
 }
