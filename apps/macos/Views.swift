@@ -27,6 +27,7 @@ struct WorkspaceView: View {
   @State private var fullScreen = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
+  @Namespace private var flights
 
   var body: some View {
     Group {
@@ -129,6 +130,7 @@ struct WorkspaceView: View {
       }
       // The paper above the sheets still moves the window.
       .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
+      .environment(\.flights, flights)
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
       .onChange(of: proxy.size.width) { _, value in width = value }
@@ -221,8 +223,7 @@ struct WorkspaceView: View {
           .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
-        .background(Palette.sheet)
-        .onPaper()
+        .onPaper(clip: false)
         if paneBinding(id).wrappedValue {
           TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
             withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }

@@ -5,7 +5,7 @@ import SwiftUI
 // the task runs with. A black pill on the toolbar opens it; once open, the same
 // slots are the panel's tabs, so there is one control for both.
 
-enum PaneTab: String { case changes, checks, task }
+enum PaneTab: String, CaseIterable { case changes, checks, task }
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
@@ -37,6 +37,7 @@ enum ReviewPane {
 // The toolbar's way into the panel while it is closed: the diff total and a
 // red dot for a failed check, on the same black as Sitta's send button.
 struct ReviewLauncher: View {
+  static let flight = "review-tab"
   let facts: ReviewFacts
   let open: () -> Void
   var body: some View {
@@ -51,7 +52,7 @@ struct ReviewLauncher: View {
       }
       .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
       .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(Palette.Solid.fill))
+      .background(Capsule().fill(Palette.Solid.fill).flight(ReviewLauncher.flight))
       .contentShape(Capsule())
     }
     .buttonStyle(.tactile(.solid, radius: 14))
@@ -69,6 +70,9 @@ struct TaskPane: View {
   @Binding var width: Double
   let close: () -> Void
   @State private var dragStart: Double?
+  // The other tabs follow the selected one in, a beat apart.
+  @State private var settled = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let facts = ReviewFacts(model)
@@ -102,11 +106,11 @@ struct TaskPane: View {
     }
     .frame(width: ReviewPane.clamp(width))
     .frame(maxHeight: .infinity, alignment: .top)
-    .background(Palette.sheet)
-    .onPaper()
+    .onPaper(clip: false)
     // The gap belongs to the panel, so it slides in with it and holds the grip.
     .padding(.leading, Elevation.margin)
     .overlay(alignment: .leading) { grip }
+    .onAppear { settled = true }
   }
 
   // Dragging the left edge widens the panel; the width is remembered.
@@ -140,8 +144,12 @@ struct TaskPane: View {
       }
       .foregroundStyle(on ? Palette.Solid.text : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(on ? Palette.Solid.fill : .clear))
+      .background { if on { Capsule().fill(Palette.Solid.fill).flight(ReviewLauncher.flight) } }
       .contentShape(Capsule())
+      .opacity(on || settled ? 1 : 0)
+      .animation(
+        reduceMotion ? nil : Motion.ease.delay(0.12 + 0.04 * Double(PaneTab.allCases.firstIndex(of: value) ?? 0)),
+        value: settled)
     }
     .buttonStyle(.tactile(.ghost, radius: 14))
     .accessibilityAddTraits(on ? .isSelected : [])

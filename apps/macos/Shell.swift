@@ -164,8 +164,9 @@ struct Sidebar: View {
   // The collapsed sidebar: navigation and usage.
   private var rail: some View {
     VStack(spacing: 2) {
-      // The traffic lights, or in full screen room to center the toggle in the top row.
-      Color.clear.frame(height: fullScreen ? (Toolbar.height - 28) / 2 : Toolbar.height)
+      // The traffic lights; in full screen, room that centers the 28pt toggle in the top
+      // row, less the stack's 2pt spacing.
+      Color.clear.frame(height: fullScreen ? (Toolbar.height - 28) / 2 - 2 : Toolbar.height)
         .background(TitlebarBackground())
       SidebarToggle(hidden: true, toggle: toggle).padding(.bottom, 4)
       RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
@@ -996,7 +997,8 @@ struct TaskHeader: View {
         ReviewLauncher(facts: ReviewFacts(model)) {
           withAnimation(Motion.ease) { paneOpen = true }
         }
-        .transition(.scale(scale: 0.6, anchor: .trailing).combined(with: .opacity))
+        // Its capsule flies on as the panel's selected tab; only the content fades.
+        .transition(.opacity)
       }
     }
   }
@@ -1023,7 +1025,9 @@ struct Composer: View {
       if replying, let options = model.control?.question_options, !options.isEmpty {
         QuestionCard(model: model, question: question ?? "", options: options)
       }
-      if !model.queued.isEmpty { QueueTray(model: model) }
+      if !model.queued.isEmpty {
+        QueueTray(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
+      }
       field(replying: replying)
     }
   }
@@ -1139,6 +1143,7 @@ private struct QuestionCard: View {
       ForEach(Array(options.prefix(4).enumerated()), id: \.offset) { index, option in
         OptionRow(index: index + 1, option: option) { model.answer(option) }
           .disabled(!model.canAct)
+          .flight(UserBubble.flight(option.label))
       }
     }
     .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 22)
@@ -1205,6 +1210,7 @@ private struct QueueTray: View {
       HStack(spacing: 6) {
         Image(systemName: "clock").font(.system(size: 10))
         Text("Queued \(model.queued.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
+          .contentTransition(.numericText())
       }
       .foregroundStyle(Palette.fog)
       .accessibilityElement(children: .combine)
@@ -1212,6 +1218,9 @@ private struct QueueTray: View {
         Group {
           if editing == item.id { field(item) } else { line(item) }
         }
+        // Moves into the thread when the Lead receives it.
+        .flight(UserBubble.flight(item.text))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
         .padding(.leading, 16)
         .overlay(alignment: .leading) {
           RoundedRectangle(cornerRadius: 1).fill(Palette.rule)
