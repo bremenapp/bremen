@@ -118,6 +118,7 @@ final class FakeNative: NativeCalling {
     try await checkCreationRefreshRecovery()
     try await checkCreationRetryAfterQuitCancel()
     checkHiddenSettings()
+    checkRecommendationUndo()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -1451,4 +1452,45 @@ private func checkQueuedMessageEdits() {
   model.poll()
   native.reply("poll", received("", seq: 3, deleted: true))
   precondition(model.queued.isEmpty && model.trunk.isEmpty)
+}
+
+// Undo restores each role's previous override, or nil where it followed the
+// role, one request after another from the revision the previous reply returned.
+@MainActor
+private func checkRecommendationUndo() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  func team(_ revision: Int) -> JSON {
+    fixtureJSON(#"""
+      {"reference":{"id":2,"revision":\#(revision)},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+       "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
+       "roles":[{"id":"impl","definition":{"id":3,"revision":1},"name":"Implementation","instructions":"","conversation":null,
+         "kind":null,"symbol":"code","required":false,"inherits_role_model":true,"inherits_role_effort":true,
+         "effort_requires_selection":false,"execution":{"model":null,"effort":null}},
+        {"id":"ver","definition":{"id":4,"revision":1},"name":"Verification","instructions":"","conversation":null,
+         "kind":null,"symbol":"shield_check","required":false,"inherits_role_model":false,"inherits_role_effort":false,
+         "inherits_role_speed":true,"effort_requires_selection":false,
+         "execution":{"model":{"mode":"fixed","value":{"provider":"openai","account":"b","product":"codex","model":"gpt-6-astra"}},
+           "effort":{"mode":"fixed","value":{"kind":"level","value":"high"}},"speed":null}}],
+       "composition":"saved_team","runtime_models":null}}
+      """#)
+  }
+  let snapshot = try! JSONDecoder().decode(ExecutionSnapshot.self, from: JSONEncoder().encode(team(1)))
+  model.applyRecommendations(snapshot, roles: [3, 4])
+  let apply = native.reply("apply_role_recommendations", team(2))
+  precondition(apply["expected"]["revision"].int == 1 && apply["roles"] == fixtureJSON("[3,4]"))
+  precondition(model.recommendationUndo?.reference.revision == 2)
+  model.undoRecommendations()
+  precondition(model.recommendationUndo == nil)
+  let first = native.reply("set_role_execution", team(3))
+  precondition(first["expected"]["revision"].int == 2 && first["role"].int == 3)
+  precondition(first["model"] == .null && first["effort"] == .null)
+  let second = native.reply("set_role_execution", team(4))
+  precondition(second["expected"]["revision"].int == 3 && second["role"].int == 4)
+  precondition(second["model"]["model"].text == "gpt-6-astra" && second["effort"]["value"].text == "high")
+  precondition(second["speed"] == .null)
+  precondition(native.count("set_role_execution") == 0)
 }

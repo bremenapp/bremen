@@ -25,7 +25,8 @@ struct OnboardingScreen: View {
             }
           }
           section("Providers") { ProvidersList(model: model) }
-          section("Role models") { RoleModels(model: model) }
+          // The dots name the connected providers the recommendations come from.
+          section("Role models", providers: model.recommendations == nil ? [] : connected) { RoleModels(model: model) }
           HStack {
             Spacer()
             Button(action: done) {
@@ -48,9 +49,22 @@ struct OnboardingScreen: View {
     .onChange(of: model.home?.clients.count) { _, _ in model.loadCrews() }
   }
 
-  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+  private var connected: [String] {
+    var seen: [String] = []
+    for client in model.home?.clients ?? [] where client.account != nil && !seen.contains(client.provider) {
+      seen.append(client.provider)
+    }
+    return seen
+  }
+
+  private func section<Content: View>(
+    _ title: String, providers: [String] = [], @ViewBuilder content: () -> Content
+  ) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(title).font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
+      HStack(spacing: 8) {
+        Text(title).font(Typeface.text(20, .semibold)).kerning(-0.3).foregroundStyle(Palette.black)
+        ForEach(providers, id: \.self) { ProviderMark(provider: $0, size: 7) }
+      }
       content()
     }
   }
