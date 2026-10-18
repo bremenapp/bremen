@@ -1,6 +1,10 @@
 use super::*;
 
 fn configured(enabled: bool) -> Result<(Project, Models)> {
+    configured_with_override(enabled, false)
+}
+
+fn configured_with_override(enabled: bool, crew_override: bool) -> Result<(Project, Models)> {
     let mut p = Project::new()?;
     let models = setup(
         &mut p,
@@ -27,14 +31,15 @@ fn configured(enabled: bool) -> Result<(Project, Models)> {
     let mut definition = lead.definition;
     definition.model = Some(primary.model);
     definition.effort = Some(primary.effort);
-    definition.conversation = enabled.then_some(ConversationModel {
+    let conversation = ConversationModel {
         model: writer.model,
         effort: writer.effort,
-    });
+    };
+    definition.conversation = (enabled && !crew_override).then_some(conversation.clone());
     let lead = p
         .store
         .update_role(lead.reference, definition, &models.catalog)?;
-    let team = p.store.create_role_team(
+    let mut team = p.store.create_role_team(
         "Lead only",
         &[RoleBinding {
             model_unset: false,
@@ -47,6 +52,22 @@ fn configured(enabled: bool) -> Result<(Project, Models)> {
         None,
         &models.catalog,
     )?;
+    if crew_override {
+        team = p.store.set_role_conversation(
+            team.reference,
+            lead.reference.id,
+            Some(conversation),
+            &models.catalog,
+        )?;
+        if !enabled {
+            team = p.store.set_role_conversation(
+                team.reference,
+                lead.reference.id,
+                None,
+                &models.catalog,
+            )?;
+        }
+    }
     p.pin_fixture_team(team.reference)?;
     let request = flow::ModelRequest::configured(
         &team,
@@ -67,8 +88,8 @@ fn lead_response(p: &Project, action: flow::Action) -> Result<String> {
 
 #[test]
 fn unset_conversation_adds_no_call_and_enabled_prose_preserves_decision_evidence() -> Result<()> {
-    for enabled in [false, true] {
-        let (mut p, models) = configured(enabled)?;
+    for (enabled, crew_override) in [(false, false), (true, false), (true, true), (false, true)] {
+        let (mut p, models) = configured_with_override(enabled, crew_override)?;
         let text = lead_response(&p, lead_supervision::complete())?;
         let original: serde_json::Value = serde_json::from_str(&text)?;
         assert_eq!(

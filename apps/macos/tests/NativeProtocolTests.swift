@@ -521,6 +521,19 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(!effortOverride.config.roles[0].inherits_role_effort)
     precondition(effortOverride.config.effort(for: effortOverride.config.roles[0]) == .level("high"))
     precondition(inheritedTeam.config.effort(for: inheritedTeam.config.roles[0]) == .level("low"))
+    let conversationUnset = try decode(ExecutionSnapshot.self, "conversation_unset")
+    let conversationOverride = try decode(ExecutionSnapshot.self, "conversation_override")
+    let conversationReset = try decode(ExecutionSnapshot.self, "conversation_reset")
+    let conversationCleared = try decode(ExecutionSnapshot.self, "conversation_cleared")
+    precondition(conversationUnset.config.roles[0].conversation == nil)
+    precondition(conversationUnset.config.roles[0].inherits_role_conversation == true)
+    let repliesMember = conversationOverride.config.roles[0]
+    precondition(repliesMember.conversation?.effort == .level("low"))
+    precondition(repliesMember.inherits_role_conversation == false)
+    precondition(conversationReset.config.roles[0].conversation?.effort == .level("high"))
+    precondition(conversationReset.config.roles[0].inherits_role_conversation == true)
+    precondition(conversationCleared.config.roles[0].conversation == nil)
+    precondition(conversationCleared.config.roles[0].inherits_role_conversation == true)
     let taskExecution = try decode(ExecutionSnapshot.self, "task_execution")
     precondition(taskExecution.config.effort(for: taskExecution.config.roles[0]) == .level("high"))
     var blockedConfig = fixtures["effort_override"]!["config"]
@@ -650,6 +663,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil, speed: .fast)),
       requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: .fast)),
       requestJSON(NativeRequests.SetRoleSpeed(expected: inheritedTeam.reference, role: updatedRole.id, speed: nil)),
+      requestJSON(NativeRequests.SetRoleConversation(expected: conversationOverride.reference, role: repliesMember.definition!.id, conversation: repliesMember.conversation)),
+      requestJSON(NativeRequests.SetRoleConversation(expected: conversationOverride.reference, role: repliesMember.definition!.id, conversation: nil)),
       requestJSON(NativeRequests.TaskExecution(task_id: id, session: snapshot.session)),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .wait))),
       requestJSON(NativeRequests.Action(task_id: id, action: .answerLimit(session: limit.session, revision: limit.revision, workflow: limit.workflow_revision, choice: .continueTo100))),

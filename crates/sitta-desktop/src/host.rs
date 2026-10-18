@@ -152,6 +152,11 @@ pub(super) enum Request {
         role: i64,
         speed: Option<Speed>,
     },
+    SetRoleConversation {
+        expected: ExecutionRef,
+        role: i64,
+        conversation: Option<ConversationModel>,
+    },
     SetRoleExecution {
         expected: ExecutionRef,
         role: i64,
@@ -1808,6 +1813,14 @@ impl AppHost {
             } => self
                 .store
                 .set_role_speed(expected, role, speed, &self.settings.catalog)?
+                .display_value(),
+            Request::SetRoleConversation {
+                expected,
+                role,
+                conversation,
+            } => self
+                .store
+                .set_role_conversation(expected, role, conversation, &self.settings.catalog)?
                 .display_value(),
             Request::SetRoleExecution {
                 expected,

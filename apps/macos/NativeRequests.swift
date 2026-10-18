@@ -287,6 +287,14 @@ enum NativeRequests {
     let role: Int64
     let speed: Speed?
   }
+  struct SetRoleConversation: NativeRequest {
+    static let operation = "set_role_conversation"
+    typealias Reply = ExecutionSnapshot
+    let expected: ExecutionReference
+    let role: Int64
+    // Replies: nil removes the crew override and restores the Lead role value.
+    let conversation: ConversationModel?
+  }
   struct SetRoleExecution: NativeRequest {
     static let operation = "set_role_execution"
     typealias Reply = ExecutionSnapshot
