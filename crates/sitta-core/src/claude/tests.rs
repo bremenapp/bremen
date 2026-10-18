@@ -128,6 +128,48 @@ fn completed(s: &mut ClaudeAttempt, store: &mut Store) {
 }
 
 #[test]
+fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let exe = root.path().join("claude");
+    let script = SERVER.replace(
+        "for line in sys.stdin:",
+        "import subprocess\nchild = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n(root/'metadata-child.pid').write_text(str(child.pid))\nif mode() == 'probe-fails': sys.exit(1)\nfor line in sys.stdin:",
+    );
+    fs::write(&exe, script)?;
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+    let account = protocol::account(&json!({"account":{
+        "email":"test@example.invalid", "organization":"fixture-org",
+        "subscriptionType":"Claude Pro", "apiProvider":"firstParty", "apiKeySource":"none"
+    }}))?
+    .0;
+    for mode in ["", "probe-fails"] {
+        fs::write(root.path().join("mode"), mode)?;
+        let result = probe_fast_model(
+            &exe,
+            root.path(),
+            &account,
+            "fixture-model",
+            Some("low"),
+            None,
+            CLI_VERSION,
+        );
+        let pid: i32 = fs::read_to_string(root.path().join("metadata-child.pid"))?.parse()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let gone = unsafe { libc::kill(pid, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if !gone {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(gone, "metadata probe left child {pid} running");
+        assert_eq!(result.is_ok(), mode.is_empty(), "{result:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
     let launch = command(
         Path::new("/fixture/claude"),
@@ -1769,7 +1811,10 @@ fn additional_models_still_enabled_are_rejected_with_feature_specific_errors() {
         p.mode(mode);
         let error = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
             .unwrap_err();
-        assert!(error.to_string().contains(feature), "{error:#}");
+        assert!(
+            error.to_string().contains("settings isolation"),
+            "{error:#}"
+        );
         let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
             .err()
             .unwrap();
@@ -1920,7 +1965,9 @@ fn claude_fast_availability_is_scoped_to_each_advertised_model() {
     let probes = fs::read_to_string(p.root.path().join("metadata-models")).unwrap();
     assert_eq!(
         probes.lines().collect::<Vec<_>>(),
-        ["sonnet-model", "opus-fast", "opus-blocked"]
+        // The initial catalog query runs in the isolated native runtime; only
+        // these additional model-specific metadata probes use the fixture home.
+        ["opus-fast", "opus-blocked"]
     );
     assert!(!p.root.path().join("session-launches").exists());
     assert!(!p.root.path().join("submitted").exists());
@@ -2038,4 +2085,34 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
     assert_eq!(serde_json::to_value(&session.state).unwrap(), saved);
     tx.rollback().unwrap();
     assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn verified_untested_version_stops_when_cancellation_evidence_changes() {
+    let mut p = Project::with_speed("low", true, Speed::Standard, false, "version-2.1.300");
+    let mut session = p.connect();
+    assert_eq!(session.state.cli_version, "2.1.300");
+    session
+        .start_turn(&mut p.store, "exercise the verified protocol")
+        .unwrap();
+    completed(&mut session, &mut p.store);
+    p.mode("missing-cancel-receipt");
+    let error = session.close(&mut p.store).unwrap_err();
+    assert!(error.to_string().contains("queue cancellation"));
+    assert!(session.state.protocol_failed);
+    assert!(!session
+        .abort(&mut p.store, Outcome::Failed)
+        .unwrap()
+        .confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(p
+        .store
+        .start_attempt(
+            p.task.id,
+            p.attempt.assignment.clone(),
+            &p.policy,
+            &p.discovery.quota.observations,
+            "must remain blocked"
+        )
+        .is_err());
 }

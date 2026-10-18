@@ -1,6 +1,8 @@
 //! The supported CLI adapters and their shared application boundary.
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
+pub(crate) mod compatibility;
 mod inheritance;
+pub use compatibility::{CLICompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
 mod state;
 pub use inheritance::{InheritanceItem, InheritanceState};
@@ -133,18 +135,22 @@ impl Client {
         }
     }
 
-    pub fn validate_login_version(&self, version: &str) -> Result<()> {
+    pub fn validate_login_support(&self, version: &str, help: Result<String>) -> Result<()> {
+        let check = compatibility::Check::new(self.provider, version);
+        let help = check.require("subscription sign-in options", help)?;
         let supported = match self.provider {
-            Provider::Codex => crate::codex::CLI_VERSIONS,
-            Provider::Claude => &[crate::claude::CLI_VERSION],
-            Provider::Gemini => &[],
+            Provider::Codex => help.contains("--config") && help.contains("login"),
+            Provider::Claude => help.contains("--claudeai"),
+            Provider::Gemini => false,
         };
-        ensure!(
-            version.split_whitespace().any(|v| supported.contains(&v)),
-            "Account registration is unsupported in this CLI version. Supported version: {}",
-            supported.join(", ")
-        );
-        Ok(())
+        check.require(
+            "subscription sign-in options",
+            if supported {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("missing sign-in options"))
+            },
+        )
     }
 
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
@@ -226,9 +232,19 @@ impl Discovery {
     pub fn cli_version(&self) -> &str {
         match self {
             Self::Codex(d) => &d.cli_version,
-            Self::Claude(_) => crate::claude::CLI_VERSION,
-            Self::Gemini(_) => crate::gemini::CLI_VERSION,
+            Self::Claude(d) => &d.cli_version,
+            Self::Gemini(d) => &d.cli_version,
         }
+    }
+
+    /// Emitted only after every adapter check succeeds, including for tested releases.
+    pub fn compatibility(&self) -> CLICompatibility {
+        let provider = match self {
+            Self::Codex(_) => Provider::Codex,
+            Self::Claude(_) => Provider::Claude,
+            Self::Gemini(_) => Provider::Gemini,
+        };
+        provider.compatibility(self.cli_version())
     }
 
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {

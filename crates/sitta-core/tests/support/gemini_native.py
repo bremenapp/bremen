@@ -28,6 +28,7 @@ if '-p' in sys.argv and arg('-p') == '/hooks':
                     actions.append(value)
         hooks.append({'name': name, 'enabled': True, 'source': str(root / 'config/hooks.json'), 'actions': actions})
     if mode() == 'native-bad-hooks': hooks[0]['enabled'] = False
+    if mode().startswith('missing-hook-'): hooks[0]['actions'] = [a for a in hooks[0]['actions'] if a['event'] != mode().removeprefix('missing-hook-')]
     emit({'status': 'SUCCESS', 'num_turns': 0, 'command': {'name': 'hooks', 'data': {'hooks': hooks}}})
     sys.exit(0)
 
@@ -162,7 +163,12 @@ def subagent(m):
     if m != 'native-child-no-stop':
         hook({'executionNum': 0, 'fullyIdle': m != 'native-child-busy', 'terminationReason': 'NO_TOOL_CALL', 'error': ''}, child)
 
-emit({'event': 'init', 'conversation_id': session, 'init': {'model': 'gemini-fixture', 'agent': 'sitta', 'permission_mode': 'always-proceed', 'cwd': str(Path.cwd()), 'json_schema': schema}})
+emit({'event': 'init', 'conversation_id': session, 'init': {'model': 'other-model' if mode()=='wrong-stream-model' else 'gemini-fixture', 'agent': 'sitta', 'permission_mode': 'always-proceed', 'cwd': str(Path.cwd()), 'json_schema': schema}})
+if mode() == 'metadata-orphan':
+    child = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (root / 'tmp/metadata-child.pid').write_text(str(child.pid))
+    sys.exit(1)
+if mode()=='metadata-exit-fails': sys.exit(1)
 for line in sys.stdin:
     turn += 1
     total_turns += 1

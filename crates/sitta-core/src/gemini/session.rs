@@ -103,7 +103,11 @@ pub(super) fn save(store: &Store, profile: &Profile, state: &GeminiState) -> Res
     copy(&source, &directory(store).join(name), None)
 }
 
-pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<GeminiState>> {
+pub(super) fn previous(
+    store: &Store,
+    owner: &Attempt,
+    cli_version: &str,
+) -> Result<Option<GeminiState>> {
     if !owner.assignment.writes_workspace {
         return Ok(None);
     }
@@ -129,7 +133,7 @@ pub(super) fn previous(store: &Store, owner: &Attempt) -> Result<Option<GeminiSt
             s.native_tools
                 && s.session_digest.is_some()
                 && s.session_workspace.as_ref() == Some(&workspace)
-                && s.cli_version == CLI_VERSION
+                && s.cli_version == cli_version
                 && s.account == owner.assignment.model.account
                 && s.isolation_verified
                 && !s.protocol_failed

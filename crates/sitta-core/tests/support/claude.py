@@ -5,8 +5,12 @@ from datetime import datetime,timezone
 root=Path(__file__).parent
 state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
+fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
+fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.286'
 if '--version' in sys.argv:
- print('2.1.286 (Claude Code)');sys.exit(0)
+ print(fixture_version+' (Claude Code)');sys.exit(0)
+if '--help' in sys.argv:
+ print('auth login --claudeai');sys.exit(0)
 if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
  assert profile is not None
  (root/'login-profile').write_text(str(profile))
@@ -22,13 +26,9 @@ if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
 def account_identity():
  source = profile/'fixture-account' if profile else root/'fixture-account'
  return source.read_text() if source.exists() else 'test@example.invalid'
-quota_epoch_path=root/'quota-epoch'
-if not quota_epoch_path.exists():
- try:quota_epoch_path.write_text(str(int(time.time())))
- except PermissionError:
-  quota_epoch_path=state/'quota-epoch'
-  if not quota_epoch_path.exists():quota_epoch_path.write_text(str(int(time.time())))
-quota_epoch=int(quota_epoch_path.read_text())
+# The provider's reset times remain stable across isolated read-only probes.
+# Fixture creation sets this timestamp without requiring a CLI-side write.
+quota_epoch=int(Path(__file__).stat().st_mtime)
 resumed='--resume' in sys.argv
 session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
 persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
@@ -200,9 +200,9 @@ for line in sys.stdin:
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'default' if native else 'dontAsk','account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
- elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else '2.1.286'})
- elif name=='get_skills_dialog':reply(i,{'skills':[{'name':'sitta-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else ('default' if native else 'dontAsk'),'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+ elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
+ elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'sitta-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
  elif name=='get_settings':
   advisor=None if os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL')=='1' else settings.get('advisorModel')
@@ -222,7 +222,7 @@ for line in sys.stdin:
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':reply(i,{'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
- elif name=='mcp_status':reply(i,{'mcpServers':[] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
+ elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if active and mode()!='native-child-stop-ack':
@@ -231,7 +231,7 @@ for line in sys.stdin:
  elif name=='interrupt':
   if active:
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
-  reply(i,{'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
+  reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
   if mode()=='queued-cancel':active=False
   if active:
    if mode()=='cancel-file':tool()

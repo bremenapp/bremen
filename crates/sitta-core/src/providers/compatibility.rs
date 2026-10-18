@@ -1,0 +1,192 @@
+//! Connection evidence describes this executable, not a version-based grant.
+use super::Provider;
+use crate::{provider_io::JsonLines, supervisor::ProcessCommand};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatibilityStatus {
+    TestedVersion,
+    CapabilitiesVerified,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CLICompatibility {
+    pub status: CompatibilityStatus,
+    pub tested_versions: Vec<String>,
+}
+
+impl Provider {
+    pub fn tested_versions(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => crate::codex::CLI_VERSIONS,
+            Self::Claude => &[crate::claude::CLI_VERSION],
+            Self::Gemini => &[crate::gemini::CLI_VERSION],
+        }
+    }
+
+    pub(crate) fn compatibility(self, version: &str) -> CLICompatibility {
+        CLICompatibility {
+            status: if self.tested_versions().contains(&version) {
+                CompatibilityStatus::TestedVersion
+            } else {
+                CompatibilityStatus::CapabilitiesVerified
+            },
+            tested_versions: self.tested_versions().iter().map(|v| (*v).into()).collect(),
+        }
+    }
+}
+
+/// A deliberately bounded user-facing error: never append raw CLI output,
+/// account data, paths, or a transport error chain to the connection result.
+#[derive(Debug)]
+pub struct CompatibilityError {
+    pub version: String,
+    provider: Provider,
+    feature: &'static str,
+}
+impl std::fmt::Display for CompatibilityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self.provider {
+            Provider::Codex => "Codex",
+            Provider::Claude => "Claude Code",
+            Provider::Gemini => "Antigravity CLI",
+        };
+        write!(
+            f,
+            "{name} {} cannot connect because {} could not be verified; tested versions: {}.",
+            self.version,
+            self.feature,
+            self.provider.tested_versions().join(", ")
+        )
+    }
+}
+impl std::error::Error for CompatibilityError {}
+
+pub(crate) struct Check {
+    provider: Provider,
+    pub version: String,
+}
+impl Check {
+    pub fn new(provider: Provider, version: &str) -> Self {
+        Self {
+            provider,
+            version: version_token(version).unwrap_or("unknown").into(),
+        }
+    }
+
+    pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
+        result.map_err(|_| {
+            CompatibilityError {
+                provider: self.provider,
+                version: self.version.clone(),
+                feature,
+            }
+            .into()
+        })
+    }
+
+    pub fn version(provider: Provider, mut spec: ProcessCommand, workspace: &Path) -> Result<Self> {
+        spec.args = vec!["--version".into()];
+        let unknown = Self::new(provider, "unknown");
+        let output = unknown.require("CLI version metadata", output(spec, workspace))?;
+        let version = unknown.require(
+            "CLI version metadata",
+            version_token(&output).context("missing version"),
+        )?;
+        Ok(Self::new(provider, version))
+    }
+}
+
+pub(crate) fn version_token(text: &str) -> Option<&str> {
+    text.split_whitespace().find(|token| {
+        token.len() <= 80
+            && token.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && token.bytes().filter(|b| *b == b'.').count() >= 2
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    })
+}
+
+struct Process(Option<Child>);
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if crate::supervisor::peek_exit(&child).is_ok() {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+/// Only explicit metadata subcommands use this helper; input is always closed.
+/// Bound pipes, output and elapsed time even when the CLI fails before a handshake.
+pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(spec.args)
+        .envs(spec.env)
+        .current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for key in spec.env_remove {
+        command.env_remove(key);
+    }
+    let mut process = Process(Some(command.spawn()?));
+    let child = process.0.as_mut().unwrap();
+    let mut wire = JsonLines::new(
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+    )?;
+    wire.read_text_lines();
+    wire.close_input();
+    let deadline = Instant::now() + crate::provider_io::RPC_WAIT;
+    let mut output = String::new();
+    loop {
+        match wire.next(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(line)) => {
+                let line = line.as_str().context("invalid metadata line")?;
+                ensure!(
+                    output.len() + line.len() < 64 * 1024,
+                    "metadata output too large"
+                );
+                output.push_str(line);
+                output.push('\n');
+            }
+            Ok(None) => {}
+            Err(_) if wire.output_closed() => break,
+            Err(error) => return Err(error),
+        }
+        ensure!(Instant::now() < deadline, "metadata timed out");
+    }
+    loop {
+        let child = process.0.as_ref().unwrap();
+        if let Some(status) = crate::supervisor::peek_exit(child)? {
+            ensure!(status.success(), "metadata command failed");
+            if crate::supervisor::utility_group_stopped(child)? {
+                process.0.as_mut().unwrap().wait()?;
+                break;
+            }
+        }
+        ensure!(Instant::now() < deadline, "metadata exit timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    process.0.take();
+    Ok(output)
+}

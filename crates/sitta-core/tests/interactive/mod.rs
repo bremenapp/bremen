@@ -1553,11 +1553,17 @@ fn missing_codex_runtime_is_visible_before_attempt_admission() -> Result<()> {
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
     let stopped = wait(&c, &p, |s| !s.running)?;
-    assert!(stopped
-        .status
-        .as_deref()
-        .unwrap_or("")
-        .contains("codex-code-mode-host is missing"));
+    let reason = stopped.status.as_deref().unwrap_or("");
+    assert!(reason.contains("Codex 0.159.2 cannot connect"), "{reason}");
+    assert!(
+        reason.contains("code-mode host handshake and runtime identity"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("tested versions: 0.159.0, 0.159.2"),
+        "{reason}"
+    );
+    assert!(!reason.contains("codex-code-mode-host is missing"));
     assert!(stopped.recovery.is_none());
     assert!(stopped.pending.is_none());
     assert!(p.store.report(p.task.id)?.attempts.is_empty());

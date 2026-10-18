@@ -35,7 +35,7 @@ const STOP_POLL: Duration = Duration::from_millis(20);
 
 /// Constructed by trusted execution code, not deserialized from a model response.
 /// The supervisor owns cwd, stdio and pre-exec setup. No shell is added implicitly.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ProcessCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -356,6 +356,31 @@ pub fn utility_group_stopped(child: &Child) -> Result<bool> {
     let pgid = child.id() as i32;
     // The terminal child is still unreaped, so its PID cannot be reused.
     group_stopped(pgid, &group(pgid)?, Some(pgid))
+}
+
+/// Stop an owned utility group and reap its leader only after termination is
+/// confirmed. On failure the caller retains the child and its ownership anchor.
+pub fn stop_utility_child(child: &mut Child) -> Result<()> {
+    if !utility_group_stopped(child)? {
+        let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            // XNU can deny the signal as the last live group member exits.
+            if error.raw_os_error() != Some(libc::ESRCH) && !utility_group_stopped(child)? {
+                return Err(error).context("Could not stop the CLI process");
+            }
+        }
+        let deadline = Instant::now() + KILL_WAIT;
+        while !utility_group_stopped(child)? {
+            ensure!(
+                Instant::now() < deadline,
+                "Could not confirm CLI process group termination"
+            );
+            thread::sleep(STOP_POLL);
+        }
+    }
+    child.wait().context("Could not reap the CLI process")?;
+    Ok(())
 }
 
 /// Negative evidence only: these hints never establish that a command stopped.

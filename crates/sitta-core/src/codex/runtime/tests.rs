@@ -86,6 +86,13 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
             .unwrap_or_else(|e| panic!("{mode}: {e}; handshake: {result:?}"))
             .parse()
             .unwrap();
+        if result.is_ok() {
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                -1,
+                "successful handshake must reap the host"
+            );
+        }
         let deadline = Instant::now() + Duration::from_secs(3);
         while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));

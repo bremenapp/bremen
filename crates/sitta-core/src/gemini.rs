@@ -153,6 +153,7 @@ fn file_results(mut replies: Vec<Value>) -> Result<String> {
 }
 #[derive(Clone, Debug)]
 pub struct GeminiDiscovery {
+    pub(crate) cli_version: String,
     executable: PathBuf,
     pub account: String,
     pub models: Vec<String>,
@@ -188,19 +189,68 @@ impl GeminiDiscovery {
         allow_credits: bool,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
-        let profile = Profile::with_credits(executable, allow_credits)?;
-        profile.verify_version()?;
-        let (account, settings) = profile.metadata("config")?;
-        protocol::settings_with_credits(&settings, false, allow_credits)?;
+        use crate::providers::{compatibility::Check, Provider};
+        let mut profile = Profile::with_credits(executable, allow_credits)?;
+        let cli_version = Check::new(Provider::Gemini, "unknown")
+            .require("CLI version metadata", profile.version())?;
+        let check = Check::new(Provider::Gemini, &cli_version);
+        let (account, settings) = check.require(
+            "subscription account identity and configuration metadata",
+            profile.metadata("config"),
+        )?;
+        check.require(
+            "subscription billing and settings isolation",
+            protocol::settings_with_credits(&settings, false, allow_credits),
+        )?;
         let settings_at = now()?;
         progress(crate::providers::ConnectionStage::LoadingModels);
-        let (model_account, models) = profile.models()?;
-        ensure!(
-            model_account == account,
-            "The Antigravity account changed while querying models"
-        );
-        let quota = read_usage(store, &profile, &account, settings_at)?;
+        let (model_account, models) =
+            check.require("account-bound model catalog", profile.models())?;
+        check.require(
+            "stable account identity",
+            if model_account == account {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("account changed"))
+            },
+        )?;
+        let quota = check.require(
+            "subscription usage and billing evidence",
+            read_usage(store, &profile, &account, settings_at),
+        )?;
+        let workspace = profile.cwd.clone();
+        let _bridge = check.require(
+            "per-tool approval, completion and Stop hooks",
+            profile.enable_native(
+                &workspace,
+                false,
+                None,
+                &account,
+                "Read-only metadata verification",
+            ),
+        )?;
+        let (native_account, settings) = check.require(
+            "native settings and account identity",
+            profile.metadata("config"),
+        )?;
+        check.require(
+            "native subscription billing and settings isolation",
+            protocol::settings_with_credits(&settings, true, allow_credits),
+        )?;
+        check.require(
+            "stable account identity",
+            if native_account == account {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("account changed"))
+            },
+        )?;
+        check.require(
+            "stream initialization and process exit",
+            profile.verify_stream(&models[0], &account),
+        )?;
         Ok(Self {
+            cli_version: check.version,
             executable: executable.canonicalize()?,
             account,
             models,
@@ -245,7 +295,7 @@ impl GeminiAttempt {
     ) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = if native_tools {
-            session::previous(store, &attempt)?
+            session::previous(store, &attempt, &discovery.cli_version)?
         } else {
             None
         };
@@ -265,7 +315,10 @@ impl GeminiAttempt {
                 &assignment.model.account,
             ),
         )?;
-        profile.verify_version()?;
+        ensure!(
+            profile.version()? == discovery.cli_version,
+            "Antigravity changed after capability verification; reconnect the CLI"
+        );
         if let Some(state) = &previous {
             session::restore(store, &profile, state)?;
         }
@@ -342,7 +395,7 @@ impl GeminiAttempt {
             policy,
             state: GeminiState {
                 attempt_id: id,
-                cli_version: CLI_VERSION.into(),
+                cli_version: discovery.cli_version.clone(),
                 account: discovery.account.clone(),
                 session_id: String::new(),
                 turn_status: None,

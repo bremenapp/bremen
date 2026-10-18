@@ -738,7 +738,10 @@ impl AppHost {
         self.view = None;
         self.runtime = replacement;
         self.settings = next;
-        Ok(json!({ "home": self.home(None)?, "observations": observations }))
+        Ok(
+            json!({ "home": self.home(None)?, "observations": observations,
+            "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility() }),
+        )
     }
 
     fn bind_client(
@@ -1066,9 +1069,11 @@ impl AppHost {
             return;
         };
         let mut version = None;
+        let mut compatibility = None;
         let result = result.and_then(|connected| {
             ensure!(!self.connection.cancelled(), "Account connection cancelled");
             version = Some(connected.discovery.cli_version().to_owned());
+            compatibility = Some(connected.discovery.compatibility());
             ensure!(
                 connected.pending.policy_revision == self.settings.runtime.policy.revision,
                 "Usage or billing settings changed during verification. Connect again."
@@ -1085,7 +1090,7 @@ impl AppHost {
                 .map(drop)
             }
         });
-        self.connection.finish(&result, version);
+        self.connection.finish(&result, version, compatibility);
     }
 
     fn set_account_credits(

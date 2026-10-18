@@ -55,6 +55,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = GeminiDiscovery {
+        cli_version: CLI_VERSION.into(),
         executable: root.path().join("must-not-launch"),
         account: a.model.account.clone(),
         models: vec![a.model.model.clone()],
@@ -87,6 +88,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = GeminiDiscovery {
+            cli_version: CLI_VERSION.into(),
             executable: root.path().join("must-not-launch"),
             account: a.model.account.clone(),
             models: vec![a.model.model.clone()],
@@ -169,6 +171,19 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
 fn subscription_identity_is_hashed_and_auth_changes_fail_closed() {
     let line = b"I1001 14:19:15.123456       1 server_oauth.go:198] applyAuthResult: email=Test@example.invalid, authMethod=consumer, quotaProject=";
     let v = protocol::diagnostic(line).unwrap().unwrap();
+    let moved = String::from_utf8(line.to_vec())
+        .unwrap()
+        .replace(":198]", ":224]");
+    assert_eq!(
+        protocol::diagnostic(moved.as_bytes()).unwrap(),
+        Some(v.clone())
+    );
+    for location in ["", "unknown", "224 other.go:12"] {
+        assert!(
+            protocol::diagnostic(moved.replace(":224]", &format!(":{location}]")).as_bytes())
+                .is_err()
+        );
+    }
     assert!(!v.to_string().contains("example"));
     assert_eq!(v["account"].as_str().unwrap().len(), 64);
     assert!(protocol::diagnostic(b"unrelated model diagnostics")
@@ -1014,6 +1029,38 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
 }
 
 use crate::test_support as provider_fixture;
+
+#[test]
+fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
+    use provider_fixture::{Project, Provider};
+    let p = Project::new()?;
+    let client = p.fixture(Provider::Gemini)?;
+    let mut profile = Profile::new(&client.executable)?;
+    let (account, _) = profile.metadata("config")?;
+    let workspace = profile.cwd.clone();
+    let _bridge = profile.enable_native(&workspace, false, None, &account, "Inspect metadata")?;
+    p.mode(Provider::Gemini, "metadata-orphan")?;
+    assert!(profile.verify_stream("gemini-fixture", &account).is_err());
+    let pid: i32 = fs::read_to_string(profile.root.join("tmp/metadata-child.pid"))?.parse()?;
+    struct ChildCleanup(i32);
+    impl Drop for ChildCleanup {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+    let cleanup = ChildCleanup(pid);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let gone = unsafe { libc::kill(pid, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if gone {
+        std::mem::forget(cleanup);
+    }
+    assert!(gone, "rejected metadata left child {pid} running");
+    Ok(())
+}
 
 #[test]
 fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {

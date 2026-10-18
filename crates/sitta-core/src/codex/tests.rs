@@ -61,7 +61,8 @@ fn subagent_isolation_is_required_before_starting_a_thread() {
             "agents-null",
             "agents-invalid",
         ] {
-            let mut p = Project::new(mode);
+            let mut p = Project::new("normal");
+            p.mode(mode);
             let connected = if native {
                 CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
             } else {
@@ -252,30 +253,20 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
 }
 
 #[test]
-fn validated_patch_version_is_recorded_and_other_patches_remain_blocked() {
-    for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3"] {
+fn verified_capabilities_accept_tested_and_untested_versions() {
+    for version in ["0.159.0", "0.159.2", "0.159.1", "0.159.3", "0.153.4"] {
         let mut p = Project::new("normal");
         p.mode(&format!("version-{version}"));
-        let connected = CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery);
-        if matches!(version, "0.159.0" | "0.159.2") {
-            let mut session = connected.unwrap();
-            assert_eq!(session.state().cli_version, version);
-            assert_eq!(
-                CodexAttempt::saved(&p.store, p.attempt.id)
-                    .unwrap()
-                    .unwrap()
-                    .cli_version,
-                version
-            );
-            session
-                .start_turn(&mut p.store, "exercise the validated protocol")
-                .unwrap();
-            completed(&mut session, &mut p.store);
-            assert!(session.close(&mut p.store).unwrap().confirmed());
-        } else {
-            assert!(connected.is_err());
-            assert!(!p.root.path().join("turn-requests").exists());
-        }
+        let discovery =
+            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
+        assert_eq!(discovery.cli_version, version);
+        let mut session = CodexAttempt::connect(&mut p.store, p.attempt.id, &discovery).unwrap();
+        assert_eq!(session.state().cli_version, version);
+        session
+            .start_turn(&mut p.store, "exercise the verified protocol")
+            .unwrap();
+        completed(&mut session, &mut p.store);
+        assert!(session.close(&mut p.store).unwrap().confirmed());
     }
 }
 
@@ -1863,7 +1854,7 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     let host = p.root.path().join("codex-code-mode-host");
     fs::remove_file(&host).unwrap();
     let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
-    assert!(format!("{error:#}").contains("codex-code-mode-host is missing"));
+    assert!(format!("{error:#}").contains("code-mode host handshake and runtime identity"));
     assert!(CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
     assert!(!p.root.path().join("turn-requests").exists());
     assert!(!p.root.path().join("thread-requests").exists());
@@ -1872,7 +1863,7 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     assert!(error.to_string().contains("0.159.3"));
     assert!(error
         .to_string()
-        .contains("Supported version: 0.159.0, 0.159.2"));
+        .contains("tested versions: 0.159.0, 0.159.2"));
 }
 
 #[test]
@@ -1890,7 +1881,7 @@ fn live_runtime_preflight_without_model_calls() {
     fs::hard_link(&executable, &isolated).unwrap();
     let error = CodexDiscovery::read(&mut store, &isolated, root.path()).unwrap_err();
     assert!(
-        format!("{error:#}").contains("codex-code-mode-host is missing"),
+        format!("{error:#}").contains("code-mode host handshake and runtime identity"),
         "{error:#}"
     );
     println!("Complete installed runtime passed; isolated CLI without host blocked before account/model discovery.");
@@ -2649,4 +2640,21 @@ fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
         .authorize(&p.attempt.assignment, &policy, at)
         .unwrap_err()
         .is::<QuotaLimitReached>());
+}
+
+#[test]
+fn changed_approval_reviewer_is_rejected_before_model_input() {
+    let mut p = Project::new("normal");
+    p.mode("changed-reviewer");
+    let error = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("native approval policy"));
+    assert!(!p.root.path().join("turn-requests").exists());
+    assert!(
+        !CodexAttempt::saved(&p.store, p.attempt.id)
+            .unwrap()
+            .unwrap()
+            .isolation_verified
+    );
 }
