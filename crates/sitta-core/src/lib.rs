@@ -58,6 +58,8 @@ mod provider_io;
 pub mod providers;
 #[cfg(target_os = "macos")]
 pub mod publication;
+#[cfg(target_os = "macos")]
+pub mod recommendations;
 mod report;
 mod roles;
 mod selection;

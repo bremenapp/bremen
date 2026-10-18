@@ -106,6 +106,7 @@ fn tokens<'a>(report: &'a TaskReport, provider: &str) -> &'a TokenSubtotal {
 fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinations() {
     let selected = model("primary");
     let catalog = vec![ModelCapabilities {
+        default_effort: None,
         speeds: Default::default(),
         unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
@@ -160,6 +161,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         );
     }
     let model_defined = vec![ModelCapabilities {
+        default_effort: None,
         speeds: Default::default(),
         unavailable_speeds: Default::default(),
         unavailable_efforts: Vec::new(),
@@ -194,6 +196,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         vec![],
         vec![catalog[0].clone(), catalog[0].clone()],
         vec![ModelCapabilities {
+            default_effort: None,
             speeds: Default::default(),
             unavailable_speeds: Default::default(),
             unavailable_efforts: Vec::new(),
@@ -223,6 +226,7 @@ fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
             Effort::Level("high".into()),
             "Sitta selected high effort for the requested diagnosis",
             &[ModelCapabilities {
+                default_effort: None,
                 speeds: Default::default(),
                 unavailable_speeds: Default::default(),
                 unavailable_efforts: Vec::new(),

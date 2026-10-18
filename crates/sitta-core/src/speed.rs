@@ -157,6 +157,7 @@ mod tests {
             model: "test".into(),
         };
         let capability = ModelCapabilities {
+            default_effort: None,
             model: model.clone(),
             effort: EffortSupport::Levels(vec!["high".into()]),
             unavailable_efforts: vec![],

@@ -300,6 +300,7 @@ for line in sys.stdin:
             (root/'models-ready').touch()
             while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
+        if mode()=='recommendation-models':row['model']='gpt-6.1-sol'
         if mode()=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
         if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
         if mode().startswith('catalog-cursor-') and not p.get('cursor'):

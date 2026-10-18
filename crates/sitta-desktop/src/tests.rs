@@ -8,6 +8,8 @@ use support::{Project, Provider as FixtureProvider};
 mod accounts;
 #[path = "notification_tests.rs"]
 mod notifications;
+#[path = "recommendation_tests.rs"]
+mod recommendations;
 
 fn fixture() -> Result<(Project, AppHost)> {
     let mut p = Project::new()?;
@@ -1054,6 +1056,7 @@ fn native_contract_matches_swift() -> Result<()> {
         runtime_check_connection_result(true)?,
     );
     replies.extend(synchronous_catalog_replies()?);
+    replies.extend(recommendations::contract_replies()?);
 
     replies.insert("view".into(), host.current(None, None)?);
     replies.insert("action".into(), action);
@@ -1223,7 +1226,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 87);
+    assert_eq!(requests.len(), 89);
     assert!(requests.iter().any(|r| matches!(r,
         Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
             == json!({"response_needed":"off","completed":"sound","failed":"silent"})
@@ -1357,6 +1360,12 @@ fn native_contract_matches_swift() -> Result<()> {
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles, .. } if roles.len() == 1)));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles, .. } if roles.len() == 2)));
     assert!(requests.iter().any(|r| matches!(r, Request::SetRoleExecution { effort: Some(Effort::Level(value)), .. } if value == "high")));
     assert!(requests.iter().any(|r| matches!(
         r,
@@ -4120,14 +4129,15 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     })?;
     let connected = connection_result(&mut host)?;
     let clients = connected["clients"].as_array().unwrap();
-    assert_eq!(clients[..2], other_accounts);
-    assert_eq!(clients[2]["cli_version"], "0.153.4");
+    // Rechecking a connection preserves registration/default-account order.
+    assert_eq!(clients[1..], other_accounts);
+    assert_eq!(clients[0]["cli_version"], "0.153.4");
     assert_eq!(
-        clients[2]["compatibility"],
+        clients[0]["compatibility"],
         connected["connection"]["compatibility"]
     );
     assert_eq!(
-        clients[2]["compatibility"]["status"],
+        clients[0]["compatibility"]["status"],
         "capabilities_verified"
     );
     host.dispatch(Request::Shutdown {})?;
@@ -5126,7 +5136,10 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
         verified["model_catalog"]["excluded"],
         json!([{"model":"new-model", "reason":"not_enabled_in_sitta"}])
     );
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    let mut previous: Value = serde_json::from_slice(&saved)?;
+    previous["runtime"]["clients"][0]["model_catalog"] = verified["model_catalog"].clone();
+    let saved = fs::read(p.root.path().join("settings.json"))?;
+    assert_eq!(serde_json::from_slice::<Value>(&saved)?, previous);
 
     p.mode(FixtureProvider::Codex, "new-only-models")?;
     let error = host

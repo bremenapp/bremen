@@ -520,6 +520,7 @@ impl ClaudeDiscovery {
                 }
             }
             ModelCapabilities {
+                default_effort: None,
                 speeds,
                 unavailable_speeds,
 

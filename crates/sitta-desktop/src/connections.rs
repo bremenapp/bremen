@@ -163,6 +163,7 @@ impl Connection {
                     label: pending.label.clone(),
                     cli_version: None,
                     compatibility: None,
+                    model_catalog: None,
                 };
                 state
                     .lock()

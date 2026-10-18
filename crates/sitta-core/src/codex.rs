@@ -396,6 +396,7 @@ impl CodexDiscovery {
                 }
             }
             ModelCapabilities {
+                default_effort: Some(Effort::Level(model.default_effort.clone())),
                 speeds,
                 unavailable_speeds,
                 unavailable_efforts: if model.efforts.iter().any(|v| v == "ultra") {

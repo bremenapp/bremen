@@ -157,6 +157,10 @@ pub(super) enum Request {
         role: i64,
         conversation: Option<ConversationModel>,
     },
+    ApplyRoleRecommendations {
+        expected: ExecutionRef,
+        roles: Vec<i64>,
+    },
     SetRoleExecution {
         expected: ExecutionRef,
         role: i64,
@@ -267,6 +271,8 @@ struct Settings {
     version: u32,
     runtime: RuntimeConfig,
     catalog: Vec<ModelCapabilities>,
+    #[serde(default)]
+    role_defaults_initialized: bool,
     projects: Vec<PathBuf>,
     #[serde(default)]
     project_preferences: BTreeMap<PathBuf, ProjectPreferences>,
@@ -289,6 +295,7 @@ impl Default for Settings {
                 },
             },
             catalog: vec![],
+            role_defaults_initialized: false,
             projects: vec![],
             project_preferences: BTreeMap::new(),
             project_modes: BTreeMap::new(),
@@ -489,6 +496,11 @@ impl AppHost {
                 eprintln!("Could not clean up legacy CLI data: {error:#}");
             }
         }
+        if !host.settings.role_defaults_initialized {
+            host.fill_recommended_roles()?;
+            host.settings.role_defaults_initialized = true;
+            host.save_settings(&host.settings)?;
+        }
         Ok(host)
     }
 
@@ -550,6 +562,7 @@ impl AppHost {
             json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
+            "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.catalog),
             "projects": projects, "project_modes": project_modes,
             "project_preferences": project_preferences,
             "policy": policy,
@@ -706,11 +719,14 @@ impl AppHost {
         let provider = client.provider.identity().0;
         let account = discovery.account();
         let mut next = self.settings.clone();
-        next.runtime.clients.retain(|c| {
-            !(c.provider == client.provider
-                && (c.account.as_deref() == Some(account) || c.profile == client.profile))
-        });
-        next.runtime.clients.push(client.clone());
+        if let Some(saved) = next.runtime.clients.iter_mut().find(|c| {
+            c.provider == client.provider
+                && (c.account.as_deref() == Some(account) || c.profile == client.profile)
+        }) {
+            *saved = client.clone();
+        } else {
+            next.runtime.clients.push(client.clone());
+        }
         next.catalog
             .retain(|c| c.model.provider != provider || c.model.account != account);
         next.catalog.extend(catalog.clone());
@@ -758,6 +774,7 @@ impl AppHost {
         self.view = None;
         self.runtime = replacement;
         self.settings = next;
+        self.fill_recommended_roles()?;
         Ok(
             json!({ "home": self.home(None)?, "observations": observations,
             "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility(),
@@ -804,6 +821,7 @@ impl AppHost {
         client.account = Some(account.to_owned());
         client.cli_version = Some(discovery.cli_version().to_owned());
         client.compatibility = Some(discovery.compatibility());
+        client.model_catalog = Some(discovery.model_catalog().clone());
         if client.label.is_none() {
             client.label = Some("Existing account".into());
         }
@@ -869,10 +887,16 @@ impl AppHost {
             "The signed-in account differs. The existing connection is preserved. Check the account in Settings."
         );
         let mut next = self.settings.clone();
-        next.runtime
+        if let Some(saved) = next
+            .runtime
             .clients
-            .retain(|c| !(c.provider == client.provider && c.account.as_deref() == Some(account)));
-        next.runtime.clients.push(client.clone());
+            .iter_mut()
+            .find(|c| c.provider == client.provider && c.account.as_deref() == Some(account))
+        {
+            *saved = client.clone();
+        } else {
+            next.runtime.clients.push(client.clone());
+        }
         // Updating a runtime does not grant new spending or quota permissions.
         // Keep policies intact; expose only models that already have a policy.
         next.catalog
@@ -900,13 +924,31 @@ impl AppHost {
                 .any(|m| m.model.provider == provider && m.model.account == account),
             "No models support the saved usage limits. The existing connection is preserved."
         );
+        if let Some(saved) = next
+            .runtime
+            .clients
+            .iter_mut()
+            .find(|c| c.provider == client.provider && c.account == client.account)
+        {
+            saved.model_catalog = Some(model_catalog.clone());
+        }
         let replacement =
             TaskRuntime::new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
         self.save_settings(&next)?;
         self.view = None;
         self.runtime = replacement;
         self.settings = next;
+        self.fill_recommended_roles()?;
         Ok(())
+    }
+
+    fn fill_recommended_roles(&mut self) -> Result<()> {
+        let recommendations = sitta_core::recommendations::calculate(
+            &self.settings.runtime.clients,
+            &self.settings.catalog,
+        );
+        self.store
+            .fill_recommended_roles(&recommendations, &self.settings.catalog)
     }
 
     fn begin_connection(
@@ -1072,6 +1114,7 @@ impl AppHost {
                 label: Some(label),
                 cli_version: None,
                 compatibility: None,
+                model_catalog: None,
             }
         };
         if new_registration {
@@ -1859,6 +1902,20 @@ impl AppHost {
                 .store
                 .set_role_conversation(expected, role, conversation, &self.settings.catalog)?
                 .display_value(),
+            Request::ApplyRoleRecommendations { expected, roles } => {
+                let recommendations = sitta_core::recommendations::calculate(
+                    &self.settings.runtime.clients,
+                    &self.settings.catalog,
+                );
+                self.store
+                    .apply_role_recommendations(
+                        expected,
+                        &roles,
+                        &recommendations,
+                        &self.settings.catalog,
+                    )?
+                    .display_value()
+            }
             Request::SetRoleExecution {
                 expected,
                 role,

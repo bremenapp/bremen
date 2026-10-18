@@ -93,6 +93,8 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
 struct ModelCapability: Codable, Equatable, Sendable {
   let model: ModelIdentity
   let effort: EffortSupport
+  // CLI-advertised default, absent when the CLI or older settings omit it.
+  var default_effort: Effort? = nil
   // Reported by the provider, but display-only: never offer as executable choices.
   let unavailable_efforts: [UnavailableEffort]
   var speeds: [Speed] = []
@@ -747,6 +749,7 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   // when absent, omit the version. CLI change detection/rechecking belongs to core.
   var cli_version: String? = nil
   var compatibility: CLICompatibility? = nil
+  var model_catalog: CLIModelCatalog? = nil
   // A profile without an account is a durable registration awaiting login.
   // It is never an executable model choice. No credential is included here.
 }
@@ -922,8 +925,8 @@ struct CLICompatibility: Codable, Equatable, Sendable {
 // Selection uses the returned catalog. These diagnostics grant no permissions.
 // Failure responses may carry this evidence without successful compatibility.
 // Older hosts omit model_catalog; do not infer a complete catalog in that case.
-struct CLIModelCatalog: Decodable, Sendable {
-  struct Exclusion: Decodable, Sendable {
+struct CLIModelCatalog: Codable, Equatable, Sendable {
+  struct Exclusion: Codable, Equatable, Sendable {
     let model: String?
     let reason: String
   }
@@ -989,7 +992,48 @@ struct NotificationPreferences: Codable, Equatable, Sendable {
   var enabled: Bool { response_needed != .off || completed != .off || failed != .off }
 }
 
+// One bundled table for all subscriptions. This is local setup guidance, not
+// live login/quota evidence or permission to switch an executing task.
+struct RoleRecommendations: Decodable, Sendable {
+  let version: String
+  let roles: [RoleRecommendation]
+}
+struct RoleRecommendation: Decodable, Sendable {
+  let role: String
+  let name: String
+  // Exact UI prose; no source/date suffix. Nil for Computer Use.
+  let reason: String?
+  let candidates: [RoleRecommendationCandidate]
+  // Zero-based index of the first available candidate, nil when none is usable.
+  let selected: Int?
+}
+struct RoleRecommendationCandidate: Decodable, Sendable {
+  let provider: String
+  let model_id: String
+  let name: String
+  // Default existing-login account, otherwise first registered connected account.
+  let account: String?
+  let cli_version: String?
+  let requested_effort: Effort
+  // Save these actual values. Gemini encodes its effort in the concrete model ID,
+  // so effort is model_defined even when requested_effort is medium or high.
+  let model: ModelIdentity?
+  let effort: Effort?
+  // True only when the requested level was unsupported and a default replaced it.
+  let used_default_effort: Bool
+  let speed: Speed
+  let available: Bool
+  let unavailable: RecommendationUnavailable?
+}
+struct RecommendationUnavailable: Decodable, Sendable {
+  let code: String
+  // Single-line English explanation, including the CLI version when known.
+  let message: String
+}
+
 struct HomeReply: Decodable, Sendable {
+  // Missing only with an older host. Reading home never applies recommendations.
+  var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?
   // Evidence for this synchronous VerifyCLIConnection response. It is not saved

@@ -380,6 +380,58 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       JSONEncoder().encode(changing(fixtures["home_connected"]!["connection"], "model_catalog", to: nil)))
     precondition(legacyCatalog.model_catalog == nil)
 
+    let recommendationsHome = try decode(HomeReply.self, "recommendations_home")
+    let recommendations = recommendationsHome.recommendations!
+    precondition(recommendations.version == "2026-10-18.1")
+    precondition(recommendations.roles.map(\.role) == ["orchestrator", "architecture", "implementation", "verification", "design", "writing", "diagram", "computer_use"])
+    let implementation = recommendations.roles.first { $0.role == "implementation" }!
+    precondition(implementation.selected == 0)
+    precondition(implementation.reason == "Close to the top model at lower cost; fits changes to existing code.")
+    precondition(implementation.candidates[0].requested_effort == .level("medium"))
+    precondition(implementation.candidates[0].effort == .level("low"))
+    precondition(implementation.candidates[0].used_default_effort)
+    precondition(implementation.candidates[0].available && implementation.candidates[0].unavailable == nil)
+    precondition(implementation.candidates[1].effort == .level("medium"))
+    precondition(implementation.candidates[2].unavailable?.code == "cli_model_unavailable")
+    precondition(implementation.candidates[2].unavailable?.message.contains("1.2.3") == true)
+    let diagram = recommendations.roles.first { $0.role == "diagram" }!.candidates[0]
+    precondition(diagram.requested_effort == .level("medium") && diagram.effort == .modelDefined)
+    precondition(diagram.model?.model == "gemini-3.8-flash-medium")
+    let verification = recommendations.roles.first { $0.role == "verification" }!
+    precondition(!verification.candidates.last!.available)
+    let computer = recommendations.roles.last!
+    precondition(computer.candidates.isEmpty && computer.selected == nil && computer.reason == nil)
+    for role in recommendations.roles {
+      for candidate in role.candidates { precondition(candidate.speed == .standard) }
+    }
+    let disconnected = try decode(HomeReply.self, "recommendations_disconnected")
+    precondition(disconnected.recommendations!.roles[0].selected == nil)
+    precondition(disconnected.recommendations!.roles[0].candidates[0].unavailable?.code == "provider_not_connected")
+    let excluded = try decode(HomeReply.self, "recommendations_excluded")
+    precondition(excluded.recommendations!.roles[1].candidates[0].unavailable?.code == "account_unavailable")
+    let argon = try decode(HomeReply.self, "recommendations_argon").recommendations!.roles[1].candidates[2]
+    precondition(argon.model?.model == "gemini-4-argon-high" && argon.effort == .modelDefined)
+    let beforeRecommendations = try decode(ExecutionSnapshot.self, "recommendations_before")
+    let appliedRecommendations = try decode(ExecutionSnapshot.self, "recommendations_applied")
+    let beforeLead = beforeRecommendations.config.roles.first { $0.name == "Lead" }!
+    let appliedLead = appliedRecommendations.config.roles.first { $0.name == "Lead" }!
+    precondition(beforeRecommendations.config.model(for: beforeLead)?.model == "gpt-6.1-sol")
+    precondition(appliedRecommendations.config.model(for: appliedLead)?.model == "claude-opus-5-5")
+    precondition(appliedRecommendations.config.effort(for: appliedLead) == .level("medium"))
+    precondition(appliedLead.execution.speed == beforeLead.execution.speed)
+    precondition(appliedLead.instructions == beforeLead.instructions && appliedLead.conversation == beforeLead.conversation)
+    for before in beforeRecommendations.config.roles where before.name != "Lead" && before.name != "Implementation" {
+      let after = appliedRecommendations.config.roles.first { $0.id == before.id }!
+      precondition(beforeRecommendations.config.model(for: before) == appliedRecommendations.config.model(for: after))
+      precondition(beforeRecommendations.config.effort(for: before) == appliedRecommendations.config.effort(for: after))
+    }
+    let undoneRecommendations = try decode(ExecutionSnapshot.self, "recommendations_undone")
+    let undoneLead = undoneRecommendations.config.roles.first { $0.name == "Lead" }!
+    precondition(undoneRecommendations.config.model(for: undoneLead) == beforeRecommendations.config.model(for: beforeLead))
+    let legacyRecommendations = try JSONDecoder().decode(HomeReply.self, from:
+      JSONEncoder().encode(changing(fixtures["recommendations_home"]!, "recommendations", to: nil)))
+    precondition(legacyRecommendations.recommendations == nil)
+
     let syncCatalog = try decode(HomeReply.self, "sync_catalog_verified")
     precondition(syncCatalog.connection == nil)
     precondition(syncCatalog.model_catalog?.observed == true)
@@ -694,6 +746,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.CreateRoleTeam(name: "Role team", bindings: [.init(role: updatedRole.reference)])),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: updatedRole.definition.model)),
       requestJSON(NativeRequests.SetRoleModel(expected: inheritedTeam.reference, role: updatedRole.id, model: nil)),
+      requestJSON(NativeRequests.ApplyRoleRecommendations(expected: appliedRecommendations.reference, roles: [appliedLead.definition!.id])),
+      requestJSON(NativeRequests.ApplyRoleRecommendations(expected: appliedRecommendations.reference, roles: appliedRecommendations.config.roles.prefix(2).compactMap { $0.definition?.id })),
       requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: .level("high"))),
       requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil)),
       requestJSON(NativeRequests.SetRoleExecution(expected: inheritedTeam.reference, role: updatedRole.id, model: nil, effort: nil, speed: .fast)),

@@ -71,6 +71,9 @@ pub struct Client {
     pub cli_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<CLICompatibility>,
+    /// Last accepted catalog diagnostics, used without launching the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_catalog: Option<ModelCatalogDiagnostics>,
 }
 
 /// Metadata-only connection progress. No stage starts a model turn.
@@ -95,6 +98,7 @@ impl Client {
             label: None,
             cli_version: None,
             compatibility: None,
+            model_catalog: None,
         }
     }
 
