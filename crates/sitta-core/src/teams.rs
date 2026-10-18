@@ -271,7 +271,10 @@ impl ExecutionConfig {
                 ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
                 ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
                 ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
-            ].into_iter().take(if all_roles { 8 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
+            ].into_iter()
+            // Retain the definition until a screen path supports approval and cleanup.
+            .filter(|(id, _, _)| *id != "computer_use")
+            .take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| ExecutionRole {
                 requires_computer_use: id == "computer_use",
                 conversation: None,
     inherits_role_speed: Default::default(),
