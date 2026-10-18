@@ -27,9 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     notifier.start()
     notifier.open = { [weak self] task in
       guard let self else { return }
+      self.model.openNotificationTask(task)
       self.showWindow()
-      let prepared = self.model.taskRows.first { $0.id == task }?.prepared ?? true
-      self.model.openTask(task, prepare: !prepared)
     }
     // The Dock badge counts tasks waiting for the user (canvas board 12), and a
     // task that starts waiting, finishes or fails posts a notification.
@@ -37,7 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       let count = home?.response_needed ?? 0
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
       guard let self, let home else { return }
-      self.notifier.observe(home.tasks + home.chats, showing: self.model.selected)
+      self.notifier.observe(
+        home.notification_tasks, preferences: home.notifications,
+        showing: self.window?.isVisible == true && self.window?.isMiniaturized == false
+          ? self.model.displayedTask : nil)
     }
   }
   @objc func showWindow() {

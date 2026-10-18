@@ -63,6 +63,11 @@ enum NativeRequests {
     typealias Reply = HomeReply
     var before: Int64? = nil
   }
+  struct SetNotifications: NativeRequest {
+    static let operation = "set_notifications"
+    typealias Reply = HomeReply
+    let notifications: NotificationPreferences
+  }
   struct RenameProject: NativeRequest {
     static let operation = "rename_project"
     typealias Reply = HomeReply

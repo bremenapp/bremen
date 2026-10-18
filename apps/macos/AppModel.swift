@@ -36,6 +36,9 @@ final class AppModel: ObservableObject {
   @Published var report: TaskUsageReport?
   private var reportRevision: Int64?
   @Published var selected: Int64?
+  // The workspace reports the task actually on screen, excluding other screens.
+  var displayedTask: Int64?
+  private var pendingNotificationTask: Int64?
   @Published var events: [EventRow] = []
   @Published private(set) var trunk: [TrunkItem] = []
   // Right pane: where the task works and what it changed. Changes reload only
@@ -198,6 +201,7 @@ final class AppModel: ObservableObject {
         self.opened = true
         self.updateHome(home)
         self.startObserving()
+        self.openPendingNotificationTask()
       case .failure(let failure): self.failed(failure)
       }
     }
@@ -207,12 +211,15 @@ final class AppModel: ObservableObject {
     visible = true
     if opened {
       refreshHome()
-      if busy { reattachRequested = true } else if let selected { openTask(selected) }
+      if !openPendingNotificationTask() {
+        if busy { reattachRequested = true } else if let selected { openTask(selected) }
+      }
       startObserving()
     }
   }
   func detached() {
     visible = false
+    displayedTask = nil
     generation += 1
     connected = false
     needsReattach = true
@@ -222,7 +229,10 @@ final class AppModel: ObservableObject {
   }
   private func finishedRequest() {
     busy = false
-    if reattachRequested && visible && !closing {
+    if pendingNotificationTask != nil {
+      // Let the completion apply its result and enqueue any chained writes first.
+      DispatchQueue.main.async { [weak self] in self?.openPendingNotificationTask() }
+    } else if reattachRequested && visible && !closing {
       reattachRequested = false
       refreshHome()
       if let selected { openTask(selected) }
@@ -310,6 +320,9 @@ final class AppModel: ObservableObject {
   }
   // A new task without a folder starts as a chat.
   func selectNoFolder() { selectProject("") }
+  func setNotifications(_ preferences: NotificationPreferences) {
+    submit(NativeRequests.SetNotifications(notifications: preferences)) { self.updateHome($0) }
+  }
   func renameProject(_ path: String, to name: String?) {
     submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
   }
@@ -337,6 +350,21 @@ final class AppModel: ObservableObject {
       }
       self.scheduleRefresh()
     }
+  }
+  // Preserve a notification click while the window reopens or a request finishes.
+  func openNotificationTask(_ id: Int64) {
+    guard !closing else { return }
+    pendingNotificationTask = id
+    openPendingNotificationTask()
+  }
+  @discardableResult
+  private func openPendingNotificationTask() -> Bool {
+    guard opened && visible && !busy && !closing, let id = pendingNotificationTask else { return false }
+    pendingNotificationTask = nil
+    reattachRequested = false
+    let prepared = taskRows.first { $0.id == id }?.prepared ?? true
+    openTask(id, prepare: !prepared)
+    return true
   }
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }

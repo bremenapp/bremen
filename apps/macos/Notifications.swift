@@ -2,7 +2,7 @@ import AppKit
 import UserNotifications
 
 // Posts TaskAlerts as macOS notifications and opens the task when one is clicked.
-// There is no switch in Sitta: System Settings › Notifications quiets or stops them.
+// App preferences choose categories and sound; macOS controls delivery permission.
 @MainActor final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
   private var alerts = TaskAlerts()
   private var asked = false
@@ -15,21 +15,21 @@ import UserNotifications
 
   func start() { center?.delegate = self }
 
-  func observe(_ rows: [TaskRow], showing: Int64?) {
+  func observe(_ rows: [TaskNotificationState], preferences: NotificationPreferences, showing: Int64?) {
     guard let center else { return }
     // Ask once the user has work to hear about, not on an empty first run.
-    if !asked, !rows.isEmpty {
+    if !asked, !rows.isEmpty, preferences.enabled {
       asked = true
       center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     if NSApp.isActive, let showing {
       center.removeDeliveredNotifications(withIdentifiers: [Self.identifier(showing)])
     }
-    for alert in alerts.update(rows, showing: showing, active: NSApp.isActive) {
+    for alert in alerts.update(rows, preferences: preferences, showing: showing, active: NSApp.isActive) {
       let content = UNMutableNotificationContent()
       content.title = alert.title
       content.body = alert.body
-      content.sound = alert.urgent ? .default : nil
+      content.sound = alert.sound ? .default : nil
       content.threadIdentifier = Self.identifier(alert.task)
       content.userInfo = ["task": alert.task]
       // One notification per task: a newer state replaces the last.

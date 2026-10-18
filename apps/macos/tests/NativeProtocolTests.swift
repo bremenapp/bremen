@@ -308,6 +308,15 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(HomeReply.self, changing(fixtures["home"]!, "next_before", to: nil))
     let chatHome = try decode(HomeReply.self, "home_chat")
     precondition(!chatHome.chats.isEmpty && chatHome.tasks.allSatisfy { task in !chatHome.chats.contains { $0.id == task.id } })
+    let notificationHome = try decode(HomeReply.self, "notification_settings")
+    precondition(notificationHome.notifications == NotificationPreferences(response_needed: .off, completed: .sound, failed: .silent))
+    precondition(!notificationHome.notification_tasks.isEmpty)
+    for key in ["notifications", "notification_tasks"] {
+      try rejects(HomeReply.self, changing(fixtures["home"]!, key, to: nil))
+    }
+    try rejects(NotificationPreferences.self, fixtureJSON(#"{"response_needed":"sound","completed":"invalid","failed":"silent"}"#))
+    try rejects(NotificationPreferences.self, fixtureJSON(#"{"response_needed":"sound","completed":"silent"}"#))
+    try rejects(TaskNotificationState.self, fixtureJSON(#"{"id":1,"request":"Missing status"}"#))
     let renamedProject = try decode(HomeReply.self, "project_renamed")
     let hiddenProject = try decode(HomeReply.self, "project_hidden")
     let clearedProject = try decode(HomeReply.self, "project_name_cleared")
@@ -525,6 +534,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.RenameProject(project: project, name: "계약 프로젝트")),
       requestJSON(NativeRequests.RenameProject(project: project, name: "")),
       requestJSON(NativeRequests.RenameProject(project: project, name: nil)),
+      requestJSON(NativeRequests.SetNotifications(notifications: notificationHome.notifications)),
       requestJSON(NativeRequests.SetProjectHidden(project: project, hidden: true)),
       requestJSON(NativeRequests.SetProjectHidden(project: project, hidden: false)),
       requestJSON(NativeRequests.OpenTask(task_id: id)),
