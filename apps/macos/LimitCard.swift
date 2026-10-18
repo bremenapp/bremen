@@ -55,8 +55,7 @@ struct LimitCard: View {
       }
       footer
     }
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.sheet))
-    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.black, lineWidth: 1.5))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
     .clipShape(RoundedRectangle(cornerRadius: 16))
     .onChange(of: question) { _, _ in
       pick = nil
@@ -187,7 +186,7 @@ struct LimitCard: View {
           } label: {
             HStack(spacing: 6) {
               Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
-                .foregroundStyle(effort == nil ? Palette.faint : Palette.black)
+                .foregroundStyle(effort == nil ? Palette.fog : Palette.black)
               Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
             }
@@ -213,9 +212,9 @@ struct LimitCard: View {
       Text("Your saved cap stays the same").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       Spacer()
       Button(action: answer) {
-        Text(actionTitle).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.sheet)
+        Text(actionTitle).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.onBrand)
           .padding(.horizontal, 12).frame(height: 30)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Palette.black))
+          .background(RoundedRectangle(cornerRadius: 6).fill(Palette.brand))
           .opacity(ready ? 1 : 0.35)
       }
       .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready || !model.canAct)
@@ -278,7 +277,7 @@ struct LimitCard: View {
 private struct Radio: View {
   let on: Bool
   var body: some View {
-    Circle().strokeBorder(on ? Palette.black : Palette.faint, lineWidth: on ? 5 : 1.5)
+    Circle().strokeBorder(on ? Palette.brand : Palette.fog, lineWidth: on ? 5 : 1.5)
       .frame(width: 16, height: 16)
   }
 }

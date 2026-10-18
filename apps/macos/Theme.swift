@@ -3,8 +3,9 @@ import SwiftUI
 
 // Design tokens from the canvas (direction A, "signal"). The dark appearance is
 // Slate (canvas board 28): blue-gray from the nuthatch on Sitta's mark. Colors resolve per
-// appearance; semantic meaning stays fixed: lime = working now, filled black =
-// the user's turn, red = a problem. Provider colors appear only beside model names
+// appearance. Status marks differ by shape first: an arc turns while work moves,
+// an amber dot waits for the user, a red triangle marks a problem, and nothing
+// shows when there is nothing to look at. The brand blue marks actions, never a status. Provider colors appear only beside model names
 // and usage meters.
 enum Palette {
   // The window's frame under the sheets, the sidebar on it, and quiet fills.
@@ -15,29 +16,23 @@ enum Palette {
   static let fog = dynamic(light: 0x6B7079, dark: 0x8D97A6)
   static let rule = dynamic(light: 0xECEDEF, dark: 0x2A313D)
   static let soft = dynamic(light: 0xF1F2F4, dark: 0x222833)
-  static let faint = dynamic(light: 0xA2A7AF, dark: 0x5D6878)
   static let selection = dynamic(light: 0xE7E8EB, dark: 0x2B3340)
-  static let lime = rgb(0xC4F042)
-  static let red = dynamic(light: 0xE0442F, dark: 0xFF6E62)
+  static let red = dynamic(light: 0xC8321A, dark: 0xE8503A)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x52C985)
   static let meter = rgb(0x5C5C5C)
 
-  // Lime stays lime in both appearances, so its ink stays black.
-  static let onLime = rgb(0x000000)
+  // The nuthatch's blue, deepened so it reads as a color and not a gray: the
+  // mark, primary actions, recommendations and the cap booster. Its text is
+  // white, or the paper tone in the dark appearance.
+  static let brand = dynamic(light: 0x2B4082, dark: 0x9DB4F0)
+  static let onBrand = dynamic(light: 0xFFFFFF, dark: 0x12161D)
 
-  // Black surfaces with light content: the review launcher and selected tab, the
-  // Default badge, and the approval and stop cards. In the dark appearance they
-  // rise one step above the sheet instead of turning white.
-  enum Solid {
-    static let fill = Palette.dynamic(light: 0x000000, dark: 0x2E3644)
-    static let text = Palette.rgb(0xFFFFFF)
-    static let detail = Palette.rgb(0xD9D9D9)
-    static let secondary = Palette.rgb(0xC9C9C9)
-    static let muted = Palette.rgb(0xA3A3A3)
-    static let edge = Palette.rgb(0x666666)
-    static let inset = Palette.rgb(0x1F1F1F)
-    static let added = Palette.rgb(0x7DE3A8)
-    static let deleted = Palette.rgb(0xFF8F80)
+  // The user's turn. Amber stays apart from red, the brand blue and the
+  // provider colors for every kind of color blindness (canvas board 50); on a
+  // white sheet it needs its darker edge.
+  enum Turn {
+    static let fill = Palette.dynamic(light: 0xFFC400, dark: 0xFFCC00)
+    static let edge = Palette.dynamic(light: 0xA87F00, dark: 0xFFCC00)
   }
 
   // The lead trunk and role branches.
@@ -61,7 +56,7 @@ enum Palette {
     // Codex's current product gradient, not ChatGPT's older green.
     case "openai", "codex": rgb(0x6F62CD)
     case "google", "gemini", "antigravity": rgb(0x4285F4)
-    default: faint
+    default: fog
     }
   }
 

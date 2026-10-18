@@ -29,9 +29,9 @@ struct OnboardingScreen: View {
           HStack {
             Spacer()
             Button(action: done) {
-              Text("Get started").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.sheet)
+              Text("Get started").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.onBrand)
                 .padding(.horizontal, 18).frame(height: 34)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.black))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.brand))
                 .opacity(ready ? 1 : 0.35)
             }
             .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready)

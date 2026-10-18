@@ -137,7 +137,7 @@ private struct ProviderCard: View {
         TextField("Account name, like Personal", text: $label).textFieldStyle(.plain).font(Typeface.text(13))
           .padding(.horizontal, 10).frame(height: 30)
           .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
-          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.black : Palette.rule))
+          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.brand : Palette.rule))
           .focused($focused).onSubmit(signIn)
         Button("Cancel") { adding = false }.buttonStyle(DialogButton(kind: .secondary))
           .keyboardShortcut(.cancelAction)
@@ -267,11 +267,11 @@ private struct AccountRow: View {
             + (client.profile == nil ? ["default login"] : [])).joined(separator: " · "))
             .font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
           if let compatibility = client.compatibility, compatibility.status == .capabilitiesVerified {
-            Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint)
+            Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.fog)
               .tip(Self.untested(compatibility)).accessibilityLabel(Self.untested(compatibility))
           }
           Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 7.5, weight: .semibold))
-            .foregroundStyle(Palette.faint)
+            .foregroundStyle(Palette.fog)
         }
         .contentShape(Rectangle())
       }
@@ -394,7 +394,7 @@ private struct AccountCaps: View {
           durationMinutes: entry.duration_minutes, used: usage?.windows.first { $0.window == entry.window }?.used_percent)
       }
       if let seen = usage?.observedMS {
-        Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+        Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.fog)
       }
     }
     .padding(.top, 8)
@@ -471,11 +471,11 @@ private struct InheritanceList: View {
         HStack(spacing: 8) {
           Image(systemName: item.state == .inherited ? "checkmark" : "minus")
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.faint).frame(width: 12)
+            .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.fog).frame(width: 12)
           Text(InheritanceName.text(item.item)).font(Typeface.text(12))
             .foregroundStyle(item.state == .inherited ? Palette.ink : Palette.fog)
           Text(item.state == .inherited ? "Inherited" : "Isolated").font(Typeface.text(12))
-            .foregroundStyle(Palette.faint)
+            .foregroundStyle(Palette.fog)
         }
         .tip(item.reason ?? "")
       }
@@ -534,16 +534,16 @@ private struct ConnectionSteps: View {
   @ViewBuilder private func mark(_ stage: CLIConnectionProgress.Stage) -> some View {
     switch state(stage) {
     case 1: DrawnCheck(size: 10, weight: 1.6, draws: appeared).frame(width: 14)
-    case 2: WorkingDot().transition(.scale(scale: 0.4).combined(with: .opacity))
+    case 2: Spinner(size: 12).transition(.scale(scale: 0.4).combined(with: .opacity))
     case 3: Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.red).frame(width: 14)
-    default: Circle().strokeBorder(Palette.faint, lineWidth: 1).frame(width: 7, height: 7).frame(width: 14)
+    default: Circle().strokeBorder(Palette.fog, lineWidth: 1).frame(width: 7, height: 7).frame(width: 14)
     }
   }
   private func tone(_ stage: CLIConnectionProgress.Stage) -> Color {
     switch state(stage) {
     case 1, 2: Palette.ink
     case 3: Palette.red
-    default: Palette.faint
+    default: Palette.fog
     }
   }
 }
@@ -584,7 +584,7 @@ private struct CreditsSwitch: View {
   var body: some View {
     HStack(spacing: 6) {
       Text("Extra credits").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-      Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.faint).tip(tip)
+      Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.fog).tip(tip)
         .accessibilityLabel(tip)
       Toggle("", isOn: Binding(get: { allowed }, set: { model.setAccountCredits(provider, account: account, $0) }))
         .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)

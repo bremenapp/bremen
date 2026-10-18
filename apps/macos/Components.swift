@@ -98,7 +98,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      RoundedRectangle(cornerRadius: 8).fill(Palette.black).frame(width: 32, height: 32)
+      RoundedRectangle(cornerRadius: 8).fill(Palette.brand).frame(width: 32, height: 32)
         .overlay(Mascot(size: 22)).accessibilityHidden(true)
       Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         .fixedSize(horizontal: false, vertical: true)
@@ -132,17 +132,16 @@ struct DialogButton: ButtonStyle {
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
       .animation(.easeOut(duration: Motion.quick), value: configuration.isPressed)
   }
-  // The primary fill flips with the appearance, so its label follows the sheet.
   private var label: Color {
     switch kind {
-    case .primary: Palette.sheet
+    case .primary: Palette.onBrand
     case .secondary: Palette.black
     case .destructive: .white
     }
   }
   private var fill: Color {
     switch kind {
-    case .primary: Palette.black
+    case .primary: Palette.brand
     case .secondary: Palette.sheet
     case .destructive: Palette.red
     }
@@ -185,7 +184,7 @@ struct SlidingSegments<Value: Hashable>: View {
 }
 
 // A usage cap as a booster gauge (canvas board 28): the filled part runs with
-// lime chevrons and the value sits in the knob. At 100% the cap is gone and the
+// brand chevrons and the value sits in the knob. At 100% the cap is gone and the
 // knob burns. Drags stretch the knob; reaching the end ignites it once.
 struct CapSlider: View {
   @Binding var value: Double
@@ -304,13 +303,13 @@ struct CapSlider: View {
   }
 }
 
-// The filled track: a solid bar with lime chevrons, faint at the start.
+// The filled track: a brand bar with light chevrons, faint at the start.
 private struct Chevrons: View {
   let phase: CGFloat
   var body: some View {
     Canvas { context, size in
       let bar = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
-      context.fill(bar, with: .color(Palette.Solid.fill))
+      context.fill(bar, with: .color(Palette.brand))
       context.clip(to: bar)
       let gap: CGFloat = 12, h = size.height
       var x = phase.truncatingRemainder(dividingBy: gap) - gap
@@ -321,14 +320,14 @@ private struct Chevrons: View {
         marks.addLine(to: CGPoint(x: x, y: h * 0.78))
         x += gap
       }
-      context.stroke(marks, with: .color(Palette.lime.opacity(0.8)),
+      context.stroke(marks, with: .color(Palette.onBrand.opacity(0.7)),
         style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
     }
     .mask(LinearGradient(colors: [.black.opacity(0.35), .black], startPoint: .leading, endPoint: UnitPoint(x: 0.7, y: 0.5)))
   }
 }
 
-// The knob carries the value; with no cap it turns lime, burns and glows.
+// The knob carries the value; with no cap it takes the brand color, burns and glows.
 private struct Knob: View {
   let text: String
   let free: Bool
@@ -340,13 +339,13 @@ private struct Knob: View {
       HStack(spacing: 5) {
         if free { Flame(time: reduceMotion ? 0 : t).frame(width: 12, height: 14) }
         Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
-          .foregroundStyle(free ? Palette.onLime : Palette.black).lineLimit(1).fixedSize()
+          .foregroundStyle(free ? Palette.onBrand : Palette.black).lineLimit(1).fixedSize()
           .contentTransition(.numericText())
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Capsule().fill(free ? Palette.lime : Palette.sheet))
-      .overlay(Capsule().strokeBorder(free ? Palette.onLime : Palette.black, lineWidth: 1.5))
-      .shadow(color: free ? Palette.lime.opacity(0.6) : .black.opacity(focused ? 0.3 : 0.12),
+      .background(Capsule().fill(free ? Palette.brand : Palette.sheet))
+      .overlay(Capsule().strokeBorder(Palette.brand, lineWidth: 1.5))
+      .shadow(color: free ? Palette.brand.opacity(0.6) : .black.opacity(focused ? 0.3 : 0.12),
         radius: free ? 9 + 5 * sin(t * 3.9) : 3, y: free ? 0 : 1)
       .overlay(alignment: .top) { if free && !reduceMotion { Embers(time: t) } }
     }
@@ -358,9 +357,9 @@ private struct Flame: View {
   let time: TimeInterval
   var body: some View {
     ZStack(alignment: .bottom) {
-      layer(Palette.onLime, scale: 1, speed: 18, size: 1)
-      layer(Color(red: 0.29, green: 0.35, blue: 0.06), scale: 0.66, speed: 23, size: 0.66)
-      layer(Color(red: 0.96, green: 1, blue: 0.82), scale: 0.42, speed: 29, size: 0.4)
+      layer(Palette.onBrand, scale: 1, speed: 18, size: 1)
+      layer(Palette.brand, scale: 0.66, speed: 23, size: 0.66)
+      layer(Palette.onBrand, scale: 0.42, speed: 29, size: 0.4)
     }
   }
   private func layer(_ color: Color, scale: CGFloat, speed: Double, size: CGFloat) -> some View {
@@ -393,8 +392,8 @@ private struct Embers: View {
     ZStack {
       ForEach(0..<3, id: \.self) { index in
         let phase = (time / 1.8 + Double(index) / 3).truncatingRemainder(dividingBy: 1)
-        Circle().fill(Palette.lime).frame(width: 3.5, height: 3.5)
-          .shadow(color: Palette.lime, radius: 2)
+        Circle().fill(Palette.brand).frame(width: 3.5, height: 3.5)
+          .shadow(color: Palette.brand, radius: 2)
           .opacity(phase < 0.15 ? phase / 0.15 : 1 - phase)
           .offset(x: CGFloat(index - 1) * 10 + CGFloat(phase) * 6, y: -CGFloat(phase) * 22)
       }
@@ -412,7 +411,7 @@ struct SwitchStyle: ToggleStyle {
     Button {
       configuration.isOn.toggle()
     } label: {
-      Capsule().fill(configuration.isOn ? Palette.black : Palette.branch)
+      Capsule().fill(configuration.isOn ? Palette.brand : Palette.branch)
         .frame(width: 28, height: 16)
         .overlay(alignment: configuration.isOn ? .trailing : .leading) {
           // On, the track flips with the appearance, so the knob takes the sheet's tone.
@@ -428,20 +427,40 @@ struct SwitchStyle: ToggleStyle {
   }
 }
 
-// Work in progress: the lime "now" dot, breathing only while it is shown.
-struct WorkingDot: View {
-  @State private var breathe = false
+// Status marks differ by shape, so they read in grayscale and with any color
+// blindness. Work in progress: an arc that turns while it is shown.
+struct Spinner: View {
+  var size: CGFloat = 10
+  var color: Color = Palette.ink
+  @State private var turning = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    Circle().fill(Palette.lime).overlay(Circle().strokeBorder(Palette.onLime, lineWidth: 1.2))
-      .frame(width: 8, height: 8)
-      .scaleEffect(breathe ? 1.3 : 1)
-      .frame(width: 14, height: 14)
+    Circle().trim(from: 0, to: 0.72)
+      .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+      .frame(width: size, height: size)
+      .rotationEffect(.degrees(turning ? 360 : 0))
       .onAppear {
         guard !reduceMotion else { return }
-        withAnimation(.easeInOut(duration: 0.8).repeatForever()) { breathe = true }
+        withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turning = true }
       }
       .accessibilityLabel("In progress")
+  }
+}
+
+// The user's turn: a filled amber dot.
+struct TurnDot: View {
+  var size: CGFloat = 8
+  var body: some View {
+    Circle().fill(Palette.Turn.fill).overlay(Circle().strokeBorder(Palette.Turn.edge, lineWidth: 1))
+      .frame(width: size, height: size)
+  }
+}
+
+// A problem: a red triangle.
+struct ProblemMark: View {
+  var size: CGFloat = 11
+  var body: some View {
+    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: size)).foregroundStyle(Palette.red)
   }
 }
 
@@ -516,7 +535,7 @@ extension View {
       .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet).elevation(.floating))
       .overlay(
         RoundedRectangle(cornerRadius: 20).strokeBorder(
-          emphasis ? Palette.black : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
+          emphasis ? Palette.brand : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
   }
 
   // A screen laid on the window's paper, one level below the cards on it.
