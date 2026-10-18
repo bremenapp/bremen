@@ -102,7 +102,7 @@ Sitta는 CLI의 모델 목록을 항목별로 검증한다. Claude·Codex의 항
 
 ## 제공사 간 실행 지원 차이
 
-Claude 2.1.286은 Haiku처럼 독립 effort가 없는 모델에서 effort 지원 필드를 생략하고 적용값을 null로 보고한다. 이 모델은 `model_defined`로 선택하며 부모 실행과 읽기 전용 보조 에이전트 모두 effort 옵션을 보내지 않는다. 연결 시 실제 모델 목록과 적용값을 다시 검사하며, effort 지원을 선언했는데 단계가 없거나 메타데이터가 잘못된 항목은 목록에서 제외한다. 공식 바이너리의 합성 HOME 메타데이터와 로컬 승인·보조 에이전트 테스트로 확인했으며 해당 모델의 실제 구독 실행은 미검증이다.
+Claude 2.1.286은 Haiku처럼 독립 effort가 없는 모델에서 effort 지원 필드를 생략하고 적용값을 null로 보고한다. 이 모델은 `model_defined`로 선택하며 Sitta가 시작하는 주 역할에는 effort 옵션을 보내지 않는다. 연결 시 실제 모델 목록과 적용값을 다시 검사하며, effort 지원을 선언했는데 단계가 없거나 메타데이터가 잘못된 항목은 목록에서 제외한다. 공식 바이너리의 합성 HOME 메타데이터와 로컬 승인·보조 에이전트 테스트로 확인했으며 해당 모델의 실제 구독 실행은 미검증이다.
 
 ## 제공사 설정과 승인
 
@@ -130,7 +130,13 @@ Claude 실제 실행 검증에는 이미 설치된 2.1.286을 사용했다. Anti
 
 새 기본 크루와 전체 기본 역할 목록에서는 Computer Use를 제외한다. 전체 목록은 7개 역할이며 기본 크루의 4개 역할은 그대로다. 모델 추천 표의 대상에도 넣지 않는다. 저장된 사용자 크루·역할은 삭제하거나 바꾸지 않으며, 릴리즈 전인 이번 변경에는 저장소 마이그레이션을 추가하지 않는다. headless·`per_call` 승인·종료 확인 계약을 만족하는 화면 도구 경로를 검증한 뒤에만 기본 목록에 다시 넣는다.
 
-Codex의 화면·브라우저 기능 비활성화와 Claude의 `--no-chrome`은 유지한다. Antigravity의 일반 도구·내부 위임 경로는 플랫폼 설정을 따르며, 별도 브라우저 연결이나 권한 설정을 추가하지 않는다.
+역할 편집 요청은 내부 도구 요구사항을 변경하지 못한다. 이 값을 모르는 이전 앱이 저장 과정에서 지우지 못하도록 저장소 버전을 32로 올렸다. 한 번 업그레이드한 저장소는 이전 앱에서 열 수 없다.
+
+- **Codex 0.159.0·0.159.2:** [공식 Computer Use 문서](https://learn.chatgpt.com/docs/computer-use)는 데스크톱 앱의 플러그인과 앱 접근 승인을 설명한다. Sitta의 `app-server --listen stdio://` 연결은 `computer_use`·`browser_use`·`browser_use_external`을 끈다. 플래그가 있다는 사실만으로 해당 연결에서 화면 도구와 Sitta의 승인이 작동한다고 볼 수 없어 현재 경로는 지원하지 않는다.
+- **Claude Code 2.1.286:** [공식 CLI Computer Use 문서](https://code.claude.com/docs/en/computer-use)는 대화형 세션이 필요하며 `-p`에서는 사용할 수 없다고 명시한다. [Chrome 연동](https://code.claude.com/docs/en/chrome)은 별도 브라우저 확장·연결·사이트 승인을 사용한다. Sitta는 print/stream-json과 `--no-chrome`을 사용하며 이 경로의 화면 도구 승인은 지원하지 않는다.
+- **Gemini / Antigravity CLI 1.2.14:** [브라우저 문서](https://www.antigravity.google/docs/ide/browser)는 Chrome 조작을 설명하지만 [headless 문서](https://www.antigravity.google/docs/cli/headless/)와 함께 보아도 Sitta의 gate에서 화면 동작별 승인·종료까지 보장하는 경로는 확인되지 않았다. Computer Use 역할은 호출 전 도구 지원 판정으로 차단한다. 제공사 전체의 미지원으로 일반화하지 않는다.
+
+이번 확인은 문서·코드 조사와 로컬 계약 테스트다. 구독 모델 호출, 실제 화면 조작·스크린샷, 외부 앱 부작용의 종료 확인은 검증하지 않았다. 새 CLI 버전이나 제공사 앱의 기능을 현재 Sitta 연결의 지원으로 간주하지 않으며, 화면 도구를 열려면 기존 승인·종료 계약과 함께 검증해야 한다.
 
 ## 완료·전달·화면
 

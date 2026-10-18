@@ -2500,7 +2500,11 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     let task = p.task("tool-availability", Some(team.reference.id));
     let before = p.store.task_execution_snapshot(task.id).unwrap();
     let saved = serde_json::to_value(&before).unwrap();
-    let reason = serde_json::Value::Null;
+    let reason = before
+        .config
+        .configured_execution(&before.config.roles[1].id, None)
+        .unwrap_err()
+        .to_string();
     let display = before.display_value().unwrap();
     assert_eq!(display["config"]["roles"][1]["tool_unavailability"], reason);
     assert_eq!(

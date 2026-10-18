@@ -567,7 +567,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let screenRole = try decode(RoleRevision.self, "computer_use_role")
     precondition(screenRole.definition.symbol == .cursor)
     precondition(screenRole.definition.requires_computer_use == true)
-    precondition(screenRole.tool_unavailability == nil)
+    precondition(screenRole.tool_unavailability?.contains("Computer Use") == true)
     let marker = try decode(TimelinePayload.self, "model_change_payload")
     precondition(marker == .taskModelChanged)
     let roundTrip = try JSONDecoder().decode(TimelinePayload.self, from: JSONEncoder().encode(marker))
