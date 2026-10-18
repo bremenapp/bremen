@@ -1919,8 +1919,16 @@ mod shared_notes;
 #[test]
 fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
     let mut config = ExecutionConfig::starter("All roles".into(), true)?;
-    assert_eq!(config.roles[4].id, "computer_use");
-    assert_eq!(config.roles[4].symbol, RoleSymbol::Cursor);
+    assert_eq!(config.roles.len(), 7);
+    assert!(config.roles.iter().all(|role| !role.requires_computer_use));
+    // Existing saved crews can still contain a Computer Use role.
+    let mut screen = config.roles[3].clone();
+    screen.id = "computer_use".into();
+    screen.name = "Computer Use".into();
+    screen.instructions = "Inspect the running app with screen tools.".into();
+    screen.symbol = RoleSymbol::Cursor;
+    screen.requires_computer_use = true;
+    config.roles.insert(4, screen);
     config.preferences.effort = Preference::Fixed("high".into());
     for (provider, product) in [
         ("openai", "codex"),

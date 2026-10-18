@@ -529,7 +529,6 @@ fn v8_upgrade_preserves_unbound_history_without_inventing_team_settings() {
             "Architecture",
             "Implementation",
             "Verification",
-            "Computer Use",
             "Design",
             "Writing",
             "Diagram"
@@ -763,7 +762,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         p.store.role_revision(role.reference).unwrap().definition,
         role.definition
     );
-    assert_eq!(p.store.roles().unwrap().len(), 9);
+    assert_eq!(p.store.roles().unwrap().len(), 8);
     let new_task = p.task("role-new", Some(a.reference.id));
     assert_eq!(
         p.store
@@ -849,7 +848,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         p.store.execution_snapshot(task.team.unwrap()).unwrap(),
         snapshot
     );
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 7);
     assert_eq!(p.store.teams().unwrap().len(), 1);
     assert!(p
         .store
@@ -885,7 +884,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
 #[test]
 fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definitions() {
     let mut p = Project::new();
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 7);
     let role = p
         .store
         .create_role(
@@ -1969,7 +1968,6 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
         ("Architecture", RoleSymbol::Layers),
         ("Implementation", RoleSymbol::Code),
         ("Verification", RoleSymbol::ShieldCheck),
-        ("Computer Use", RoleSymbol::Cursor),
         ("Design", RoleSymbol::Eye),
         ("Writing", RoleSymbol::Pen),
         ("Diagram", RoleSymbol::Nodes),
@@ -2969,7 +2967,7 @@ fn historical_non_lead_orchestrator_stays_readable_but_cannot_start_new_tasks() 
 }
 
 #[test]
-fn fresh_install_has_eight_roles_and_four_default_crew_members() {
+fn fresh_install_has_seven_roles_and_four_default_crew_members() {
     let mut p = Project::new();
     let names = |roles: Vec<RoleRevision>| {
         roles
@@ -2984,7 +2982,6 @@ fn fresh_install_has_eight_roles_and_four_default_crew_members() {
             "Architecture",
             "Implementation",
             "Verification",
-            "Computer Use",
             "Design",
             "Writing",
             "Diagram"
@@ -3005,7 +3002,7 @@ fn fresh_install_has_eight_roles_and_four_default_crew_members() {
         .iter()
         .all(|r| r.inherits_role_model && r.inherits_role_effort));
     p.reopen();
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 7);
     assert_eq!(p.store.default_team().unwrap(), team);
 }
 
@@ -3092,17 +3089,31 @@ fn conversation_settings_are_lead_only_supported_and_pinned_in_old_tasks() {
         .is_none());
 }
 
+// Model a role saved before Computer Use was removed from the starter list.
+fn saved_computer_use_role(store: &mut Store) -> RoleRevision {
+    store
+        .create_role(
+            RoleDefinition {
+                requires_computer_use: true,
+                conversation: None,
+                symbol: RoleSymbol::Cursor,
+                model: Some(model("a")),
+                effort: Some("high".into()),
+                speed: Default::default(),
+                name: "Computer Use".into(),
+                instructions: "Inspect the running app with screen tools.".into(),
+                functions: vec![],
+            },
+            &catalog(),
+        )
+        .unwrap()
+}
+
 #[test]
 fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
     let mut p = Project::new();
     let lead = configured_lead(&mut p.store, "a");
-    let screen = p
-        .store
-        .roles()
-        .unwrap()
-        .into_iter()
-        .find(|r| r.definition.name == "Computer Use")
-        .unwrap();
+    let screen = saved_computer_use_role(&mut p.store);
     assert!(screen.definition.requires_computer_use);
     let mut definition = screen.definition;
     // A client rebuilding editable fields must not clear internal requirements.
@@ -3167,13 +3178,7 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
 fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     let mut p = Project::new();
     let lead = configured_lead(&mut p.store, "a");
-    let screen = p
-        .store
-        .roles()
-        .unwrap()
-        .into_iter()
-        .find(|r| r.definition.requires_computer_use)
-        .unwrap();
+    let screen = saved_computer_use_role(&mut p.store);
     let team = p
         .store
         .create_role_team(
@@ -3237,6 +3242,8 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
         .as_object_mut()
         .unwrap()
         .remove("requires_computer_use");
+    historical["config"]["roles"][1]["execution"]["model"] =
+        serde_json::to_value(Preference::<ModelId>::Sitta).unwrap();
     let historical: ExecutionSnapshot = serde_json::from_value(historical).unwrap();
     assert!(historical.display_value().unwrap()["config"]["roles"][1]
         .get("tool_unavailability")
@@ -3258,7 +3265,11 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
                 .all(|r| r.get("tool_unavailability").is_some())),
         }
     }
+    let roles = p.store.roles().unwrap();
+    let crews = p.store.crews().unwrap();
     p.reopen();
+    assert_eq!(p.store.roles().unwrap(), roles);
+    assert_eq!(p.store.crews().unwrap(), crews);
     assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), before);
     assert_eq!(
         serde_json::to_value(p.store.task_execution_snapshot(task.id).unwrap()).unwrap(),

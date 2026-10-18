@@ -828,13 +828,7 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     replies.insert(
         "computer_use_role".into(),
-        serde_json::to_value(
-            host.store
-                .roles()?
-                .into_iter()
-                .find(|r| r.definition.name == "Computer Use")
-                .unwrap(),
-        )?,
+        serde_json::to_value(saved_computer_use_role(&mut host)?)?,
     );
     let lead = configured_host_lead(&mut host)?;
     let created_role = host.dispatch(Request::CreateRole {
@@ -2681,16 +2675,29 @@ fn unavailable_efforts_are_displayed_but_cannot_be_saved() -> Result<()> {
     Ok(())
 }
 
+// Model a role saved before Computer Use was removed from the starter list.
+fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
+    host.store.create_role(
+        RoleDefinition {
+            requires_computer_use: true,
+            conversation: None,
+            symbol: RoleSymbol::Cursor,
+            model: Some(host.settings.catalog[0].model.clone()),
+            effort: Some("high".into()),
+            speed: Default::default(),
+            name: "Computer Use".into(),
+            instructions: "Inspect the running app with screen tools.".into(),
+            functions: vec![],
+        },
+        &host.settings.catalog,
+    )
+}
+
 #[test]
 fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result<()> {
     let (p, mut host) = fixture()?;
     let lead = configured_host_lead(&mut host)?;
-    let screen = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Computer Use")
-        .unwrap();
+    let screen = saved_computer_use_role(&mut host)?;
     let mut definition = screen.definition.clone();
     definition.name = "Screen inspection".into();
     definition.symbol = RoleSymbol::Eye;
