@@ -211,10 +211,8 @@ struct CapSlider: View {
       let knob: CGFloat = free ? 92 : 54
       ZStack(alignment: .leading) {
         Capsule().fill(Palette.rule).frame(height: 4)
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !free)) { context in
-          Chevrons(phase: phase(context.date))
-            .frame(width: max(0, x), height: free ? 8 : 6)
-        }
+        Chevrons(phase: free ? 0 : CGFloat(value * 2), flowing: free && !reduceMotion)
+          .frame(width: max(0, x), height: free ? 8 : 6)
         if let now {
           Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
             .offset(x: width * fraction(of: min(max(now, range.lowerBound), range.upperBound)) - 3, y: 13)
@@ -269,10 +267,6 @@ struct CapSlider: View {
     }
   }
 
-  // The chevrons slide with the value while capped and run on their own once free.
-  private func phase(_ date: Date) -> CGFloat {
-    free ? CGFloat(date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 46) : CGFloat(value * 2)
-  }
   private func fraction(of value: Double) -> CGFloat {
     CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
   }
@@ -303,27 +297,82 @@ struct CapSlider: View {
   }
 }
 
-// The filled track: a brand bar with light chevrons, faint at the start.
-private struct Chevrons: View {
+// The filled track: a brand bar with light chevrons, faint at the start. The
+// chevrons slide with the value while capped and run at 46pt/s once free.
+private struct Chevrons: NSViewRepresentable {
   let phase: CGFloat
-  var body: some View {
-    Canvas { context, size in
-      let bar = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
-      context.fill(bar, with: .color(Palette.brand))
-      context.clip(to: bar)
-      let gap: CGFloat = 12, h = size.height
-      var x = phase.truncatingRemainder(dividingBy: gap) - gap
-      var marks = Path()
-      while x < size.width {
-        marks.move(to: CGPoint(x: x, y: h * 0.22))
-        marks.addLine(to: CGPoint(x: x + h * 0.3, y: h / 2))
-        marks.addLine(to: CGPoint(x: x, y: h * 0.78))
-        x += gap
-      }
-      context.stroke(marks, with: .color(Palette.onBrand.opacity(0.7)),
-        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+  let flowing: Bool
+  func makeNSView(context: Context) -> TrackView { TrackView() }
+  func updateNSView(_ view: TrackView, context: Context) { view.show(self) }
+
+  final class TrackView: MotionView {
+    private let fade = CAGradientLayer()
+    private let bar = CALayer()
+    private let marks = CAShapeLayer()
+    private var spec: Chevrons?
+    private static let gap: CGFloat = 12
+
+    override func setUp() {
+      fade.colors = [NSColor.black.withAlphaComponent(0.35).cgColor, NSColor.black.cgColor]
+      fade.startPoint = CGPoint(x: 0, y: 0.5)
+      fade.endPoint = CGPoint(x: 0.7, y: 0.5)
+      bar.masksToBounds = true
+      marks.fillColor = nil
+      marks.lineWidth = 1.4
+      marks.lineCap = .round
+      marks.lineJoin = .round
+      bar.addSublayer(marks)
+      layer?.addSublayer(bar)
+      layer?.mask = fade
     }
-    .mask(LinearGradient(colors: [.black.opacity(0.35), .black], startPoint: .leading, endPoint: UnitPoint(x: 0.7, y: 0.5)))
+    func show(_ next: Chevrons) {
+      let old = spec
+      spec = next
+      if old?.phase != next.phase { needsLayout = true }
+      if old?.flowing != next.flowing { animate() }
+    }
+    override func layout() {
+      super.layout()
+      guard let spec else { return }
+      let size = bounds.size, gap = Self.gap
+      still {
+        fade.frame = bounds
+        bar.frame = bounds
+        bar.cornerRadius = size.height / 2
+        marks.frame = bounds
+        // One spare chevron on each side covers the slide by a gap.
+        let path = CGMutablePath()
+        var x = -gap
+        while x < size.width + gap {
+          path.move(to: CGPoint(x: x, y: size.height * 0.22))
+          path.addLine(to: CGPoint(x: x + size.height * 0.3, y: size.height / 2))
+          path.addLine(to: CGPoint(x: x, y: size.height * 0.78))
+          x += gap
+        }
+        marks.path = path
+        if !spec.flowing {
+          marks.transform = CATransform3DMakeTranslation(spec.phase.truncatingRemainder(dividingBy: gap), 0, 0)
+        }
+      }
+    }
+    override func paint() {
+      still {
+        bar.backgroundColor = resolved(Palette.brand)
+        marks.strokeColor = resolved(Palette.onBrand.opacity(0.7))
+      }
+    }
+    override func animate() {
+      marks.removeAllAnimations()
+      guard let spec, spec.flowing, window != nil else { return }
+      still { marks.transform = CATransform3DIdentity }
+      let slide = CABasicAnimation(keyPath: "transform.translation.x")
+      slide.fromValue = 0
+      slide.toValue = Self.gap
+      slide.duration = Self.gap / 46
+      slide.repeatCount = .infinity
+      slide.preferredFrameRateRange = burnRate
+      marks.add(slide, forKey: "slide")
+    }
   }
 }
 
@@ -334,38 +383,85 @@ private struct Knob: View {
   let focused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !free)) { context in
-      let t = context.date.timeIntervalSinceReferenceDate
-      HStack(spacing: 5) {
-        if free { Flame(time: reduceMotion ? 0 : t).frame(width: 12, height: 14) }
-        Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
-          .foregroundStyle(free ? Palette.onBrand : Palette.black).lineLimit(1).fixedSize()
-          .contentTransition(.numericText())
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Capsule().fill(free ? Palette.brand : Palette.sheet))
-      .overlay(Capsule().strokeBorder(Palette.brand, lineWidth: 1.5))
-      .shadow(color: free ? Palette.brand.opacity(0.6) : .black.opacity(focused ? 0.3 : 0.12),
-        radius: free ? 9 + 5 * sin(t * 3.9) : 3, y: free ? 0 : 1)
-      .overlay(alignment: .top) { if free && !reduceMotion { Embers(time: t) } }
+    HStack(spacing: 5) {
+      if free { Flame(moving: !reduceMotion).frame(width: 12, height: 14) }
+      Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
+        .foregroundStyle(free ? Palette.onBrand : Palette.black).lineLimit(1).fixedSize()
+        .contentTransition(.numericText())
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Capsule().fill(free ? Palette.brand : Palette.sheet))
+    .overlay(Capsule().strokeBorder(Palette.brand, lineWidth: 1.5))
+    .background { if free { Glow(moving: !reduceMotion) } }
+    .shadow(color: free ? .clear : .black.opacity(focused ? 0.3 : 0.12), radius: free ? 0 : 3, y: free ? 0 : 1)
+    .overlay(alignment: .top) {
+      if free && !reduceMotion { Embers().frame(width: 3.5, height: 3.5).offset(x: -14) }
     }
   }
 }
 
-// Three flame layers flickering at their own pace.
-private struct Flame: View {
-  let time: TimeInterval
-  var body: some View {
-    ZStack(alignment: .bottom) {
-      layer(Palette.onBrand, scale: 1, speed: 18, size: 1)
-      layer(Palette.brand, scale: 0.66, speed: 23, size: 0.66)
-      layer(Palette.onBrand, scale: 0.42, speed: 29, size: 0.4)
+// Three flame layers flickering at their own pace. Reduce Motion holds the
+// first frame.
+private struct Flame: NSViewRepresentable {
+  let moving: Bool
+  func makeNSView(context: Context) -> FlameView { FlameView() }
+  func updateNSView(_ view: FlameView, context: Context) { view.show(moving) }
+
+  final class FlameView: MotionView {
+    // Color, scale and flicker speed of each layer, back to front.
+    private static let layers: [(color: Color, scale: Double, speed: Double)] = [
+      (Palette.onBrand, 1, 18), (Palette.brand, 0.66, 23), (Palette.onBrand, 0.42, 29),
+    ]
+    private let shapes = layers.map { _ in CAShapeLayer() }
+    private var moving: Bool?
+
+    override func setUp() {
+      for shape in shapes {
+        shape.anchorPoint = CGPoint(x: 0.5, y: 0)
+        layer?.addSublayer(shape)
+      }
     }
-  }
-  private func layer(_ color: Color, scale: CGFloat, speed: Double, size: CGFloat) -> some View {
-    FlameShape().fill(color)
-      .scaleEffect(x: scale * (1 + 0.04 * sin(time * speed)), y: scale * (1 + 0.08 * sin(time * speed + 1)), anchor: .bottom)
-      .rotationEffect(.degrees(3 * sin(time * speed * 0.7)), anchor: .bottom)
+    func show(_ next: Bool) {
+      guard moving != next else { return }
+      moving = next
+      animate()
+    }
+    override func layout() {
+      super.layout()
+      // FlameShape draws from the top left; these layers count up from the bottom.
+      var flip = CGAffineTransform(translationX: 0, y: bounds.height).scaledBy(x: 1, y: -1)
+      let path = FlameShape().path(in: bounds).cgPath.copy(using: &flip)
+      still {
+        for (shape, spec) in zip(shapes, Self.layers) {
+          shape.bounds = bounds
+          shape.position = CGPoint(x: bounds.midX, y: 0)
+          shape.path = path
+          shape.transform = Self.transform(scale: spec.scale, speed: spec.speed, at: 0)
+        }
+      }
+    }
+    override func paint() {
+      still { for (shape, spec) in zip(shapes, Self.layers) { shape.fillColor = resolved(spec.color) } }
+    }
+    override func animate() {
+      for shape in shapes { shape.removeAllAnimations() }
+      guard moving == true, window != nil else { return }
+      for (shape, spec) in zip(shapes, Self.layers) {
+        // Ten flickers of the scale make seven of the sway, so the loop closes.
+        let period = 10 * 2 * Double.pi / spec.speed
+        let flicker = sampled("transform", period: period, samples: 400) {
+          NSValue(caTransform3D: Self.transform(scale: spec.scale, speed: spec.speed, at: $0))
+        }
+        flicker.preferredFrameRateRange = burnRate
+        shape.add(flicker, forKey: "flicker")
+      }
+    }
+    // Scales about the bottom center, then sways up to 3 degrees, clockwise first.
+    private static func transform(scale: Double, speed: Double, at t: Double) -> CATransform3D {
+      let x = scale * (1 + 0.04 * sin(t * speed)), y = scale * (1 + 0.08 * sin(t * speed + 1))
+      let angle = -3 * sin(t * speed * 0.7) * Double.pi / 180
+      return CATransform3DConcat(CATransform3DMakeScale(x, y, 1), CATransform3DMakeRotation(angle, 0, 0, 1))
+    }
   }
 }
 
@@ -385,21 +481,97 @@ struct FlameShape: Shape {
   }
 }
 
-// Sparks rising off the burning knob.
-private struct Embers: View {
-  let time: TimeInterval
-  var body: some View {
-    ZStack {
-      ForEach(0..<3, id: \.self) { index in
-        let phase = (time / 1.8 + Double(index) / 3).truncatingRemainder(dividingBy: 1)
-        Circle().fill(Palette.brand).frame(width: 3.5, height: 3.5)
-          .shadow(color: Palette.brand, radius: 2)
-          .opacity(phase < 0.15 ? phase / 0.15 : 1 - phase)
-          .offset(x: CGFloat(index - 1) * 10 + CGFloat(phase) * 6, y: -CGFloat(phase) * 22)
+// The burning knob's glow: a brand shadow whose radius breathes between 4 and 14.
+private struct Glow: NSViewRepresentable {
+  let moving: Bool
+  func makeNSView(context: Context) -> GlowView { GlowView() }
+  func updateNSView(_ view: GlowView, context: Context) { view.show(moving) }
+
+  final class GlowView: MotionView {
+    // AppKit owns the shadow of a view's own layer, so the glow is a sublayer.
+    private let halo = CALayer()
+    private var moving: Bool?
+    override func setUp() {
+      halo.shadowOpacity = 0.6
+      halo.shadowOffset = .zero
+      halo.shadowRadius = 9
+      layer?.addSublayer(halo)
+    }
+    func show(_ next: Bool) {
+      guard moving != next else { return }
+      moving = next
+      animate()
+    }
+    override func layout() {
+      super.layout()
+      still {
+        halo.frame = bounds
+        halo.shadowPath = CGPath(
+          roundedRect: bounds, cornerWidth: bounds.height / 2, cornerHeight: bounds.height / 2, transform: nil)
       }
     }
-    .offset(x: -14)
-    .allowsHitTesting(false)
+    override func paint() {
+      still { halo.shadowColor = resolved(Palette.brand) }
+    }
+    override func animate() {
+      halo.removeAllAnimations()
+      guard moving == true, window != nil else { return }
+      let breathe = sampled("shadowRadius", period: 2 * Double.pi / 3.9, samples: 48) { 9 + 5 * sin($0 * 3.9) }
+      breathe.preferredFrameRateRange = burnRate
+      halo.add(breathe, forKey: "breathe")
+    }
+  }
+}
+
+// Sparks rising off the burning knob, a third of their 1.8s rise apart.
+private struct Embers: NSViewRepresentable {
+  func makeNSView(context: Context) -> EmberView { EmberView() }
+  func updateNSView(_ view: EmberView, context: Context) {}
+
+  final class EmberView: MotionView {
+    private let sparks = (0..<3).map { _ in CAShapeLayer() }
+    override func setUp() {
+      for spark in sparks {
+        spark.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 3.5, height: 3.5), transform: nil)
+        spark.bounds = CGRect(x: 0, y: 0, width: 3.5, height: 3.5)
+        spark.opacity = 0
+        spark.shadowOpacity = 1
+        spark.shadowOffset = .zero
+        spark.shadowRadius = 2
+        layer?.addSublayer(spark)
+      }
+    }
+    override func paint() {
+      still {
+        for spark in sparks {
+          spark.fillColor = resolved(Palette.brand)
+          spark.shadowColor = resolved(Palette.brand)
+        }
+      }
+    }
+    override func animate() {
+      for spark in sparks { spark.removeAllAnimations() }
+      guard window != nil else { return }
+      let rise = 1.8
+      for (index, spark) in sparks.enumerated() {
+        let drift = CGFloat(index - 1) * 10
+        // Each spark fades in over the first 15% of its rise, then out.
+        let move = sampled("position", period: rise, samples: 36) { t in
+          let p = CGFloat(t / rise)
+          return NSValue(point: NSPoint(x: 1.75 + drift + 6 * p, y: 1.75 + 22 * p))
+        }
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, 1, 0]
+        fade.keyTimes = [0, 0.15, 1]
+        let group = CAAnimationGroup()
+        group.animations = [move, fade]
+        group.duration = rise
+        group.repeatCount = .infinity
+        group.timeOffset = rise * Double(index) / 3
+        group.preferredFrameRateRange = burnRate
+        spark.add(group, forKey: "rise")
+      }
+    }
   }
 }
 
@@ -459,6 +631,57 @@ private struct Grow: ViewModifier, @MainActor Animatable {
   func body(content: Content) -> some View { content.scaleEffect(scale) }
 }
 
+// An AppKit view whose layers Core Animation moves without waking SwiftUI
+// every frame (docs/limitations.md). It ignores the pointer, recolors with the
+// window's appearance and restarts its animations when it joins a window,
+// because Core Animation drops them when a layer leaves one.
+class MotionView: NSView {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    setUp()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    paint()
+  }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    paint()
+    animate()
+  }
+  // Adds the view's layers once its own layer exists.
+  func setUp() {}
+  func paint() {}
+  func animate() {}
+  func resolved(_ color: Color) -> CGColor {
+    var value = NSColor(color).cgColor
+    effectiveAppearance.performAsCurrentDrawingAppearance { value = NSColor(color).cgColor }
+    return value
+  }
+  // Changes layers at once, without Core Animation's implicit transitions.
+  func still(_ change: () -> Void) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    change()
+    CATransaction.commit()
+  }
+}
+
+// A repeating keyframe animation sampled from a function of time, so a layer
+// follows the same formula the SwiftUI drawing used.
+func sampled(_ keyPath: String, period: Double, samples: Int, at value: (Double) -> Any) -> CAKeyframeAnimation {
+  let animation = CAKeyframeAnimation(keyPath: keyPath)
+  animation.values = (0...samples).map { value(period * Double($0) / Double(samples)) }
+  animation.duration = period
+  animation.repeatCount = .infinity
+  return animation
+}
+// The burning knob was drawn at 30 frames per second; its layers keep that rate.
+let burnRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+
 // A stroked arc of a circle that turns clockwise once per period. Core
 // Animation runs the turn outside the app, so a repeating SwiftUI animation
 // does not redraw the window every frame (docs/limitations.md).
@@ -473,22 +696,18 @@ struct TurningArc: NSViewRepresentable {
   func makeNSView(context: Context) -> ArcView { ArcView() }
   func updateNSView(_ view: ArcView, context: Context) { view.show(self) }
 
-  final class ArcView: NSView {
+  final class ArcView: MotionView {
     // The pulse scales the holder and the turn rotates the arc, both about the center.
     private let holder = CALayer()
     private let arc = CAShapeLayer()
     private var spec: TurningArc?
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      wantsLayer = true
+    override func setUp() {
       arc.fillColor = nil
       arc.lineCap = .round
       holder.addSublayer(arc)
       layer?.addSublayer(holder)
     }
-    required init?(coder: NSCoder) { fatalError() }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func show(_ next: TurningArc) {
       let old = spec
@@ -500,38 +719,23 @@ struct TurningArc: NSViewRepresentable {
     override func layout() {
       super.layout()
       guard let spec else { return }
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      holder.frame = bounds
-      arc.frame = holder.bounds
-      arc.lineWidth = spec.lineWidth
-      // Drawn in the layer's own coordinates, which put the origin at the bottom left.
-      let path = CGMutablePath()
-      path.addArc(
-        center: CGPoint(x: bounds.midX, y: bounds.midY), radius: min(bounds.width, bounds.height) / 2,
-        startAngle: 0, endAngle: -2 * .pi * spec.length, clockwise: true)
-      arc.path = path
-      CATransaction.commit()
+      still {
+        holder.frame = bounds
+        arc.frame = holder.bounds
+        arc.lineWidth = spec.lineWidth
+        // Drawn in the layer's own coordinates, which put the origin at the bottom left.
+        let path = CGMutablePath()
+        path.addArc(
+          center: CGPoint(x: bounds.midX, y: bounds.midY), radius: min(bounds.width, bounds.height) / 2,
+          startAngle: 0, endAngle: -2 * .pi * spec.length, clockwise: true)
+        arc.path = path
+      }
     }
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      paint()
-    }
-    // Core Animation drops a layer's animations when it leaves a window, and
-    // the window's appearance decides the color.
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      paint()
-      animate()
-    }
-    private func paint() {
+    override func paint() {
       guard let spec else { return }
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      effectiveAppearance.performAsCurrentDrawingAppearance { arc.strokeColor = NSColor(spec.color).cgColor }
-      CATransaction.commit()
+      still { arc.strokeColor = resolved(spec.color) }
     }
-    private func animate() {
+    override func animate() {
       arc.removeAllAnimations()
       holder.removeAllAnimations()
       guard let spec, spec.moving, window != nil else { return }
