@@ -1052,6 +1052,63 @@ final class AppModel: ObservableObject {
     }
   }
 
+  // MARK: Recommendations
+
+  // Missing with an older host; every recommendation surface hides then.
+  var recommendations: RoleRecommendations? { home?.recommendations }
+  // Matched by role name, as the core does; renamed roles and Computer Use get none.
+  func recommendation(for name: String) -> RoleRecommendation? {
+    recommendations?.roles.first { $0.name == name && !$0.candidates.isEmpty }
+  }
+  func recommendedPick(for name: String) -> RoleRecommendationCandidate? {
+    guard let role = recommendation(for: name), let index = role.selected, role.candidates.indices.contains(index)
+    else { return nil }
+    let pick = role.candidates[index]
+    return pick.model != nil && pick.effort != nil ? pick : nil
+  }
+
+  // What each role had before a crew took its recommendations: nil where it
+  // followed the role, so undo follows the role again.
+  struct RecommendationUndo {
+    struct Entry {
+      let role: Int64
+      let model: ModelIdentity?
+      let effort: Effort?
+      let speed: Speed?
+    }
+    let reference: ExecutionReference
+    let entries: [Entry]
+  }
+  @Published private(set) var recommendationUndo: RecommendationUndo?
+
+  func applyRecommendations(_ team: ExecutionSnapshot, roles: [Int64]) {
+    let entries = roles.compactMap { id -> RecommendationUndo.Entry? in
+      guard let member = team.config.roles.first(where: { $0.definition?.id == id }) else { return nil }
+      return RecommendationUndo.Entry(
+        role: id,
+        model: member.inherits_role_model ? nil : member.execution.model?.model,
+        effort: member.inherits_role_effort ? nil : member.execution.effort?.effort,
+        speed: member.inherits_role_speed == false ? member.execution.speed : nil)
+    }
+    submit(NativeRequests.ApplyRoleRecommendations(expected: team.reference, roles: roles)) { snapshot in
+      self.recommendationUndo = RecommendationUndo(reference: snapshot.reference, entries: entries)
+      self.crewEdited()
+    }
+  }
+  // Each restore makes a new crew revision, so the next one starts from its reply.
+  func undoRecommendations() {
+    guard let undo = recommendationUndo else { return }
+    recommendationUndo = nil
+    restore(undo.entries[...], from: undo.reference)
+  }
+  private func restore(_ entries: ArraySlice<RecommendationUndo.Entry>, from reference: ExecutionReference) {
+    guard let entry = entries.first else { return crewEdited() }
+    submit(
+      NativeRequests.SetRoleExecution(
+        expected: reference, role: entry.role, model: entry.model, effort: entry.effort, speed: entry.speed)
+    ) { snapshot in self.restore(entries.dropFirst(), from: snapshot.reference) }
+  }
+
   // Saved crews and roles for the new-task picker; read when the picker opens.
   @Published private(set) var crews: CrewsReply?
   func loadCrews() {
