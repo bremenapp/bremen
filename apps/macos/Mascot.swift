@@ -1,11 +1,11 @@
+import AppKit
 import SwiftUI
 
 // The nuthatch from the canvas ("chick", 64x64), with board 23's motion:
 // hovering tilts its head; clicking makes it hop, flap three times, wag its
 // tail, blink and drop seeds in the brand color. On the new task screen it listens while the
 // request is typed and takes off when it is sent (board 41). While waiting for a usage reset it swings
-// gently; that and the trunk's "now" ring are the app's only loops. Reduce
-// Motion keeps it still.
+// gently on its branch. Reduce Motion keeps it still.
 struct Mascot: View {
   var size: CGFloat = 96
   var swinging = false
@@ -19,7 +19,6 @@ struct Mascot: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var taps = 0
   @State private var hovering = false
-  @State private var swing = false
 
   struct Pose {
     var hop: CGFloat = 0
@@ -30,6 +29,14 @@ struct Mascot: View {
   }
 
   var body: some View {
+    if swinging {
+      Swing(bird: Mascot(size: size, listening: listening, launches: launches)).frame(width: size, height: size)
+    } else {
+      figure
+    }
+  }
+
+  private var figure: some View {
     KeyframeAnimator(initialValue: Pose(), trigger: taps) { pose in
       Canvas { context, canvas in
         let s = canvas.width / 64
@@ -73,13 +80,10 @@ struct Mascot: View {
     .animation(Motion.spring, value: cocked)
     .offset(y: lifted ? -size * 0.7 : 0)
     .opacity(lifted ? 0 : 1)
-    .rotationEffect(.degrees(swing ? 5 : (swinging && !reduceMotion ? -5 : 0)), anchor: .top)
     .animation(.easeOut(duration: Motion.standard), value: hovering)
     .contentShape(Rectangle())
     .onHover { hovering = $0 }
     .onTapGesture { if !reduceMotion { taps += 1 } }
-    .onAppear { startSwing() }
-    .onChange(of: swinging) { _, _ in startSwing() }
     .onChange(of: listening) { _, _ in cocked = true }
     .task(id: listening) {
       try? await Task.sleep(for: .milliseconds(700))
@@ -90,17 +94,67 @@ struct Mascot: View {
       taps += 1
       withAnimation(.easeIn(duration: 0.3).delay(0.12)) { lifted = true }
     }
-    .onChange(of: reduceMotion) { _, _ in startSwing() }
     .accessibilityLabel("Sitta nuthatch")
   }
 
-  private func startSwing() {
-    guard swinging, !reduceMotion else {
-      // Replace the active repeating animation, not just its target value.
-      withAnimation(.linear(duration: 0)) { swing = false }
-      return
+  // Swings the bird 5° each way about its top edge, easing over 1.4 s. Core
+  // Animation turns its own view, so a repeating SwiftUI animation does not
+  // recompute the window on every frame (docs/limitations.md).
+  private struct Swing: NSViewRepresentable {
+    let bird: Mascot
+    func makeNSView(context: Context) -> SwingView { SwingView(bird) }
+    func updateNSView(_ view: SwingView, context: Context) { view.host.rootView = bird }
+
+    final class SwingView: NSView {
+      let host: NSHostingView<Mascot>
+      private var swungSize = CGSize.zero
+
+      init(_ bird: Mascot) {
+        host = NSHostingView(rootView: bird)
+        super.init(frame: .zero)
+        wantsLayer = true
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        addSubview(host)
+        // The card can wait for hours, so a Reduce Motion change stops it at once.
+        NSWorkspace.shared.notificationCenter.addObserver(
+          self, selector: #selector(swing), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+          object: nil)
+      }
+      required init?(coder: NSCoder) { fatalError() }
+
+      override func layout() {
+        super.layout()
+        if host.frame.size != swungSize { swing() }
+      }
+      // Core Animation drops a layer's animations when it leaves a window.
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        swing()
+      }
+      @objc private func swing() {
+        guard let layer = host.layer else { return }
+        layer.removeAnimation(forKey: "swing")
+        swungSize = host.frame.size
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // AppKit anchors the layer at its bottom left, so each angle turns it about the top center.
+        let top = CGPoint(
+          x: swungSize.width * (0.5 - layer.anchorPoint.x), y: swungSize.height * (1 - layer.anchorPoint.y))
+        func tilt(_ degrees: CGFloat) -> CATransform3D {
+          let moved = CATransform3DMakeTranslation(top.x, top.y, 0)
+          return CATransform3DTranslate(CATransform3DRotate(moved, degrees * .pi / 180, 0, 0, 1), -top.x, -top.y, 0)
+        }
+        // Counterclockwise first, as the swing did in SwiftUI.
+        let swing = CABasicAnimation(keyPath: "transform")
+        swing.fromValue = tilt(5)
+        swing.toValue = tilt(-5)
+        swing.duration = 1.4
+        swing.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        swing.autoreverses = true
+        swing.repeatCount = .infinity
+        layer.add(swing, forKey: "swing")
+      }
     }
-    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { swing = true }
   }
 
   // Three seeds in the brand color that fall from the beak and fade.
