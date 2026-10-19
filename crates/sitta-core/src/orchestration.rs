@@ -853,7 +853,14 @@ fn model_step(
         // Whether the provider reopened an earlier conversation is known only
         // after the connection, so the text is rendered here.
         let mut prompt = match &build {
-            Some(build) => build.render(session.resumed()),
+            Some(build) => {
+                let held = if session.resumed() {
+                    conversation_held(store, &attempt)?
+                } else {
+                    None
+                };
+                build.render(session.resumed(), held.as_ref())?
+            }
             None => conversation::prompt(flow)?,
         };
         loop {
@@ -1414,6 +1421,8 @@ impl Prompt {
                 shape,
                 total_bytes: text.len() as u64,
                 pieces,
+                omitted: vec![],
+                held: Default::default(),
                 resumed: false,
                 lead,
                 purpose,
@@ -1424,28 +1433,154 @@ impl Prompt {
     }
 }
 
+/// Pieces a resumed conversation keeps from its earlier turns. Everything else
+/// (the assignment, messages, plan, checks, tools, responses) is sent each time.
+const STABLE_PIECES: [&str; 6] = [
+    "rules",
+    "handoff.task",
+    "handoff.team",
+    "workspace_root_entries",
+    "root_listing_may_be_partial",
+    "native_tool_context_is_partial",
+];
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
 /// Task data gathered before admission; the text is rendered once the
 /// connection says whether the conversation was resumed.
 pub(crate) struct PromptBuild {
-    rules: String,
+    rules: prompt::Instructions,
     context: serde_json::Map<String, serde_json::Value>,
     lead: bool,
     purpose: Purpose,
     decision_repair: bool,
 }
 impl PromptBuild {
-    fn render(&self, _resumed: bool) -> Prompt {
-        Prompt::measured(
-            PromptShape::Full,
-            &self.rules,
+    /// Digest of each stable piece as this request would send it. The task's
+    /// state is left out: it only says Ready or Waiting at admission.
+    fn digests(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut digests = std::collections::BTreeMap::new();
+        digests.insert("rules".into(), digest(self.rules.fixed.as_bytes()));
+        for piece in &STABLE_PIECES[1..] {
+            let value = match piece.split_once('.') {
+                Some((outer, inner)) => self.context[outer].get(inner),
+                None => self.context.get(*piece),
+            };
+            let Some(value) = value else { continue };
+            let mut value = value.clone();
+            if *piece == "handoff.task" {
+                value.as_object_mut().map(|task| task.remove("state"));
+            }
+            digests.insert((*piece).into(), digest(&serde_json::to_vec(&value)?));
+        }
+        Ok(digests)
+    }
+
+    /// A resumed conversation already holds its earlier turns, so pieces whose
+    /// digest matches what it holds are left out with a line saying so. A
+    /// decision repair and a review always receive the full context: the
+    /// first corrects a proposal that may have lost context, the second never
+    /// resumes. A conversation without recorded digests gets the full context.
+    fn render(
+        &self,
+        resumed: bool,
+        held: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> Result<Prompt> {
+        let digests = self.digests()?;
+        let held =
+            held.filter(|_| resumed && !self.decision_repair && self.purpose != Purpose::Review);
+        let mut context = self.context.clone();
+        let mut omitted = Vec::new();
+        if let Some(held) = held {
+            for piece in STABLE_PIECES {
+                if digests
+                    .get(piece)
+                    .is_some_and(|d| held.get(piece) == Some(d))
+                {
+                    match piece.split_once('.') {
+                        Some((outer, inner)) => {
+                            context[outer].as_object_mut().map(|o| o.remove(inner));
+                        }
+                        None => {
+                            context.remove(piece);
+                        }
+                    }
+                    omitted.push(piece.to_owned());
+                }
+            }
+        }
+        let rules = if omitted.is_empty() {
+            self.rules.joined()
+        } else {
+            let mut parts = Vec::new();
+            if !omitted.iter().any(|p| p == "rules") {
+                parts.push(self.rules.fixed.clone());
+            }
+            parts.push(format!(
+                "Earlier turns of this conversation already hold {} and they still apply; this turn sends only what changed.",
+                omitted.join(", ")
+            ));
+            if !self.rules.conditional.is_empty() {
+                parts.push(self.rules.conditional.clone());
+            }
+            parts.join("\n")
+        };
+        let mut prompt = Prompt::measured(
+            if omitted.is_empty() {
+                PromptShape::Full
+            } else {
+                PromptShape::Delta
+            },
+            &rules,
             "Task data:",
-            &self.context,
+            &context,
             self.lead,
             Some(self.purpose),
             self.decision_repair,
-        )
-        .expect("measured context was already serialized")
+        )?;
+        prompt.input.omitted = omitted;
+        prompt.input.held = digests;
+        Ok(prompt)
     }
+}
+
+/// What the conversation this attempt resumed already holds: the digests its
+/// latest earlier attempt of the same execution recorded with its first turn.
+fn conversation_held(
+    store: &Store,
+    attempt: &Attempt,
+) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+    use rusqlite::OptionalExtension;
+    let mut query = store
+        .db
+        .prepare("SELECT id,data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
+    let rows = query.query_map(rusqlite::params![attempt.task_id, attempt.id], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, raw) = row?;
+        let previous: Attempt = decode(raw)?;
+        if !attempt.assignment.same_execution(&previous.assignment) {
+            continue;
+        }
+        let raw: Option<String> = store
+            .db
+            .query_row(
+                "SELECT data FROM prompt_inputs WHERE attempt_id=?1 AND turn=1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        return Ok(raw
+            .map(decode::<PromptInput>)
+            .transpose()?
+            .map(|input| input.held)
+            .filter(|held| !held.is_empty()));
+    }
+    Ok(None)
 }
 
 fn prompt(

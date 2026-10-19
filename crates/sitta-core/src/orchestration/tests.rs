@@ -479,7 +479,7 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
     fixture.flow.last_response = Some("Earlier assessment, not fresh evidence.".into());
     let request = &fixture.flow.source;
     let (build, command, message_ids) = prompt(&fixture.store, &fixture.flow, request)?;
-    let text = build.render(false).text;
+    let text = build.render(false, None)?.text;
     let data: serde_json::Value = serde_json::from_str(text.split_once("Task data:\n").unwrap().1)?;
     let original = serde_json::to_value(fixture.store.handoff(task_id)?)?;
     for field in ["task", "checkpoint", "previous_attempt"] {
@@ -525,7 +525,7 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
     fixture.flow.completed_followup = Some(1);
     let followup = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?
         .0
-        .render(false)
+        .render(false, None)?
         .text;
     assert!(followup.contains("including Git and GitHub tools"));
     assert!(followup.contains("Existing user instructions authorize their scope"));
@@ -1207,7 +1207,7 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
         request.model.product = product.into();
         let text = prompt(&fixture.store, &fixture.flow, &request)?
             .0
-            .render(false)
+            .render(false, None)?
             .text;
         assert!(text.contains(expected));
         assert!(!text.contains("Do not invoke native shell"));
@@ -1527,7 +1527,7 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
         unreachable!()
     };
     let (build, _, ids) = prompt(&f.store, &current, request)?;
-    let input = build.render(false).text;
+    let input = build.render(false, None)?.text;
     assert!(input.contains("new instruction") && !input.contains("old instruction"));
     assert_eq!(ids, vec![message, newer]);
     assert!(input.contains("preserve newer instruction"));
@@ -1551,7 +1551,7 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
     f.store
         .change_pending_message(id, message, "new instruction", None)?;
     let (build, _, ids) = prompt(&f.store, &f.store.workflow(id)?.unwrap(), request)?;
-    let input = build.render(false).text;
+    let input = build.render(false, None)?.text;
     assert!(!input.contains("new instruction") && !ids.contains(&message));
     Ok(())
 }
@@ -1688,7 +1688,10 @@ fn question_options_remain_in_reply_context_after_unsent_edits_and_new_messages(
         let Action::Model { request } = &f.flow.action else {
             unreachable!()
         };
-        let input = prompt(&f.store, &f.flow, request)?.0.render(false).text;
+        let input = prompt(&f.store, &f.flow, request)?
+            .0
+            .render(false, None)?
+            .text;
         assert!(input.contains("Inspect only the authentication module."));
         assert!(input.contains("Inspect every application module."));
         let messages = f.store.message_context(id, f.flow.user_message)?;
@@ -1701,5 +1704,91 @@ fn question_options_remain_in_reply_context_after_unsent_edits_and_new_messages(
             .unwrap()
             .contains("Inspect every application module."));
     }
+    Ok(())
+}
+
+#[test]
+fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
+    let fixture = CompletedCheck::new()?;
+    let mut request = fixture.flow.source.clone();
+    request.purpose = Purpose::Work;
+    let (build, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
+    let full = build.render(false, None)?;
+    assert_eq!(full.input.shape, PromptShape::Full);
+    assert_eq!(full.input.held.len(), STABLE_PIECES.len());
+    assert!(full.input.omitted.is_empty());
+    // A new conversation, or one without recorded digests, gets everything.
+    assert_eq!(build.render(true, None)?.input.shape, PromptShape::Full);
+    assert_eq!(
+        build.render(false, Some(&full.input.held))?.input.shape,
+        PromptShape::Full
+    );
+    let delta = build.render(true, Some(&full.input.held))?;
+    assert_eq!(delta.input.shape, PromptShape::Delta);
+    assert_eq!(delta.input.omitted, STABLE_PIECES);
+    assert_eq!(delta.input.held, full.input.held);
+    assert!(delta.input.total_bytes < full.input.total_bytes / 2);
+    assert!(delta
+        .text
+        .starts_with("Earlier turns of this conversation already hold rules"));
+    let data: serde_json::Value =
+        serde_json::from_str(delta.text.split_once("Task data:\n").unwrap().1)?;
+    assert!(data.get("workspace_root_entries").is_none());
+    assert!(data["handoff"].get("team").is_none() && data["handoff"].get("task").is_none());
+    for piece in [
+        "execution",
+        "handoff.checkpoint",
+        "responsibilities",
+        "user_messages",
+    ] {
+        assert!(delta.input.pieces.contains_key(piece), "{piece}");
+    }
+    // A piece whose digest changed since the conversation last saw it is sent again.
+    let mut stale = full.input.held.clone();
+    stale.insert("handoff.team".into(), "changed".into());
+    let partial = build.render(true, Some(&stale))?;
+    assert_eq!(partial.input.shape, PromptShape::Delta);
+    assert!(!partial.input.omitted.iter().any(|p| p == "handoff.team"));
+    assert!(partial.input.pieces.contains_key("handoff.team"));
+    assert_eq!(partial.input.held, full.input.held);
+    // The rules are re-sent in full when the conversation holds other rules.
+    stale.insert("rules".into(), "changed".into());
+    let rules = build.render(true, Some(&stale))?;
+    assert!(rules.text.starts_with("Execute the Sitta task"));
+    assert!(rules.text.contains("still apply"));
+    // Task state alone does not count as a change.
+    let mut later = fixture.flow.clone();
+    crate::store::state(&fixture.store.db, later.task_id, TaskState::Waiting)?;
+    let (waiting, _, _) = prompt(&fixture.store, &later, &request)?;
+    assert_eq!(
+        waiting.render(true, Some(&full.input.held))?.input.omitted,
+        STABLE_PIECES
+    );
+    // A decision repair and a review always receive the full context; the
+    // follow-up rules travel with every delta.
+    later.decision_repair = Some(DecisionRepair::new(
+        None,
+        1,
+        &Rejected::new(Issue::Format, "fixture"),
+        "{}",
+    ));
+    let (repair, _, _) = prompt(&fixture.store, &later, &request)?;
+    let repair = repair.render(true, Some(&full.input.held))?;
+    assert_eq!(repair.input.shape, PromptShape::Full);
+    assert!(repair.input.decision_repair);
+    later.decision_repair = None;
+    later.completed_followup = Some(1);
+    let (followup, _, _) = prompt(&fixture.store, &later, &request)?;
+    let followup = followup.render(true, Some(&full.input.held))?;
+    assert_eq!(followup.input.shape, PromptShape::Delta);
+    assert!(followup.text.contains("Continue the follow-up as Lead"));
+    assert!(followup.text.contains(r#"ACTION may be {"kind":"reply"}"#));
+    let mut review = request.clone();
+    review.purpose = Purpose::Review;
+    let (review, _, _) = prompt(&fixture.store, &later, &review)?;
+    assert_eq!(
+        review.render(true, Some(&full.input.held))?.input.shape,
+        PromptShape::Full
+    );
     Ok(())
 }

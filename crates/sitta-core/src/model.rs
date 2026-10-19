@@ -283,6 +283,9 @@ pub struct Usage {
 pub enum PromptShape {
     /// The rules and the whole task data, sent when an attempt starts.
     Full,
+    /// A resumed conversation receives only the pieces that changed since its
+    /// earlier turns, plus a line saying the rest still applies.
+    Delta,
     /// A same-attempt turn: the changed assignment, plan and notes.
     Continuation,
     /// Lead conversation prose written from an accepted decision.
@@ -299,6 +302,13 @@ pub struct PromptInput {
     pub total_bytes: u64,
     /// JSON-encoded bytes of each sent piece; the remainder is the envelope.
     pub pieces: BTreeMap<String, u64>,
+    /// Pieces the resumed conversation already held, so this turn left them out.
+    #[serde(default)]
+    pub omitted: Vec<String>,
+    /// Digest of each stable piece as the conversation holds it after this
+    /// turn, whether sent now or earlier. Later resumed turns compare against it.
+    #[serde(default)]
+    pub held: BTreeMap<String, String>,
     /// The provider resumed an earlier attempt's conversation of this execution.
     pub resumed: bool,
     /// The call went to the configured orchestrator role.

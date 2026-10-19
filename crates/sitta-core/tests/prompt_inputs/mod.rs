@@ -12,9 +12,10 @@ struct Call<'a> {
 
 /// Three roles hand work back and forth five times: Lead → implementation →
 /// Lead → verification → Lead → implementation → Lead → verification → Lead,
-/// which completes. Every later call of a role resumes that role's conversation.
+/// which completes. Every later call of a role resumes that role's conversation
+/// and receives only what changed since its earlier turns.
 #[test]
-fn three_roles_five_exchanges_record_each_call_and_its_unchanged_share() -> Result<()> {
+fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let lead = request(
@@ -115,11 +116,11 @@ fn three_roles_five_exchanges_record_each_call_and_its_unchanged_share() -> Resu
         "native_tool_context_is_partial",
     ];
     let mut lines = vec![
-        "| call | role | conversation | shape | bytes | unchanged bytes | unchanged share |"
+        "| call | role | conversation | shape | bytes sent | bytes held by the conversation |"
             .to_owned(),
-        "|---|---|---|---|---|---|---|".to_owned(),
+        "|---|---|---|---|---|---|".to_owned(),
     ];
-    let (mut total, mut resumed_total, mut resumed_unchanged, mut lead_calls) = (0, 0, 0, 0);
+    let (mut total, mut resumed_total, mut resumed_held, mut lead_calls) = (0, 0, 0, 0);
     for (index, call) in calls.iter().enumerate() {
         let first = calls[..index].iter().find(|c| c.role == call.role);
         assert_eq!(call.input.resumed, first.is_some(), "call {index}");
@@ -135,49 +136,63 @@ fn three_roles_five_exchanges_record_each_call_and_its_unchanged_share() -> Resu
         assert_eq!(call.input.turn, 1);
         assert_eq!(call.input.purpose, Some(Purpose::Work));
         assert!(!call.input.decision_repair);
-        assert_eq!(call.input.shape, PromptShape::Full);
         assert!(call.input.pieces["execution"] > 0);
-        let unchanged: u64 = fixed.iter().map(|piece| call.input.pieces[*piece]).sum();
+        assert_eq!(call.input.held.len(), fixed.len());
+        let mut held = 0;
         if let Some(first) = first {
-            // The resumed conversation already received exactly these bytes.
-            assert_eq!(call.rules, first.rules);
+            // The resumed conversation keeps the pieces its first turn sent and
+            // receives a line saying so instead of the bytes.
+            assert_eq!(call.input.shape, PromptShape::Delta);
+            assert_eq!(call.input.omitted, fixed);
+            assert_eq!(call.input.held, first.input.held);
+            assert!(call.rules.contains("still apply"), "{}", call.rules);
+            assert!(call.rules.len() < 300, "{}", call.rules);
             for piece in ["workspace_root_entries", "root_listing_may_be_partial"] {
-                assert_eq!(call.data[piece], first.data[piece]);
+                assert!(call.data.get(piece).is_none());
+                assert!(!call.input.pieces.contains_key(piece));
             }
-            assert_eq!(call.data["handoff"]["team"], first.data["handoff"]["team"]);
-            // Only the task state differs between calls: Ready, then Waiting.
-            for field in ["id", "request", "workspace", "team"] {
-                assert_eq!(
-                    call.data["handoff"]["task"][field],
-                    first.data["handoff"]["task"][field]
-                );
+            for piece in ["task", "team"] {
+                assert!(call.data["handoff"].get(piece).is_none());
             }
+            for piece in [
+                "execution",
+                "handoff.checkpoint",
+                "feedback",
+                "responsibilities",
+            ] {
+                assert!(call.input.pieces[piece] > 0, "{piece}");
+            }
+            held = fixed.iter().map(|piece| first.input.pieces[*piece]).sum();
             resumed_total += call.input.total_bytes;
-            resumed_unchanged += unchanged;
+            resumed_held += held;
+        } else {
+            assert_eq!(call.input.shape, PromptShape::Full);
+            assert!(call.input.omitted.is_empty());
+            for piece in fixed {
+                assert!(call.input.pieces[piece] > 0, "{piece}");
+            }
         }
         total += call.input.total_bytes;
         lead_calls += usize::from(call.input.lead);
         lines.push(format!(
-            "| {} | {} | {} | {:?} | {} | {} | {:.1}% |",
+            "| {} | {} | {} | {:?} | {} | {} |",
             index + 1,
             call.role,
             if call.input.resumed { "resumed" } else { "new" },
             call.input.shape,
             call.input.total_bytes,
-            unchanged,
-            100.0 * unchanged as f64 / call.input.total_bytes as f64
+            held,
         ));
     }
     assert_eq!(lead_calls, 5);
     eprintln!("{}", lines.join("\n"));
     eprintln!(
-        "calls {} (lead {lead_calls}, workers {}) · total {total} bytes · mean {} bytes/call · resumed calls {} bytes of which unchanged {} ({:.1}%)",
+        "calls {} (lead {lead_calls}, workers {}) · total {total} bytes · mean {} bytes/call · resumed calls sent {} bytes and kept {} bytes in the conversation",
         calls.len(),
         calls.len() - lead_calls,
         total / calls.len() as u64,
         resumed_total,
-        resumed_unchanged,
-        100.0 * resumed_unchanged as f64 / resumed_total as f64
+        resumed_held,
     );
     let pieces: std::collections::BTreeMap<_, _> = calls[0].input.pieces.iter().collect();
     eprintln!("first call pieces: {pieces:?}");

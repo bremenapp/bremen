@@ -79,6 +79,7 @@ pub(crate) fn audit(
                     input.total_bytes,
                     match input.shape {
                         PromptShape::Full => "full context",
+                        PromptShape::Delta => "changes only",
                         PromptShape::Continuation => "continuation",
                         PromptShape::Conversation => "conversation",
                     }
@@ -111,6 +112,12 @@ pub(crate) fn audit(
                 input.turn,
                 pieces.join(" · ")
             );
+            if !input.omitted.is_empty() {
+                e.detail.push_str(&format!(
+                    "\nheld by the conversation: {}",
+                    input.omitted.join(" · ")
+                ));
+            }
             e
         }
         "task_model_changed" => {

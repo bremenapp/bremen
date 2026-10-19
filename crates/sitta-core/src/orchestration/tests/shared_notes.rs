@@ -158,7 +158,10 @@ fn review_context_contains_only_lead_selected_notes_and_no_prior_model_prose() -
     }
     let mut request = f.flow.source.clone();
     request.purpose = Purpose::Review;
-    let empty = prompt(&f.store, &f.flow, &request)?.0.render(false).text;
+    let empty = prompt(&f.store, &f.flow, &request)?
+        .0
+        .render(false, None)?
+        .text;
     assert!(data(&empty)["shared_notes"]["notes"]
         .as_array()
         .unwrap()
@@ -172,7 +175,10 @@ fn review_context_contains_only_lead_selected_notes_and_no_prior_model_prose() -
     let Action::Model { request } = action else {
         unreachable!()
     };
-    let selected = prompt(&f.store, &f.flow, &request)?.0.render(false).text;
+    let selected = prompt(&f.store, &f.flow, &request)?
+        .0
+        .render(false, None)?
+        .text;
     f.flow.source = request;
     let continued = notes::continuation_prompt(&f.store, &f.flow)?.text;
     for text in [&selected, &continued] {
@@ -189,7 +195,7 @@ fn review_context_contains_only_lead_selected_notes_and_no_prior_model_prose() -
     f.flow.source.purpose = Purpose::Work;
     let work = prompt(&f.store, &f.flow, &f.flow.source)?
         .0
-        .render(false)
+        .render(false, None)?
         .text;
     assert!(work.contains("UNSELECTED_FACT") && !work.contains("RAW_PROVIDER_TRANSCRIPT"));
     assert!(work.contains("UNSELECTED_HELPER_RESULT"));
