@@ -80,8 +80,8 @@ struct LimitCard: View {
         Image(systemName: "checkmark.circle").font(.system(size: 12)).foregroundStyle(Palette.brand)
         Text("Usage is available again").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
       } else if waitingNow {
-        // The nuthatch swings on its branch while Sitta waits for the reset.
-        Mascot(size: 20, swinging: true).accessibilityHidden(true)
+        Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(Palette.fog)
+          .accessibilityHidden(true)
         (Text("Waiting for the reset at ") + Text(Stamp.time(question.resets_ms)).monospacedDigit())
           .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         Text("Continues on its own").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
