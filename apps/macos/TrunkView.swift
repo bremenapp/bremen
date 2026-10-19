@@ -14,7 +14,6 @@ private enum Geometry {
 struct TrunkView: View {
   let items: [TrunkItem]
   let inspect: (TimelineReference) -> Void
-  var usage: TaskUsageReport?
   // The saved account name for an attempt, when the provider has several.
   var account: (Int64) -> String? = { _ in nil }
   // The effort a role ran at, by role name (nil for the Lead) and model, when the crew pins it.
@@ -109,7 +108,7 @@ struct TrunkView: View {
       }
     case .lead(let lead):
       LeadView(
-        lead: lead, inspect: inspect, usage: usage, expanded: binding(item.id, default: lead.kind != .check),
+        lead: lead, inspect: inspect, expanded: binding(item.id, default: lead.kind != .check),
         account: account(lead.attemptID), effort: effort(nil, lead.model))
     case .branch(let branch):
       BranchView(
@@ -159,7 +158,6 @@ private struct LeadNode: View {
 private struct LeadView: View {
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
-  let usage: TaskUsageReport?
   @Binding var expanded: Bool
   var account: String? = nil
   var effort: Effort? = nil
@@ -205,7 +203,7 @@ private struct LeadView: View {
           }.frame(minHeight: 28).contentShape(Rectangle())
         }.buttonStyle(.tactile)
         if lead.kind == .final, let assessment = lead.assessment {
-          ResultCard(assessment: assessment, usage: usage)
+          ResultCard(assessment: assessment)
         } else if !expanded {
           FoldLine(text: reason)
         }
@@ -788,7 +786,6 @@ struct UserBubble: View {
 
 private struct ResultCard: View {
   let assessment: TaskPlanState.Evidence.Assessment
-  let usage: TaskUsageReport?
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(assessment.summary).font(Typeface.text(13)).foregroundStyle(Palette.black)
@@ -797,45 +794,10 @@ private struct ResultCard: View {
         Text("Not checked: " + assessment.limitations.joined(separator: ", "))
           .font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
-      if let usage, !usage.tokens.isEmpty { UsageLine(report: usage) }
     }
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
-  }
-}
-
-// Provider token units differ, so subtotals stay per provider and are never summed.
-private struct UsageLine: View {
-  let report: TaskUsageReport
-  var body: some View {
-    UsageTotals(report: report)
-      .padding(.top, 8)
-      .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
-  }
-}
-
-// Token totals per provider, shared by the result card and the running task.
-struct UsageTotals: View {
-  let report: TaskUsageReport
-  var body: some View {
-    HStack(spacing: 12) {
-      Text("Usage").font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
-      ForEach(report.tokens, id: \.provider) { entry in
-        HStack(spacing: 5) {
-          ProviderMark(provider: entry.provider, size: 6)
-          Text("Input").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.input_tokens)).font(Typeface.text(11.5)).monospacedDigit()
-            .rolling(entry.tokens.input_tokens.map(Double.init))
-          Text("Output").foregroundStyle(Palette.fog)
-          Text(TaskUsageReport.count(entry.tokens.output_tokens)).font(Typeface.text(11.5)).monospacedDigit()
-            .rolling(entry.tokens.output_tokens.map(Double.init))
-          if entry.tokens.incomplete { CutTag(text: "Partly unreported") }
-        }
-      }
-      Spacer(minLength: 0)
-    }
-    .font(Typeface.text(12)).foregroundStyle(Palette.black)
   }
 }
 
@@ -897,7 +859,7 @@ private struct RunModel: View {
   var account: String? = nil
   var body: some View {
     HStack(spacing: 5) {
-      ProviderMark(provider: provider, size: 6)
+      ProviderMark(provider: provider, size: 7)
       Text([model, EffortText.text(effort), account].compactMap { $0 }.joined(separator: " · "))
         .lineLimit(1).truncationMode(.middle)
     }

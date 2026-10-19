@@ -1090,6 +1090,11 @@ final class AppModel: ObservableObject {
       recommendationRoles.contains { $0.reference == entry.expected }
     }
   }
+  // One role's apply can be undone while it keeps the revision apply returned.
+  func canUndoRecommendation(role: Int64) -> Bool {
+    guard let entry = recommendationUndo?.entries.first(where: { $0.expected.id == role }) else { return false }
+    return recommendationRoles.contains { $0.reference == entry.expected }
+  }
 
   func applyRecommendations(roles: [Int64]) {
     let before = recommendationRoles.filter { roles.contains($0.id) }
@@ -1100,23 +1105,32 @@ final class AppModel: ObservableObject {
               previous.definition != role.definition else { return nil }
         return RecommendationUndo.Entry(expected: role.reference, definition: previous.definition)
       }
-      self.recommendationUndo = entries.isEmpty ? nil : RecommendationUndo(entries: entries)
+      // Applying role by role adds up, so one undo still restores them all.
+      let kept = (self.recommendationUndo?.entries ?? []).filter { old in !entries.contains { $0.expected.id == old.expected.id } }
+      let all = kept + entries
+      self.recommendationUndo = all.isEmpty ? nil : RecommendationUndo(entries: all)
       self.receiveRoles(reply.roles)
       self.crewEdited()
     }
   }
   // Keep un-restored entries if a request fails. Every role uses the revision
   // returned by apply, so undo cannot overwrite a later role edit.
-  func undoRecommendations() {
-    guard !busy && !closing, let entry = recommendationUndo?.entries.first else { return }
+  func undoRecommendations(roles: [Int64]? = nil) {
+    guard !busy && !closing,
+      let entry = recommendationUndo?.entries.first(where: { roles?.contains($0.expected.id) ?? true })
+    else { return }
     submit(
       NativeRequests.UpdateRole(expected: entry.expected, definition: entry.definition),
       onFailure: { self.crewEdited() }
     ) { saved in
       self.receiveRoles([saved])
-      let remaining = Array(self.recommendationUndo?.entries.dropFirst() ?? [])
+      let remaining = (self.recommendationUndo?.entries ?? []).filter { $0.expected.id != entry.expected.id }
       self.recommendationUndo = remaining.isEmpty ? nil : RecommendationUndo(entries: remaining)
-      if remaining.isEmpty { self.crewEdited() } else { self.undoRecommendations() }
+      if remaining.contains(where: { roles?.contains($0.expected.id) ?? true }) {
+        self.undoRecommendations(roles: roles)
+      } else {
+        self.crewEdited()
+      }
     }
   }
 

@@ -719,6 +719,17 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let prepared: Bool
   let state: String
 }
+// A pull request a task opened, for its sidebar row. The status carries one URL
+// today; state, title and the diff size come with the core's per-task list.
+struct TaskPullRequest: Equatable, Sendable {
+  enum State: String, Sendable { case open, merged, closed }
+  let number: Int
+  let url: String
+  let state: State?
+  var title: String? = nil
+  var additions: UInt64? = nil
+  var deletions: UInt64? = nil
+}
 struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
   let reference: ExecutionReference
   let config: JSON

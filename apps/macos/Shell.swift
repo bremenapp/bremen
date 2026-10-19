@@ -7,15 +7,13 @@ import SwiftUI
 
 struct Sidebar: View {
   @ObservedObject var model: AppModel
-  var crewOpen = false
-  var trashOpen = false
   var settingsOpen = false
+  var settingsPage: SettingsPage = .providers
   // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
   @Binding var searchRequested: Bool
   let newTask: () -> Void
-  let openCrew: () -> Void
-  let openTrash: () -> Void
-  let openSettings: () -> Void
+  let openSettings: (SettingsPage) -> Void
+  var closeSettings: () -> Void = {}
   var opened: () -> Void = {}
   // Collapsed, the sidebar keeps a rail wide enough for the traffic lights and the gap before the sheet.
   var compact = false
@@ -46,113 +44,140 @@ struct Sidebar: View {
     .onChange(of: searchRequested, initial: true) { _, requested in
       guard requested, !compact else { return }
       searchRequested = false
+      if settingsOpen { closeSettings() }
       startSearch()
     }
   }
   static let railWidth: CGFloat = 84
 
+  // Settings in the top row, beside the sidebar toggle. A storage problem marks it.
+  private var settingsButton: some View {
+    FootButton(
+      symbol: "gearshape", label: "Settings",
+      help: model.storage?.error == nil ? "Settings, ⌘," : "Settings, ⌘,\n" + model.storageHelp,
+      selected: settingsOpen, alert: model.storage?.error != nil
+    ) {
+      if settingsOpen { closeSettings() } else { openSettings(.providers) }
+    }
+  }
+
+  // Search beside settings; the field opens under New task.
+  private var searchButton: some View {
+    FootButton(symbol: "magnifyingglass", label: "Search", help: "Search, ⌘K", selected: searching) {
+      if settingsOpen { closeSettings() }
+      if searching { endSearch() } else { startSearch() }
+    }
+  }
+
+  // The settings list that replaces the tasks while settings are open.
+  private var settingsNav: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      NavRow(symbol: "chevron.left", title: "Back", action: closeSettings)
+      Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6)
+      ForEach(SettingsPage.allCases, id: \.self) { page in
+        NavRow(symbol: page.symbol, title: page.title, selected: settingsPage == page) { openSettings(page) }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
+  }
+
   private var full: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack {
+      HStack(spacing: 2) {
         if fullScreen {
           SidebarToggle(hidden: false, toggle: toggle)
+          searchButton
+          settingsButton
           Spacer()
         } else {
           Spacer()  // traffic lights on the left
+          searchButton
+          settingsButton
           SidebarToggle(hidden: false, toggle: toggle)
         }
       }
       .padding(.horizontal, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
-      VStack(alignment: .leading, spacing: 1) {
-        NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
-          .disabled(!model.opened || model.closing)
-        if searching {
-          searchField
-        } else {
-          NavRow(symbol: "magnifyingglass", title: "Search", key: "⌘K") { startSearch() }
+      if settingsOpen {
+        settingsNav
+      } else {
+        VStack(alignment: .leading, spacing: 1) {
+          NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
+            .disabled(!model.opened || model.closing)
+          if searching { searchField }
         }
-        NavRow(symbol: "person.2", title: "Crews", selected: crewOpen, action: openCrew)
-      }
-      .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
-      if !model.activeUsage.isEmpty {
-        Button {
-          usageOpen.toggle()
-        } label: {
-          UsageMeters(model: model).contentShape(Rectangle())
-        }
-        .buttonStyle(.tactile(.row, radius: 10))
-        .help("Each provider's most-used window. Click for all windows and resets")
-        .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
-          UsagePopover(model: model) {
-            usageOpen = false
-            openSettings()
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
+        if !model.activeUsage.isEmpty {
+          Button {
+            usageOpen.toggle()
+          } label: {
+            UsageMeters(model: model).contentShape(Rectangle())
           }
-        }
-        .padding(.horizontal, 8).padding(.top, 4)
-      }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 1) {
-          ForEach(projects, id: \.self) { project in
-            let tasks = rows.filter { $0.project == project }
-            ProjectHeader(
-              path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
-              fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
-              rename: { model.renameProject(project, to: $0) },
-              hide: { model.setProjectHidden(project, true) }
-            )
-            .disabled(model.closing || model.busy)
-            ForEach(folded(project) ? [] : tasks) { task in
-              TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                live: model.selected == task.id ? running : nil, selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
-              }
-              .disabled(model.busy || model.closing)
+          .buttonStyle(.tactile(.row, radius: 10))
+          .help("Each provider's most-used window. Click for all windows and resets")
+          .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+            UsagePopover(model: model) {
+              usageOpen = false
+              openSettings(.providers)
             }
           }
-          if !chats.isEmpty {
-            ProjectHeader(
-              path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
-              fold: { toggleFold(Self.chatsKey) }, newTask: newChat
-            )
-            .disabled(model.closing || model.busy)
-            ForEach(folded(Self.chatsKey) ? [] : chats) { task in
-              TaskRowView(
-                task: task, selected: model.selected == task.id, unread: unread(task),
-                live: model.selected == task.id ? running : nil, selection: selection
-              ) {
-                markSeen(task)
-                opened()
-                model.openTask(task.id, prepare: !task.prepared)
+          .padding(.horizontal, 8).padding(.top, 4)
+        }
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 1) {
+            ForEach(projects, id: \.self) { project in
+              let tasks = rows.filter { $0.project == project }
+              ProjectHeader(
+                path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
+                fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
+                rename: { model.renameProject(project, to: $0) },
+                hide: { model.setProjectHidden(project, true) }
+              )
+              .disabled(model.closing || model.busy)
+              ForEach(folded(project) ? [] : tasks) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil, pullRequests: model.pullRequests(task), selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
               }
-              .disabled(model.busy || model.closing)
+            }
+            if !chats.isEmpty {
+              ProjectHeader(
+                path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
+                fold: { toggleFold(Self.chatsKey) }, newTask: newChat
+              )
+              .disabled(model.closing || model.busy)
+              ForEach(folded(Self.chatsKey) ? [] : chats) { task in
+                TaskRowView(
+                  task: task, selected: model.selected == task.id, unread: unread(task),
+                  live: model.selected == task.id ? running : nil, selection: selection
+                ) {
+                  markSeen(task)
+                  opened()
+                  model.openTask(task.id, prepare: !task.prepared)
+                }
+                .disabled(model.busy || model.closing)
+              }
+            }
+            hiddenRow
+            olderRow
+            if searching && !query.isEmpty && rows.isEmpty {
+              Text("No tasks match ‘\(query)’")
+                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+                .padding(.horizontal, 18).padding(.top, 12)
             }
           }
-          hiddenRow
-          olderRow
-          if searching && !query.isEmpty && rows.isEmpty {
-            Text("No tasks match ‘\(query)’")
-              .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .padding(.horizontal, 18).padding(.top, 12)
-          }
+          // The selection slides to the row the user picked.
+          .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
+          .padding(.bottom, 8)
         }
-        // The selection slides to the row the user picked.
-        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
-        .padding(.bottom, 8)
       }
-      HStack(spacing: 2) {
-        FootButton(
-          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
-        FootButton(
-          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
-          alert: model.storage?.error != nil, action: openTrash)
-        Spacer()
-      }
-      .padding(8)
     }
   }
 
@@ -167,18 +192,12 @@ struct Sidebar: View {
       RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
         .disabled(!model.opened || model.closing)
       RailButton(symbol: "magnifyingglass", label: "Search", key: "⌘K", action: search)
-      RailButton(symbol: "person.2", label: "Crews", selected: crewOpen, action: openCrew)
+      RailButton(symbol: "gearshape", label: "Settings", key: "⌘,", selected: settingsOpen) {
+        if settingsOpen { closeSettings() } else { openSettings(.providers) }
+      }
       if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
       // Status marks alone can't tell tasks apart; the full sidebar and ⌘K do that.
       Spacer(minLength: 0)
-      VStack(spacing: 2) {
-        FootButton(
-          symbol: "gearshape", label: "Settings", help: "Settings, ⌘,", selected: settingsOpen, action: openSettings)
-        FootButton(
-          symbol: "trash", label: "Trash", help: trashHelp, selected: trashOpen,
-          alert: model.storage?.error != nil, action: openTrash)
-      }
-      .padding(.bottom, 8)
     }
     .frame(maxWidth: .infinity)
   }
@@ -208,7 +227,7 @@ struct Sidebar: View {
     .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
       UsagePopover(model: model) {
         usageOpen = false
-        openSettings()
+        openSettings(.providers)
       }
     }
   }
@@ -314,12 +333,6 @@ struct Sidebar: View {
       }
     }
     return nil
-  }
-  private var trashHelp: String {
-    guard let bytes = model.storage?.bytes else { return "Trash\n" + model.storageHelp }
-    return "Trash, "
-      + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-      + "\n" + model.storageHelp
   }
   // Folded projects show only their header; a search shows every match.
   private func folded(_ project: String) -> Bool {
@@ -509,6 +522,8 @@ struct TaskRowView: View {
   let selected: Bool
   let unread: Bool
   let live: (symbol: RoleSymbol, text: String)?
+  // The pull requests it opened, if any.
+  var pullRequests: TaskPullRequests? = nil
   let selection: Namespace.ID
   let open: () -> Void
   var body: some View {
@@ -519,10 +534,7 @@ struct TaskRowView: View {
           .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
           .lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 0)
-        // What a finished task produced, when there is a pull request to review.
-        if task.status?.kind == .done, let pullRequest {
-          Text("#\(pullRequest)").font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
-        }
+        if let pullRequests { PullRequestMark(pullRequests: pullRequests) }
       }
       .padding(.horizontal, 10).padding(.vertical, 6)
       .background {
@@ -557,16 +569,78 @@ struct TaskRowView: View {
     case (.responseNeeded, _): return "Confirm the previous run stopped"
     case (.waiting, _):
       return status.resets_ms.map { "Continues after the \(Stamp.time($0)) reset" } ?? "Waiting for reset"
-    case (.done, .pullRequestOpen): return pullRequest.map { "PR #\($0) open" } ?? "PR open"
+    case (.done, .pullRequestOpen): return pullRequests?.lead.map { "PR #\($0.number) open" } ?? "PR open"
     case (.stopped, .error): return "Stopped on an error"
     default: return StatusIcon.label(status)
     }
   }
-  private var pullRequest: String? {
-    guard let url = task.status?.pull_request_url, let last = url.split(separator: "/").last,
-      Int(last) != nil
-    else { return nil }
-    return String(last)
+}
+
+// The pull requests a task opened, oldest first.
+struct TaskPullRequests: Equatable {
+  let all: [TaskPullRequest]
+  // The one the row names: open first, then unknown, merged, closed; newest within each.
+  // A card only adds something once there are several or one carries details.
+  var hasCard: Bool { all.count > 1 || all.contains { $0.state != nil || $0.title != nil } }
+  var lead: TaskPullRequest? {
+    all.enumerated().max { a, b in
+      (Self.rank(a.element.state), a.offset) < (Self.rank(b.element.state), b.offset)
+    }?.element
+  }
+  private static func rank(_ state: TaskPullRequest.State?) -> Int {
+    switch state {
+    case .open: 3
+    case nil: 2
+    case .merged: 1
+    case .closed: 0
+    }
+  }
+}
+
+// The lead pull request's number at the end of the row. Resting on it lists
+// every pull request; the row itself already says which task and project.
+private struct PullRequestMark: View {
+  let pullRequests: TaskPullRequests
+  @State private var hovering = false
+  @State private var shown = false
+  var body: some View {
+    Text(pullRequests.lead.map { "#\($0.number)" } ?? "")
+      .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+      .frame(minHeight: 18).contentShape(Rectangle())
+      .onHover { hovering = $0 && pullRequests.hasCard }
+      .task(id: hovering) {
+        guard hovering else { return shown = false }
+        try? await Task.sleep(for: .milliseconds(350))
+        if !Task.isCancelled { shown = true }
+      }
+      .popover(isPresented: $shown, arrowEdge: .trailing) { PullRequestCard(pullRequests: pullRequests) }
+      .accessibilityHidden(true)
+  }
+}
+
+// Every pull request of the task, newest first.
+struct PullRequestCard: View {
+  let pullRequests: TaskPullRequests
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(pullRequests.all.reversed(), id: \.number) { pullRequest($0) }
+    }
+    .padding(14).frame(width: 280, alignment: .leading)
+  }
+  private func pullRequest(_ pr: TaskPullRequest) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        Text("#\(pr.number)").foregroundStyle(Palette.fog).monospacedDigit()
+        Text(pr.title ?? "Pull request").foregroundStyle(Palette.black).lineLimit(1)
+      }
+      .font(Typeface.text(12.5))
+      HStack(spacing: 6) {
+        if let state = pr.state { Text(state.rawValue.capitalized).foregroundStyle(Palette.fog) }
+        if let added = pr.additions { Text("+\(added)").foregroundStyle(Palette.added) }
+        if let deleted = pr.deletions { Text("−\(deleted)").foregroundStyle(Palette.red) }
+      }
+      .font(Typeface.text(11.5)).monospacedDigit().padding(.leading, 1)
+    }
   }
 }
 
@@ -663,6 +737,13 @@ extension ProviderUsage {
 }
 
 extension AppModel {
+  // The row's pull requests: the status's one until the core sends the list.
+  func pullRequests(_ task: TaskRow) -> TaskPullRequests? {
+    guard let url = task.status?.pull_request_url,
+      let number = url.split(separator: "/").last.flatMap({ Int($0) })
+    else { return nil }
+    return TaskPullRequests(all: [TaskPullRequest(number: number, url: url, state: nil)])
+  }
   // The name a project goes by: the user's, else its folder's.
   func projectName(_ path: String) -> String {
     home?.project_preferences[path]?.display_name ?? (path as NSString).lastPathComponent
@@ -960,8 +1041,9 @@ struct TaskHeader: View {
   private var titleText: some View {
     Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
   }
+  // The pull request the sidebar row names.
   private var pullRequest: URL? {
-    model.taskRows.first { $0.id == model.selected }?.status?.pull_request_url.flatMap(URL.init(string:))
+    model.taskRows.first { $0.id == model.selected }.flatMap(model.pullRequests)?.lead.flatMap { URL(string: $0.url) }
   }
 
 }
