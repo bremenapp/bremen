@@ -65,7 +65,6 @@ pub enum TimelineReference {
     Tool(i64),
     Command(i64),
     Verification(i64),
-    Publication(i64),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineStream {
@@ -161,14 +160,6 @@ pub(crate) fn source(db: &Connection, attempt_id: i64) -> Result<TimelineSource>
         model: a.assignment.model.model,
     })
 }
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE timeline_meta(identity TEXT NOT NULL); INSERT INTO timeline_meta VALUES(lower(hex(randomblob(16))));
-        CREATE TABLE timeline_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),seq INTEGER NOT NULL DEFAULT 0,omitted INTEGER NOT NULL DEFAULT 0,prior_history INTEGER NOT NULL DEFAULT 0,capture_open INTEGER NOT NULL DEFAULT 0);
-        INSERT INTO timeline_heads(task_id,prior_history) SELECT id,1 FROM tasks;
-        CREATE TABLE timeline_entries(task_id INTEGER NOT NULL REFERENCES tasks(id),seq INTEGER NOT NULL,at_ms INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,seq)) WITHOUT ROWID;
-        PRAGMA user_version=14;")?;
-    Ok(())
-}
 /// Caller owns the transaction. The sequence and insertion move
 /// together, including when the surrounding state change rolls back.
 pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) -> Result<()> {
@@ -238,24 +229,16 @@ fn read_page(
         "timeline page size must be between 1 and 200"
     );
     let tx = db.unchecked_transaction()?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let task = if version >= 18 {
-        store::task(&tx, task_id)?
-    } else {
-        store::task_including_trash(&tx, task_id)?
-    };
+    let task = store::task(&tx, task_id)?;
     let (request, request_truncated) = clip(&task.request, TEXT_LIMIT);
-    let initial_delivery = if version >= 25 {
-        tx.query_row(
+    let initial_delivery = tx
+        .query_row(
             "SELECT initial_delivery FROM tasks WHERE id=?1",
             [task_id],
             |r| r.get::<_, Option<String>>(0),
         )?
         .map(decode)
-        .transpose()?
-    } else {
-        None
-    };
+        .transpose()?;
     let task = TimelineTask {
         initial_delivery,
         id: task.id,
@@ -300,7 +283,7 @@ fn read_page(
         .collect::<Result<Vec<TimelineEntry>>>()?;
     let next = entries.last().map_or(after.max(omitted), |e| e.seq);
     drop(query);
-    let (chapters, checks, messages) = presentation::page_facts(&tx, task_id, &entries, version)?;
+    let (chapters, checks, messages) = presentation::page_facts(&tx, task_id, &entries)?;
     tx.commit()?;
     Ok(TimelinePage {
         chapters,
@@ -342,8 +325,8 @@ impl TimelineReader {
         let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            app == 0x53495454 && (14..=36).contains(&version),
-            "timeline requires a Sitta schema v14 through v36 database"
+            app == store::APPLICATION_ID && version == store::SCHEMA_VERSION,
+            "timeline requires the current Sitta task store schema"
         );
         Ok(Self { db })
     }
@@ -367,12 +350,7 @@ impl TimelineReader {
     }
 
     pub fn reference(&self, task_id: i64, reference: &TimelineReference) -> Result<String> {
-        let version: i64 = self
-            .db
-            .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version >= 18 {
-            crate::trash::ensure_active(&self.db, task_id)?;
-        }
+        crate::trash::ensure_active(&self.db, task_id)?;
         match reference {
             TimelineReference::Message(id) => Ok(self.db.query_row(
                 "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
@@ -462,13 +440,6 @@ impl TimelineReader {
                 } else {
                     format!("{:?}", v.checks)
                 })
-            }
-            TimelineReference::Publication(id) => {
-                let raw: String = self.db.query_row(
-                    "SELECT data FROM publications WHERE task_id=?1 AND id=?2", params![task_id, id], |r| r.get(0)
-                )?;
-                let value: GitPublication = decode(raw)?;
-                Ok(serde_json::to_string_pretty(&value)?)
             }
         }
         .map(|text| {

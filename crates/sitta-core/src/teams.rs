@@ -15,23 +15,13 @@ pub struct ExecutionRef {
     pub revision: i64,
 }
 
-/// Internal execution values retained for compatibility with saved configurations.
+/// Per-role execution values pinned in a configuration snapshot. Compositions
+/// fill them from the role definition; an unset value falls back to `preferences`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionOverrides {
     pub model: Option<Preference<ModelId>>,
     pub effort: Option<Preference<Effort>>,
     pub speed: Option<Speed>,
-}
-
-/// Historical role permissions, retained only for immutable legacy task snapshots.
-/// New compositions use the purpose of each call instead.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleKind {
-    #[default]
-    Work,
-    Review,
-    ReadOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +37,6 @@ pub struct ExecutionRole {
     pub effort_requires_selection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<RoleRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<RoleKind>,
     /// An explicit team requirement; optional roles may be omitted with a reason.
     #[serde(default)]
     pub required: bool,
@@ -60,7 +48,7 @@ pub struct ExecutionRole {
     pub functions: Vec<String>,
 }
 
-// Preserve the resolved speed of old task snapshots without rewriting their JSON.
+// A saved role without a symbol takes the symbol of its name.
 #[derive(Deserialize)]
 struct SavedExecutionRole {
     #[serde(default)]
@@ -69,12 +57,8 @@ struct SavedExecutionRole {
     conversation: Option<ConversationModel>,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
-    inherits_role_speed: Option<bool>,
-    #[serde(default)]
     effort_requires_selection: bool,
     definition: Option<RoleRef>,
-    #[serde(default)]
-    kind: Option<RoleKind>,
     #[serde(default)]
     required: bool,
     id: String,
@@ -86,13 +70,6 @@ struct SavedExecutionRole {
 }
 impl From<SavedExecutionRole> for ExecutionRole {
     fn from(saved: SavedExecutionRole) -> Self {
-        let mut execution = saved.execution;
-        if saved.inherits_role_speed.is_none()
-            && saved.definition.is_some()
-            && execution.speed.is_none()
-        {
-            execution.speed = Some(Speed::Standard);
-        }
         Self {
             requires_computer_use: saved.requires_computer_use,
             conversation: saved.conversation,
@@ -101,12 +78,11 @@ impl From<SavedExecutionRole> for ExecutionRole {
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
             effort_requires_selection: saved.effort_requires_selection,
             definition: saved.definition,
-            kind: saved.kind,
             required: saved.required,
             id: saved.id,
             name: saved.name,
             instructions: saved.instructions,
-            execution,
+            execution: saved.execution,
             functions: saved.functions,
         }
     }
@@ -122,20 +98,8 @@ pub struct ExecutionFunction {
     pub execution: Option<ExecutionOverrides>,
 }
 
-/// Saved execution contract, not a user preference. Old task snapshots default
-/// to their original role permissions; new compositions use per-call purposes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionContract {
-    #[default]
-    LegacyRoles,
-    PerCall,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionConfig {
-    #[serde(default)]
-    pub permission_contract: PermissionContract,
     /// Populated only from explicit, separately recorded task model changes.
     #[serde(
         default,
@@ -221,21 +185,6 @@ impl ExecutionOverrides {
 }
 
 impl ExecutionConfig {
-    pub(crate) fn per_call_permissions(&mut self) {
-        self.permission_contract = PermissionContract::PerCall;
-        for role in &mut self.roles {
-            role.kind = None;
-        }
-    }
-    pub(crate) fn initial_purpose(&self, role: &str) -> Result<Purpose> {
-        let role = self.role(role)?;
-        Ok(if self.permission_contract == PermissionContract::PerCall {
-            Purpose::Work
-        } else {
-            Purpose::of(role.kind.unwrap_or_default())
-        })
-    }
-
     /// Default roles with unset model choices. Makes no provider calls.
     pub fn new(name: impl Into<String>) -> Result<Self> {
         Self::starter(name.into(), false)
@@ -243,7 +192,6 @@ impl ExecutionConfig {
 
     pub(crate) fn starter(name: String, all_roles: bool) -> Result<Self> {
         let value = Self {
-            permission_contract: PermissionContract::PerCall,
             runtime_models: Default::default(),
             composition: CompositionKind::SavedTeam,
             name,
@@ -276,7 +224,6 @@ impl ExecutionConfig {
                 definition: None,
                 effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
-                kind: None,
                 required: false,
                 execution: ExecutionOverrides::default(),
                 functions: vec![],
@@ -408,40 +355,8 @@ impl ExecutionConfig {
     }
 }
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE teams(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE team_revisions(team_id INTEGER NOT NULL REFERENCES teams(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(team_id,revision));
-        CREATE TABLE team_default(singleton INTEGER PRIMARY KEY CHECK(singleton=1),team_id INTEGER NOT NULL REFERENCES teams(id));
-        CREATE TABLE task_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),team_id INTEGER NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(team_id,revision) REFERENCES team_revisions(team_id,revision));")?;
-    let team = insert(db, ExecutionConfig::new("Default")?)?;
-    db.execute("INSERT INTO team_default VALUES(1,?1)", [team.reference.id])?;
-    db.pragma_update(None, "user_version", 9)?;
-    Ok(())
-}
-
-pub(crate) fn migrate_permissions(db: &Connection) -> Result<()> {
-    let mut query = db.prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0")?;
-    let refs = query
-        .query_map([], |r| {
-            Ok(ExecutionRef {
-                id: r.get(0)?,
-                revision: r.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for reference in refs {
-        let mut config = revision(db, reference)?.config;
-        if config.permission_contract == PermissionContract::LegacyRoles {
-            config.per_call_permissions();
-            write_revision(db, reference, config)?;
-        }
-    }
-    Ok(())
-}
-
-fn encode_config(db: &Connection, config: &ExecutionConfig) -> Result<String> {
-    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version >= 36 && config.composition == CompositionKind::SavedTeam {
+fn encode_config(config: &ExecutionConfig) -> Result<String> {
+    if config.composition == CompositionKind::SavedTeam {
         return encode(&crate::roles::SavedComposition {
             orchestrator: config.orchestrator.clone(),
             role_bindings: config
@@ -472,11 +387,7 @@ pub(crate) fn insert(db: &Connection, config: ExecutionConfig) -> Result<Executi
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![
-            reference.id,
-            reference.revision,
-            encode_config(db, &config)?
-        ],
+        params![reference.id, reference.revision, encode_config(&config)?],
     )?;
     Ok(ExecutionSnapshot { reference, config })
 }
@@ -496,11 +407,7 @@ pub(crate) fn write_revision(
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![
-            reference.id,
-            reference.revision,
-            encode_config(db, &config)?
-        ],
+        params![reference.id, reference.revision, encode_config(&config)?],
     )?;
     ensure!(
         db.execute(
@@ -627,12 +534,6 @@ pub(crate) fn bind_assignment(
             crate::task_plan::authorize_role(db, task, &assignment.role)?;
         }
     }
-    ensure!(
-        config.permission_contract == PermissionContract::PerCall
-            || config.role(&assignment.role)?.kind.unwrap_or_default() == RoleKind::Work
-            || !assignment.writes_workspace,
-        "a review or read-only role cannot write the workspace"
-    );
     let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;
     ensure!(
         selection.preferences.speed == expected.speed,
@@ -856,33 +757,5 @@ impl Store {
         bind_assignment(&tx, &task, &mut proposal)?;
         proposal.selected_effort(catalog)?;
         Ok(proposal)
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn materialize_legacy_fixture(db: &Connection) -> Result<()> {
-    let rows = db.prepare("SELECT team_id,revision FROM team_revisions WHERE json_type(data,'$.role_bindings') IS NOT NULL")?
-        .query_map([], |r| Ok(ExecutionRef { id:r.get(0)?, revision:r.get(1)? }))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for reference in rows {
-        let config = revision(db, reference)?.config;
-        db.execute(
-            "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-            params![reference.id, reference.revision, encode(&config)?],
-        )?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn remove_schema_for_legacy_fixture(db: &Connection) {
-    db.execute_batch("DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_teams; DROP TABLE team_default; DROP TABLE team_revisions; DROP TABLE teams;").unwrap();
-    // Fixtures start on the current schema; old persisted JSON had no team fields.
-    for table in ["attempts", "checkpoints"] {
-        db.execute(
-            &format!("UPDATE {table} SET data=json_remove(data,'$.team','$.assignment.team')"),
-            [],
-        )
-        .unwrap();
     }
 }

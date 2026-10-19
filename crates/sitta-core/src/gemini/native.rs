@@ -91,9 +91,7 @@ fn recorded_tool(name: &str, input: &Value, assignment: &Assignment) -> Result<O
 
 impl GeminiAttempt {
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
-        let Some(native) = &self.native else {
-            return Ok(true);
-        };
+        let native = &self.native;
         // CLI 1.2.14 can emit DONE after WaitMsBeforeAsync while the command
         // still runs. Neither that frame nor a later manage_task response is
         // a structured process-exit receipt. Defer message handoff to the
@@ -110,8 +108,7 @@ impl GeminiAttempt {
         None
     }
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<()> {
-        if self.native.is_none()
-            || self.state.turn_status != Some(TurnStatus::Running)
+        if self.state.turn_status != Some(TurnStatus::Running)
             || store
                 .attempt(self.state.attempt_id)?
                 .stop_requested
@@ -173,7 +170,7 @@ impl GeminiAttempt {
         if name == "invoke_subagent" && step["state"] != "ACTIVE" {
             return self.finish_spawn(store, index, step);
         }
-        let native = self.native.as_mut().unwrap();
+        let native = &mut self.native;
         ensure!(
             !native.stop_seen,
             "A Gemini tool arrived after the termination hook"
@@ -310,18 +307,15 @@ impl GeminiAttempt {
         Ok(())
     }
     pub(super) fn native_hooks(&mut self, store: &mut Store) -> Result<()> {
-        if self.native.is_none() {
-            return Ok(());
-        }
-        let requests = self.native.as_mut().unwrap().bridge.drain()?;
-        self.native.as_mut().unwrap().waiting.extend(requests);
-        let waiting = std::mem::take(&mut self.native.as_mut().unwrap().waiting);
+        let requests = self.native.bridge.drain()?;
+        self.native.waiting.extend(requests);
+        let waiting = std::mem::take(&mut self.native.waiting);
         for (channel, value) in waiting {
             let post = value.get("postToolUse");
             let hook = post.unwrap_or(&value);
             let session = text(hook, "conversationId")?;
             let late_child = self.state.turn_status == Some(TurnStatus::Completed)
-                && self.native.as_ref().unwrap().terminal_stop_seen
+                && self.native.terminal_stop_seen
                 && session != self.state.session_id
                 && (post.is_some() || hook.get("toolCall").is_none());
             ensure!(
@@ -332,7 +326,7 @@ impl GeminiAttempt {
             );
             if session != self.state.session_id {
                 if !self.child_hook(store, channel, hook, post.is_some())? {
-                    self.native.as_mut().unwrap().waiting.push((channel, value));
+                    self.native.waiting.push((channel, value));
                 }
                 continue;
             }
@@ -352,11 +346,7 @@ impl GeminiAttempt {
             if post.is_some() {
                 // Parent completion is already supplied by the stream. Only
                 // child tools need the post-hook as their terminal witness.
-                self.native
-                    .as_mut()
-                    .unwrap()
-                    .bridge
-                    .reply(channel, bridge::OBSERVED)?;
+                self.native.bridge.reply(channel, bridge::OBSERVED)?;
                 continue;
             }
             if value.get("toolCall").is_none() {
@@ -368,7 +358,7 @@ impl GeminiAttempt {
                         && value["terminationReason"].is_string(),
                     "Could not verify the Gemini termination hook"
                 );
-                let native = self.native.as_mut().unwrap();
+                let native = &mut self.native;
                 // Pipe and socket delivery may be reordered. Wait until all
                 // already emitted tool terminal frames have been processed.
                 if value["fullyIdle"] == false {
@@ -407,7 +397,7 @@ impl GeminiAttempt {
                 .as_u64()
                 .context("The Gemini approval step number is missing")?;
             let name = text(&value["toolCall"], "name")?;
-            let native = self.native.as_mut().unwrap();
+            let native = &mut self.native;
             let Some(tool) = native.tools.get_mut(&index) else {
                 ensure!(
                     native.last_started.is_none_or(|last| index > last),
@@ -511,23 +501,18 @@ impl GeminiAttempt {
     }
 
     pub(super) fn native_terminal_ready(&self) -> bool {
-        self.native.as_ref().is_some_and(|native| {
-            self.state.turn_status.is_some()
-                && self.state.turn_status != Some(TurnStatus::Running)
-                && !self.state.protocol_failed
-                && ((self.state.fully_idle && native.stop_seen) || native.terminal_stop_seen)
-                && native.tools.is_empty()
-                && native.children.is_empty()
-                && native.waiting.is_empty()
-                && native.bridge.empty()
-        })
+        let native = &self.native;
+        self.state.turn_status.is_some()
+            && self.state.turn_status != Some(TurnStatus::Running)
+            && !self.state.protocol_failed
+            && ((self.state.fully_idle && native.stop_seen) || native.terminal_stop_seen)
+            && native.tools.is_empty()
+            && native.children.is_empty()
+            && native.waiting.is_empty()
+            && native.bridge.empty()
     }
 
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
-        ensure!(
-            self.native.is_some(),
-            "This is not a native Gemini execution"
-        );
         // The final response and known child lifecycle hooks use different
         // channels. Drain that bounded transport exchange before closing; this
         // does not certify process exit or permit connection reuse.
@@ -535,7 +520,7 @@ impl GeminiAttempt {
         while !self.native_terminal_ready()
             && !self.state.protocol_failed
             && self.state.turn_status == Some(TurnStatus::Completed)
-            && self.native.as_ref().unwrap().terminal_stop_seen
+            && self.native.terminal_stop_seen
             && Instant::now() < deadline
         {
             self.next_event(store, Duration::from_millis(20))?;

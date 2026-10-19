@@ -1,62 +1,8 @@
-//! Historical publication records and provider-observed PR results.
+//! Provider-observed PR results attached by the lead.
 //! Git/gh execution belongs to the lead's native tools.
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-
-fn load(db: &Connection, id: i64) -> Result<GitPublication> {
-    decode(
-        db.query_row("SELECT data FROM publications WHERE id=?1", [id], |r| {
-            r.get(0)
-        })?,
-    )
-}
-impl Store {
-    pub fn publication(&self, id: i64) -> Result<GitPublication> {
-        load(&self.db, id)
-    }
-
-    pub fn publications(&self, task_id: i64) -> Result<Vec<GitPublication>> {
-        self.task(task_id)?;
-        let mut query = self
-            .db
-            .prepare("SELECT data FROM publications WHERE task_id=?1 ORDER BY id")?;
-        let rows = query.query_map([task_id], |r| r.get::<_, String>(0))?;
-        rows.map(|raw| decode(raw?)).collect()
-    }
-
-    pub fn cancel_publication(&mut self, id: i64) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::command_store::mark_publication_cancelled(&tx, id)?;
-        let value = load(&tx, id)?;
-
-        if let Some(command_id) = tx
-            .query_row(
-                "SELECT command_id FROM command_leases WHERE task_id=?1",
-                [value.task_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?
-        {
-            let run: CommandRun = decode(tx.query_row(
-                "SELECT data FROM commands WHERE id=?1",
-                [command_id],
-                |r| r.get(0),
-            )?)?;
-            if run
-                .publication
-                .as_ref()
-                .is_some_and(|p| p.publication_id == id)
-            {
-                crate::command_store::stop_command(&tx, command_id, Outcome::Cancelled)?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-}
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// Attach only a full, completed provider-observed command result selected
 /// by the lead. It does not authorize execution or certify remote CI/completion.

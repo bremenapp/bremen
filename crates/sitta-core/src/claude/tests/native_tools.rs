@@ -81,7 +81,7 @@ fn native_file_and_command_results_survive_reopen_without_invented_exit_code() {
         ClaudeAttempt::saved(&reopened, p.attempt.id)
             .unwrap()
             .unwrap()
-            .native_tools
+            .session_persisted
     );
 }
 

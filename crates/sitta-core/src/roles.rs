@@ -147,7 +147,7 @@ pub struct RoleFunction {
     pub calls_model: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RoleRevision {
     pub reference: RoleRef,
     pub definition: RoleDefinition,
@@ -187,36 +187,6 @@ impl RoleRevision {
                 .clone()
                 .map_or(Preference::Sitta, Preference::Fixed),
         }
-    }
-}
-
-// Preserve v19 role JSON, including unconfigured roles, without rewriting history.
-impl<'de> Deserialize<'de> for RoleRevision {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Saved {
-            reference: RoleRef,
-            definition: RoleDefinition,
-            effort: Option<Preference<Effort>>,
-            defaults: Option<ExecutionPreferences>,
-        }
-        let saved = Saved::deserialize(deserializer)?;
-        let legacy = saved.defaults.unwrap_or_default();
-        let mut definition = saved.definition;
-        definition.model = definition.model.or(match legacy.model {
-            Preference::Fixed(model) => Some(model),
-            Preference::Sitta => None,
-        });
-        definition.effort = definition
-            .effort
-            .or(match saved.effort.unwrap_or(legacy.effort) {
-                Preference::Fixed(effort) => Some(effort),
-                Preference::Sitta => None,
-            });
-        Ok(Self {
-            reference: saved.reference,
-            definition,
-        })
     }
 }
 
@@ -327,91 +297,33 @@ pub(crate) fn require_lead(config: &ExecutionConfig) -> Result<()> {
     Ok(())
 }
 
+/// First-install defaults: every default role definition plus the Default
+/// crew bound to the first four. Called once inside the schema transaction.
+pub(crate) fn seed(db: &Connection) -> Result<()> {
+    let defaults = RoleDefinition::defaults()?;
+    let mut config = ExecutionConfig::new("Default")?;
+    for (member, definition) in config.roles.iter_mut().zip(defaults.iter().cloned()) {
+        let role = insert(db, definition)?;
+        member.definition = Some(role.reference);
+        member.execution = overrides(role.execution());
+    }
+    let team = crate::teams::insert(db, config)?;
+    db.execute("INSERT INTO team_default VALUES(1,?1)", [team.reference.id])?;
+    index_team(db, &team)?;
+    for definition in defaults.into_iter().skip(team.config.roles.len()) {
+        insert(db, definition)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
     require_lead(config)?;
     normalize_definitions(db, config)
 }
 
-fn insert_default_lead(db: &Connection) -> Result<ExecutionRole> {
-    let config = ExecutionConfig::new("Default")?;
-    let lead = config
-        .orchestrator
-        .as_deref()
-        .context("missing default Lead")?;
-    let mut member = config.role(lead)?.clone();
-    let role = insert(db, definition(&config, &member)?)?;
-    member.id = format!("role-{}", role.reference.id);
-    member.definition = Some(role.reference);
-
-    // Explicit unconfigured defaults must not fall back to legacy team choices.
-    member.execution = overrides(role.execution());
-    member.required = true;
-    Ok(member)
-}
-
-pub(crate) fn migrate_lead(db: &Connection) -> Result<()> {
-    let refs = db
-        .prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0")?
-        .query_map([], |r| {
-            Ok(ExecutionRef {
-                id: r.get(0)?,
-                revision: r.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut added_lead: Option<ExecutionRole> = None;
-    for reference in refs {
-        let mut config = crate::teams::revision(db, reference)?.config;
-        if require_lead(&config).is_ok() {
-            continue;
-        }
-        let leads: Vec<_> = config
-            .roles
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.name == "Lead")
-            .map(|(index, _)| index)
-            .collect();
-        let index = if let [index] = leads.as_slice() {
-            *index
-        } else {
-            // Do not reinterpret a specialist or choose among same-named roles.
-            // One fresh role can serve all crews that lack an unambiguous Lead.
-            let mut member = match &added_lead {
-                Some(member) => member.clone(),
-                None => {
-                    let member = insert_default_lead(db)?;
-                    added_lead = Some(member.clone());
-                    member
-                }
-            };
-            while config.roles.iter().any(|r| r.id == member.id) {
-                member.id.push('-');
-            }
-            config.roles.push(member);
-            config.roles.len() - 1
-        };
-        config.roles[index].required = true;
-        config.orchestrator = Some(config.roles[index].id.clone());
-        // Only the current saved crew advances. Historical and ad-hoc task
-        // references continue to resolve to their exact original revisions.
-        crate::teams::write_revision(db, reference, config)?;
-    }
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 AND json_extract(r.data,'$.definition.name')='Lead')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        insert_default_lead(db)?;
-    }
-    Ok(())
-}
-
 // Historical configurations may lack a lead. Import their definitions without
 // turning a new-write requirement into a database-open requirement.
 fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
-    config.per_call_permissions();
     config.validate()?;
     ensure!(
         config.runtime_models.is_empty(),
@@ -480,55 +392,6 @@ pub(crate) fn index_team(db: &Connection, team: &ExecutionSnapshot) -> Result<()
                     params![team.reference.id, reference.id],
                 )?;
             }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn migrate(db: &Connection, fresh: bool) -> Result<()> {
-    db.execute_batch("CREATE TABLE roles(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE role_revisions(role_id INTEGER NOT NULL REFERENCES roles(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(role_id,revision));
-        CREATE TABLE team_roles(team_id INTEGER NOT NULL REFERENCES teams(id),role_id INTEGER NOT NULL REFERENCES roles(id),PRIMARY KEY(team_id,role_id));
-        CREATE INDEX role_teams ON team_roles(role_id,team_id);
-        PRAGMA user_version=19;")?;
-    let has_column: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('teams') WHERE name='ad_hoc')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_column {
-        db.execute(
-            "ALTER TABLE teams ADD COLUMN ad_hoc INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    let refs = db
-        .prepare("SELECT id,revision FROM teams WHERE deleted=0")?
-        .query_map([], |r| {
-            Ok(ExecutionRef {
-                id: r.get(0)?,
-                revision: r.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for reference in refs {
-        let mut config = crate::teams::revision(db, reference)?.config;
-        for role in &mut config.roles {
-            role.definition = None;
-        }
-        normalize_definitions(db, &mut config)?;
-        if fresh {
-            for member in &mut config.roles {
-                member.execution =
-                    overrides(current(db, member.definition.unwrap().id)?.execution());
-            }
-        }
-        // Old task references keep their exact JSON, including retired settings.
-        crate::teams::write_revision(db, reference, config)?;
-    }
-    if fresh {
-        for role in RoleDefinition::defaults()?.into_iter().skip(4) {
-            insert(db, role)?;
         }
     }
     Ok(())
@@ -656,7 +519,6 @@ fn compose_revisions(
             id,
             name: role.definition.name,
             instructions: role.definition.instructions,
-            kind: None,
             required: lead_id == reference.id
                 || models
                     .and_then(|values| values.iter().find(|v| v.role == *reference))
@@ -725,7 +587,6 @@ pub(crate) fn restore_composition(
             symbol: role.definition.symbol,
             effort_requires_selection: false,
             definition: Some(role.reference),
-            kind: None,
             required: member.required,
             id: member.id,
             name: role.definition.name,
@@ -736,67 +597,6 @@ pub(crate) fn restore_composition(
     require_lead(&config)?;
     config.validate()?;
     Ok(config)
-}
-
-pub(crate) fn migrate_compositions(db: &Connection) -> Result<()> {
-    let refs = db
-        .prepare("SELECT id,revision FROM teams WHERE deleted=0 AND ad_hoc=0")?
-        .query_map([], |r| {
-            Ok(ExecutionRef {
-                id: r.get(0)?,
-                revision: r.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for reference in refs {
-        let previous = crate::teams::revision(db, reference)?.config;
-        let bindings = previous
-            .roles
-            .iter()
-            .map(|member| {
-                let role = current(
-                    db,
-                    member
-                        .definition
-                        .context("Saved crew has no role definition")?
-                        .id,
-                )?;
-                Ok(SavedMember {
-                    id: member.id.clone(),
-                    role: role.reference,
-                    required: member.required,
-                    functions: role
-                        .definition
-                        .functions
-                        .iter()
-                        .map(|f| {
-                            member
-                                .functions
-                                .iter()
-                                .find(|id| {
-                                    *id == &f.id
-                                        || id.strip_prefix(&format!("{}/", member.id))
-                                            == Some(&f.id)
-                                })
-                                .cloned()
-                                .unwrap_or_else(|| format!("{}/{}", member.id, f.id))
-                        })
-                        .collect(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let config = restore_composition(
-            db,
-            SavedComposition {
-                orchestrator: previous.orchestrator,
-                role_bindings: bindings,
-                name: previous.name,
-                instructions: previous.instructions,
-            },
-        )?;
-        crate::teams::write_revision(db, reference, config)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn snapshot(
@@ -938,7 +738,6 @@ pub(crate) fn refresh_role_teams(db: &Connection, roles: &[RoleRevision]) -> Res
             member.requires_computer_use = role.definition.requires_computer_use;
             member.conversation = role.definition.conversation.clone();
             member.instructions = role.definition.instructions.clone();
-            member.kind = None;
         }
         config.functions.retain(|f| {
             !retired.contains(&f.id) || config.roles.iter().any(|r| r.functions.contains(&f.id))
@@ -1220,137 +1019,5 @@ impl Store {
         let task = crate::store::create_task_in(&tx, &self.path, request, workspace, reference)?;
         tx.commit()?;
         Ok(task)
-    }
-}
-
-#[cfg(test)]
-mod composition_tests {
-    use super::*;
-
-    #[test]
-    fn v36_discards_current_overrides_and_keeps_pinned_history_byte_for_byte() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("state.sqlite");
-        let workspace = root.path().join("work");
-        std::fs::create_dir(&workspace)?;
-        let mut store = Store::open(&path)?;
-        let model = ModelId {
-            provider: "fixture".into(),
-            account: "account".into(),
-            product: "subscription".into(),
-            model: "role-model".into(),
-        };
-        let catalog = vec![ModelCapabilities {
-            model: model.clone(),
-            effort: EffortSupport::Levels(vec!["low".into(), "high".into()]),
-            default_effort: None,
-            unavailable_efforts: vec![],
-            speeds: vec![Speed::Standard, Speed::Fast],
-            unavailable_speeds: vec![],
-        }];
-        let lead = store
-            .roles()?
-            .into_iter()
-            .find(|r| r.definition.name == "Lead")
-            .unwrap();
-        let mut definition = lead.definition;
-        definition.model = Some(model.clone());
-        definition.effort = Some("low".into());
-        definition.speed = Speed::Fast;
-        definition.conversation = Some(ConversationModel {
-            model: model.clone(),
-            effort: "low".into(),
-        });
-        definition.functions.push(RoleFunction {
-            id: "inspect".into(),
-            name: "Inspect".into(),
-            instructions: "Keep function".into(),
-            calls_model: true,
-        });
-        let lead = store.update_role(lead.reference, definition.clone(), &catalog)?;
-        let team = store.create_role_team(
-            "Legacy crew",
-            &[RoleBinding {
-                role: lead.reference,
-                required: true,
-            }],
-            None,
-            &catalog,
-        )?;
-        store.set_default_team(team.reference.id)?;
-        let mut old = team.config.clone();
-        let mut override_model = model.clone();
-        override_model.model = "crew-model".into();
-        old.preferences.model = Preference::Fixed(override_model.clone());
-        old.roles[0].execution = ExecutionOverrides {
-            model: Some(Preference::Fixed(override_model.clone())),
-            effort: Some(Preference::Fixed("high".into())),
-            speed: Some(Speed::Standard),
-        };
-        old.roles[0].conversation = Some(ConversationModel {
-            model: override_model.clone(),
-            effort: "high".into(),
-        });
-        old.functions[0].execution = Some(ExecutionOverrides {
-            model: Some(Preference::Fixed(override_model)),
-            effort: Some(Preference::Fixed("high".into())),
-            speed: Some(Speed::Standard),
-        });
-        let mut json = serde_json::to_value(&old)?;
-        for field in ["model", "effort", "speed", "conversation"] {
-            json["roles"][0][format!("inherits_role_{field}")] = false.into();
-        }
-        let raw = serde_json::to_string(&json)?;
-        store.db.execute(
-            "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-            params![team.reference.id, team.reference.revision, raw],
-        )?;
-        let task = store.create_task("Historical execution", &workspace)?;
-        let pinned = store.task_execution_snapshot(task.id)?;
-        store.db.pragma_update(None, "user_version", 35)?;
-        drop(store);
-        let mut store = Store::open(&path)?;
-        let current = store.default_team()?;
-        assert_eq!(current.reference.revision, team.reference.revision + 1);
-        assert_eq!(current.config.roles[0].definition, Some(lead.reference));
-        assert_eq!(
-            current
-                .config
-                .execution_preferences(&current.config.roles[0].id, None)?,
-            lead.execution()
-        );
-        assert_eq!(
-            current.config.roles[0].conversation,
-            definition.conversation
-        );
-        assert_eq!(
-            current.config.functions[0].execution,
-            Some(ExecutionOverrides::default())
-        );
-        assert_eq!(store.task_execution_snapshot(task.id)?, pinned);
-        let historical: String = store.db.query_row(
-            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
-            params![team.reference.id, team.reference.revision],
-            |r| r.get(0),
-        )?;
-        assert_eq!(historical, raw);
-        let stored: String = store.db.query_row(
-            "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
-            params![current.reference.id, current.reference.revision],
-            |r| r.get(0),
-        )?;
-        let stored: serde_json::Value = serde_json::from_str(&stored)?;
-        assert!(stored.get("preferences").is_none() && stored.get("roles").is_none());
-        assert!(stored["role_bindings"][0].get("execution").is_none());
-        assert_eq!(store.role_revision(lead.reference)?.definition, definition);
-        let next = store.create_task("New execution", &workspace)?;
-        assert_eq!(store.task_execution_snapshot(next.id)?, current);
-        let copy = store.copy_team(current.reference, "Copy")?;
-        assert_eq!(copy.config.roles, current.config.roles);
-        drop(store);
-        let store = Store::open(&path)?;
-        assert_eq!(store.default_team()?, current);
-        assert_eq!(store.task_execution_snapshot(task.id)?, pinned);
-        Ok(())
     }
 }

@@ -201,7 +201,6 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     assert_eq!(saved.verification, original);
     assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert!(p.store.publications(p.task.id)?.is_empty());
     let status = Command::new("/usr/bin/git")
         .arg("-C")
         .arg(&p.workspace)

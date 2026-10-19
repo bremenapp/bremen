@@ -163,7 +163,7 @@ private func checkNotificationNavigation() async throws {
   withExtendedLifetime(observation) {}
   // A click must wait for chained writes, such as adding a new role to a team.
   let teamJSON = fixtureJSON(#"""
-    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
      "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
      "composition":"saved_team","runtime_models":null}}
     """#)
@@ -291,7 +291,7 @@ private func checkLimitAnswer() {
   precondition(model.control?.limit_question?.role == "writing")
   // The card names the role from the task's pinned crew, even before it has run.
   native.reply("task_execution", fixtureJSON(#"""
-    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
      "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
      "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
        "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,
@@ -373,7 +373,7 @@ private func checkTrunkWaitsForExecution() {
   native.reply("open_task", opened("t"))
   precondition(model.trunk.isEmpty)
   native.reply("task_execution", fixtureJSON(#"""
-    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"","permission_contract":"per_call",
+    {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
      "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
      "composition":"saved_team","runtime_models":null}}
     """#))
@@ -567,7 +567,7 @@ private func checkCrewDeletion() {
   model.open()
   native.reply("open", fixtureHome())
   func team(_ id: Int) -> String {
-    #"{"kind":"team","value":{"reference":{"id":\#(id),"revision":4},"config":{"name":"T\#(id)","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}"#
+    #"{"kind":"team","value":{"reference":{"id":\#(id),"revision":4},"config":{"name":"T\#(id)","instructions":"","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}"#
   }
   model.loadCrews()
   native.reply("crews", fixtureJSON("{\"crews\":[\(team(1)),\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":1,\"revision\":4}}"))
@@ -949,7 +949,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   try await waitForRequest(native, "task_execution")
   try await waitForRequest(native, "diff")
   let execution = fixtureJSON(#"""
-    {"reference":{"id":1,"revision":1},"config":{"name":"Recovered crew","instructions":"","permission_contract":"per_call",
+    {"reference":{"id":1,"revision":1},"config":{"name":"Recovered crew","instructions":"",
      "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
      "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
        "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,

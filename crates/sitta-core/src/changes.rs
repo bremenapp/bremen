@@ -148,7 +148,6 @@ unsafe extern "C" fn updated(
             | b"leases"
             | b"command_leases"
             | b"task_limits"
-            | b"publications"
             | b"task_trash"
             | b"provider_snapshots"
             | b"teams"

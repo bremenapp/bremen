@@ -348,13 +348,12 @@ pub(super) fn schema() -> Value {
         "progress":{"type":"string","description":"Optional user-facing update for a file-action proposal, without control JSON or tool arguments."}},
         "required":["actions","summary"],"additionalProperties":false})
 }
+/// The verified structured response. `progress` stays in the schema for the
+/// pinned CLI contract and is not read.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Proposal {
     pub actions: Vec<Action>,
     pub summary: String,
-    #[serde(default)]
-    pub progress: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -417,8 +416,6 @@ pub struct GeminiState {
     pub isolation_verified: bool,
     pub protocol_failed: bool,
     #[serde(default)]
-    pub native_tools: bool,
-    #[serde(default)]
     pub turn_id: Option<String>,
     #[serde(default)]
     pub fully_idle: bool,
@@ -451,14 +448,10 @@ pub enum GeminiEvent {
     Quota(GeminiQuota),
     Text(String),
     Usage(Usage),
-    FileChange {
-        paths: Vec<String>,
-    },
     Turn {
         number: u64,
         status: TurnStatus,
         summary: String,
-        needs_continuation: bool,
     },
 }
 

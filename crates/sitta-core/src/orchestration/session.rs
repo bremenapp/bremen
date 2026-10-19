@@ -226,31 +226,12 @@ impl Session {
         self.handoff_requested = true;
         Ok(())
     }
-    pub fn close(&mut self, store: &mut Store, host: &mut impl Host) -> Result<StopEvidence> {
-        self.close_inner(store, host, false)
-    }
-    pub fn close_for_messages(
-        &mut self,
-        store: &mut Store,
-        host: &mut impl Host,
-    ) -> Result<StopEvidence> {
-        self.close_inner(store, host, true)
-    }
-    fn close_inner(
-        &mut self,
-        store: &mut Store,
-        _host: &mut impl Host,
-        for_messages: bool,
-    ) -> Result<StopEvidence> {
+    pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {
         let Some((turn, turns)) = self.cleanup.as_ref() else {
-            return if for_messages {
-                self.run.close_for_messages(store)
-            } else {
-                self.run.close(store)
-            };
+            return self.run.close(store);
         };
         let id = self.run.attempt_id();
-        self.run.close_observed(store, for_messages, &mut |store, process| {
+        self.run.close_observed(store, &mut |store, process| {
             for turn in turns {
                 ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != AgentToolStatus::Running),
                     "A provider tool is still active");

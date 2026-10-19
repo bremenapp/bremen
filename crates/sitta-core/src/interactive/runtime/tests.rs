@@ -37,7 +37,7 @@ fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond
                 0 => {
                     state.pending = Some(Prompt {
                         id: 1,
-                        kind: "command_permission",
+                        kind: "fixture_prompt",
                         detail: json!({}),
                     })
                 }
@@ -127,7 +127,7 @@ fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()>
         state.running = true;
         state.pending = Some(Prompt {
             id: 1,
-            kind: "command_permission",
+            kind: "fixture_prompt",
             detail: json!({}),
         });
     }

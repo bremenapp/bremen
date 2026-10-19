@@ -489,6 +489,9 @@ fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
     command(&p, &host, "print('cleanup target')")?;
     let plan = p.root.path().join("codex/workflow.json");
     let mut payload: Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    // The platform runs this command without a host prompt and then waits.
+    payload["preapproved"] = json!(true);
+    payload["detach"] = json!(false);
     payload["wait_before_complete"] = json!(true);
     fs::write(plan, serde_json::to_vec(&payload)?)?;
     run(&mut host)?;

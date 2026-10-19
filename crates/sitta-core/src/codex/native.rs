@@ -188,12 +188,8 @@ pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<C
             return Ok(None);
         }
         let state: Option<CodexState> = store.provider_state(previous.id)?;
-        return Ok(state.filter(|s| {
-            s.native_tools
-                && !s.protocol_failed
-                && s.settled_turn.is_some()
-                && s.thread_id.is_some()
-        }));
+        return Ok(state
+            .filter(|s| !s.protocol_failed && s.settled_turn.is_some() && s.thread_id.is_some()));
     }
     Ok(None)
 }
@@ -320,7 +316,6 @@ impl CodexAttempt {
     /// turn may complete while a yielded command remains in this list, so a
     /// pending user message must wait before cleanup can terminate terminals.
     pub(crate) fn message_background_running(&mut self, store: &mut Store) -> Result<bool> {
-        ensure!(self.state.native_tools, "Codex native tools are disabled");
         let thread = self
             .state
             .thread_id
@@ -576,9 +571,7 @@ impl CodexAttempt {
     /// ownership. This is NOT StopEvidence and cannot release the lease.
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         ensure!(
-            self.state.native_tools
-                && self.state.turn_status.is_some()
-                && self.state.turn_status != Some(TurnStatus::Running),
+            self.state.turn_status.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "native Codex turn is not terminal"
         );
         self.settle_children(store)?;
@@ -649,8 +642,7 @@ impl CodexAttempt {
 
     /// The terminal-turn checks of `settle_native`, without the writer receipt.
     pub(super) fn native_turn_quiet(&self) -> bool {
-        self.state.native_tools
-            && self.state.background_cleaned
+        self.state.background_cleaned
             && self.state.turn_status.is_some()
             && self.state.turn_status != Some(TurnStatus::Running)
             && !self.state.protocol_failed
@@ -677,8 +669,7 @@ impl CodexAttempt {
 
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
-            self.state.native_tools
-                && self.state.background_cleaned
+            self.state.background_cleaned
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && receipt.attempt_id == self.state.attempt_id
                 && Some(receipt.turn_id.as_str()) == self.state.turn_id.as_deref()

@@ -100,20 +100,6 @@ fn output(db: &Connection, id: i64, stream: OutputStream) -> Result<CommandOutpu
     )?)
 }
 
-// Cancellation changes persisted state even on hosts without a Git runtime.
-pub(crate) fn mark_publication_cancelled(db: &Connection, id: i64) -> Result<()> {
-    let raw: String = db.query_row("SELECT data FROM publications WHERE id=?1", [id], |r| {
-        r.get(0)
-    })?;
-    let mut value: GitPublication = decode(raw)?;
-    value.cancelled = true;
-    db.execute(
-        "UPDATE publications SET data=?2 WHERE id=?1",
-        params![id, encode(&value)?],
-    )?;
-    audit(db, value.task_id, None, "publication", &value)
-}
-
 pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
     let mut value = run(db, id)?;
     owns(db, &value)?;
@@ -124,11 +110,7 @@ pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome)
         value.outcome = Some(Outcome::Cancelled);
     }
     save(db, &value)?;
-    if let Some(publication) = &value.publication {
-        if outcome == Outcome::Cancelled {
-            mark_publication_cancelled(db, publication.publication_id)?;
-        }
-    } else {
+    {
         state(
             db,
             value.task_id,
@@ -241,7 +223,6 @@ impl Store {
                 .optional()?,
             id: tx.last_insert_rowid(),
             task_id,
-            publication: None,
             request,
             working_directory,
             policy_revision: permission.policy_revision.clone(),
@@ -362,7 +343,6 @@ impl Store {
         ready_to_activate(&value)?;
         let task = task(&tx, value.task_id)?;
         observed.validate(&tx, &task)?;
-        ensure!(value.publication.is_none(), "historical publication commands cannot restart; recover cleanup and let the lead inspect actual results");
         ensure!(
             task.workspace
                 .join(&value.request.directory)
@@ -458,33 +438,19 @@ impl Store {
             let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
                 save_checkpoint_record(&tx, &task, None, previous.progress, revision.clone())?;
-                if value.publication.is_some() {
-                    tx.execute(
-                        "UPDATE verifications SET valid=0 WHERE task_id=?1",
-                        [task.id],
-                    )?;
-                }
             }
             value.final_revision = Some(revision);
             tx.execute("DELETE FROM command_leases WHERE command_id=?1", [id])?;
             state(
                 &tx,
                 task.id,
-                if value.publication.is_some() {
-                    if value.final_revision.as_ref() == Some(&value.input_revision) {
-                        TaskState::Completed
-                    } else {
-                        // Cleanup is confirmed; permit fresh artifact checks.
-                        // The invalid verification still blocks old publication.
-                        TaskState::Waiting
-                    }
-                } else if value.outcome == Some(Outcome::Cancelled) {
+                if value.outcome == Some(Outcome::Cancelled) {
                     TaskState::Interrupted
                 } else {
                     TaskState::Waiting
                 },
             )?;
-        } else if value.publication.is_none() {
+        } else {
             state(&tx, task.id, TaskState::Blocked)?;
         }
         save(&tx, &value)?;
@@ -536,7 +502,6 @@ pub(crate) fn record_command_verification(
         let value = run(db, *id)?;
         ensure!(
             value.task_id == task_id
-                && value.publication.is_none()
                 && value.ended_ms.is_some()
                 && value.stop_requested.is_none()
                 && matches!(value.outcome, Some(Outcome::Succeeded | Outcome::Failed))

@@ -87,7 +87,6 @@ pub struct Snapshot {
     pub task_plan: Option<crate::TaskPlanState>,
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
-    pub publication: Option<GitPublication>,
     pub pull_request: Option<PullRequestObservation>,
     /// While set, the worker waits for this reported quota reset (ms) and then
     /// retries in this app session. Closing the app abandons the wait.
@@ -281,8 +280,6 @@ impl TaskController {
             .workflow(self.task_id)?
             .context("The task execution record was not found")?;
         let owner = recovery::owner(store, self.task_id)?;
-        let publishing = task.state == TaskState::Completed
-            && matches!(flow.action, flow::Action::Publish { .. });
         let idle = !state.closed
             && owner.is_none()
             && !state.running
@@ -350,9 +347,7 @@ impl TaskController {
                 Some("The app runtime has shut down".into())
             } else if state.cancelling && !state.running {
                 Some(
-                    if task.state == TaskState::Completed && publishing {
-                        "PR publication cancelled"
-                    } else if task.state == TaskState::Interrupted {
+                    if task.state == TaskState::Interrupted {
                         "Task execution cancelled"
                     } else {
                         "Cancellation saved. Confirm that file writes have stopped."
@@ -389,7 +384,7 @@ impl TaskController {
                 && !state.running
                 && owner.is_none()
                 && limit.is_none()
-                && (pending_messages != 0 || publishing || (idle && question.is_none())),
+                && (pending_messages != 0 || (idle && question.is_none())),
             can_cancel: !state.closed
                 && (state.running
                     || outstanding_messages != 0
@@ -407,10 +402,6 @@ impl TaskController {
             },
             pending_messages,
             pull_request: flow.pull_request.clone(),
-            publication: flow
-                .publication
-                .map(|id| store.publication(id))
-                .transpose()?,
         })
     }
     pub fn apply(&mut self, action: Action) -> Result<()> {
@@ -656,9 +647,7 @@ impl TaskController {
                     && matches!(
                         store.task(self.task_id)?.state,
                         TaskState::Ready | TaskState::Waiting
-                    ))
-                || (store.task(self.task_id)?.state == TaskState::Completed
-                    && matches!(saved.action, flow::Action::Publish { .. })),
+                    )),
             "Confirm termination and resume the interrupted task before running"
         );
         if let Some(worker) = self.execution.worker.lock().unwrap().take() {
@@ -872,11 +861,6 @@ fn run(
     let mut host = InteractiveHost {
         shared,
         policy_revision: config.policy.revision.clone(),
-        delegated_tools: store
-            .task_execution_snapshot(task_id)?
-            .config
-            .permission_contract
-            == PermissionContract::PerCall,
         input_request: None,
     };
     let mut saved = store
@@ -900,8 +884,7 @@ fn run(
     }
     let mut catalog = None;
     loop {
-        // Discover only when the current action needs a model. Migrating a
-        // historical proposal can first return a new lead request.
+        // Discover only when the current action needs a model.
         let pending = {
             let state = host.shared.state.lock().unwrap();
             if state.closed {
@@ -978,9 +961,6 @@ fn run(
 struct InteractiveHost {
     shared: Arc<Shared>,
     policy_revision: String,
-    // New tasks delegate tool choice to the model. Historical tasks retain
-    // their saved host permission behavior; this is not a user setting.
-    delegated_tools: bool,
     input_request: Option<InputRequest>,
 }
 struct InputRequest {
@@ -1138,33 +1118,17 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
+    /// Checks are delegated by the task; permissions, limits and cancellation
+    /// are checked again immediately before execution.
     fn command_permission(
         &mut self,
-        request: &CommandRequest,
+        _request: &CommandRequest,
     ) -> Result<Option<CommandPermission>> {
-        if self.delegated_tools {
-            let state = self.shared.state.lock().unwrap();
-            return Ok(Some(CommandPermission {
-                policy_revision: self.policy_revision.clone(),
-                allowed: !state.closed && !state.cancelling,
-                reason: "This check is delegated by the task. Permissions, limits and cancellation are checked again immediately before execution.".into(),
-            }));
-        }
-        let Some(allowed) = self.poll_request("command_permission", || {
-            serde_json::to_value(request).map_err(Into::into)
-        })?
-        else {
-            return Ok(None);
-        };
+        let state = self.shared.state.lock().unwrap();
         Ok(Some(CommandPermission {
             policy_revision: self.policy_revision.clone(),
-            allowed,
-            reason: if allowed {
-                "The user approved one execution of the displayed command"
-            } else {
-                "The user did not authorize command execution"
-            }
-            .into(),
+            allowed: !state.closed && !state.cancelling,
+            reason: "This check is delegated by the task. Permissions, limits and cancellation are checked again immediately before execution.".into(),
         }))
     }
     fn approval_response(&mut self, request: &NativeApproval) -> Result<Option<ApprovalResponse>> {

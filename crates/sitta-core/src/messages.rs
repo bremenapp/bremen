@@ -34,13 +34,6 @@ pub struct UserMessage {
     pub status: String,
 }
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE user_messages(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),client_id TEXT NOT NULL,at_ms INTEGER NOT NULL,text TEXT NOT NULL,reply_to INTEGER,question TEXT,context_bytes INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','applied','cancelled')),UNIQUE(task_id,client_id));
-        CREATE INDEX user_messages_pending ON user_messages(task_id,status,id);
-        PRAGMA user_version=15;")?;
-    Ok(())
-}
-
 pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
     Ok(db
         .query_row(

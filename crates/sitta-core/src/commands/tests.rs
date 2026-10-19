@@ -315,49 +315,6 @@ fn cancellation_commit_failure_retains_the_handle_and_running_writer() {
 }
 
 #[test]
-fn v4_migration_preserves_historical_verification_and_adds_local_commands() {
-    let mut p = Project::new();
-    let saved = p
-        .store
-        .reconcile_workspace(p.task.id, Progress::default())
-        .unwrap();
-    crate::store::state(&p.store.db, p.task.id, TaskState::Waiting).unwrap();
-    let verified = p
-        .store
-        .record_verification(
-            p.task.id,
-            Verification {
-                assessment: None,
-                checkpoint_id: saved.id,
-                workspace_revision: saved.workspace_revision,
-                verifier: "legacy trusted external verifier".into(),
-                checks: vec![CheckResult {
-                    command: vec!["legacy-check".into()],
-                    exit_code: 0,
-                }],
-            },
-        )
-        .unwrap();
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=4;").unwrap();
-    p.reopen();
-    assert!(p.store.commands(p.task.id).unwrap().is_empty());
-    p.store.complete_task(p.task.id, verified).unwrap();
-    let other_workspace = p._root.path().join("other");
-    fs::create_dir(&other_workspace).unwrap();
-    p.task = p
-        .store
-        .create_task("new task after migration", &other_workspace)
-        .unwrap();
-    let run = p.run("pass");
-    let verified = p.verify(&[run.id]).unwrap();
-    p.store.complete_task(p.task.id, verified).unwrap();
-    let old: ProcessRecord = serde_json::from_str(r#"{"attempt_id":42,"phase":"Preparing","leader":null,"members":[],"exit_code":null,"exit_signal":null}"#).unwrap();
-    assert_eq!(old.owner, ProcessOwner::Attempt { attempt_id: 42 });
-    assert_eq!(serde_json::to_value(old).unwrap()["attempt_id"], 42);
-}
-
-#[test]
 #[ignore = "subprocess fixture launched by the command crash test"]
 fn crash_host() {
     let Ok(path) = std::env::var("SITTA_COMMAND_HOST_DB") else {
@@ -456,79 +413,10 @@ fn terminal_output_can_close_shortly_after_the_leader_exits() {
 }
 
 #[test]
-fn schema_v16_upgrade_preserves_command_results_and_message_history() {
-    let mut p = Project::new();
-    let run = p.run("print('retained output')");
-    let events = serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap();
-    let command = serde_json::to_string(&p.store.command(run.id).unwrap()).unwrap();
-    // Include all message states and another task to exercise ordered pages.
-    let other = p.store.create_task("other", &p.task.workspace).unwrap();
-    for (id, task, status) in [
-        (1, p.task.id, "applied"),
-        (2, other.id, "pending"),
-        (3, p.task.id, "cancelled"),
-        (4, p.task.id, "pending"),
-    ] {
-        p.store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,?2,?3,0,?3,8,?4)",
-            rusqlite::params![id,task,format!("message-{id}"),status]).unwrap();
-    }
-    crate::teams::materialize_legacy_fixture(&p.store.db).unwrap();
-    p.store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP INDEX user_messages_task; DROP INDEX events_attempt_kind; DROP INDEX commands_publication; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=16;").unwrap();
-    p.reopen();
-    assert_eq!(
-        serde_json::to_string(&p.store.events(p.task.id).unwrap()).unwrap(),
-        events
-    );
-    assert_eq!(
-        serde_json::to_string(&p.store.command(run.id).unwrap()).unwrap(),
-        command
-    );
-    assert_eq!(
-        p.store
-            .command_output(run.id, OutputStream::Stdout)
-            .unwrap()
-            .bytes,
-        b"retained output\n"
-    );
-    let first = p.store.user_messages(p.task.id, 0, 2).unwrap();
-    assert_eq!(first.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 3]);
-    assert_eq!(first[1].status, "cancelled");
-    assert_eq!(p.store.user_messages(p.task.id, 3, 2).unwrap()[0].id, 4);
-    assert_eq!(p.store.pending_messages(p.task.id).unwrap(), 1);
-    assert_eq!(p.store.commands(p.task.id).unwrap().len(), 1);
-    // Bound lookup work even as unrelated retained history grows.
-    for (sql, expected) in [
-        ("SELECT id FROM user_messages WHERE task_id=1 AND id>0 ORDER BY id LIMIT 2", "user_messages_task"),
-        ("SELECT data FROM events WHERE attempt_id=1 AND kind='admitted' ORDER BY id DESC LIMIT 1", "events_attempt_kind"),
-        ("SELECT 1 FROM commands WHERE task_id=1 AND json_extract(data,'$.publication.publication_id')=1 AND json_extract(data,'$.publication.step')='Stage' LIMIT 1", "commands_publication"),
-    ] {
-        let mut query = p.store.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let plan = query.query_map([], |r| r.get::<_, String>(3)).unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
-        assert!(plan.contains(expected) && !plan.contains("TEMP B-TREE"), "{plan}");
-    }
-    crate::timeline::TimelineReader::open(&p.store.path)
-        .unwrap()
-        .page(p.task.id, None, 10)
-        .unwrap();
-    p.reopen();
-    assert_eq!(p.store.user_messages(p.task.id, 0, 10).unwrap().len(), 3);
-}
-
-#[test]
-fn new_command_receipts_cover_owned_processes_in_existing_and_new_tasks() {
-    for (legacy, external_stopped) in [(false, true), (false, false), (true, true), (true, false)] {
+fn new_command_receipts_cover_owned_processes() {
+    for external_stopped in [true, false] {
         let _observation = supervisor::WriterObservationFixture::install(external_stopped);
         let mut p = Project::new();
-        if legacy {
-            p.store
-                .db
-                .execute(
-                    "UPDATE tasks SET observed_cleanup=0 WHERE id=?1",
-                    [p.task.id],
-                )
-                .unwrap();
-        }
         let mut running = p.start("print('finished')");
         until(|| {
             running
@@ -627,25 +515,6 @@ while not Path('escaped-pid').exists(): time.sleep(.01)
     assert!(!receipt.external_writers_stopped);
     let run = running.finish(&mut p.store, receipt).unwrap();
     assert!(run.stop.unwrap().confirmed());
-}
-
-#[test]
-fn v27_tasks_keep_manual_cleanup_while_new_tasks_use_observations() {
-    let mut p = Project::new();
-    p.store
-        .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; PRAGMA user_version=27;")
-        .unwrap();
-    p.reopen();
-    assert!(!p.store.observed_cleanup(p.task.id).unwrap());
-    let new_task = p
-        .store
-        .create_task("new cleanup contract", &p.task.workspace)
-        .unwrap();
-    assert!(p.store.observed_cleanup(new_task.id).unwrap());
-    p.reopen();
-    assert!(!p.store.observed_cleanup(p.task.id).unwrap());
-    assert!(p.store.observed_cleanup(new_task.id).unwrap());
 }
 
 #[test]

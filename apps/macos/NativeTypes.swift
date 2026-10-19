@@ -39,19 +39,10 @@ enum RoleSymbol: String, Codable, CaseIterable, Sendable {
   case shieldCheck = "shield_check"
 }
 
-enum PermissionContract: String, Codable, Sendable {
-  case legacyRoles = "legacy_roles"
-  case perCall = "per_call"
-}
 enum CallPurpose: String, Codable, Sendable {
   case work, review
   case readOnly = "read_only"
   case followUp = "follow_up"
-}
-
-enum RoleKind: String, Codable, Sendable {
-  case work, review
-  case readOnly = "read_only"
 }
 
 struct RoleFunction: Codable, Equatable, Sendable {
@@ -360,8 +351,6 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       // Task snapshots pin the Lead role’s Replies value at creation; nil adds
       // no call. Crews omit it and use the role definition. Decisions stay with Lead.
       let conversation: ConversationModel?
-      // Only historical execution snapshots carry a fixed role kind.
-      let kind: RoleKind?
       // Same core tool blocker as RoleRevision.tool_unavailability. Display the
       // reason verbatim; do not infer it from requires_computer_use. Recomputed
       // on read even for pinned historical tasks; nil only means no tool blocker,
@@ -377,7 +366,6 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
     }
     let name: String
     let instructions: String
-    let permission_contract: PermissionContract
     // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
     let orchestrator: String?
     let preferences: Preferences?
@@ -604,8 +592,6 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var native_plan: NativePlan? = nil
   @RequiredNullable var waiting_until: Int64?
   let pending_messages: UInt64
-  // Publication and approval detail are displayed evidence, not action inputs.
-  @RequiredNullable var publication: JSON?
 }
 
 // Last successful allocated-byte measurement of Sitta-owned data, including trash.
@@ -631,7 +617,7 @@ struct TimelineSource: Codable, Equatable, Sendable {
   let model: String
 }
 struct TimelineReference: Codable, Equatable, Sendable {
-  enum Kind: String, Codable, Sendable { case message, tool, command, verification, publication }
+  enum Kind: String, Codable, Sendable { case message, tool, command, verification }
   let kind: Kind
   let id: Int64
 }

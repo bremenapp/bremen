@@ -11,7 +11,6 @@ mod protocol;
 mod scoped_quota;
 mod wire;
 use crate::{
-    file_tools as files,
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
     *,
 };
@@ -82,8 +81,6 @@ fn command(
         "",
         "--permission-mode",
         "dontAsk",
-        "--allowedTools",
-        "mcp__sitta__sitta_read_file,mcp__sitta__sitta_write_file",
         "--no-session-persistence",
         "--safe-mode",
         "--restricted",
@@ -98,8 +95,6 @@ fn command(
         "{\"mcpServers\":{}}",
         "--settings",
         "{\"ultracode\":false,\"disableAllHooks\":true,\"fastMode\":false,\"switchModelsOnFlag\":false,\"fallbackModel\":[],\"autoMemoryEnabled\":false,\"enabledPlugins\":{\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}}",
-        "--system-prompt",
-        "Sitta owns this task, permissions, usage and verification. Use only the supplied sitta_read_file and sitta_write_file tools. Read before replacement and use the returned SHA-256. Do not run commands, delegate, modify configuration, or claim independent checks you did not run.",
     ]
     .map(Into::into)
     .to_vec();
@@ -236,7 +231,7 @@ fn metadata_wire(spec: ProcessCommand, workspace: &Path) -> Result<(MetadataProc
 fn initialize(wire: &mut Wire) -> Result<Value> {
     wire.call(
         "initialize",
-        json!({"sdkMcpServers":["sitta"],"hooks":{}}),
+        json!({"sdkMcpServers":[],"hooks":{}}),
         wire::metadata,
     )
 }
@@ -322,38 +317,17 @@ fn validate_native_settings(
     }
     Ok(())
 }
-fn validate_mcp(v: &Value) -> Result<bool> {
+/// A metadata probe runs with an empty MCP configuration; any listed server
+/// means user or project integrations reached the isolated connection check.
+fn validate_mcp(v: &Value) -> Result<()> {
     let servers = v
         .get("mcpServers")
         .and_then(Value::as_array)
         .context("Claude MCP status is unavailable")?;
-    ensure!(servers.len() <= 1, "External Claude MCP tools are enabled");
-    if servers.is_empty() {
-        return Ok(false);
-    }
-    let s = &servers[0];
-    ensure!(
-        text(s, "name")? == "sitta" && text(s, "source")? == "sdk",
-        "External Claude MCP tools are enabled"
-    );
-    if text(s, "status")? != "connected" {
-        return Ok(false);
-    }
-    let names = s
-        .get("tools")
-        .and_then(Value::as_array)
-        .context("The Claude file tool list is unavailable")?;
-    ensure!(
-        names.len() == 2
-            && names.iter().all(|v| v
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(files::known))
-            && names[0].get("name") != names[1].get("name"),
-        "The Claude file tool configuration does not match"
-    );
-    Ok(true)
+    ensure!(servers.is_empty(), "External Claude MCP tools are enabled");
+    Ok(())
 }
+
 fn merge_quota(
     store: &mut Store,
     account: &str,
@@ -804,7 +778,6 @@ pub struct ClaudeAttempt {
     effort: Option<String>,
     events: VecDeque<ClaudeEvent>,
     interrupt_id: Option<String>,
-    pending_tools: BTreeMap<String, (String, Value)>,
     last_result: Option<String>,
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
@@ -819,23 +792,10 @@ impl ClaudeAttempt {
     pub fn state(&self) -> &ClaudeState {
         &self.state
     }
-    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
-    /// implement native approval and termination confirmation.
-    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
-    pub fn connect(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
-        Self::connect_mode(store, id, d, false)
-    }
     /// Native development tools; every tool requires a host permission reply.
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
-        Self::connect_mode(store, id, d, true)
-    }
-    fn connect_mode(store: &mut Store, id: i64, d: &ClaudeDiscovery, native: bool) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let previous = if native {
-            session::previous(store, &attempt, &d.cli_version)?
-        } else {
-            None
-        };
+        let previous = session::previous(store, &attempt, &d.cli_version)?;
         let a = &attempt.assignment;
         ensure!(
             a.model.provider == "anthropic" && a.model.account == d.account,
@@ -881,15 +841,13 @@ impl ClaudeAttempt {
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
-        if native {
-            native::configure(&mut spec)?;
-        }
-        let runtime = if native && !a.writes_workspace {
-            Some(inheritance::read_only(&mut spec)?)
-        } else {
+        native::configure(&mut spec)?;
+        let runtime = if a.writes_workspace {
             None
+        } else {
+            Some(inheritance::read_only(&mut spec)?)
         };
-        let session_persisted = native && a.writes_workspace;
+        let session_persisted = a.writes_workspace;
         if session_persisted {
             spec.args.retain(|arg| arg != "--no-session-persistence");
         }
@@ -931,7 +889,6 @@ impl ClaudeAttempt {
                 protocol_failed: false,
                 external_writers_possible: false,
                 queue_cleared: false,
-                native_tools: native,
                 settled_turn: None,
                 deferred_turns: Vec::new(),
                 session_persisted,
@@ -942,7 +899,6 @@ impl ClaudeAttempt {
             effort,
             events: VecDeque::new(),
             interrupt_id: None,
-            pending_tools: BTreeMap::new(),
             last_result: None,
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
@@ -952,22 +908,8 @@ impl ClaudeAttempt {
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
-        let deadline = Instant::now() + RPC_WAIT;
-        loop {
-            let m = this.rpc(store, "mcp_status", json!({}))?;
-            if if native {
-                native::validate_mcp(&m)?
-            } else {
-                validate_mcp(&m)?
-            } {
-                break;
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "The Claude file tool connection is incomplete"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let m = this.rpc(store, "mcp_status", json!({}))?;
+        native::validate_mcp(&m)?;
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
         Ok(this)
@@ -1011,7 +953,7 @@ impl ClaudeAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
-        let params = json!({"sdkMcpServers":if self.state.native_tools { vec![] } else { vec!["sitta"] },"hooks":{}});
+        let params = json!({"sdkMcpServers":[],"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
@@ -1047,9 +989,6 @@ impl ClaudeAttempt {
                 "Could not verify Claude Fast availability"
             );
         }
-        if !self.state.native_tools {
-            validate_hooks(&self.rpc(store, "get_hooks_listing", json!({}))?)?;
-        }
         let settings = self.rpc(store, "get_settings", json!({}))?;
         let selected = Some((&*self.assignment.model.model, self.effort.as_deref()));
         let fast = self
@@ -1057,11 +996,7 @@ impl ClaudeAttempt {
             .selection
             .as_ref()
             .is_some_and(|s| s.preferences.speed == Speed::Fast);
-        if self.state.native_tools {
-            validate_native_settings(&settings, selected, fast)?;
-        } else {
-            validate_fast_settings(&settings, selected, fast)?;
-        }
+        validate_native_settings(&settings, selected, fast)?;
         self.refresh_quota_observation(store)
     }
     fn refresh_quota_observation(&mut self, store: &mut Store) -> Result<()> {
@@ -1075,13 +1010,11 @@ impl ClaudeAttempt {
             !input.trim().is_empty()
                 && !self.state.protocol_failed
                 && self.state.isolation_verified
-                && self.state.turn_status != Some(TurnStatus::Running)
-                && self.pending_tools.is_empty(),
+                && self.state.turn_status != Some(TurnStatus::Running),
             "Could not start the Claude turn"
         );
         ensure!(
-            !self.state.native_tools
-                || self.state.turns_started == 0
+            self.state.turns_started == 0
                 || self.state.settled_turn == self.state.turn_id
                 || (self
                     .state
@@ -1127,7 +1060,7 @@ impl ClaudeAttempt {
             &self.state,
             &self.policy,
             &self.state.quota.observations,
-            self.state.native_tools,
+            true,
             || {
                 sent = true;
                 self.wire.send(&message)
@@ -1244,12 +1177,10 @@ impl ClaudeAttempt {
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
                 if self.state.turn_status == Some(TurnStatus::Running)
-                    && !(self.state.native_tools
-                        && self.state.quota.refresh_required(
-                            &self.assignment,
-                            &self.policy,
-                            now()?,
-                        ))
+                    && !self
+                        .state
+                        .quota
+                        .refresh_required(&self.assignment, &self.policy, now()?)
                 {
                     if let Err(error) =
                         self.state
@@ -1292,7 +1223,7 @@ impl ClaudeAttempt {
             "result" => self.result(store, &value)?,
             "stream_event" => {
                 self.check_session(&value)?;
-                if self.state.native_tools && self.child_parent(&value)?.is_some() {
+                if self.child_parent(&value)?.is_some() {
                     return Ok(());
                 }
                 self.stream_display(&value)?;
@@ -1304,19 +1235,15 @@ impl ClaudeAttempt {
             }
             "user" => {
                 self.check_session(&value)?;
-                if self.state.native_tools {
-                    self.native_result(store, &value)?;
-                }
+                self.native_result(store, &value)?;
             }
             "control_cancel_request" => {
-                if self.state.native_tools {
-                    self.cancel_permission(&value)?;
-                }
+                self.cancel_permission(&value)?;
                 return Ok(());
             }
             "keep_alive" => return Ok(()),
-            "tool_progress" if self.state.native_tools => return self.native_progress(&value),
-            "tool_use_summary" if self.state.native_tools => {
+            "tool_progress" => return self.native_progress(&value),
+            "tool_use_summary" => {
                 self.check_session(&value)?;
                 self.child_parent(&value)?;
                 return Ok(());
@@ -1350,32 +1277,12 @@ impl ClaudeAttempt {
             "init" => {
                 ensure!(
                     text(v, "model")? == self.assignment.model.model
-                        && (self.state.native_tools || text(v, "permissionMode")? == "dontAsk")
                         && text(v, "apiKeySource")? == "none",
-                    "The Claude model, permissions or authentication path changed"
+                    "The Claude model or authentication path changed"
                 );
-                let names = v
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .context("The Claude tool list is unavailable")?;
-                if !self.state.native_tools {
-                    ensure!(
-                        names.len() == 2
-                            && names.iter().all(|n| matches!(
-                                n.as_str(),
-                                Some(
-                                    "mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file"
-                                )
-                            )),
-                        "Claude native or external tools are enabled"
-                    );
-                }
                 ensure!(
-                    self.state.native_tools
-                        || v.get("plugins")
-                            .and_then(Value::as_array)
-                            .is_some_and(Vec::is_empty),
-                    "Claude plugins are enabled"
+                    v.get("tools").and_then(Value::as_array).is_some(),
+                    "The Claude tool list is unavailable"
                 );
                 ensure!(
                     v.get("capabilities")
@@ -1413,12 +1320,9 @@ impl ClaudeAttempt {
             // Native hooks and status banners are platform lifecycle reports,
             // including SessionStart hooks before init. They grant no permission
             // and do not prove process termination.
-            "hook_started" | "hook_progress" | "hook_response" | "informational"
-                if self.state.native_tools => {}
-            "permission_denied" if self.state.native_tools => self.native_denied(v)?,
-            "task_started" | "task_updated" | "task_progress" | "task_notification"
-                if self.state.native_tools =>
-            {
+            "hook_started" | "hook_progress" | "hook_response" | "informational" => {}
+            "permission_denied" => self.native_denied(v)?,
+            "task_started" | "task_updated" | "task_progress" | "task_notification" => {
                 if let Err(error) = self.child_system(store, v) {
                     self.state.external_writers_possible = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -1436,16 +1340,11 @@ impl ClaudeAttempt {
                 if matches!(
                     v.get("state").and_then(Value::as_str),
                     Some("idle" | "running")
-                ) && !(self.state.native_tools
-                    && v.get("state").and_then(Value::as_str) == Some("running")
+                ) && !(v.get("state").and_then(Value::as_str) == Some("running")
                     && self.state.turn_status != Some(TurnStatus::Running)) => {}
-            "background_tasks_changed" if self.state.native_tools => {
+            "background_tasks_changed" => {
                 self.background_inventory(v)?;
             }
-            "background_tasks_changed"
-                if v.get("tasks")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty) => {}
             _ => {
                 self.state.external_writers_possible = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -1455,63 +1354,7 @@ impl ClaudeAttempt {
         Ok(())
     }
     fn assistant(&mut self, store: &mut Store, v: &Value) -> Result<()> {
-        if self.state.native_tools {
-            return self.native_assistant(store, v);
-        }
-        let blocks = v
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .context("The Claude response has no content")?;
-        // Unsafe activity is evidence even when its session/turn is stale.
-        for b in blocks {
-            if b.get("type").and_then(Value::as_str) == Some("tool_use") {
-                let name = text(b, "name")?;
-                if !matches!(
-                    name,
-                    "mcp__sitta__sitta_read_file" | "mcp__sitta__sitta_write_file"
-                ) || !v.get("parent_tool_use_id").is_none_or(Value::is_null)
-                {
-                    self.state.external_writers_possible = true;
-                    store.save_provider_state(self.state.attempt_id, &self.state)?;
-                    self.interrupt(store, Outcome::Fallback)?;
-                    return Ok(());
-                }
-            }
-        }
-        self.check_session(v)?;
-        ensure!(
-            self.state.turn_status == Some(TurnStatus::Running),
-            "A Claude response arrived without an active turn"
-        );
-        if let Some(model) = v.pointer("/message/model").and_then(Value::as_str) {
-            ensure!(
-                model == self.assignment.model.model,
-                "Claude responded with a different model"
-            );
-        }
-        self.completed_display(v)?;
-        for b in blocks {
-            if b.get("type").and_then(Value::as_str) == Some("tool_use") {
-                ensure!(
-                    self.pending_tools.len() < 64,
-                    "The Claude tool queue is too large"
-                );
-                let id = text(b, "id")?.to_owned();
-                let pair = (
-                    text(b, "name")?
-                        .trim_start_matches("mcp__sitta__")
-                        .to_owned(),
-                    b.get("input")
-                        .context("Claude tool arguments are missing")?
-                        .clone(),
-                );
-                ensure!(
-                    self.pending_tools.insert(id, pair).is_none(),
-                    "Duplicate Claude tool request"
-                );
-            }
-        }
-        Ok(())
+        self.native_assistant(store, v)
     }
     fn control_request(&mut self, store: &mut Store, v: Value) -> Result<()> {
         let id = text(&v, "request_id")?.to_owned();
@@ -1526,87 +1369,8 @@ impl ClaudeAttempt {
         let r = v
             .get("request")
             .context("The Claude control request is missing")?;
-        if self.state.native_tools
-            && r.get("subtype").and_then(Value::as_str) == Some("can_use_tool")
-        {
+        if r.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
             return self.native_permission(store, &id, r);
-        }
-        if r.get("subtype").and_then(Value::as_str) == Some("mcp_message")
-            && r.get("server_name").and_then(Value::as_str) == Some("sitta")
-        {
-            ensure!(
-                !self.state.native_tools,
-                "The file proxy is unavailable in a native Claude session"
-            );
-            let msg = r
-                .get("message")
-                .context("The Claude MCP message is missing")?;
-            if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
-                return wire::metadata(&mut self.wire, v);
-            }
-            ensure!(
-                self.state.turn_status == Some(TurnStatus::Running)
-                    && self.state.isolation_verified
-                    && !self.state.protocol_failed,
-                "Could not execute the Claude file request"
-            );
-            let name = text(
-                msg.get("params")
-                    .context("Claude tool arguments are missing")?,
-                "name",
-            )?;
-            let args = msg
-                .pointer("/params/arguments")
-                .context("Claude tool arguments are missing")?;
-            let key = self
-                .pending_tools
-                .iter()
-                .find(|(_, p)| p.0 == name && p.1 == *args)
-                .map(|(k, _)| k.clone())
-                .context("The Claude response does not match the file request")?;
-            self.pending_tools.remove(&key);
-            if let Err(error) = self
-                .state
-                .quota
-                .authorize(&self.assignment, &self.policy, now()?)
-            {
-                store.record_quota_stop(self.state.attempt_id, &error)?;
-                // The model cannot repair missing authorization with file tools.
-                // Persist stop before replying: another model round or late tool
-                // must not treat this as an ordinary recoverable file error.
-                self.interrupt(store, Outcome::Fallback)?;
-                self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
-                return wire::mcp_reply(
-                    &mut self.wire,
-                    &v,
-                    json!({"content":[{"type":"text","text":format!("Execution stopped because the policy needs checking again: {error}")}],"isError":true}),
-                );
-            }
-            let result = (|| -> Result<Value> {
-                ensure!(files::known(name), "Unknown Claude file tool");
-                let path = text(args, "path")?;
-                let changed = (name == "sitta_write_file").then_some(path);
-                let output =
-                    store.provider_file_tool(self.state.attempt_id, changed, |workspace| {
-                        files::run(workspace, name, args)
-                    })?;
-                if changed.is_some() {
-                    self.emit(ClaudeEvent::FileChange {
-                        paths: vec![path.into()],
-                    })?;
-                }
-                Ok(output)
-            })();
-            let ok = result.is_ok();
-            let output = match result {
-                Ok(v) => serde_json::to_string(&v)?,
-                Err(e) => format!("File request rejected: {e}"),
-            };
-            return wire::mcp_reply(
-                &mut self.wire,
-                &v,
-                json!({"content":[{"type":"text","text":output}],"isError":!ok}),
-            );
         }
         self.wire.deny(&id)?;
         self.state.external_writers_possible = true;
@@ -1631,9 +1395,7 @@ impl ClaudeAttempt {
             "The Claude result belongs to another turn"
         );
         self.last_result = Some(result_id.into());
-        if self.state.native_tools {
-            self.retire_permissions()?;
-        }
+        self.retire_permissions()?;
         let failed = v
             .get("is_error")
             .and_then(Value::as_bool)
@@ -1650,13 +1412,6 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::Usage(usage.clone()))?;
             usages.push(usage);
         }
-        ensure!(
-            self.state.native_tools
-                || usages
-                    .iter()
-                    .all(|u| u.model == self.assignment.model.model),
-            "Claude reported usage for an unassigned model"
-        );
         if !usages.is_empty() && !failed {
             self.state.conversation_usage = totals;
             self.state.usage = usages;
@@ -1682,8 +1437,6 @@ impl ClaudeAttempt {
                 self.emit(ClaudeEvent::FinalAnswer { text: text.into() })?;
             }
         }
-        // Interrupted in-flight tool proposals never execute after the terminal result.
-        self.pending_tools.clear();
         self.emit(ClaudeEvent::Turn {
             id: self
                 .state
@@ -1706,7 +1459,6 @@ impl ClaudeAttempt {
         {
             self.state.turn_status = Some(TurnStatus::Interrupted);
             self.state.usage_turn_id = None;
-            self.pending_tools.clear();
             self.retire_permissions()?;
             self.emit(ClaudeEvent::Turn {
                 id: self.state.turn_id.clone().unwrap(),
@@ -1793,27 +1545,22 @@ impl ClaudeAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        let mut provider = ProviderStop {
-            scope: crate::StopScope::AllWriters,
+        // Sitta-owned processes are cleaned by the supervisor; external service
+        // and application effects are outside this receipt.
+        let writers_settled = self.state.isolation_verified
+            && !self.state.external_writers_possible
+            && (self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id)
+            && self.state.deferred_turns.is_empty();
+        let provider = ProviderStop {
+            scope: StopScope::OwnedProcesses,
             attempt_id: Some(self.state.attempt_id),
             provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
                 && self.state.queue_cleared
-                && !self.state.protocol_failed,
-            external_writers_stopped: self.state.isolation_verified
-                && !self.state.external_writers_possible
-                && (!self.state.native_tools
-                    || self.state.turns_started == 0
-                    || self.state.settled_turn == self.state.turn_id)
-                && self.state.deferred_turns.is_empty(),
-            detail: "Confirmed Claude tool permissions, turn completion, queue cancellation, write termination and output completion"
-                .into(),
+                && !self.state.protocol_failed
+                && writers_settled,
+            external_writers_stopped: false,
+            detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
         };
-        if self.state.native_tools {
-            provider.scope = StopScope::OwnedProcesses;
-            provider.provider_finished &= provider.external_writers_stopped;
-            provider.external_writers_stopped = false;
-            provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
-        }
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)
             && self.state.turn_status == Some(TurnStatus::Completed)

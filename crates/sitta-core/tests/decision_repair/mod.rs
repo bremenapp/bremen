@@ -78,7 +78,6 @@ fn model_decision_repair_cannot_mask_changed_state() -> Result<()> {
         start(&mut p, first, &[])?;
         response(&p, Provider::Codex, &missing_plan(&p)?, None)?;
         if mode == "uncertain" {
-            p.use_legacy_cleanup()?;
             let path = p.root.path().join("codex/workflow.json");
             let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
             data["native_commands"] = json!([["/usr/bin/true"]]);

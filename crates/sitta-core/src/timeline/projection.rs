@@ -34,7 +34,6 @@ pub(crate) fn audit(
             | "decision_rejected"
             | "agent_tool"
             | "workspace_reconciled"
-            | "publication"
             | "pull_request_observed"
             | "limit_question"
             | "quota_stop"
@@ -189,38 +188,15 @@ pub(crate) fn audit(
             let ProcessOwner::Command { command_id } = process.owner else {
                 anyhow::bail!("invalid command process identity")
             };
-            let run: CommandRun = store::decode(db.query_row(
-                "SELECT data FROM commands WHERE id=?1",
-                [command_id],
-                |r| r.get(0),
-            )?)?;
-            let mut e = if run.publication.is_some() {
-                entry(TimelineKind::Tool, "Publication command started")
-            } else {
-                entry(TimelineKind::Check, "Check started")
-            };
+            let mut e = entry(TimelineKind::Check, "Check started");
             e.reference = Some(TimelineReference::Command(command_id));
             e
         }
         "command_admitted" | "command_ended" => {
             let run: CommandRun = serde_json::from_value(raw.clone())?;
             let mut e = entry(
-                if run.publication.is_some() {
-                    TimelineKind::Tool
-                } else {
-                    TimelineKind::Check
-                },
-                if run.publication.is_some() {
-                    if kind == "command_admitted" {
-                        "Preparing publication command"
-                    } else if run.outcome == Some(Outcome::Succeeded)
-                        && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
-                    {
-                        "Publication command completed"
-                    } else {
-                        "Publication command failed or stopped"
-                    }
-                } else if kind == "command_admitted" {
+                TimelineKind::Check,
+                if kind == "command_admitted" {
                     "Preparing check"
                 } else if run.outcome == Some(Outcome::Succeeded)
                     && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
@@ -239,35 +215,6 @@ pub(crate) fn audit(
             let mut e = entry(TimelineKind::Task, "PR status checked");
             e.detail = format!("{} · {}", value.pr.state, value.pr.url);
             e.reference = Some(TimelineReference::Tool(value.tool_id));
-            e
-        }
-        "publication" => {
-            let value: GitPublication = serde_json::from_value(raw.clone())?;
-            let mut e = if let Some(error) = &value.last_error {
-                let mut e = entry(TimelineKind::Error, "Publication confirmation needed");
-                e.detail = error.clone();
-                e
-            } else if value.cancelled {
-                entry(TimelineKind::Waiting, "Publication cancelled")
-            } else if let Some(pr) = &value.pull_request {
-                let mut e = entry(
-                    TimelineKind::Result,
-                    match pr.state.as_str() {
-                        "merged" => "PR merge confirmed",
-                        "closed" => "Closed PR confirmed",
-                        _ => "PR publication confirmed",
-                    },
-                );
-                e.detail = pr.url.clone();
-                e
-            } else if let Some(commit) = &value.commit {
-                let mut e = entry(TimelineKind::Tool, "Publication commit confirmed");
-                e.detail = commit.clone();
-                e
-            } else {
-                entry(TimelineKind::Tool, "Preparing publication")
-            };
-            e.reference = Some(TimelineReference::Publication(value.id));
             e
         }
         "agent_tool" => {
@@ -354,10 +301,6 @@ pub(crate) fn audit(
                             .as_str()
                             .unwrap_or("Awaiting user response")
                     },
-                ),
-                Some("publish") => entry(
-                    TimelineKind::Handoff,
-                    "Accepted PR publication request for verified results",
                 ),
                 Some("reply") => entry(
                     TimelineKind::Handoff,

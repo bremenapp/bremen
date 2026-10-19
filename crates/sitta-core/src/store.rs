@@ -10,7 +10,71 @@ use std::{
 #[cfg(target_os = "macos")]
 use crate::workspace_observation::{FreeWorkspaceObservation, WorkspaceObservation};
 
-const APPLICATION_ID: i64 = 0x53495454;
+pub(crate) const APPLICATION_ID: i64 = 0x53495454;
+/// Pre-release baseline: every table, index and trigger is created at once.
+/// A store written by an earlier development build is refused, not upgraded.
+pub(crate) const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL,initial_delivery TEXT);
+CREATE TABLE task_sequence(value INTEGER NOT NULL,reclaim_pending INTEGER NOT NULL DEFAULT 0);
+INSERT INTO task_sequence(value) VALUES(0);
+CREATE TRIGGER task_sequence_insert AFTER INSERT ON tasks BEGIN UPDATE task_sequence SET value=max(value,NEW.id); END;
+CREATE TABLE task_trash(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),deleted_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,purging INTEGER NOT NULL DEFAULT 0,last_cleanup_ms INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX task_trash_expiry ON task_trash(expires_ms);
+CREATE TABLE attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE INDEX attempts_task ON attempts(task_id,id);
+CREATE TABLE leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),attempt_id INTEGER NOT NULL UNIQUE REFERENCES attempts(id));
+CREATE TABLE checkpoints(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE INDEX checkpoints_task ON checkpoints(task_id,id);
+CREATE TABLE usage(attempt_id INTEGER NOT NULL REFERENCES attempts(id),meter TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,meter));
+CREATE TABLE speed_observations(attempt_id INTEGER NOT NULL REFERENCES attempts(id),source_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,source_id));
+CREATE TABLE verifications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL,valid INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE events(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER REFERENCES attempts(id),at_ms INTEGER NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
+CREATE INDEX events_task ON events(task_id,id);
+CREATE INDEX events_attempt_kind ON events(attempt_id,kind,id) WHERE attempt_id IS NOT NULL;
+CREATE TABLE processes(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
+CREATE TABLE provider_states(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
+CREATE TABLE provider_snapshots(provider TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(provider,account));
+CREATE TABLE account_labels(provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(provider,account,product));
+CREATE TABLE task_account_labels(task_id INTEGER NOT NULL REFERENCES tasks(id),provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(task_id,provider,account,product));
+CREATE TABLE commands(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE INDEX commands_task ON commands(task_id,id);
+CREATE TABLE command_leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),command_id INTEGER NOT NULL UNIQUE REFERENCES commands(id));
+CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
+CREATE TABLE git_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE TABLE chat_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE TABLE workspace_baselines(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE TABLE workspace_texts(hash TEXT PRIMARY KEY,text TEXT NOT NULL);
+CREATE TABLE workspace_files(task_id INTEGER NOT NULL REFERENCES tasks(id),path BLOB NOT NULL,data TEXT NOT NULL,text_hash TEXT REFERENCES workspace_texts(hash),PRIMARY KEY(task_id,path));
+CREATE INDEX workspace_files_text ON workspace_files(text_hash);
+CREATE TABLE roles(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE role_revisions(role_id INTEGER NOT NULL REFERENCES roles(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(role_id,revision));
+CREATE TABLE teams(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,ad_hoc INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE team_revisions(team_id INTEGER NOT NULL REFERENCES teams(id),revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(team_id,revision));
+CREATE TABLE team_default(singleton INTEGER PRIMARY KEY CHECK(singleton=1),team_id INTEGER NOT NULL REFERENCES teams(id));
+CREATE TABLE team_roles(team_id INTEGER NOT NULL REFERENCES teams(id),role_id INTEGER NOT NULL REFERENCES roles(id),PRIMARY KEY(team_id,role_id));
+CREATE INDEX role_teams ON team_roles(role_id,team_id);
+CREATE TABLE task_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),team_id INTEGER NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(team_id,revision) REFERENCES team_revisions(team_id,revision));
+CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL);
+CREATE TABLE task_plans(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE TABLE task_limits(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
+CREATE TABLE task_model_changes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),role TEXT NOT NULL,data TEXT NOT NULL);
+CREATE INDEX task_model_changes_role ON task_model_changes(task_id,role,id);
+CREATE TABLE task_quota_grants(task_id INTEGER NOT NULL REFERENCES tasks(id),model TEXT NOT NULL,window TEXT NOT NULL,resets_ms INTEGER NOT NULL,PRIMARY KEY(task_id,model,window));
+CREATE TABLE agent_tools(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn_id TEXT NOT NULL,item_id TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(attempt_id,turn_id,item_id));
+CREATE INDEX agent_tools_task ON agent_tools(task_id,id);
+CREATE TABLE shared_notes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),role TEXT NOT NULL,data TEXT NOT NULL);
+CREATE INDEX shared_notes_task ON shared_notes(task_id,id);
+CREATE TABLE user_messages(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),client_id TEXT NOT NULL,at_ms INTEGER NOT NULL,text TEXT NOT NULL,reply_to INTEGER,question TEXT,context_bytes INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','applied','cancelled')),delivery TEXT,delivered_ms INTEGER,delivered_attempt_id INTEGER,deleted INTEGER NOT NULL DEFAULT 0,UNIQUE(task_id,client_id));
+CREATE INDEX user_messages_pending ON user_messages(task_id,status,id);
+CREATE INDEX user_messages_task ON user_messages(task_id,id);
+CREATE TABLE timeline_meta(identity TEXT NOT NULL);
+INSERT INTO timeline_meta VALUES(lower(hex(randomblob(16))));
+CREATE TABLE timeline_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),seq INTEGER NOT NULL DEFAULT 0,omitted INTEGER NOT NULL DEFAULT 0,prior_history INTEGER NOT NULL DEFAULT 0,capture_open INTEGER NOT NULL DEFAULT 0,capture_start_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE timeline_entries(task_id INTEGER NOT NULL REFERENCES tasks(id),seq INTEGER NOT NULL,at_ms INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,seq)) WITHOUT ROWID;
+CREATE INDEX timeline_chapters ON timeline_entries(task_id,json_extract(data,'$.source.attempt_id'),json_extract(data,'$.payload.kind'),seq) WHERE json_extract(data,'$.payload.kind') IN ('assignment','transition');
+";
 
 /// Admission stopped before submission because newer user intent is waiting.
 /// This is not evidence of a provider or protocol failure.
@@ -493,243 +557,37 @@ impl Store {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        let vacuum: i64 = db.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
-        if vacuum != 2 {
-            // Pointer maps must be enabled before the first write transaction.
-            // Verify ownership before changing an existing database's format.
-            let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-            let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-            ensure!(version <= 36, "database requires a newer Sitta version");
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        if version == 0 {
             let tables: i64 = db.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table'",
                 [],
                 |r| r.get(0),
             )?;
             ensure!(
-                (version == 0 && tables == 0 && app_id == 0)
-                    || (version > 0 && app_id == APPLICATION_ID),
+                tables == 0 && app_id == 0,
                 "database is not a Sitta task store"
             );
+            // Pointer maps must be enabled before the first write transaction.
             db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-            if vacuum == 0 && tables != 0 {
-                // One format conversion on upgrade, before this store can run
-                // work. Later opens and maintenance only reclaim small batches.
-                db.execute_batch("VACUUM;")?;
-            }
-        }
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let app_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        ensure!(version <= 36, "database requires a newer Sitta version");
-        if version == 0 {
-            let tables: i64 = tx.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table'",
-                [],
-                |r| r.get(0),
-            )?;
-            ensure!(tables == 0 && app_id == 0, "not an empty Sitta database");
-            tx.execute_batch("CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL);
-                CREATE TABLE attempts(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
-                CREATE INDEX attempts_task ON attempts(task_id,id);
-                CREATE TABLE leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),attempt_id INTEGER NOT NULL UNIQUE REFERENCES attempts(id));
-                CREATE TABLE checkpoints(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
-                CREATE INDEX checkpoints_task ON checkpoints(task_id,id);
-                CREATE TABLE usage(attempt_id INTEGER NOT NULL REFERENCES attempts(id),meter TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,meter));
-                CREATE TABLE verifications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
-                CREATE TABLE events(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER REFERENCES attempts(id),at_ms INTEGER NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
-                CREATE INDEX events_task ON events(task_id,id);
-                PRAGMA user_version=1;")?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(SCHEMA)?;
+            crate::report::install(&tx)?;
+            crate::roles::seed(&tx)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
         } else {
             ensure!(
                 app_id == APPLICATION_ID,
                 "database is not a Sitta task store"
             );
+            ensure!(
+                version == SCHEMA_VERSION,
+                "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
+            );
         }
-        if version < 2 {
-            tx.execute_batch("CREATE TABLE processes(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
-                PRAGMA user_version=2;")?;
-        }
-        if version < 3 {
-            tx.execute_batch("CREATE TABLE provider_states(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),data TEXT NOT NULL);
-                PRAGMA user_version=3;")?;
-        }
-        if version < 4 {
-            tx.execute_batch("CREATE TABLE provider_snapshots(provider TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(provider,account)); PRAGMA user_version=4;")?;
-        }
-        if version < 5 {
-            tx.execute_batch("CREATE TABLE commands(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
-                CREATE INDEX commands_task ON commands(task_id,id);
-                CREATE TABLE command_leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),command_id INTEGER NOT NULL UNIQUE REFERENCES commands(id));
-                CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
-                ALTER TABLE verifications ADD COLUMN valid INTEGER NOT NULL DEFAULT 1;
-                PRAGMA user_version=5;")?;
-        }
-        if version < 6 {
-            tx.execute_batch("CREATE TABLE git_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=6;")?;
-        }
-        if version < 8 {
-            // Branch worktrees replace captured snapshots. Keep historical JSON
-            // and files intact, but prevent older binaries from resuming new tasks.
-            tx.pragma_update(None, "user_version", 8)?;
-        }
-        if version < 9 {
-            crate::teams::migrate(&tx)?;
-        }
-        if version < 10 {
-            tx.execute_batch("CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL); PRAGMA user_version=10;")?;
-        }
-        if version < 11 {
-            // Assessments can complete without commands. Older runtimes must not
-            // reopen these workflows and apply their command-only contract.
-            tx.pragma_update(None, "user_version", 11)?;
-        }
-        if version < 12 {
-            tx.execute_batch("CREATE TABLE task_plans(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL); PRAGMA user_version=12;")?;
-        }
-        if version < 13 {
-            tx.execute_batch("CREATE TABLE agent_tools(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn_id TEXT NOT NULL,item_id TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(attempt_id,turn_id,item_id)); CREATE INDEX agent_tools_task ON agent_tools(task_id,id); PRAGMA user_version=13;")?;
-        }
-        if version < 14 {
-            crate::timeline::migrate(&tx)?;
-        }
-        if version < 15 {
-            crate::messages::migrate(&tx)?;
-        }
-        if version < 16 {
-            tx.execute_batch("CREATE TABLE publications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),verification_id INTEGER NOT NULL REFERENCES verifications(id),data TEXT NOT NULL,UNIQUE(task_id,verification_id)); PRAGMA user_version=16;")?;
-        }
-        if version < 17 {
-            // Lookup cost must depend on the requested task/execution, not the
-            // total retained history. Existing record JSON remains unchanged.
-            tx.execute_batch("CREATE INDEX IF NOT EXISTS user_messages_task ON user_messages(task_id,id);
-                CREATE INDEX IF NOT EXISTS events_attempt_kind ON events(attempt_id,kind,id) WHERE attempt_id IS NOT NULL;
-                CREATE INDEX IF NOT EXISTS commands_publication ON commands(task_id,json_extract(data,'$.publication.publication_id'),json_extract(data,'$.publication.step')) WHERE json_extract(data,'$.publication.publication_id') IS NOT NULL;
-                PRAGMA user_version=17;")?;
-        }
-        if version < 18 {
-            crate::trash::migrate(&tx)?;
-        }
-        if version < 19 {
-            // Pre-team stores receive their first default crew in this migration.
-            crate::roles::migrate(&tx, version < 9)?;
-            crate::limits::migrate(&tx)?;
-        }
-        if version < 20 {
-            // v19 roles project their saved defaults as role models on read;
-            // absent inheritance flags preserve every old team's explicit values.
-            tx.pragma_update(None, "user_version", 20)?;
-        }
-        if version < 21 {
-            tx.execute_batch("CREATE TABLE workspace_baselines(task_id INTEGER PRIMARY KEY REFERENCES tasks(id), data TEXT NOT NULL);
-                CREATE TABLE workspace_texts(hash TEXT PRIMARY KEY, text TEXT NOT NULL);
-                CREATE TABLE workspace_files(task_id INTEGER NOT NULL REFERENCES tasks(id), path BLOB NOT NULL, data TEXT NOT NULL, text_hash TEXT REFERENCES workspace_texts(hash), PRIMARY KEY(task_id,path));
-                CREATE INDEX workspace_files_text ON workspace_files(text_hash);
-                PRAGMA user_version=21;")?;
-        }
-        if version < 22 {
-            // Explicit effort and independent inheritance are incompatible with old writers.
-            tx.pragma_update(None, "user_version", 22)?;
-        }
-        if version < 23 {
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS task_quota_grants(task_id INTEGER NOT NULL REFERENCES tasks(id),model TEXT NOT NULL,window TEXT NOT NULL,resets_ms INTEGER NOT NULL,PRIMARY KEY(task_id,model,window)); PRAGMA user_version=23;")?;
-            crate::teams::migrate_permissions(&tx)?;
-        }
-        if version < 24 {
-            tx.execute_batch("ALTER TABLE user_messages ADD COLUMN delivery TEXT;
-                ALTER TABLE user_messages ADD COLUMN delivered_ms INTEGER;
-                ALTER TABLE user_messages ADD COLUMN delivered_attempt_id INTEGER;
-                CREATE INDEX timeline_chapters ON timeline_entries(task_id,json_extract(data,'$.source.attempt_id'),json_extract(data,'$.payload.kind'),seq)
-                WHERE json_extract(data,'$.payload.kind') IN ('assignment','transition');
-                PRAGMA user_version=24;")?;
-        }
-        if version < 25 {
-            tx.execute_batch(
-                "ALTER TABLE tasks ADD COLUMN initial_delivery TEXT; PRAGMA user_version=25;",
-            )?;
-        }
-        if version < 26 {
-            // Fresh role schemas already include this flag because importing
-            // their definitions uses the same active-role lookup as new writes.
-            let has_deleted: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('roles') WHERE name='deleted')",
-                [],
-                |row| row.get(0),
-            )?;
-            if !has_deleted {
-                tx.execute(
-                    "ALTER TABLE roles ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
-                    [],
-                )?;
-            }
-            tx.pragma_update(None, "user_version", 26)?;
-        }
-        if version < 27 {
-            tx.pragma_update(None, "user_version", 27)?;
-        }
-        if version < 28 {
-            tx.execute_batch("ALTER TABLE tasks ADD COLUMN observed_cleanup INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=28;")?;
-            crate::roles::migrate_lead(&tx)?;
-        }
-        if version < 29 {
-            // Older writers would discard speed and the Claude credit permission.
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS speed_observations(attempt_id INTEGER NOT NULL REFERENCES attempts(id),source_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,source_id)); PRAGMA user_version=29;")?;
-        }
-        if version < 30 {
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS shared_notes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),role TEXT NOT NULL,data TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS shared_notes_task ON shared_notes(task_id,id); PRAGMA user_version=30;")?;
-        }
-        if version < 31 {
-            // Older writers would discard optional conversation settings and pending prose.
-            tx.pragma_update(None, "user_version", 31)?;
-        }
-        if version < 32 {
-            // Older writers would discard the Computer Use tool requirement.
-            // Identify the old host-owned caption once, so readers need only the
-            // stable payload and retain the model names in historical rows.
-            tx.execute_batch("UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_model_changed\"}'))
-                WHERE json_extract(data,'$.kind')='handoff'
-                AND json_extract(data,'$.text')='작업 모델 변경'
-                AND json_extract(data,'$.source') IS NULL
-                AND json_extract(data,'$.payload') IS NULL;
-                PRAGMA user_version=32;")?;
-        }
-        if version < 33 {
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS chat_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);")?;
-            let has_deleted: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('user_messages') WHERE name='deleted')",
-                [], |r| r.get(0),
-            )?;
-            if !has_deleted {
-                tx.execute_batch(
-                    "ALTER TABLE user_messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;",
-                )?;
-            }
-            // Remove obsolete recommendation provenance, retaining every pinned choice.
-            tx.execute("UPDATE team_revisions SET data=json_remove(data,'$.origin') WHERE json_type(data,'$.origin') IS NOT NULL", [])?;
-            // Enrich legacy host events without changing their displayed text.
-            tx.execute_batch("UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_requested\"}'))
-                WHERE json_extract(data,'$.kind')='task'
-                AND json_extract(data,'$.text') IN ('작업 요청','작업 요청 · 작업 공간 준비')
-                AND json_extract(data,'$.source') IS NULL AND json_extract(data,'$.payload') IS NULL;
-                UPDATE timeline_entries SET data=json_set(data,'$.payload',json('{\"kind\":\"task_resumed\"}'))
-                WHERE json_extract(data,'$.kind')='task' AND json_extract(data,'$.text')='작업 재개'
-                AND json_extract(data,'$.source') IS NULL AND json_extract(data,'$.payload') IS NULL;")?;
-            tx.pragma_update(None, "user_version", 33)?;
-        }
-        if version < 34 {
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS account_labels(provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(provider,account,product));
-                CREATE TABLE IF NOT EXISTS task_account_labels(task_id INTEGER NOT NULL REFERENCES tasks(id),provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(task_id,provider,account,product));
-                PRAGMA user_version=34;")?;
-        }
-        if version < 35 {
-            crate::report::migrate(&tx)?;
-        }
-        if version < 36 {
-            tx.pragma_update(None, "user_version", 36)?;
-            crate::roles::migrate_compositions(&tx)?;
-        }
-        tx.commit()?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
@@ -901,54 +759,6 @@ impl Store {
         tx.execute("INSERT INTO provider_snapshots(provider,account,data) VALUES(?1,?2,?3) ON CONFLICT(provider,account) DO UPDATE SET data=excluded.data", params![provider,account,encode(&value)?])?;
         tx.commit()?;
         Ok(value)
-    }
-
-    /// Serialize a synchronous file tool with cancellation and persist its new
-    /// checkpoint before acknowledging it. A failed commit never replays a write.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn provider_file_tool<T>(
-        &mut self,
-        id: i64,
-        changed_path: Option<&str>,
-        execute: impl FnOnce(&Path) -> Result<T>,
-    ) -> Result<T> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = attempt(&tx, id)?;
-        owns_lease(&tx, &value)?;
-        ensure!(
-            value.ended_ms.is_none() && value.stop_requested.is_none(),
-            "attempt cannot execute a file tool"
-        );
-        let task = task(&tx, value.task_id)?;
-        let mut previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
-        crate::git_workspace::validate_managed(&tx, &task.workspace)?;
-        if changed_path.is_some() {
-            ensure!(
-                value.assignment.writes_workspace,
-                "workspace writing is not admitted"
-            );
-            ensure!(
-                task_workspace_revision(&tx, &task.workspace)? == previous.workspace_revision,
-                "workspace changed outside the saved checkpoint"
-            );
-        }
-        let result = execute(&task.workspace)?;
-        if let Some(path) = changed_path {
-            value.last_seq = value
-                .last_seq
-                .checked_add(1)
-                .context("event sequence overflow")?;
-            let entry = format!("{} file change: {path}", value.assignment.model.provider);
-            if !previous.progress.completed.contains(&entry) {
-                previous.progress.completed.push(entry);
-            }
-            checkpoint(&tx, &task, Some(&value), previous.progress)?;
-            save_attempt(&tx, &value)?;
-        }
-        tx.commit()?;
-        Ok(result)
     }
 
     /// Serialize a model-turn submission with cancellation, as with process exec.
@@ -1810,7 +1620,7 @@ pub(crate) fn create_task_in(
     );
     let path = workspace.to_str().context("workspace path is not UTF-8")?;
     crate::trash::ensure_workspace_available(db, &workspace)?;
-    db.execute("INSERT INTO tasks(id,request,workspace,state,observed_cleanup,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,1,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
     crate::teams::attach(db, id, reference)?;
     crate::accounts::capture_labels(db, id, &crate::teams::revision(db, reference)?.config)?;
@@ -1819,15 +1629,4 @@ pub(crate) fn create_task_in(
     let value = task(db, id)?;
     audit(db, id, None, "created", &value)?;
     Ok(value)
-}
-
-impl Store {
-    #[cfg(test)]
-    pub(crate) fn observed_cleanup(&self, task_id: i64) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT observed_cleanup FROM tasks WHERE id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?)
-    }
 }

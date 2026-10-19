@@ -48,7 +48,7 @@ impl GeminiAttempt {
         index: u64,
         step: &Value,
     ) -> Result<()> {
-        let native = self.native.as_mut().unwrap();
+        let native = &mut self.native;
         ensure!(
             !native.stop_seen,
             "A Gemini delegation result arrived after the termination hook"
@@ -168,7 +168,7 @@ impl GeminiAttempt {
     ) -> Result<bool> {
         let id = text(value, "conversationId")?;
         ensure!(valid_id(id), "Invalid Gemini child execution number");
-        let native = self.native.as_mut().unwrap();
+        let native = &mut self.native;
         let Some(child) = native.children.get_mut(id) else {
             // Nested and platform-internal sessions need not appear in the
             // primary stream. This grants nothing: the platform applies policy.

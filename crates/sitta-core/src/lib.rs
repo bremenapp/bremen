@@ -32,8 +32,6 @@ pub mod commands;
 pub mod content;
 mod crews;
 #[cfg(target_os = "macos")]
-mod file_tools;
-#[cfg(target_os = "macos")]
 pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
@@ -57,7 +55,7 @@ mod provider_io;
 #[cfg(target_os = "macos")]
 pub mod providers;
 #[cfg(target_os = "macos")]
-pub mod publication;
+mod publication;
 #[cfg(target_os = "macos")]
 pub mod recommendations;
 mod report;
