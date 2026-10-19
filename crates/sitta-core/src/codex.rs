@@ -233,6 +233,10 @@ fn update_quota_snapshot(store: &mut Store, account: &str, value: &Value) -> Res
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
     pub(crate) cli_version: String,
+    /// Optional checks this connection could not confirm; see `CLICompatibility`.
+    pub(crate) unverified: Vec<String>,
+    /// New threads carry the hidden desktop source only when the schema declares it.
+    pub(crate) hidden_threads: bool,
     executable: PathBuf,
     codex_home: runtime::Home,
     profile: Option<PathBuf>,
@@ -407,7 +411,7 @@ impl CodexDiscovery {
             spec.clone(),
             workspace,
         )?;
-        compatibility::check(executable, workspace, &check)?;
+        let schema = compatibility::check(executable, workspace, &check)?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args)
             .envs(spec.env)
@@ -539,6 +543,8 @@ impl CodexDiscovery {
         let mut discovery = Self {
             allow_credits,
             cli_version,
+            unverified: Vec::new(),
+            hidden_threads: schema.hidden_threads,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
@@ -562,6 +568,7 @@ impl CodexDiscovery {
             },
         )?;
         check.require("metadata process termination", guard.stop())?;
+        discovery.unverified = check.unverified();
         Ok(discovery)
     }
 }
@@ -640,7 +647,8 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
-                hidden_thread: previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
+                hidden_thread: discovery.hidden_threads
+                    && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
                 cli_version: String::new(),
                 account: discovery.account.clone(),
@@ -715,7 +723,9 @@ impl CodexAttempt {
             params.as_object_mut().unwrap().remove("ephemeral");
             "thread/resume"
         } else {
-            params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+            if this.state.hidden_thread {
+                params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+            }
             "thread/start"
         };
         let response = this.rpc(store, method, params)?;

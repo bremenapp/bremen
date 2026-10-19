@@ -1054,6 +1054,19 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_capabilities_verified".into(),
         connection_result(&mut connection_host)?,
     );
+    connection_fixture.mode(FixtureProvider::Codex, "missing-hidden-protocol")?;
+    connection_host.dispatch(Request::BeginConnection {
+        account: None,
+        provider: Provider::Codex,
+        executable: None,
+        workspace: None,
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    replies.insert(
+        "home_optional_unverified".into(),
+        connection_result(&mut connection_host)?,
+    );
     connection_fixture.mode(FixtureProvider::Codex, "mixed-models")?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,

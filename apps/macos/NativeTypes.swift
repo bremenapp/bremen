@@ -837,6 +837,11 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // tested_version: display "Tested version"; capabilities_verified: display
 // "Untested version; required capabilities verified" next to cli_version.
 // tested_versions is an explicit list, not a promise about intervening releases.
+// unverified names optional capabilities the connection could not confirm (for
+// example hidden Codex desktop threads or Claude hook isolation during checks);
+// the account connected and the feature stays off or unconfirmed. Required
+// checks (billing, approval, termination, account, models) never appear here:
+// their failure is a connection error instead.
 // A failure includes the installed version when readable and a one-sentence
 // English error naming the unverified capability and tested versions.
 // Older hosts omit compatibility; do not infer verification from cli_version.
@@ -848,6 +853,7 @@ struct CLICompatibility: Codable, Equatable, Sendable {
   }
   let status: Status
   let tested_versions: [String]
+  let unverified: [String]
 }
 // Model catalogs come from the installed CLI and its account, not the provider's
 // app. missing_model_reason = cli_version_and_account explains that boundary;

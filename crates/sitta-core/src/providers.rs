@@ -253,14 +253,15 @@ impl Discovery {
         }
     }
 
-    /// Emitted only after every adapter check succeeds, including for tested releases.
+    /// Emitted only after every required adapter check succeeds, including
+    /// for tested releases; optional checks that failed are listed by name.
     pub fn compatibility(&self) -> CLICompatibility {
-        let provider = match self {
-            Self::Codex(_) => Provider::Codex,
-            Self::Claude(_) => Provider::Claude,
-            Self::Gemini(_) => Provider::Gemini,
+        let (provider, unverified) = match self {
+            Self::Codex(d) => (Provider::Codex, &d.unverified),
+            Self::Claude(d) => (Provider::Claude, &d.unverified),
+            Self::Gemini(d) => (Provider::Gemini, &d.unverified),
         };
-        provider.compatibility(self.cli_version())
+        provider.compatibility(self.cli_version(), unverified)
     }
 
     pub fn model_catalog(&self) -> &ModelCatalogDiagnostics {
