@@ -93,7 +93,6 @@ fn observe_quota_with_credits(
                     observations: Vec::new(),
                     credits_checked_ms: at,
                     credits_enabled: false,
-                    blocked_until_ms: None,
                     unsupported: Some(rejection.clone()),
                 };
                 store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
@@ -111,7 +110,6 @@ fn observe_quota_with_credits(
                                 observations: Vec::new(),
                                 credits_checked_ms: -1,
                                 credits_enabled: false,
-                                blocked_until_ms: None,
                                 unsupported: None,
                             });
                             crate::presentation::merge_display_windows(
