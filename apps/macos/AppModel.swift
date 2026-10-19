@@ -637,6 +637,7 @@ final class AppModel: ObservableObject {
   enum Action {
     case run, cancel, recover
     case respond(Bool)
+    case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
   }
   // A task role's saved name and mark, from the attempts seen in this task.
@@ -670,6 +671,11 @@ final class AppModel: ObservableObject {
       guard let prompt = control.pending else { return }
       action = .respond(
         session: control.session, revision: control.revision, request: prompt.id, accept: accept)
+    case .respondElicitation(let decision, let content):
+      guard let prompt = control.pending, prompt.kind == "mcp_elicitation" else { return }
+      action = .respondElicitation(
+        session: control.session, revision: control.revision, request: prompt.id, decision: decision,
+        content: decision == .accept ? content : nil)
     case .answerLimit(let choice):
       guard control.limit_question != nil else { return }
       action = .answerLimit(
