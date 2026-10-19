@@ -416,7 +416,8 @@ struct LimitQuestion: Codable, Equatable, Sendable {
 }
 
 enum LimitChoice: Encodable, Sendable {
-  case wait, stop, continueTo100
+  // retry tries the same model again now; admission reads usage fresh.
+  case wait, stop, continueTo100, retry
   case switchModel(ModelIdentity, effort: Effort? = nil)
   private enum Key: String, CodingKey { case choice, model, effort }
   func encode(to encoder: Encoder) throws {
@@ -425,6 +426,7 @@ enum LimitChoice: Encodable, Sendable {
     case .continueTo100: try fields.encode("continue_to_100", forKey: .choice)
     case .wait: try fields.encode("wait", forKey: .choice)
     case .stop: try fields.encode("stop", forKey: .choice)
+    case .retry: try fields.encode("retry", forKey: .choice)
     case .switchModel(let model, let effort):
       try fields.encode("switch", forKey: .choice)
       try fields.encode(model, forKey: .model)

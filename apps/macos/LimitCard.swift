@@ -1,14 +1,16 @@
 import SwiftUI
 
 // The usage-limit question (canvas board 11): the role and model that hit a
-// cap, its windows against the saved ceilings, and the four answers. Sitta
-// never picks one; the user chooses, and switching models re-asks for effort.
+// cap and its windows against the saved ceilings. Waiting for the reset is the
+// default while the app runs; the card offers what else the user can do:
+// continue once usage is back, switch account or model, or continue to 100%
+// at a Sitta cap. The composer's stop button stops the task.
 struct LimitCard: View {
   @ObservedObject var model: AppModel
   let question: LimitQuestion
 
   private enum Pick: Equatable {
-    case continueTo100, wait, stop
+    case continueTo100, wait
     case other(ModelIdentity)
   }
   @State private var pick: Pick?
@@ -21,6 +23,16 @@ struct LimitCard: View {
     usage?.windows.first { $0.window == question.window }
   }
   private var others: [ModelCapability] { question.models.filter { $0.model != question.model } }
+  // The wait is running in this app session; after a relaunch it is only saved.
+  private var waitingNow: Bool { question.waiting && model.control?.waiting_until != nil }
+  // The latest reading shows room in the window that ran out.
+  private var available: Bool {
+    guard let used = hit?.used_percent else { return false }
+    let cap = question.window.flatMap {
+      model.cap(provider: question.model.provider, account: question.model.account, window: $0)
+    }
+    return used < (question.can_continue ? (cap ?? 100) : 100)
+  }
   // Another account of the same provider is on offer, not only other models.
   private var otherAccounts: Bool {
     question.models.contains {
@@ -36,22 +48,19 @@ struct LimitCard: View {
     VStack(alignment: .leading, spacing: 0) {
       header.padding(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
       VStack(spacing: 0) {
-        if question.can_continue {
+        if question.can_continue && !available {
           option(.continueTo100, "Continue to 100% for this task") {
             if let used = hit?.used_percent {
               Text("\(Int(used.rounded())) → 100%").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
             }
           }
         }
-        option(.wait, question.waiting ? "Waiting for reset" : "Wait for reset") {
-          HStack(spacing: 6) {
-            // The nuthatch swings on its branch while Sitta waits for the reset.
-            if question.waiting { Mascot(size: 22, swinging: true).accessibilityHidden(true) }
+        if !waitingNow && !available {
+          option(.wait, "Wait for reset") {
             Text(Stamp.time(question.resets_ms)).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
           }
         }
         if !others.isEmpty { otherModels }
-        option(.stop, "Stop") { EmptyView() }
       }
       footer
     }
@@ -60,6 +69,27 @@ struct LimitCard: View {
     .onChange(of: question) { _, _ in
       pick = nil
       effort = nil
+    }
+    .onAppear { if let usage { model.refreshUsage([usage]) } }
+  }
+
+  // What happens now: waiting, usage back, or paused for the user.
+  private var status: some View {
+    HStack(spacing: 8) {
+      if available {
+        Image(systemName: "checkmark.circle").font(.system(size: 12)).foregroundStyle(Palette.brand)
+        Text("Usage is available again").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
+      } else if waitingNow {
+        // The nuthatch swings on its branch while Sitta waits for the reset.
+        Mascot(size: 20, swinging: true).accessibilityHidden(true)
+        (Text("Waiting for the reset at ") + Text(Stamp.time(question.resets_ms)).monospacedDigit())
+          .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        Text("Continues on its own").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      } else {
+        Text("Paused at the limit").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+      }
+      Spacer(minLength: 4)
+      if let usage { UsageRefreshButton(model: model, usages: [usage]) }
     }
   }
 
@@ -86,6 +116,7 @@ struct LimitCard: View {
         Text(question.reason).font(Typeface.text(12)).foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
       }
+      status
       // Windows the provider reported no usage for say nothing about this limit.
       ForEach(
         (usage?.windows ?? []).filter { $0.used_percent != nil || $0.window == question.window },
@@ -227,16 +258,15 @@ struct LimitCard: View {
     switch pick {
     case .continueTo100: "Continue to 100%"
     case .wait: "Wait"
-    case .stop: "Stop"
     case .other: "Continue with this model"
-    case nil: "Choose one"
+    case nil: available ? "Continue" : "Choose one"
     }
   }
 
   private var ready: Bool {
     switch pick {
-    case nil: false
-    case .wait: !question.waiting
+    case nil: available
+    case .wait: !waitingNow
     case .other:
       if case .levels = chosenOther?.effort { effort != nil } else { true }
     default: true
@@ -247,11 +277,10 @@ struct LimitCard: View {
     switch pick {
     case .continueTo100: model.action(.answerLimit(.continueTo100))
     case .wait: model.action(.answerLimit(.wait))
-    case .stop: model.action(.answerLimit(.stop))
     case .other(let identity):
       let value: Effort? = if case .modelDefined = chosenOther?.effort { .modelDefined } else { effort }
       model.action(.answerLimit(.switchModel(identity, effort: value)))
-    case nil: break
+    case nil: if available { model.action(.answerLimit(.retry)) }
     }
   }
 
