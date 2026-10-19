@@ -1,5 +1,8 @@
 import Foundation
 
+@testable import NativeFixtures
+@testable import Sitta
+
 func json(_ value: String) -> JSON { try! JSONDecoder().decode(JSON.self, from: Data(value.utf8)) }
 func entry(_ seq: Int, _ op: String, _ text: String, part: Int = 0, status: String = "streaming")
   -> JSON

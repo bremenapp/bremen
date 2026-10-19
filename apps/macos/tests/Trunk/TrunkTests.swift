@@ -1,5 +1,8 @@
 import Foundation
 
+@testable import NativeFixtures
+@testable import Sitta
+
 private func source(_ attempt: Int64, _ role: String, model: String = "gpt-6-astra", function: String? = nil) -> String {
   #"{"attempt_id":\#(attempt),"role":"\#(role)","provider":"openai","model":"\#(model)","function":\#(function.map { "\"\($0)\"" } ?? "null")}"#
 }

@@ -1,6 +1,9 @@
 import Darwin
 import Foundation
 
+@testable import NativeFixtures
+@testable import Sitta
+
 @MainActor
 final class FakeNative: NativeCalling {
   var changeHandler: (@MainActor @Sendable (ChangeHints) -> Void)?

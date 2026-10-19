@@ -1,0 +1,5 @@
+module CSittaDesktop {
+  header "Bridge.h"
+  link "sitta_desktop"
+  export *
+}
