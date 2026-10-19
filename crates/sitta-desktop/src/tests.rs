@@ -4876,3 +4876,47 @@ fn synchronous_connections_preserve_catalog_evidence_and_saved_settings() -> Res
     synchronous_catalog_replies()?;
     Ok(())
 }
+
+// A usage read for the screen returns at once, runs once per account, and
+// changes no settings; Home lists the account until the read ends.
+#[test]
+fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let settings = p.root.path().join("settings.json");
+    let saved = fs::read(&settings)?;
+    let client = host.settings.runtime.clients[0].clone();
+    let account = client
+        .account
+        .clone()
+        .context("the fixture client has an account")?;
+    let provider = client.provider.identity().0.to_string();
+    assert!(host
+        .dispatch(Request::RefreshUsage {
+            provider: provider.clone(),
+            account: "someone-else".into(),
+        })
+        .is_err());
+    let home = host.dispatch(Request::RefreshUsage {
+        provider: provider.clone(),
+        account: account.clone(),
+    })?;
+    assert_eq!(
+        home["usage_refreshing"],
+        json!([{"provider": provider, "account": account}])
+    );
+    host.dispatch(Request::RefreshUsage {
+        provider: provider.clone(),
+        account: account.clone(),
+    })?;
+    assert_eq!(host.usage_refresh.running().len(), 1);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !host.usage_refresh.running().is_empty() {
+        ensure!(Instant::now() < deadline, "The usage read did not finish");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let after = host.dispatch(Request::Home { before: None })?;
+    assert_eq!(after["usage_refreshing"], json!([]));
+    assert!(after["usage"].as_array().is_some_and(|u| !u.is_empty()));
+    assert_eq!(fs::read(&settings)?, saved);
+    Ok(())
+}

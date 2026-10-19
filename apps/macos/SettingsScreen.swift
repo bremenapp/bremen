@@ -54,7 +54,10 @@ struct SettingsScreen: View {
       }
     }
     .background(Palette.sheet)
-    .onAppear { model.refreshHome() }
+    .onAppear {
+      model.refreshHome()
+      model.refreshUsage(model.activeUsage)
+    }
   }
 }
 
@@ -416,8 +419,11 @@ private struct AccountCaps: View {
           model: model, provider: provider, account: account, window: entry.window, saved: entry.percent,
           durationMinutes: entry.duration_minutes, used: usage?.windows.first { $0.window == entry.window }?.used_percent)
       }
-      if let seen = usage?.observedMS {
-        Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+      if let usage, let seen = usage.observedMS {
+        HStack(spacing: 4) {
+          Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+          UsageRefreshButton(model: model, usages: [usage])
+        }
       }
     }
     .padding(.top, 8)

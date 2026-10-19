@@ -971,3 +971,29 @@ struct ProviderMark: View {
     .frame(width: size, height: size)
   }
 }
+
+// Reads the shown accounts' usage again now. While any of them is being read
+// it turns into the progress arc.
+struct UsageRefreshButton: View {
+  @ObservedObject var model: AppModel
+  let usages: [ProviderUsage]
+  private var reading: Bool {
+    usages.contains { model.refreshingUsage.contains(UsageAccount(provider: $0.provider, account: $0.account)) }
+  }
+  var body: some View {
+    Button { model.refreshUsage(usages, force: true) } label: {
+      Group {
+        if reading {
+          Spinner(size: 10, color: Palette.fog)
+        } else {
+          Image(systemName: "arrow.clockwise").font(.system(size: 10.5, weight: .medium))
+        }
+      }
+      .frame(width: 22, height: 22).contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
+    .disabled(reading || usages.isEmpty)
+    .help("Check usage now")
+    .accessibilityLabel(reading ? "Checking usage" : "Check usage now")
+  }
+}

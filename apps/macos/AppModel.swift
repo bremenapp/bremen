@@ -174,6 +174,26 @@ final class AppModel: ObservableObject {
     }
   }
 
+  // Accounts whose usage the core is reading, and ones asked for but not yet listed.
+  var refreshingUsage: Set<UsageAccount> { Set(home?.usage_refreshing ?? []).union(usageAsked) }
+  @Published private var usageAsked: Set<UsageAccount> = []
+  /// The shared rule for every usage screen: read again what is older than
+  /// UsageAge.fresh, or everything shown when the user asks. Reads run in the
+  /// background and never mark the model busy.
+  func refreshUsage(_ usages: [ProviderUsage], force: Bool = false) {
+    guard opened && !closing else { return }
+    for usage in usages where force || UsageAge.stale(usage.observedMS) {
+      let key = UsageAccount(provider: usage.provider, account: usage.account)
+      guard !refreshingUsage.contains(key) else { continue }
+      usageAsked.insert(key)
+      native.call(NativeRequests.RefreshUsage(provider: usage.provider, account: usage.account)) { [weak self] result in
+        guard let self else { return }
+        self.usageAsked.remove(key)
+        if case .success(let value) = result, !self.closing { self.updateHome(value) }
+      }
+    }
+  }
+
   func usage(for identity: ModelIdentity) -> ProviderUsage? {
     guard let saved = home?.usage.first(where: {
       $0.provider == identity.provider && $0.account == identity.account
