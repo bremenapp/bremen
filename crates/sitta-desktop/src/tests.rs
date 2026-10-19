@@ -184,6 +184,32 @@ fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
     )
 }
 
+// SQLite treats a database as abandoned once it can lock the file exclusively,
+// and the last connection to close then checkpoints and truncates or deletes
+// the WAL. Closing any descriptor of a file releases every POSIX lock this
+// process holds on it, so the host must never open a database outside SQLite
+// while a store in this process holds it: a provider or tool exiting would
+// otherwise cut the WAL away under the open connections, which then fail
+// their reads with short reads or stale pages.
+#[test]
+fn an_open_app_host_keeps_its_database_locked_against_other_processes() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let takeover = std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-c",
+            "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],timeout=1)\nc.execute('PRAGMA locking_mode=EXCLUSIVE')\ntry:\n c.execute('BEGIN IMMEDIATE');c.execute('SELECT count(*) FROM tasks').fetchone();print('took over')\nexcept sqlite3.OperationalError as e:\n print('refused',e)",
+        ])
+        .arg(&p.db)
+        .output()?;
+    ensure!(takeover.status.success(), "{takeover:?}");
+    assert!(
+        String::from_utf8_lossy(&takeover.stdout).starts_with("refused"),
+        "another process locked the open store: {takeover:?}"
+    );
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
 #[test]
 fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
     let (p, mut host) = fixture()?;
@@ -1849,7 +1875,9 @@ fn a_committed_answer_retries_once_after_the_response_snapshot_fails() -> Result
     apply(&mut host, reply())?;
     assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
-    assert!(!snapshot(&host)?.running);
+    // The answer stopped the task in its own transaction; the waiting worker
+    // observes that and exits on its own schedule.
+    wait(&host, |s| !s.running)?;
 
     let stale = apply(
         &mut host,
