@@ -33,6 +33,22 @@ const TERM_WAIT: Duration = Duration::from_secs(2);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const STOP_POLL: Duration = Duration::from_millis(20);
 
+fn owner_label(owner: ProcessOwner) -> String {
+    match owner {
+        ProcessOwner::Attempt { attempt_id } => format!("attempt {attempt_id}"),
+        ProcessOwner::Command { command_id } => format!("command {command_id}"),
+    }
+}
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGINT => "SIGINT",
+        libc::SIGCONT => "SIGCONT",
+        _ => "signal",
+    }
+}
+
 /// Constructed by trusted execution code, not deserialized from a model response.
 /// The supervisor owns cwd, stdio and pre-exec setup. No shell is added implicitly.
 #[derive(Clone, Debug)]
@@ -488,7 +504,23 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
         return Ok(());
     }
     if unsafe { libc::kill(-leader.pid, signal) } != 0 {
-        signal_error(leader, child, io::Error::last_os_error())?;
+        let error = io::Error::last_os_error();
+        crate::diagnostic!(
+            "process",
+            "{} {} not delivered to group {}: {error}",
+            owner_label(record.owner),
+            signal_name(signal),
+            leader.pid
+        );
+        signal_error(leader, child, error)?;
+    } else {
+        crate::diagnostic!(
+            "process",
+            "{} {} sent to group {}",
+            owner_label(record.owner),
+            signal_name(signal),
+            leader.pid
+        );
     }
     Ok(())
 }
@@ -527,6 +559,13 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
     Err(error).context("cannot signal owned process group")
 }
 fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStatus) -> Result<()> {
+    crate::diagnostic!(
+        "process",
+        "{} exited code={:?} signal={:?}",
+        owner_label(record.owner),
+        status.code(),
+        status.signal()
+    );
     record.exit_code = status.code();
     record.exit_signal = status.signal();
     store.save_process(record)
@@ -578,6 +617,11 @@ fn block_process_failure(
 ) -> Result<()> {
     // An inspection failure is not termination evidence. Keep the active
     // owner and lease so this handle or restart recovery can retry.
+    crate::diagnostic!(
+        "process",
+        "{} cleanup failed, task blocked: {error:#}",
+        owner_label(owner)
+    );
     let tx = store.db.transaction()?;
     let (task_id, attempt_id) = match owner {
         ProcessOwner::Attempt { attempt_id } => {
@@ -640,6 +684,12 @@ fn cleanup_group(
                 stopped.phase = ProcessPhase::GroupStopped;
                 store.save_process(&stopped)?;
                 *record = stopped;
+                crate::diagnostic!(
+                    "process",
+                    "{} group stopped after {}",
+                    owner_label(record.owner),
+                    signal_name(signal)
+                );
                 if let Some(child) = child.as_deref_mut() {
                     child.try_wait()?;
                 }
@@ -650,11 +700,24 @@ fn cleanup_group(
             }
             thread::sleep(STOP_POLL);
         }
+        crate::diagnostic!(
+            "process",
+            "{} group still running {wait:?} after {}",
+            owner_label(record.owner),
+            signal_name(signal)
+        );
     }
     Ok(false)
 }
 fn evidence(id: i64, owned: bool, provider: ProviderStop) -> StopEvidence {
     let described = provider.attempt_id == Some(id) && !provider.detail.trim().is_empty();
+    crate::diagnostic!(
+        "process",
+        "attempt {id} stop evidence: owned_processes_stopped={owned} provider_finished={} external_writers_stopped={} scope={:?}",
+        provider.provider_finished && described,
+        provider.external_writers_stopped && described,
+        provider.scope
+    );
     StopEvidence {
         scope: provider.scope,
         provider_finished: provider.provider_finished && described,
@@ -671,6 +734,7 @@ fn evidence(id: i64, owned: bool, provider: ProviderStop) -> StopEvidence {
     }
 }
 fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
+    crate::diagnostic!("process", "{} never executed", owner_label(record.owner));
     record.phase = ProcessPhase::NeverExecuted;
     store.save_process(record)?;
     let proof = StopEvidence {
@@ -769,6 +833,13 @@ impl RunningProcess {
             workspace.canonicalize()? == workspace,
             "workspace identity changed"
         );
+        // Only the executable's name is recorded: arguments and environment
+        // can carry profiles and credentials.
+        let program = spec
+            .program
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let (parent, gate) = UnixStream::pair()?;
         parent.set_read_timeout(Some(START_WAIT))?;
         let parent = Arc::new(parent);
@@ -864,15 +935,35 @@ impl RunningProcess {
         let _ = parent.shutdown(Shutdown::Both);
         let spawned = receive
             .recv_timeout(START_WAIT)
+            .inspect_err(|_| {
+                crate::diagnostic!(
+                    "process",
+                    "{} spawn of {program} did not settle within {START_WAIT:?}",
+                    owner_label(owner)
+                )
+            })
             .context("spawn has not settled; ownership and recovery are retained")?;
         match spawned {
             Ok(child) => {
+                let pid = child.id();
                 let mut running = Self {
                     record,
                     child: Some(child),
                     claim: Some(claim),
                 };
+                if let Err(error) = &activation {
+                    crate::diagnostic!(
+                        "process",
+                        "{} activation of {program} pid={pid} failed: {error:#}",
+                        owner_label(owner)
+                    );
+                }
                 activation?; // Drop cleans a child even if the activation commit failed.
+                crate::diagnostic!(
+                    "process",
+                    "{} started {program} pid={pid}",
+                    owner_label(owner)
+                );
                 running.record = match owner {
                     ProcessOwner::Attempt { attempt_id } => store.process(attempt_id)?,
                     ProcessOwner::Command { command_id } => store.command(command_id)?.process,
@@ -881,6 +972,11 @@ impl RunningProcess {
                 Ok(running)
             }
             Err(error) => {
+                crate::diagnostic!(
+                    "process",
+                    "{} could not start {program}: {error}",
+                    owner_label(owner)
+                );
                 never_executed(store, &mut record)?;
                 activation?;
                 Err(error).context("command did not execute")
@@ -996,6 +1092,7 @@ impl RunningProcess {
 }
 
 pub(crate) fn recover_command_group(store: &mut Store, id: i64) -> Result<(Claim, bool)> {
+    crate::diagnostic!("process", "command {id} recovery requested");
     let claim = Claim::acquire_owner(store, ProcessOwner::Command { command_id: id })?;
     let value = store.command(id)?;
     ensure!(
@@ -1024,6 +1121,11 @@ impl Drop for RunningProcess {
         // Best-effort shutdown on caller error/unwind, never evidence for lease
         // release. Explicit stop/finish persists proof; otherwise recovery is required.
         if self.record.phase != ProcessPhase::GroupStopped {
+            crate::diagnostic!(
+                "process",
+                "{} handle dropped without stop evidence; SIGKILL sent to the group",
+                owner_label(self.record.owner)
+            );
             if let Some(child) = self.child.as_ref().filter(|child| peek_exit(child).is_ok()) {
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -1049,6 +1151,7 @@ impl Drop for RunningProcess {
 /// Explicit restart reconciliation. Never reruns the saved command. Unknown
 /// identity, active owner or provider cleanup leaves the core lease in place.
 pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<StopEvidence> {
+    crate::diagnostic!("process", "attempt {id} recovery requested");
     let _claim = Claim::acquire(store, id)?;
     let mut record = store
         .process(id)?

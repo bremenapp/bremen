@@ -1,4 +1,5 @@
 //! Codex JSON-RPC envelopes over the shared bounded transport.
+use crate::provider_io::protocol_failure;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{bail, ensure, Context, Result};
@@ -48,13 +49,15 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Codex RPC response timed out")?;
+                .ok_or_else(|| protocol_failure("Codex RPC response timed out"))?;
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return response(value, method);
             }
             event(self, value)?;
-            ensure!(Instant::now() < deadline, "Codex RPC response timed out");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Codex RPC response timed out"));
+            }
         }
     }
 

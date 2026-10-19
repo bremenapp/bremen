@@ -1,6 +1,6 @@
 use super::protocol;
 use crate::{
-    provider_io::{JsonLines, RPC_WAIT},
+    provider_io::{protocol_failure, JsonLines, RPC_WAIT},
     supervisor::ProcessCommand,
 };
 use anyhow::{ensure, Context, Result};
@@ -434,7 +434,9 @@ impl Profile {
                 Err(_) if wire.output_closed() => break,
                 Err(e) => return Err(e),
             }
-            ensure!(Instant::now() < deadline, "The Gemini query timed out");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("The Gemini query timed out"));
+            }
         }
         // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
         // before accepting an account snapshot (the shared transport handles it).
@@ -451,10 +453,11 @@ impl Profile {
                     break;
                 }
             }
-            ensure!(
-                Instant::now() < deadline,
-                "Timed out waiting for the Gemini query to exit"
-            );
+            if Instant::now() >= deadline {
+                return Err(protocol_failure(
+                    "Timed out waiting for the Gemini query to exit",
+                ));
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         guard.0.take();

@@ -9,7 +9,7 @@ mod protocol;
 mod session;
 mod transcript;
 use crate::{
-    provider_io::{JsonLines, RPC_WAIT},
+    provider_io::{protocol_failure, JsonLines, RPC_WAIT},
     supervisor::{ProviderStop, RunningProcess},
     *,
 };
@@ -392,7 +392,7 @@ impl GeminiAttempt {
             let v = this
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Gemini initialization")?;
+                .ok_or_else(|| protocol_failure("Timed out waiting for Gemini initialization"))?;
             match text(&v, "event")? {
                 "sitta_account" => {
                     protocol::same_account(&mut account, &v)?;
@@ -423,7 +423,9 @@ impl GeminiAttempt {
                     anyhow::bail!("Model execution was detected before Gemini initialization")
                 }
             }
-            ensure!(Instant::now() < deadline, "Gemini initialization timed out");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Gemini initialization timed out"));
+            }
         }
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;

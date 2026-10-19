@@ -10,6 +10,7 @@ pub use native::ClaudeApproval;
 mod protocol;
 mod scoped_quota;
 mod wire;
+use crate::provider_io::protocol_failure;
 use crate::{
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
     *,
@@ -950,12 +951,14 @@ impl ClaudeAttempt {
             let v = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Claude")?;
+                .ok_or_else(|| protocol_failure("Timed out waiting for Claude"))?;
             if wire::response_id(&v) == Some(id.as_str()) {
                 return wire::response(v);
             }
             self.handle(store, v)?;
-            ensure!(Instant::now() < deadline, "Timed out waiting for Claude");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Timed out waiting for Claude"));
+            }
         }
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {

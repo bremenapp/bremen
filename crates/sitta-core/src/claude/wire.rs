@@ -1,3 +1,4 @@
+use crate::provider_io::protocol_failure;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{ensure, Context, Result};
@@ -50,12 +51,14 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Claude")?;
+                .ok_or_else(|| protocol_failure("Timed out waiting for Claude"))?;
             if response_id(&value) == Some(id.as_str()) {
                 return response(value);
             }
             event(self, value)?;
-            ensure!(Instant::now() < deadline, "Timed out waiting for Claude");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Timed out waiting for Claude"));
+            }
         }
     }
     pub fn reply(&mut self, id: &str, data: Value) -> Result<()> {

@@ -265,12 +265,24 @@ impl Connection {
                 // Cancellation owns the outcome even if the worker reports a
                 // process/pipe error. Cleanup ownership is tracked separately.
                 _ if self.cancelled() => {
+                    sitta_core::diagnostic!(
+                        "connection",
+                        "{:?} check cancelled at {:?}",
+                        snapshot.provider,
+                        snapshot.stage
+                    );
                     snapshot.stage = ConnectionStage::Cancelled;
                     snapshot.failed_stage = None;
                     snapshot.error = None;
                 }
                 Ok(()) => snapshot.stage = ConnectionStage::Connected,
                 Err(error) => {
+                    sitta_core::diagnostic!(
+                        "connection",
+                        "{:?} check failed at {:?}: {error:#}",
+                        snapshot.provider,
+                        snapshot.stage
+                    );
                     snapshot.failed_stage = Some(snapshot.stage);
                     snapshot.stage = ConnectionStage::Failed;
                     snapshot.error = Some(format!("{error:#}"));

@@ -9,6 +9,7 @@ mod protocol;
 mod runtime;
 mod wire;
 
+use crate::provider_io::protocol_failure;
 pub use crate::providers::ApprovalDecision;
 use crate::{
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
@@ -803,13 +804,15 @@ impl CodexAttempt {
             let value = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Codex RPC response timed out")?;
+                .ok_or_else(|| protocol_failure("Codex RPC response timed out"))?;
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return wire::response(value, method);
             }
             self.handle(store, value)?;
-            ensure!(Instant::now() < deadline, "Codex RPC response timed out");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Codex RPC response timed out"));
+            }
         }
     }
 
