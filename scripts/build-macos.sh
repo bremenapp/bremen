@@ -14,7 +14,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
-xcrun swiftc -swift-version 6 -O -target "$(uname -m)-apple-macosx14.0" \
+xcrun swiftc -swift-version 6 -O -wmo -num-threads "$(sysctl -n hw.ncpu)" -target "$(uname -m)-apple-macosx14.0" \
   -import-objc-header apps/macos/Bridge.h apps/macos/*.swift \
   -L "target/$profile" -lsitta_desktop -liconv \
   -framework AppKit -framework SwiftUI \

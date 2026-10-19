@@ -103,6 +103,18 @@ impl RoleDefinition {
             .map(|role| definition(&config, role))
             .collect()
     }
+
+    /// One default role by its recommendation-table key, so a user without it
+    /// can add it later. Saved roles are never changed to match.
+    pub fn starter(key: &str) -> Result<Option<Self>> {
+        let config = ExecutionConfig::starter("Default".into(), true)?;
+        config
+            .roles
+            .iter()
+            .find(|role| role.id == key)
+            .map(|role| definition(&config, role))
+            .transpose()
+    }
 }
 
 #[derive(Deserialize)]

@@ -174,6 +174,26 @@ final class AppModel: ObservableObject {
     }
   }
 
+  // Accounts whose usage the core is reading, and ones asked for but not yet listed.
+  var refreshingUsage: Set<UsageAccount> { Set(home?.usage_refreshing ?? []).union(usageAsked) }
+  @Published private var usageAsked: Set<UsageAccount> = []
+  /// The shared rule for every usage screen: read again what is older than
+  /// UsageAge.fresh, or everything shown when the user asks. Reads run in the
+  /// background and never mark the model busy.
+  func refreshUsage(_ usages: [ProviderUsage], force: Bool = false) {
+    guard opened && !closing else { return }
+    for usage in usages where force || UsageAge.stale(usage.observedMS) {
+      let key = UsageAccount(provider: usage.provider, account: usage.account)
+      guard !refreshingUsage.contains(key) else { continue }
+      usageAsked.insert(key)
+      native.call(NativeRequests.RefreshUsage(provider: usage.provider, account: usage.account)) { [weak self] result in
+        guard let self else { return }
+        self.usageAsked.remove(key)
+        if case .success(let value) = result, !self.closing { self.updateHome(value) }
+      }
+    }
+  }
+
   func usage(for identity: ModelIdentity) -> ProviderUsage? {
     guard let saved = home?.usage.first(where: {
       $0.provider == identity.provider && $0.account == identity.account
@@ -1027,8 +1047,13 @@ final class AppModel: ObservableObject {
       self.crewEdited()
     }
   }
-  func createCrew(name: String, bindings: [RoleBinding]) {
-    submit(NativeRequests.CreateRoleTeam(name: name, bindings: bindings)) { _ in self.crewEdited() }
+  func createCrew(
+    name: String, bindings: [RoleBinding], done: @escaping @MainActor @Sendable (ExecutionSnapshot) -> Void = { _ in }
+  ) {
+    submit(NativeRequests.CreateRoleTeam(name: name, bindings: bindings)) {
+      self.crewEdited()
+      done($0)
+    }
   }
   func copyCrew(_ team: ExecutionSnapshot, name: String) {
     submit(NativeRequests.CopyTeam(source: team.reference, name: name)) {
@@ -1102,6 +1127,9 @@ final class AppModel: ObservableObject {
     return recommendationRoles.contains { $0.reference == entry.expected }
   }
 
+  func addRecommendedRole(_ key: String) {
+    submit(NativeRequests.AddRecommendedRole(role: key)) { _ in self.crewEdited() }
+  }
   func applyRecommendations(roles: [Int64]) {
     let before = recommendationRoles.filter { roles.contains($0.id) }
     guard before.count == roles.count else { return }
@@ -1142,6 +1170,12 @@ final class AppModel: ObservableObject {
 
   // Saved crews and roles for the new-task picker; read when the picker opens.
   @Published private(set) var crews: CrewsReply?
+  // A chosen crew's latest known revision: the crew list reloads after every edit.
+  func crewReference(_ id: Int64) -> ExecutionReference? {
+    crews?.crews.lazy.compactMap { if case .team(let team) = $0, team.reference.id == id { team.reference } else { nil } }.first
+      ?? teams.first { $0.reference.id == id }?.reference
+      ?? (home?.default_team.id == id ? home?.default_team : nil)
+  }
   func loadCrews() {
     guard opened && !closing else { return }
     native.call(NativeRequests.Crews()) { [weak self] result in
@@ -1323,8 +1357,10 @@ final class AppModel: ObservableObject {
 }
 
 // What the crew picker chose: a saved crew, or the Lead with any extra roles.
+// A crew is kept by id, so editing its roles keeps it chosen; sending uses its
+// current revision.
 enum CrewChoice: Equatable {
-  case team(ExecutionReference)
+  case team(Int64)
   case roles(Set<Int64>)
 }
 

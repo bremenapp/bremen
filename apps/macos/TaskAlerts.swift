@@ -23,7 +23,8 @@ struct TaskAlerts {
       let key = Self.key(row.status)
       next[row.id] = key
       guard let before = seen[row.id], before != key, let status = row.status,
-        let body = Self.body(status), !(active && showing == row.id)
+        let body = Self.body(status) ?? Self.resumed(from: before, status),
+        !(active && showing == row.id)
       else { continue }
       let delivery = Self.delivery(status, preferences)
       // Advance the baseline while muted and when enabling a category. A change
@@ -41,7 +42,7 @@ struct TaskAlerts {
 
   private static func delivery(_ status: TaskStatus, _ preferences: NotificationPreferences) -> NotificationPreferences.Delivery {
     switch status.kind {
-    case .responseNeeded: preferences.response_needed
+    case .responseNeeded, .waiting, .running: preferences.response_needed
     case .done: preferences.completed
     default: preferences.failed
     }
@@ -57,8 +58,22 @@ struct TaskAlerts {
     case (.done, .pullRequestOpen): "Finished with a pull request"
     case (.done, _): "Finished"
     case (.stopped, .error): "Stopped on an error"
+    case (.waiting, _):
+      status.resets_ms.map {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.dateFormat = "HH:mm"
+        let time = formatter.string(from: Date(timeIntervalSince1970: Double($0) / 1000))
+        return "Reached a usage limit. Continues after the \(time) reset"
+      }
+        ?? "Reached a usage limit. Continues after the reset"
     default: nil
     }
+  }
+  // A wait for the reset that ended with the task running again.
+  private static func resumed(from before: String, _ status: TaskStatus) -> String? {
+    before.hasPrefix("\(TaskStatus.Kind.waiting)|") && status.kind == .running
+      ? "Continued after the usage reset" : nil
   }
 
   private static func key(_ status: TaskStatus?) -> String {

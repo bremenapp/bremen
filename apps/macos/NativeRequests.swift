@@ -183,6 +183,14 @@ enum NativeRequests {
     let provider: String
     var account: String? = nil
   }
+  // Reads one account's usage again in the background; Home lists it as
+  // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
+  struct RefreshUsage: NativeRequest {
+    static let operation = "refresh_usage"
+    typealias Reply = HomeReply
+    let provider: String
+    let account: String
+  }
   // Account is ClientConfiguration.account, the verified identity, never its label.
   struct SetAccountCredits: NativeRequest {
     static let operation = "set_account_credits"
@@ -282,6 +290,13 @@ enum NativeRequests {
     static let operation = "apply_role_recommendations"
     typealias Reply = RolesReply
     let roles: [Int64]
+  }
+  // Adds a default role the user lacks, by its recommendation-table key, with
+  // that row's recommended model and effort. It joins no crew.
+  struct AddRecommendedRole: NativeRequest {
+    static let operation = "add_recommended_role"
+    typealias Reply = RoleRevision
+    let role: String
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"

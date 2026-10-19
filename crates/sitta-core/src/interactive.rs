@@ -819,7 +819,7 @@ fn wait_for_reset_with_clock(
     state.waiting_until = Some(wake);
     state.reset_ms = Some(resets_ms);
     state.status = Some(format!(
-        "Waiting for the reset as requested. Closing the app ends the wait: {reason}"
+        "Waiting for the usage reset. Closing the app ends the wait: {reason}"
     ));
     state.changed();
     loop {

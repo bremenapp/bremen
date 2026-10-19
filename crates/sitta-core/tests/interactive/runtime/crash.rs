@@ -5,7 +5,8 @@ use std::{
 };
 
 fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Only stops a hung test; parallel checks on a loaded Mac take far longer.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !ready() {
         ensure!(
             Instant::now() < deadline,

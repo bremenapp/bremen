@@ -65,6 +65,7 @@ pub(crate) fn audit(
                     crate::LimitChoice::Wait => "Selected waiting until the usage reset",
                     crate::LimitChoice::Switch { .. } => "Selected continuing with another model",
                     crate::LimitChoice::Stop => "Selected stopping at the usage limit",
+                    crate::LimitChoice::Retry => "Checked the usage limit again",
                 },
             )
         }

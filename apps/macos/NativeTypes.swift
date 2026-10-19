@@ -404,7 +404,8 @@ struct LimitQuestion: Codable, Equatable, Sendable {
 }
 
 enum LimitChoice: Encodable, Sendable {
-  case wait, stop, continueTo100
+  // retry tries the same model again now; admission reads usage fresh.
+  case wait, stop, continueTo100, retry
   case switchModel(ModelIdentity, effort: Effort? = nil)
   private enum Key: String, CodingKey { case choice, model, effort }
   func encode(to encoder: Encoder) throws {
@@ -413,6 +414,7 @@ enum LimitChoice: Encodable, Sendable {
     case .continueTo100: try fields.encode("continue_to_100", forKey: .choice)
     case .wait: try fields.encode("wait", forKey: .choice)
     case .stop: try fields.encode("stop", forKey: .choice)
+    case .retry: try fields.encode("retry", forKey: .choice)
     case .switchModel(let model, let effort):
       try fields.encode("switch", forKey: .choice)
       try fields.encode(model, forKey: .model)
@@ -978,6 +980,8 @@ struct HomeReply: Decodable, Sendable {
   let notification_tasks: [TaskNotificationState]
   let notifications: NotificationPreferences
   let usage: [ProviderUsage]
+  // Accounts whose usage the core is reading now.
+  var usage_refreshing: [UsageAccount]? = nil
   let tasks: [TaskRow]
   // Folderless tasks and legacy internal tasks. Their workspaces are managed by
   // Sitta and never appear in projects or project_preferences. Existing IDs stay intact.
@@ -1397,6 +1401,23 @@ struct TaskStatus: Codable, Equatable, Sendable {
 // separate conservative quota evidence; these display values do not authorize calls.
 // Rust projects known Codex slots to policy window IDs; the UI does not infer
 // identity from duration alone because unsupported scopes can share a duration.
+struct UsageAccount: Codable, Equatable, Hashable, Sendable {
+  let provider: String
+  let account: String
+}
+// How old a usage reading may be before a screen showing it reads it again.
+// Older readings are shown faded with their age; a run always reads fresh.
+enum UsageAge {
+  static let fresh: Double = 5 * 60 * 1000
+  static func stale(_ observed: Int64?) -> Bool {
+    observed.map { Date().timeIntervalSince1970 * 1000 - Double($0) > fresh } ?? true
+  }
+  static func text(_ observed: Int64) -> String {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.locale = Locale(identifier: "en_US")
+    return "Read " + formatter.localizedString(for: Date(timeIntervalSince1970: Double(observed) / 1000), relativeTo: Date())
+  }
+}
 struct ProviderUsage: Codable, Equatable, Sendable {
   struct Window: Codable, Equatable, Sendable {
     let product: String

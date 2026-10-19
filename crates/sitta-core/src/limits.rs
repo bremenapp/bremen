@@ -30,6 +30,7 @@ impl LimitQuestion {
             "기다리기" | "리셋까지 기다리기" | "wait" => Ok(LimitChoice::Wait),
             "이 작업만 100%까지 계속" | "continue_to_100" => Ok(LimitChoice::ContinueTo100),
             "멈추기" | "stop" => Ok(LimitChoice::Stop),
+            "다시 확인" | "retry" => Ok(LimitChoice::Retry),
             value => {
                 let (value, effort) = match value.split_once(" / effort ") {
                     Some((model, "model_defined")) => (model, Some(Effort::ModelDefined)),
@@ -68,6 +69,9 @@ pub enum LimitChoice {
         effort: Option<Effort>,
     },
     Stop,
+    /// Try the same model again now; admission reads usage fresh and asks
+    /// again if the limit still holds.
+    Retry,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -212,6 +216,9 @@ pub(crate) fn answer_in(
                 "UPDATE task_limits SET data=?2 WHERE task_id=?1",
                 params![task_id, encode(&question)?],
             )?;
+        }
+        LimitChoice::Retry => {
+            db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Stop => {
             saved.active = Some(flow::ActiveStep::Cancelled);
@@ -369,13 +376,32 @@ impl Store {
                 .collect(),
             waiting: false,
         };
+        // Waiting for the reset is the default while this app session runs.
+        // A limit that returns with the same window and reset after one wait
+        // stays with the user, so a cached read cannot start a retry loop.
+        let waited: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND kind='limit_question' \
+             AND json_extract(data,'$.waiting')=1 AND json_extract(data,'$.window') IS ?2 \
+             AND json_extract(data,'$.resets_ms')=?3)",
+            params![task.id, question.window, question.resets_ms],
+            |r| r.get(0),
+        )?;
+        let mut question = question;
+        question.waiting = !waited && question.resets_ms > now()?;
         flow.active = None;
         crate::orchestration::storage::update(&tx, flow)?;
         tx.execute("INSERT INTO task_limits VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data", params![task.id,encode(&question)?])?;
         state(&tx, task.id, TaskState::Waiting)?;
         audit(&tx, task.id, None, "limit_question", &question)?;
         tx.commit()?;
-        Ok(crate::orchestration::Status::AwaitingInput(question.text()))
+        Ok(if question.waiting {
+            crate::orchestration::Status::QuotaWait {
+                resets_ms: question.resets_ms,
+                reason: question.reason,
+            }
+        } else {
+            crate::orchestration::Status::AwaitingInput(question.text())
+        })
     }
 
     pub(crate) fn limit_status(

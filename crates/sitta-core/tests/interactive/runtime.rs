@@ -168,7 +168,7 @@ fn shutdown_stops_owned_tasks_without_claiming_unrelated_processes_stopped() -> 
 }
 
 #[test]
-fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<()> {
+fn changed_policy_stops_continuation_and_waits_for_the_reset() -> Result<()> {
     let (mut p, models, first) = fixture()?;
     let path = p.root.path().join("codex/workflow.json");
     p.mode(Provider::Codex, "workflow")?;
@@ -194,8 +194,10 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
     }
     app.set_policy(lowered)?;
     fs::write(p.root.path().join("codex/turn-release"), "continue")?;
-    let limited = wait(&view, &p, |s| !s.running && s.limit_question.is_some())?;
-    assert!(limited.waiting_until.is_none());
+    let limited = wait(&view, &p, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
+    assert!(limited.running);
     let turns = p.root.path().join("codex/native-turns");
     assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
     assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
@@ -211,8 +213,9 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
         ),
         None,
     )?;
+    // Restoring the policy keeps the wait; it does not start another turn.
     app.set_policy(models.policy.clone())?;
-    assert!(!view.snapshot()?.running);
+    wait(&view, &p, |s| s.waiting_until.is_some())?;
     assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
     let current = view.snapshot()?;
     view.apply(Action::Message {
@@ -221,6 +224,7 @@ fn changed_policy_stops_continuation_and_requires_a_limit_decision() -> Result<(
         text: "멈추기".into(),
         reply_to: Some(current.workflow_revision),
     })?;
+    wait(&view, &p, |s| !s.running)?;
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
     app.shutdown()?;
     Ok(())
@@ -301,8 +305,8 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
         } else {
             assert!(
-                !stopped.running && stopped.limit_question.is_some(),
-                "quota-only refusal should ask after safe cleanup: {provider:?}: {stopped:?}"
+                stopped.waiting_until.is_some() && stopped.limit_question.is_some(),
+                "quota-only refusal should wait after safe cleanup: {provider:?}: {stopped:?}"
             );
         }
         app.shutdown()?;

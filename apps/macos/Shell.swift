@@ -41,6 +41,11 @@ struct Sidebar: View {
     .padding(.top, Elevation.margin)
     .frame(width: compact ? Self.railWidth : 256)
     .background(Palette.paper)
+    // Usage on screen is read again when it is old and the app comes forward.
+    .onAppear { model.refreshUsage(model.activeUsage) }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      model.refreshUsage(model.activeUsage)
+    }
     .onChange(of: searchRequested, initial: true) { _, requested in
       guard requested, !compact else { return }
       searchRequested = false
@@ -216,6 +221,7 @@ struct Sidebar: View {
                 .rolling(top.window.used_percent)
             }
             .font(Typeface.text(11)).monospacedDigit().foregroundStyle(top.over ? Palette.red : Palette.fog)
+            .opacity(UsageAge.stale(top.window.observed_ms) ? 0.45 : 1)
           }
         }
       }
@@ -802,22 +808,13 @@ private struct UsageMeters: View {
             .font(Typeface.text(11)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.fog)
             .frame(width: 54, alignment: .trailing)
           }
-          // Usage is read when a provider runs; an old read fades instead of
-          // passing for the current value.
-          .opacity(Self.stale(top) ? 0.45 : 1)
-          .help("Read " + Self.age(top.observed_ms))
+          // An old read fades instead of passing for the current value.
+          .opacity(UsageAge.stale(top.observed_ms) ? 0.45 : 1)
+          .help(UsageAge.text(top.observed_ms))
         }
       }
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
-  }
-  static func stale(_ window: ProviderUsage.Window) -> Bool {
-    Date().timeIntervalSince1970 * 1000 - Double(window.observed_ms) > 3_600_000
-  }
-  static func age(_ ms: Int64) -> String {
-    let formatter = RelativeDateTimeFormatter()
-    formatter.locale = Locale(identifier: "en_US")
-    return formatter.localizedString(for: Date(timeIntervalSince1970: Double(ms) / 1000), relativeTo: Date())
   }
 }
 
@@ -874,9 +871,10 @@ private struct UsagePopover: View {
                 .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
             }
             Spacer()
-            if let seen = usage.windows.map(\.observed_ms).max() {
-              Text("Checked \(Stamp.time(seen))").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+            if let seen = usage.observedMS {
+              Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
             }
+            UsageRefreshButton(model: model, usages: [usage])
           }
           ForEach(usage.windows, id: \.window) { window in
             let cap = model.cap(provider: usage.provider, account: usage.account, window: window.window)
@@ -898,6 +896,7 @@ private struct UsagePopover: View {
               .font(Typeface.text(11)).foregroundStyle(Palette.fog).frame(width: 92, alignment: .trailing)
             }
             .padding(.leading, 14)
+            .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
           }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -912,6 +911,7 @@ private struct UsagePopover: View {
     }
     .frame(width: 360)
     .background(Palette.sheet)
+    .onAppear { model.refreshUsage(model.activeUsage) }
   }
 }
 

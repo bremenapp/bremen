@@ -3913,7 +3913,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
 }
 
 #[test]
-fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
+fn usage_refusal_waits_for_the_reset_before_any_model_change() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
     let first = request(
@@ -3929,12 +3929,12 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
         .as_millis() as i64;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.resets_ms > now);
     assert_eq!(question.reason, "The Sitta usage cap has been reached.");
-    assert!(!question.waiting);
+    assert!(question.waiting);
     assert!(!question.models.is_empty());
     let page = p.store.timeline(p.task.id, None, 100)?;
     let text = page
@@ -3978,7 +3978,7 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
     p.mode(Provider::Codex, "workflow")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
     p.store
@@ -3991,6 +3991,45 @@ fn usage_refusal_asks_before_any_wait_or_model_change() -> Result<()> {
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::QuotaWait { .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn a_limit_unchanged_after_its_wait_is_left_to_the_user() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Codex, "quota-high")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::QuotaWait { .. }
+    ));
+    let waited = p.store.limit_question(p.task.id)?.unwrap();
+    // End the wait while the reading still reports the same window and reset.
+    rusqlite::Connection::open(&p.db)?.execute(
+        "UPDATE task_limits SET data=json_set(data,'$.resets_ms',0) WHERE task_id=?1",
+        [p.task.id],
+    )?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(_)
+    ));
+    let question = p.store.limit_question(p.task.id)?.unwrap();
+    assert!(!question.waiting);
+    assert_eq!(question.resets_ms, waited.resets_ms);
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    // Usage is back: retrying admits the same model.
+    p.mode(Provider::Codex, "workflow")?;
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+    p.store
+        .answer_limit(p.task.id, revision, LimitChoice::Retry)?;
+    assert!(p.store.limit_question(p.task.id)?.is_none());
     Ok(())
 }
 
@@ -4025,7 +4064,7 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
     let root = p.root.path().to_path_buf();
     assert!(matches!(
         models.advance(&mut p, &mut RaiseQuota(root))?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let page = p.store.timeline(p.task.id, None, 100)?;
     assert_eq!(
@@ -4153,7 +4192,7 @@ fn remote_command_names_do_not_block_scoped_continuation_cleanup() -> Result<()>
             assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
         } else if boundary == "quota" {
             assert!(
-                matches!(status, flow::Status::AwaitingInput(_)),
+                matches!(status, flow::Status::QuotaWait { .. }),
                 "{status:?}"
             );
         } else {
@@ -4165,7 +4204,7 @@ fn remote_command_names_do_not_block_scoped_continuation_cleanup() -> Result<()>
 }
 
 #[test]
-fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
+fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
     for (confirmed, next_quota) in [(true, 95), (false, 95), (true, 101)] {
         struct Cleanup {
             confirmed: bool,
@@ -4233,7 +4272,7 @@ fn quota_on_continuation_asks_only_after_confirmed_cleanup() -> Result<()> {
         }
         let status = result?;
         assert!(
-            matches!(status, flow::Status::AwaitingInput(_)),
+            matches!(status, flow::Status::QuotaWait { .. }),
             "{status:?}"
         );
         assert_eq!(
@@ -4261,7 +4300,7 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let revision = p.store.workflow(p.task.id)?.unwrap().revision;
     let other = request(
@@ -4383,7 +4422,7 @@ fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let saved = p.store.workflow(p.task.id)?.unwrap();
     let other = request(
@@ -4408,7 +4447,7 @@ fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<
     p.mode(Provider::Claude, "high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let saved = p.store.workflow(p.task.id)?.unwrap();
     p.store
@@ -4441,7 +4480,7 @@ fn handled_limit_receipts_do_not_consume_or_cancel_older_unseen_instructions() -
         p.mode(Provider::Codex, "quota-high")?;
         assert!(matches!(
             models.advance(&mut p, &mut Host::new())?,
-            flow::Status::AwaitingInput(_)
+            flow::Status::QuotaWait { .. }
         ));
         let before = p.store.workflow(p.task.id)?.unwrap();
         assert_eq!(p.store.outstanding_messages(p.task.id)?, 4);
@@ -4557,7 +4596,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     let revision = p.store.workflow(p.task.id)?.unwrap().revision;
@@ -4665,7 +4704,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.can_continue && question.window.is_some());

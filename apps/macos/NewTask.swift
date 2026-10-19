@@ -1,6 +1,6 @@
 import SwiftUI
 
-// New task (canvas board 1) and the crew picker (board 2).
+// New task (canvas board 1) and the crew chip and picker (board 60).
 
 extension AppModel {
   // The Lead role: the default crew's orchestrator member. Role names are user
@@ -50,8 +50,11 @@ enum EffortText {
 struct NewTaskScreen: View {
   @ObservedObject var model: AppModel
   var connect: () -> Void = {}
+  var editCrews: () -> Void = {}
   let created: () -> Void
   @State private var picking = false
+  @State private var hovering = false
+  @State private var peeking = false
   @State private var launches = 0
   @FocusState private var focused: Bool
 
@@ -72,6 +75,7 @@ struct NewTaskScreen: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.sheet)
     .onAppear {
+      model.refreshUsage(model.activeUsage)
       model.loadCrews()
       focused = true
     }
@@ -214,68 +218,76 @@ struct NewTaskScreen: View {
   }
   private var branchName: String? { selectedBranch?.name }
 
+  // The chip names the crew and its size; resting on it lists every role with
+  // its model, so nobody has to read the role marks (canvas board 60).
   private var crewChip: some View {
     Button {
+      peeking = false
       picking.toggle()
     } label: {
       HStack(spacing: 6) {
         Text(chosenName).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
-          .padding(.trailing, 2)
-        ForEach(Array(chosenSymbols.prefix(5).enumerated()), id: \.offset) { _, symbol in
-          RoleMark(symbol: symbol, size: 13)
-        }
+        Text("· \(RoleCount.text(members.count))").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          .lineLimit(1).padding(.trailing, 2)
         Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
           .foregroundStyle(Palette.ink)
       }
+      .fixedSize()
       .padding(.horizontal, 10).frame(height: 28)
       .overlay(
         RoundedRectangle(cornerRadius: 8).strokeBorder(picking ? Palette.brand : Palette.rule))
       .contentShape(Rectangle())
+      .onHover { hovering = $0 }
+      .task(id: hovering) {
+        guard hovering, !picking else { return peeking = false }
+        try? await Task.sleep(for: .milliseconds(350))
+        if !Task.isCancelled && !picking { peeking = true }
+      }
+      .popover(isPresented: $peeking, arrowEdge: .top) {
+        CrewCard(title: chosenName, isDefault: isDefaultChoice, members: members)
+      }
     }
     .buttonStyle(.tactile)
-    .help("Choose who works on it")
-    .accessibilityLabel("Crew, \(chosenName)")
+    .accessibilityLabel("Crew, \(chosenName), \(RoleCount.text(members.count))")
     .popover(isPresented: $picking, arrowEdge: .top) {
-      CrewPicker(model: model, choice: resolvedChoice) { model.newChoice = $0 }
+      CrewPicker(model: model, choice: resolvedChoice, editCrews: {
+        picking = false
+        editCrews()
+      }) { model.newChoice = $0 }
     }
   }
 
   private var resolvedChoice: CrewChoice? {
     if let choice = model.newChoice { return choice }
-    guard let id = model.home?.default_team else { return nil }
+    guard let id = model.home?.default_team.id else { return nil }
     return .team(id)
+  }
+
+  private var isDefaultChoice: Bool {
+    if case .team(let id) = resolvedChoice { return id == model.home?.default_team.id }
+    return false
   }
 
   // Which crew is picked, readable without opening the picker.
   private var chosenName: String {
     switch resolvedChoice {
-    case .team(let reference):
+    case .team(let id):
       // Home names the crews before the crew list loads.
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name
-        ?? model.teams.first { $0.reference.id == reference.id }?.config["name"].text ?? "Crew"
+      return model.savedTeams.first { $0.reference.id == id }?.config.name
+        ?? model.teams.first { $0.reference.id == id }?.config["name"].text ?? "Crew"
     case .roles(let ids):
-      return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom crew"
+      return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom"
     case nil:
       return "Crew"
     }
   }
 
-  private var chosenSymbols: [RoleSymbol] {
-    switch resolvedChoice {
-    case .team(let reference):
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.roles.map(\.symbol)
-        ?? [.compass]
-    case .roles(let ids):
-      return [.compass] + model.roleList.filter { ids.contains($0.id) }.map(\.definition.symbol)
-    case nil:
-      return [.compass]
-    }
-  }
+  private var members: [CrewMember] { model.crewMembers(resolvedChoice) }
 
   private var selection: CrewSelection? {
     switch resolvedChoice {
-    case .team(let reference):
-      return .team(reference)
+    case .team(let id):
+      return model.crewReference(id).map { .team($0) }
     case .roles(let ids):
       guard let lead = model.leadRoleReference else { return nil }
       let extra = model.roleList.filter { ids.contains($0.id) && $0.id != lead.id }.map(\.reference)
@@ -465,82 +477,209 @@ private struct CreationThread: View {
 
 // MARK: Picker
 
-private struct CrewPicker: View {
-  @ObservedObject var model: AppModel
-  let choice: CrewChoice?
-  let choose: (CrewChoice) -> Void
-  @State private var tab = 0
-  @State private var adding = false
+// One role of a crew as the composer shows it: the saved role's current model.
+struct CrewMember: Identifiable {
+  let id: String
+  let symbol: RoleSymbol
+  let name: String
+  let model: ModelIdentity?
+  let effort: Effort?
+}
 
+enum RoleCount {
+  static func text(_ count: Int) -> String { count == 1 ? "1 role" : "\(count) roles" }
+}
+
+extension AppModel {
+  // A saved crew lists its members; a pick for one task is the Lead and the checked roles.
+  func crewMembers(_ choice: CrewChoice?) -> [CrewMember] {
+    func member(_ role: RoleRevision) -> CrewMember {
+      CrewMember(
+        id: "\(role.id)", symbol: role.definition.symbol, name: role.definition.name,
+        model: role.definition.model, effort: role.definition.effort)
+    }
+    switch choice {
+    case .team(let id):
+      guard let team = savedTeams.first(where: { $0.reference.id == id }) else { return [] }
+      return team.config.roles.map { saved in
+        if let role = roleList.first(where: { $0.id == saved.definition?.id }) { return member(role) }
+        return CrewMember(id: saved.id, symbol: saved.symbol, name: saved.name, model: nil, effort: nil)
+      }
+    case .roles(let ids):
+      let lead = leadRoleReference?.id
+      let roles = roleList.filter { $0.id == lead || ids.contains($0.id) }
+      return roles.sorted { ($0.id == lead ? 0 : 1, $0.id) < ($1.id == lead ? 0 : 1, $1.id) }.map(member)
+    case nil:
+      return []
+    }
+  }
+}
+
+// Every role of the chosen crew with its model, shown while resting on the chip.
+private struct CrewCard: View {
+  let title: String
+  let isDefault: Bool
+  let members: [CrewMember]
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        SlidingSegments(options: [(0, "Crews"), (1, "Roles")], selection: $tab).frame(width: 128)
-        Spacer()
-        Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      HStack(spacing: 8) {
+        Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        if isDefault { DefaultTag() }
+        Spacer(minLength: 12)
+        Text(RoleCount.text(members.count)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       }
       .padding(.horizontal, 12).padding(.vertical, 10)
       Divider().overlay(Palette.rule)
-      // One fixed height for both tabs: the popover can open upward, so a
-      // height change would move the tabs under the pointer.
+      MemberLines(members: members).padding(12)
+    }
+    .frame(width: 330)
+    .background(Palette.sheet)
+  }
+}
+
+private struct MemberLines: View {
+  let members: [CrewMember]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      ForEach(members) { member in
+        HStack(spacing: 8) {
+          RoleMark(symbol: member.symbol, size: 13)
+          Text(member.name).font(Typeface.text(12)).foregroundStyle(Palette.ink).lineLimit(1)
+            .frame(width: 118, alignment: .leading)
+          ModelLine(model: member.model, effort: member.effort)
+        }
+      }
+    }
+  }
+}
+
+// The crew picker (canvas board 60): saved crews with their roles spelled out,
+// then a way to pick roles for this task alone and save that pick as a crew.
+private struct CrewPicker: View {
+  @ObservedObject var model: AppModel
+  let choice: CrewChoice?
+  let editCrews: () -> Void
+  let choose: (CrewChoice) -> Void
+  @State private var custom = false
+  @State private var adding = false
+  @State private var saving = false
+  @State private var crewName = ""
+  @FocusState private var naming: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      Divider().overlay(Palette.rule)
+      // One fixed height for both pages: the popover can open upward, so a
+      // height change would move the header under the pointer.
       ScrollView {
         if model.crews == nil {
           Spinner(size: 12).frame(maxWidth: .infinity).padding(20)
-        } else if tab == 0 {
-          teamList
-        } else {
+        } else if custom {
           roleList
+        } else {
+          teamList
         }
       }
-      .frame(height: 380)
+      .frame(height: custom ? 332 : 380)
+      if custom {
+        Divider().overlay(Palette.rule)
+        footer
+      }
     }
     .frame(width: 520)
     .background(Palette.sheet)
     .onAppear {
-      if case .roles = choice { tab = 1 }
+      if case .roles = choice { custom = true }
       if model.crews == nil { model.loadCrews() }
     }
   }
 
-  private var countLabel: String {
-    switch choice {
-    case .roles(let ids):
-      let extra = ids.subtracting([model.leadRoleReference?.id ?? -1]).count
-      return extra == 0 ? "Lead only" : "Lead + \(extra)"
-    case .team(let reference):
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name ?? ""
-    case nil:
-      return ""
+  @ViewBuilder private var header: some View {
+    HStack(spacing: 8) {
+      if custom {
+        Button {
+          custom = false
+          saving = false
+        } label: {
+          Label("Crews", systemImage: "chevron.left").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+            .padding(.horizontal, 4).frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.ghost)).accessibilityLabel("Back to crews")
+        Text("Roles for this task").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      } else {
+        Text("Crew").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        settingsLink("Edit crews in Settings")
+      }
     }
+    .padding(.horizontal, 12).frame(height: 44)
+  }
+
+  private func settingsLink(_ title: String) -> some View {
+    Button(title, action: editCrews).buttonStyle(.tactile(.ghost))
+      .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+  }
+
+  private var checked: Set<Int64> { if case .roles(let ids) = choice { ids } else { [] } }
+
+  private var countLabel: String {
+    let extra = checked.subtracting([model.leadRoleReference?.id ?? -1]).count
+    return extra == 0 ? "Lead only" : "Lead + \(extra)"
   }
 
   private var teamList: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(model.savedTeams) { team in
-        let selected = choice == .team(team.reference)
+        let selected = choice == .team(team.reference.id)
         Button {
-          choose(.team(team.reference))
+          choose(.team(team.reference.id))
         } label: {
-          HStack(spacing: 10) {
+          HStack(alignment: .top, spacing: 10) {
             Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-              .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.fog)
-            Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
-            if team.reference.id == model.home?.default_team.id {
-              DefaultTag()
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
-              ForEach(team.config.roles) { member in
-                RoleMark(symbol: member.symbol, size: 13)
-                  .help(member.name)
+              .font(.system(size: 13)).foregroundStyle(selected ? Palette.black : Palette.fog).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 6) {
+                Text(team.config.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+                if team.reference.id == model.home?.default_team.id { DefaultTag() }
+              }
+              if selected {
+                MemberLines(members: model.crewMembers(.team(team.reference.id))).padding(.top, 5)
+              } else {
+                Text(team.config.roles.map(\.name).joined(separator: " · "))
+                  .font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
               }
             }
+            Spacer(minLength: 0)
           }
-          .padding(.horizontal, 12).frame(height: 40).contentShape(Rectangle())
+          .padding(.horizontal, 12).padding(.vertical, 10)
+          .background(selected ? Palette.soft : .clear)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.tactile)
-        Divider().overlay(Palette.rule).padding(.leading, 12)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        Divider().overlay(Palette.rule)
       }
+      Button {
+        custom = true
+        if case .roles = choice {} else { choose(.roles([])) }
+      } label: {
+        HStack(alignment: .top, spacing: 10) {
+          Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.black)
+            .frame(width: 13).padding(.top, 2)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("Pick roles for this task").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+            Text("Any roles with the Lead, without saving a crew").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          }
+          Spacer(minLength: 8)
+          Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.fog)
+            .padding(.top, 3)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 11).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile)
     }
   }
 
@@ -549,7 +688,7 @@ private struct CrewPicker: View {
     let roles = model.roleList.sorted { a, b in
       (a.id == lead?.id ? 0 : 1, a.id) < (b.id == lead?.id ? 0 : 1, b.id)
     }
-    let ids: Set<Int64> = { if case .roles(let ids) = choice { ids } else { [] } }()
+    let ids = checked
     let lastChecked = roles.lastIndex { ids.contains($0.id) && $0.id != lead?.id }
     return VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(roles.enumerated()), id: \.element.id) { index, role in
@@ -578,7 +717,7 @@ private struct CrewPicker: View {
             Text(role.definition.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
             if isLead {
               Text("Always included").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
-                .padding(.horizontal, 5).frame(height: 16).background(RoundedRectangle(cornerRadius: 3).fill(Palette.soft))
+                .fixedSize().padding(.horizontal, 5).frame(height: 16).background(RoundedRectangle(cornerRadius: 3).fill(Palette.soft))
             }
             Spacer(minLength: 8)
             ModelLine(model: role.definition.model, effort: role.definition.effort)
@@ -613,19 +752,53 @@ private struct CrewPicker: View {
           adding = false
         }
       } else {
-        HStack(spacing: 8) {
-          Button {
-            adding = true
-          } label: {
-            Label("New role", systemImage: "plus").font(Typeface.text(12.5, .semibold))
-              .foregroundStyle(Palette.black)
-          }
-          .buttonStyle(.tactile(.ghost))
-          Spacer()
-          Text("Edit or delete roles on the Crews screen").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Button {
+          adding = true
+        } label: {
+          Label("New role", systemImage: "plus").font(Typeface.text(12.5, .semibold))
+            .foregroundStyle(Palette.black)
         }
+        .buttonStyle(.tactile(.ghost))
         .padding(.horizontal, 14).padding(.vertical, 10)
       }
+    }
+  }
+
+  // Saving names this pick and adds it to Roles & crews; the task then uses that crew.
+  @ViewBuilder private var footer: some View {
+    HStack(spacing: 8) {
+      if saving {
+        TextField("Crew name", text: $crewName).textFieldStyle(.plain).font(Typeface.text(12.5))
+          .padding(.horizontal, 8).frame(height: 28)
+          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.brand : Palette.rule))
+          .focused($naming).onSubmit(save)
+          .onExitCommand { saving = false }
+        Button("Cancel") { saving = false }.buttonStyle(DialogButton(kind: .secondary))
+        Button("Save", action: save).buttonStyle(DialogButton(kind: .primary))
+          .disabled(crewName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
+      } else {
+        Button("Save as crew…") {
+          crewName = ""
+          saving = true
+          naming = true
+        }
+        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+        .disabled(model.leadRoleReference == nil || model.busy)
+        Spacer()
+        settingsLink("Edit roles in Settings")
+      }
+    }
+    .padding(.horizontal, 12).frame(height: 48)
+  }
+
+  private func save() {
+    let name = crewName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, let lead = model.leadRoleReference else { return }
+    let extra = model.roleList.filter { checked.contains($0.id) && $0.id != lead.id }.map { RoleBinding(role: $0.reference) }
+    model.createCrew(name: name, bindings: [RoleBinding(role: lead, required: true)] + extra) { crew in
+      saving = false
+      custom = false
+      choose(.team(crew.reference.id))
     }
   }
 }
