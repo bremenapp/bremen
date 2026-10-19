@@ -1027,8 +1027,13 @@ final class AppModel: ObservableObject {
       self.crewEdited()
     }
   }
-  func createCrew(name: String, bindings: [RoleBinding]) {
-    submit(NativeRequests.CreateRoleTeam(name: name, bindings: bindings)) { _ in self.crewEdited() }
+  func createCrew(
+    name: String, bindings: [RoleBinding], done: @escaping @MainActor @Sendable (ExecutionSnapshot) -> Void = { _ in }
+  ) {
+    submit(NativeRequests.CreateRoleTeam(name: name, bindings: bindings)) {
+      self.crewEdited()
+      done($0)
+    }
   }
   func copyCrew(_ team: ExecutionSnapshot, name: String) {
     submit(NativeRequests.CopyTeam(source: team.reference, name: name)) {

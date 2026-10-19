@@ -603,6 +603,13 @@ private func checkCrewChoiceSurvivesEdit() {
   native.reply("crews", crews(2))
   precondition(model.newChoice == .team(1))
   precondition(model.crewReference(1) == ExecutionReference(id: 1, revision: 2))
+
+  // Saving a pick as a crew hands the new crew back so the composer can choose it.
+  var saved: Int64?
+  model.createCrew(name: "Docs", bindings: []) { saved = $0.reference.id }
+  precondition(native.request("create_role_team")["name"].text == "Docs")
+  native.reply("create_role_team", fixtureJSON(#"{"reference":{"id":7,"revision":1},"config":{"name":"Docs","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}"#))
+  precondition(saved == 7)
 }
 
 @MainActor
