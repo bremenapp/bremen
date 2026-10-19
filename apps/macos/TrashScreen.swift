@@ -53,7 +53,8 @@ struct TrashScreen: View {
 
   private var empty: some View {
     VStack(spacing: 10) {
-      Mascot(size: 64)
+      Image(systemName: "trash").font(.system(size: 28, weight: .light)).foregroundStyle(Palette.fog)
+        .accessibilityHidden(true)
       Text("Trash is empty").font(Typeface.text(13)).foregroundStyle(Palette.fog)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
