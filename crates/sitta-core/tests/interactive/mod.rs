@@ -114,7 +114,8 @@ fn wait(
     _p: &Project,
     predicate: impl Fn(&Snapshot) -> bool,
 ) -> Result<Snapshot> {
-    let end = Instant::now() + Duration::from_secs(15);
+    // Only stops a hung test; parallel checks on a loaded Mac take far longer.
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         let s = c.snapshot()?;
         if predicate(&s) {
@@ -366,16 +367,15 @@ fn delegated_approval_cannot_overtake_queued_quota_terminal_or_disconnect() -> R
         fs::write(root.join("release-approval-event"), "release")?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        let stopped = wait(&c, &p, |s| !s.running)?;
-        assert!(
-            !stopped.running && stopped.pending.is_none(),
-            "{event}: {stopped:?}"
-        );
+        let stopped = wait(&c, &p, |s| !s.running || s.waiting_until.is_some())?;
+        assert!(stopped.pending.is_none(), "{event}: {stopped:?}");
         assert!(!p.workspace.join("delegated-marker").exists());
         let report = p.store.report(p.task.id)?;
         let attempt = &report.attempts[0].attempt;
         assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
         assert_ne!(report.task.state, TaskState::Completed);
+        // A quota stop waits for the reset; the others end the run.
+        assert_eq!(stopped.waiting_until.is_some(), event == "quota");
         if event == "quota" {
             assert!(stopped.limit_question.is_some());
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
@@ -834,8 +834,8 @@ fn native_approval_wait_keeps_processing_quota_terminal_and_disconnect() -> Resu
         assert_ne!(report.task.state, TaskState::Completed);
         if event == "quota" {
             assert!(
-                !stopped.running
-                    && stopped.waiting_until.is_none()
+                stopped.running
+                    && stopped.waiting_until.is_some()
                     && stopped.limit_question.is_some()
             );
             assert_eq!(attempt.stop_requested, Some(Outcome::Fallback));
@@ -1357,16 +1357,18 @@ fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cance
 }
 
 #[test]
-fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -> Result<()> {
+fn limit_wait_accepts_desktop_messages_and_reopen_never_restarts_waiting() -> Result<()> {
     for answer in ["기다리기", "멈추기"] {
         let (mut p, models, _) = fixture()?;
         p.mode(Provider::Codex, "quota-high")?;
         let mut c = controller(&p, &models)?;
         run(&mut c, &mut p)?;
-        let question = wait(&c, &p, |s| !s.running && s.limit_question.is_some())?;
-        assert!(!question.can_run);
+        // The limit waits for the reset by default.
+        let question = wait(&c, &p, |s| {
+            s.waiting_until.is_some() && s.limit_question.is_some()
+        })?;
+        assert!(question.running);
         assert!(question.can_cancel);
-        assert!(question.waiting_until.is_none());
         assert!(question.question.is_none());
         assert!(c
             .apply(Action::Message {
@@ -1386,7 +1388,7 @@ fn limit_question_accepts_desktop_messages_and_reopen_never_restarts_waiting() -
             let waiting = wait(&c, &p, |s| s.waiting_until.is_some())?;
             assert!(waiting.running);
         } else {
-            assert!(!c.snapshot()?.running);
+            wait(&c, &p, |s| !s.running)?;
             assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
         }
         drop(c);

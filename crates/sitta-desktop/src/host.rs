@@ -631,6 +631,7 @@ impl AppHost {
             !self.connection.busy(),
             "Wait for CLI connection verification before changing settings"
         );
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing connection settings"
@@ -689,6 +690,7 @@ impl AppHost {
         max_percent: f64,
         overrides: &BTreeMap<String, f64>,
     ) -> Result<Value> {
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing connection settings"
@@ -820,6 +822,7 @@ impl AppHost {
             !self.connection.busy(),
             "Wait for CLI connection verification to finish, then check again"
         );
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish running tasks before applying the CLI"
@@ -849,6 +852,7 @@ impl AppHost {
         discovery: &sitta_core::providers::Discovery,
         model_catalog: &mut sitta_core::providers::ModelCatalogDiagnostics,
     ) -> Result<()> {
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish running tasks before connecting the CLI"
@@ -944,6 +948,7 @@ impl AppHost {
         max_percent: f64,
         limits: BTreeMap<String, f64>,
     ) -> Result<Value> {
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing connection settings"
@@ -1006,6 +1011,7 @@ impl AppHost {
             matches!(provider, Provider::Codex | Provider::Claude),
             "GPT and Claude support adding accounts"
         );
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish running tasks before registering an account"
@@ -1178,6 +1184,7 @@ impl AppHost {
         account: &str,
         allowed: bool,
     ) -> Result<Value> {
+        self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing additional-credit settings"

@@ -480,6 +480,13 @@ private func checkTaskAlerts() {
   precondition(update([row(1, question)], defaults).isEmpty)
   _ = update([row(1, running)])
   precondition(update([row(1, question)]).count == 1)
+  // Waiting for a usage reset notifies, and so does continuing after it.
+  let waiting = #"{"kind":"waiting","reason":"reset","detail":null,"resets_ms":1893456000000,"pull_request_url":null}"#
+  let resumed = #"{"kind":"running","reason":null,"detail":null,"resets_ms":null,"pull_request_url":null}"#
+  _ = update([row(4, running)])
+  precondition(update([row(4, waiting)]).first?.body.hasPrefix("Reached a usage limit. Continues after") == true)
+  precondition(update([row(4, resumed)]).first?.body == "Continued after the usage reset")
+  precondition(update([row(4, running)]).isEmpty)
   // Trash/removal forgets the baseline; restoration and restart do not replay history.
   precondition(update([]).isEmpty)
   precondition(update([row(1, done)]).isEmpty)
