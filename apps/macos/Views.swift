@@ -172,7 +172,9 @@ struct WorkspaceView: View {
       case .trash: TrashScreen(model: model).onPaper()
       }
     } else if newTask || model.selected == nil {
-      NewTaskScreen(model: model, connect: { openSettings(.providers) }) { newTask = false }.onPaper()
+      NewTaskScreen(model: model, connect: { openSettings(.providers) }, editCrews: { openSettings(.roles) }) {
+        newTask = false
+      }.onPaper()
     } else if let id = model.selected {
       HStack(spacing: 0) {
         VStack(spacing: 0) {

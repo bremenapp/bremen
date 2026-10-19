@@ -98,6 +98,7 @@ final class FakeNative: NativeCalling {
     checkTrunkWaitsForExecution()
     checkQueuedMessageEdits()
     checkCrewDeletion()
+    checkCrewChoiceSurvivesEdit()
     checkAccountRenameAndRemoval()
     checkAccountCredits()
     checkTaskAccountLabels()
@@ -124,6 +125,7 @@ final class FakeNative: NativeCalling {
     checkRecommendationUndo()
     checkElicitationAnswer()
     checkTaskTitle()
+    checkUsageRefresh()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -315,6 +317,33 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// Usage screens read again only what is old, or everything when asked, and
+// never mark the model busy.
+@MainActor
+private func checkUsageRefresh() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  let now = Int64(Date().timeIntervalSince1970 * 1000)
+  func usage(_ account: String, _ observed: Int64) -> ProviderUsage {
+    fixtureDecode(ProviderUsage.self, fixtureJSON("""
+      {"provider":"openai","account":"\(account)","windows":[{"product":"codex","window":"primary",
+       "duration_minutes":300,"used_percent":10,"resets_ms":\(now + 3_600_000),"observed_ms":\(observed)}]}
+      """))
+  }
+  let fresh = usage("fresh", now), old = usage("old", now - 10 * 60 * 1000)
+  model.refreshUsage([fresh, old])
+  precondition(native.count("refresh_usage") == 1 && !model.busy)
+  precondition(native.request("refresh_usage")["account"].text == "old")
+  // Asked once, an account is not asked again while its read is pending.
+  model.refreshUsage([old], force: true)
+  precondition(native.count("refresh_usage") == 1)
+  model.refreshUsage([fresh], force: true)
+  precondition(native.count("refresh_usage") == 2)
 }
 
 // A request written with markdown sections is named by its first line of prose.
@@ -584,6 +613,34 @@ private func checkCrewDeletion() {
   precondition(sent["replacement_default"].int == 3)
   native.reply("delete_team", fixtureJSON("{\"crews\":[\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":3,\"revision\":4}}"))
   precondition(teams().map(\.reference.id) == [2, 3] && model.crews?.default_team.id == 3)
+}
+
+// A chosen crew stays chosen when its roles change, and a new task uses the
+// revision the reloaded crew list reports.
+@MainActor
+private func checkCrewChoiceSurvivesEdit() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  func crews(_ revision: Int) -> JSON {
+    fixtureJSON(#"{"crews":[{"kind":"team","value":{"reference":{"id":1,"revision":\#(revision)},"config":{"name":"Default","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}],"models":[],"default_team":{"id":1,"revision":\#(revision)}}"#)
+  }
+  model.loadCrews()
+  native.reply("crews", crews(1))
+  model.newChoice = .team(1)
+  model.loadCrews()
+  native.reply("crews", crews(2))
+  precondition(model.newChoice == .team(1))
+  precondition(model.crewReference(1) == ExecutionReference(id: 1, revision: 2))
+
+  // Saving a pick as a crew hands the new crew back so the composer can choose it.
+  var saved: Int64?
+  model.createCrew(name: "Docs", bindings: []) { saved = $0.reference.id }
+  precondition(native.request("create_role_team")["name"].text == "Docs")
+  native.reply("create_role_team", fixtureJSON(#"{"reference":{"id":7,"revision":1},"config":{"name":"Docs","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}"#))
+  precondition(saved == 7)
 }
 
 @MainActor

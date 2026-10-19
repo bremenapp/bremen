@@ -94,6 +94,12 @@ pub(super) enum Request {
         provider: Provider,
         account: Option<String>,
     },
+    /// Read an account's usage again in the background; Home reports it while running.
+    RefreshUsage {
+        /// The usage provider, as Home reports it (openai, anthropic, google).
+        provider: String,
+        account: String,
+    },
     SetAccountCredits {
         provider: Provider,
         account: String,
@@ -144,6 +150,9 @@ pub(super) enum Request {
     },
     ApplyRoleRecommendations {
         roles: Vec<i64>,
+    },
+    AddRecommendedRole {
+        role: String,
     },
     TaskExecution {
         task_id: i64,
@@ -295,6 +304,7 @@ pub(super) struct AppHost {
     closing: bool,
     creation: Option<crate::task_creation::Creation>,
     connection: crate::connections::Connection,
+    usage_refresh: crate::usage_refresh::UsageRefresh,
     maintenance: Option<crate::storage::Maintenance>,
     _changes: sitta_core::changes::ChangeSubscription,
 }
@@ -440,6 +450,7 @@ impl AppHost {
         )?);
         let mut host = Self {
             connection: Default::default(),
+            usage_refresh: Default::default(),
             _changes: changes,
             maintenance,
             directory,
@@ -544,7 +555,8 @@ impl AppHost {
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
-            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()) }),
+            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
     }
 
@@ -1771,6 +1783,34 @@ impl AppHost {
                 home["model_catalog"] = serde_json::to_value(model_catalog)?;
                 Ok(home)
             }
+            Request::RefreshUsage { provider, account } => {
+                let client = self
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .find(|c| {
+                        c.provider.identity().0 == provider
+                            && c.account.as_deref() == Some(&account)
+                    })
+                    .cloned()
+                    .context("Connect a provider first")?;
+                let workspace = self.directory.join("discovery");
+                fs::create_dir_all(&workspace)?;
+                let allow_credits = self
+                    .settings
+                    .runtime
+                    .policy
+                    .allows_credits(client.provider, &account);
+                self.usage_refresh.start(
+                    (provider, account),
+                    client,
+                    self.directory.join("tasks.sqlite"),
+                    workspace,
+                    allow_credits,
+                );
+                self.home(None)
+            }
             Request::SetAccountCredits {
                 provider,
                 account,
@@ -1861,6 +1901,31 @@ impl AppHost {
                     &self.settings.catalog,
                 )?;
                 Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
+            }
+            Request::AddRecommendedRole { role } => {
+                let mut definition = sitta_core::RoleDefinition::starter(&role)?
+                    .context("Sitta has no default role for this recommendation")?;
+                ensure!(
+                    !self
+                        .store
+                        .roles()?
+                        .iter()
+                        .any(|r| r.definition.name == definition.name),
+                    "You already have a {} role",
+                    definition.name
+                );
+                let recommendations = sitta_core::recommendations::calculate(
+                    &self.settings.runtime.clients,
+                    &self.settings.catalog,
+                );
+                let choice = recommendations
+                    .for_role(&definition.name)
+                    .context("No connected model is recommended for this role yet")?;
+                definition.model = choice.model.clone();
+                definition.effort = choice.effort.clone();
+                Ok(serde_json::to_value(
+                    self.store.create_role(definition, &self.settings.catalog)?,
+                )?)
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
