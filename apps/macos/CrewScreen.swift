@@ -1195,15 +1195,36 @@ private extension View {
 // when that model isn't a candidate; one chip can be both. A faded one this
 // Mac's CLIs do not offer, with why on hover. Apply changes one role in every
 // crew using it; Apply all takes the rest.
+// The marks Sitta gives its default roles, for a row whose role the user lacks.
+enum StarterSymbol {
+  static func symbol(_ key: String) -> RoleSymbol {
+    switch key {
+    case "orchestrator": .compass
+    case "architecture": .layers
+    case "implementation": .code
+    case "verification": .shieldCheck
+    case "design": .eye
+    case "writing": .pen
+    case "diagram": .nodes
+    default: .sparkles
+    }
+  }
+}
+
 private struct RecommendationsCard: View {
   @ObservedObject var model: AppModel
   let close: () -> Void
-  private var rows: [(role: RoleRevision, recommendation: RoleRecommendation)] {
-    model.roleList.compactMap { role in model.recommendation(for: role.definition.name).map { (role, $0) } }
+  // Every role the table recommends, in its order (canvas board 57). A default
+  // role the user doesn't have shows too, with Add in place of Apply.
+  private var rows: [(role: RoleRevision?, recommendation: RoleRecommendation)] {
+    (model.recommendations?.roles ?? []).filter { !$0.candidates.isEmpty }.map { recommendation in
+      (model.roleList.first { $0.definition.name == recommendation.name }, recommendation)
+    }
   }
   private var differing: [RoleRevision] {
     rows.compactMap { row in
-      model.recommendedPick(for: row.role.definition.name).flatMap { ModelSetting(row.role.definition).differs(from: $0) ? row.role : nil }
+      guard let role = row.role else { return nil }
+      return model.recommendedPick(for: role.definition.name).flatMap { ModelSetting(role.definition).differs(from: $0) ? role : nil }
     }
   }
 
@@ -1219,7 +1240,7 @@ private struct RecommendationsCard: View {
         }
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.horizontal, 8).frame(height: 30)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
-        ForEach(rows, id: \.role.id) { line($0.role, $0.recommendation) }
+        ForEach(rows, id: \.recommendation.role) { line($0.role, $0.recommendation) }
       }
       HStack(spacing: 8) {
         Spacer()
@@ -1232,16 +1253,17 @@ private struct RecommendationsCard: View {
     .padding(22).frame(width: 860)
   }
 
-  private func line(_ role: RoleRevision, _ recommendation: RoleRecommendation) -> some View {
-    let now = ModelSetting(role.definition)
-    let pick = model.recommendedPick(for: role.definition.name)
+  private func line(_ role: RoleRevision?, _ recommendation: RoleRecommendation) -> some View {
+    let now = role.map { ModelSetting($0.definition) } ?? ModelSetting(model: nil, effort: nil, speed: nil)
+    let pick = model.recommendedPick(for: recommendation.name)
     let same = pick.map { !now.differs(from: $0) } ?? false
     let picked = recommendation.selected.flatMap { recommendation.candidates.indices.contains($0) ? $0 : nil }
     let inUse = now.model.flatMap { model in recommendation.candidates.firstIndex { $0.runs(model) } }
     return HStack(alignment: .top, spacing: 0) {
       HStack(spacing: 9) {
-        RoleMark(symbol: role.definition.symbol, size: 13, color: Palette.ink)
-        Text(role.definition.name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+        RoleMark(symbol: role?.definition.symbol ?? StarterSymbol.symbol(recommendation.role), size: 13, color: Palette.ink)
+        Text(recommendation.name).font(Typeface.text(13.5, .medium))
+          .foregroundStyle(role == nil ? Palette.fog : Palette.black)
       }
       .frame(width: 150, height: 26, alignment: .leading)
       VStack(alignment: .leading, spacing: 4) {
@@ -1270,7 +1292,7 @@ private struct RecommendationsCard: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      action(role, pick: pick, same: same).frame(width: 84, height: 26, alignment: .trailing)
+      action(role, key: recommendation.role, pick: pick, same: same).frame(width: 84, height: 26, alignment: .trailing)
     }
     .padding(.horizontal, 8).padding(.vertical, 10)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
@@ -1282,6 +1304,13 @@ private struct RecommendationsCard: View {
       if let match = row.candidates.first(where: { $0.runs(model) }) { return match.name }
     }
     return model.model
+  }
+
+  @ViewBuilder private func action(_ role: RoleRevision?, key: String, pick: RoleRecommendationCandidate?, same: Bool) -> some View {
+    if let role { action(role, pick: pick, same: same) } else if pick != nil {
+      SoftButton(title: "Add") { model.addRecommendedRole(key) }.disabled(model.busy)
+        .tip("Add this role with its recommendation. It joins no crew.")
+    }
   }
 
   @ViewBuilder private func action(_ role: RoleRevision, pick: RoleRecommendationCandidate?, same: Bool) -> some View {

@@ -407,3 +407,44 @@ fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Re
     assert_eq!(host.store.default_team()?, current);
     Ok(())
 }
+
+#[test]
+fn a_missing_default_role_is_added_with_its_recommendation_and_only_once() -> Result<()> {
+    let (_root, mut host) = host()?;
+    let design = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Design")
+        .unwrap();
+    host.store.delete_role(design.reference)?;
+    let crews = host.store.default_team()?;
+    let value = host.dispatch(Request::AddRecommendedRole {
+        role: "design".into(),
+    })?;
+    let added: RoleRevision = serde_json::from_value(value)?;
+    let starter = sitta_core::RoleDefinition::starter("design")?.unwrap();
+    assert_eq!(added.definition.name, "Design");
+    assert_eq!(added.definition.instructions, starter.instructions);
+    assert_eq!(added.definition.symbol, starter.symbol);
+    let choice = sitta_core::recommendations::calculate(
+        &host.settings.runtime.clients,
+        &host.settings.catalog,
+    );
+    let choice = choice.for_role("Design").unwrap();
+    assert_eq!(added.definition.model, choice.model);
+    assert_eq!(added.definition.effort, choice.effort);
+    // It joins the role list, not a crew.
+    assert_eq!(host.store.default_team()?.reference, crews.reference);
+    assert!(host
+        .dispatch(Request::AddRecommendedRole {
+            role: "design".into()
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::AddRecommendedRole {
+            role: "computer_use".into()
+        })
+        .is_err());
+    Ok(())
+}

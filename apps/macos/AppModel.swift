@@ -1127,6 +1127,9 @@ final class AppModel: ObservableObject {
     return recommendationRoles.contains { $0.reference == entry.expected }
   }
 
+  func addRecommendedRole(_ key: String) {
+    submit(NativeRequests.AddRecommendedRole(role: key)) { _ in self.crewEdited() }
+  }
   func applyRecommendations(roles: [Int64]) {
     let before = recommendationRoles.filter { roles.contains($0.id) }
     guard before.count == roles.count else { return }
