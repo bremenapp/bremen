@@ -718,11 +718,9 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let request: String
   let prepared: Bool
   let state: String
-  // Draft, until the core sends them (names to settle with it): a worktree task's
-  // branch and base, and every pull request it opened, newest last. Absent means
-  // unknown; the row then falls back to the status's single pull request.
-  var branch: String? = nil
-  var base_branch: String? = nil
+  // Draft, until the core sends it (name to settle with it): every pull request
+  // the task opened, newest last. Absent means unknown; the row then falls back
+  // to the status's single pull request.
   var pull_requests: [TaskPullRequest]? = nil
 }
 // A pull request as last observed; its state can be stale until observed again.

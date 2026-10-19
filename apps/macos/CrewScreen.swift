@@ -1190,10 +1190,11 @@ private extension View {
   }
 }
 
-// Each role's candidates in rank order beside what it uses now (canvas board 57).
-// The outlined one is what Apply sets; a faded one this Mac's CLIs do not offer,
-// with why on hover. Apply changes one role in every crew using it; Apply all
-// takes the rest.
+// Each role's candidates in rank order (canvas board 57). The outlined one is
+// what Apply sets; the filled one with Now is what the role uses, or a last chip
+// when that model isn't a candidate; one chip can be both. A faded one this
+// Mac's CLIs do not offer, with why on hover. Apply changes one role in every
+// crew using it; Apply all takes the rest.
 private struct RecommendationsCard: View {
   @ObservedObject var model: AppModel
   let close: () -> Void
@@ -1211,8 +1212,7 @@ private struct RecommendationsCard: View {
       Text("Recommended").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
       VStack(spacing: 0) {
         HStack(spacing: 0) {
-          Text("Role").frame(width: 140, alignment: .leading)
-          Text("Now").frame(width: 214, alignment: .leading)
+          Text("Role").frame(width: 150, alignment: .leading)
           Text("Recommended, in order").frame(maxWidth: .infinity, alignment: .leading)
           Color.clear.frame(width: 84)
         }
@@ -1228,7 +1228,7 @@ private struct RecommendationsCard: View {
           .keyboardShortcut(.defaultAction)
       }
     }
-    .padding(22).frame(width: 980)
+    .padding(22).frame(width: 860)
   }
 
   private func line(_ role: RoleRevision, _ recommendation: RoleRecommendation) -> some View {
@@ -1236,14 +1236,13 @@ private struct RecommendationsCard: View {
     let pick = model.recommendedPick(for: role.definition.name)
     let same = pick.map { !now.differs(from: $0) } ?? false
     let picked = recommendation.selected.flatMap { recommendation.candidates.indices.contains($0) ? $0 : nil }
+    let inUse = now.model.flatMap { model in recommendation.candidates.firstIndex { $0.runs(model) } }
     return HStack(alignment: .top, spacing: 0) {
       HStack(spacing: 9) {
         RoleMark(symbol: role.definition.symbol, size: 13, color: Palette.ink)
         Text(role.definition.name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
       }
-      .frame(width: 140, height: 26, alignment: .leading)
-      setting(now.model?.provider, ModelSetting.text(now.model, now.effort))
-        .padding(.trailing, 12).frame(width: 214, height: 26, alignment: .leading)
+      .frame(width: 150, height: 26, alignment: .leading)
       VStack(alignment: .leading, spacing: 4) {
         Flow(spacing: 4) {
           // Each arrow wraps with the candidate after it, so a line never ends on one.
@@ -1252,8 +1251,16 @@ private struct RecommendationsCard: View {
               if index > 0 {
                 Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Palette.fog)
               }
-              CandidateChip(candidate: candidate, picked: index == picked)
+              CandidateChip(
+                name: candidate.name, provider: candidate.provider, picked: index == picked,
+                effort: index == picked ? candidate.effort : now.effort, inUse: index == inUse, nowEffort: now.effort,
+                faded: !candidate.available, why: candidate.unavailable?.message)
             }
+          }
+          // A model the list doesn't rank still shows, apart from the order.
+          if inUse == nil, let model = now.model {
+            CandidateChip(name: displayName(model), provider: model.provider, picked: false, effort: now.effort, inUse: true, nowEffort: now.effort)
+              .padding(.leading, 12)
           }
         }
         if let reason = recommendation.reason {
@@ -1268,12 +1275,12 @@ private struct RecommendationsCard: View {
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
   }
 
-  private func setting(_ provider: String?, _ text: String) -> some View {
-    HStack(spacing: 6) {
-      if let provider { ProviderMark(provider: provider, size: 6) }
-      Text(text).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+  // Another role's list may name the model; otherwise its ID.
+  private func displayName(_ model: ModelIdentity) -> String {
+    for row in self.model.recommendations?.roles ?? [] {
+      if let match = row.candidates.first(where: { $0.runs(model) }) { return match.name }
     }
-    .font(Typeface.text(12.5))
+    return model.model
   }
 
   @ViewBuilder private func action(_ role: RoleRevision, pick: RoleRecommendationCandidate?, same: Bool) -> some View {
@@ -1290,27 +1297,51 @@ private struct RecommendationsCard: View {
   }
 }
 
-// One candidate; the outlined one is the role's recommendation, with its effort.
+extension RoleRecommendationCandidate {
+  // The same model, whichever account runs it.
+  func runs(_ identity: ModelIdentity) -> Bool {
+    model.map { $0.provider == identity.provider && $0.model == identity.model } ?? (model_id == identity.model)
+  }
+}
+
+// One model in a role's order. Outlined: the recommendation, with its effort.
+// Filled with Now: what the role uses; when that is the recommendation at
+// another effort, Now carries the effort in use.
 private struct CandidateChip: View {
-  let candidate: RoleRecommendationCandidate
+  let name: String
+  let provider: String
   let picked: Bool
+  let effort: Effort?
+  // The role runs this model, at nowEffort.
+  let inUse: Bool
+  let nowEffort: Effort?
+  var faded = false
+  var why: String? = nil
+  private var nowText: String {
+    if picked, inUse, nowEffort != effort, let level = EffortText.text(nowEffort) { return "Now " + level }
+    return "Now"
+  }
   var body: some View {
     HStack(spacing: 6) {
-      ProviderMark(provider: candidate.provider, size: 6).opacity(candidate.available ? 1 : 0.4)
-      Text(picked ? [candidate.name, EffortText.text(candidate.effort)].compactMap { $0 }.joined(separator: " · ") : candidate.name)
+      if inUse {
+        Text(nowText).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+          .padding(.horizontal, 5).frame(height: 16).background(Capsule().fill(Palette.sheet))
+      }
+      ProviderMark(provider: provider, size: 6).opacity(faded ? 0.4 : 1)
+      Text(picked || inUse ? [name, EffortText.text(effort)].compactMap { $0 }.joined(separator: " · ") : name)
     }
     .font(Typeface.text(12.5, picked ? .semibold : .regular))
-    .foregroundStyle(picked ? Palette.black : candidate.available ? Palette.ink : Palette.fog)
-    .padding(.horizontal, 9).frame(height: 26)
+    .foregroundStyle(picked || inUse ? Palette.black : faded ? Palette.fog : Palette.ink)
+    .padding(.leading, inUse ? 5 : 9).padding(.trailing, 9).frame(height: 26)
     .background {
-      if picked {
-        RoundedRectangle(cornerRadius: 7).fill(Palette.sheet)
-          .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.brand, lineWidth: 1.5))
-      }
+      RoundedRectangle(cornerRadius: 7).fill(inUse ? Palette.selection : picked ? Palette.sheet : .clear)
+        .overlay { if picked { RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.brand, lineWidth: 1.5) } }
     }
-    .tip(candidate.unavailable?.message ?? "")
+    .tip(why ?? "")
+    .accessibilityElement(children: .ignore)
     .accessibilityLabel(
-      candidate.name + (picked ? ", recommended" : candidate.available ? "" : ", unavailable: " + (candidate.unavailable?.message ?? "")))
+      [name, picked ? "recommended" : nil, inUse ? "in use" + (nowText == "Now" ? "" : ", " + nowText.lowercased()) : nil,
+       faded ? "unavailable: " + (why ?? "") : nil].compactMap { $0 }.joined(separator: ", "))
   }
 }
 
