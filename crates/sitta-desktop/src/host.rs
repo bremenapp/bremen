@@ -430,12 +430,21 @@ impl AppHost {
             }
         }
         let database = directory.join("tasks.sqlite");
-        OpenOptions::new()
+        // Create the database owner-only before SQLite does, but never open an
+        // existing one here: closing any descriptor of a file releases every
+        // POSIX lock this process holds on it, and a store already open in
+        // this process holds the shared lock that stops another process from
+        // treating the database as abandoned and truncating its WAL on close.
+        match OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(false)
+            .create_new(true)
             .mode(0o600)
-            .open(&database)?;
+            .open(&database)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
         let store = Store::open(&database)?;
         let reader = TimelineReader::open(&database)?;
         let runtime = TaskRuntime::new(&database, settings.runtime.clone())?;
