@@ -226,6 +226,27 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
 }
 
 #[test]
+fn poisoned_runtime_state_still_serves_readers_and_shutdown() {
+    let shared = Arc::new(Shared::default());
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let holder = shared.clone();
+    let panicked = std::thread::spawn(move || {
+        let mut state = holder.lock();
+        state.running = true;
+        panic!("snapshot failed while holding the runtime state");
+    })
+    .join()
+    .is_err();
+    std::panic::set_hook(previous);
+    assert!(panicked && shared.state.is_poisoned());
+    // The worker's final status write and shutdown both go through lock().
+    assert!(shared.lock().running);
+    shared.lock().running = false;
+    assert!(!shared.lock().running);
+}
+
+#[test]
 fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
     let shared = Shared::default();
     assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));

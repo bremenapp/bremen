@@ -184,7 +184,7 @@ impl TaskRuntime {
             .tasks
             .iter()
             .map(|(&id, task)| {
-                let state = task.execution.shared.state.lock().unwrap();
+                let state = task.execution.shared.lock();
                 (
                     id,
                     Live {
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(app.overview(None, 1)?.response_needed, 53);
         let view = app.open_task(original.task_id)?;
         {
-            let mut state = view.execution.shared.state.lock().unwrap();
+            let mut state = view.execution.shared.lock();
             state.running = true;
             state.pending = Some(Prompt {
                 id: 1,
