@@ -694,8 +694,6 @@ pub struct CodexState {
     pub background_cleaned: bool,
     pub turns_started: u64,
     pub isolation_verified: bool,
-    #[serde(default)]
-    pub native_tools: bool,
     /// A terminal turn with idle thread, empty background terminals and fresh
     /// host evidence for writers outside the supervised process group.
     #[serde(default)]
@@ -745,9 +743,6 @@ pub enum CodexEvent {
     Turn {
         id: String,
         status: TurnStatus,
-    },
-    FileChange {
-        paths: Vec<String>,
     },
     RequestDenied {
         method: String,

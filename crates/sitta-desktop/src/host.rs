@@ -257,9 +257,6 @@ struct Settings {
     projects: Vec<PathBuf>,
     #[serde(default)]
     project_preferences: BTreeMap<PathBuf, ProjectPreferences>,
-    /// Legacy settings remain readable; new task placement ignores them.
-    #[serde(default)]
-    project_modes: BTreeMap<PathBuf, WorkspaceMode>,
     #[serde(default)]
     notifications: NotificationPreferences,
 }
@@ -279,7 +276,6 @@ impl Default for Settings {
             role_defaults_initialized: false,
             projects: vec![],
             project_preferences: BTreeMap::new(),
-            project_modes: BTreeMap::new(),
             notifications: NotificationPreferences::default(),
         }
     }
@@ -526,12 +522,6 @@ impl AppHost {
             .iter()
             .filter(|path| !self.internal_workspace(path))
             .collect();
-        let project_modes: BTreeMap<_, _> = self
-            .settings
-            .project_modes
-            .iter()
-            .filter(|(path, _)| !self.internal_workspace(path))
-            .collect();
         let project_preferences: BTreeMap<_, _> = self
             .settings
             .project_preferences
@@ -546,7 +536,7 @@ impl AppHost {
             "default_team": self.store.default_team()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.catalog),
-            "projects": projects, "project_modes": project_modes,
+            "projects": projects,
             "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
@@ -1347,14 +1337,6 @@ impl AppHost {
             next.projects.retain(|p| p != &project);
             next.projects.insert(0, project.clone());
             next.projects.truncate(20);
-            let placement = if project.join(".git").exists() {
-                WorkspaceMode::GitWorktree
-            } else {
-                WorkspaceMode::Current
-            };
-            next.project_modes.insert(project.clone(), placement);
-            next.project_modes
-                .retain(|path, _| next.projects.contains(path));
             self.save_settings(&next)?;
             self.settings = next;
             Some(project)

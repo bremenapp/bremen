@@ -956,33 +956,6 @@ fn killed_checkout_host_never_replays_or_exposes_partial_files() {
 }
 
 #[test]
-fn v5_upgrade_preserves_active_command_ownership() {
-    let mut p = Project::new();
-    let task = p.store.create_task("legacy plain task", &p.source).unwrap();
-    let mut running = RunningCommand::start(
-        &mut p.store,
-        task.id,
-        request("import time; time.sleep(60)"),
-        &permission(),
-    )
-    .unwrap();
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store
-        .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=5;")
-        .unwrap();
-    p.reopen();
-    assert!(p.store.git_workspace(task.id).unwrap().is_none());
-    assert!(RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err());
-    let id = running.id();
-    assert_eq!(
-        running.cancel(&mut p.store, proof(id)).unwrap().outcome,
-        Some(Outcome::Cancelled)
-    );
-    assert_eq!(p.create().state, TaskState::Ready);
-}
-
-#[test]
 fn missing_git_metadata_never_prevents_process_cancellation() {
     let mut p = Project::new();
     let task = p.create();
@@ -1425,77 +1398,6 @@ fn replaced_worktree_connections_block_execution_and_recovery() {
 }
 
 #[test]
-fn v6_independent_snapshots_remain_readable_without_conversion() {
-    let mut p = Project::new();
-    let task = p.create();
-    let mut running = RunningCommand::start(
-        &mut p.store,
-        task.id,
-        request("import time; time.sleep(60)"),
-        &permission(),
-    )
-    .unwrap();
-    // Recreate the old on-disk representation as well as its JSON record.
-    fs::remove_file(task.workspace.join(".git")).unwrap();
-    let source = std::mem::replace(&mut p.source, task.workspace.clone());
-    p.git(&["init", "--quiet", "--initial-branch=sitta"]);
-    p.git(&["add", "."]);
-    p.git(&["commit", "--quiet", "-m", "legacy baseline"]);
-    let mut legacy = p.store.git_workspace(task.id).unwrap().unwrap();
-    legacy.git_identity = Some(identity(&task.workspace.join(".git")).unwrap());
-    fs::write(task.workspace.join(".git/sitta-owner"), &legacy.owner_token).unwrap();
-    p.source = source;
-    let mut value = serde_json::to_value(legacy).unwrap();
-    value.as_object_mut().unwrap().remove("worktree");
-    p.store
-        .db
-        .execute(
-            "UPDATE git_workspaces SET data=?1 WHERE task_id=?2",
-            params![value.to_string(), task.id],
-        )
-        .unwrap();
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store
-        .db
-        .execute_batch(
-            "ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
-        )
-        .unwrap();
-    p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
-    p.store.db.pragma_update(None, "user_version", 6).unwrap();
-    let before = workspace_revision(&task.workspace).unwrap();
-    p.reopen();
-    assert_eq!(
-        p.store
-            .db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        36
-    );
-    assert!(p
-        .store
-        .git_workspace(task.id)
-        .unwrap()
-        .unwrap()
-        .worktree
-        .is_none());
-    assert!(p
-        .store
-        .recover_git_workspace(task.id)
-        .unwrap_err()
-        .to_string()
-        .contains("legacy snapshot"));
-    assert!(p.store.git_diff(task.id).is_err());
-    let id = running.id();
-    assert!(running.cancel(&mut p.store, proof(id)).is_err());
-    let stopped = p.store.command(id).unwrap();
-    assert_eq!(stopped.stop_requested, Some(Outcome::Cancelled));
-    assert_eq!(stopped.process.unwrap().phase, ProcessPhase::GroupStopped);
-    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
-    assert_eq!(p.create().state, TaskState::Ready);
-}
-
-#[test]
 fn chosen_base_and_task_branch_publish_only_task_changes() {
     let mut p = Project::new();
     let base = String::from_utf8(p.git(&["rev-parse", "HEAD"])).unwrap();
@@ -1545,54 +1447,6 @@ fn chosen_base_and_task_branch_publish_only_task_changes() {
     );
     assert_eq!(p.git(&["worktree", "list", "--porcelain"]), list);
     assert!(p.git(&["for-each-ref", "refs/sitta/"]).is_empty());
-}
-
-#[test]
-fn old_snapshot_worktrees_remain_readable_but_are_not_resumed() {
-    let mut p = Project::new();
-    let task = p.create();
-    let mut old = serde_json::to_value(p.store.git_workspace(task.id).unwrap().unwrap()).unwrap();
-    old["worktree"].as_object_mut().unwrap().remove("branch");
-    old["worktree"]["baseline_ref"] = "refs/sitta/worktrees/old/baseline".into();
-    old["baseline_commit"] = old["source_head"].clone();
-    old["source_revision"] = "old-fingerprint".into();
-    let raw = old.to_string();
-    p.store
-        .db
-        .execute(
-            "UPDATE git_workspaces SET data=?1 WHERE task_id=?2",
-            params![raw, task.id],
-        )
-        .unwrap();
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store
-        .db
-        .execute_batch(
-            "ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;",
-        )
-        .unwrap();
-    p.store.db.execute_batch("DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines;").unwrap();
-    p.store.db.pragma_update(None, "user_version", 7).unwrap();
-    let before = workspace_revision(&task.workspace).unwrap();
-    p.reopen();
-    assert_eq!(
-        p.store.git_workspace(task.id).unwrap().unwrap().directory,
-        task.workspace
-    );
-    assert!(p.store.recover_git_workspace(task.id).is_err());
-    assert!(p.store.git_diff(task.id).is_err());
-    assert!(RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err());
-    let saved: String = p
-        .store
-        .db
-        .query_row(
-            "SELECT data FROM git_workspaces WHERE task_id=?1",
-            [task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(saved, raw);
-    assert_eq!(workspace_revision(&task.workspace).unwrap(), before);
 }
 
 #[test]

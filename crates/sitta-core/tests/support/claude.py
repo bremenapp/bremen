@@ -40,7 +40,7 @@ effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else Non
 if session!='metadata':(state/'launch-effort').write_text(effort or '')
 native='--permission-prompt-tool' in sys.argv
 native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
-model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
@@ -259,6 +259,7 @@ for line in sys.stdin:
   reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
   if mode()=='queued-cancel':active=False
   if active:
-   if mode()=='cancel-file':tool()
+   if mode()=='cancel-file':
+    if not cancel_file_sent:cancel_file_sent=True;tool()
    else:complete(True)
  else:reply(i,{})

@@ -170,7 +170,6 @@ fn recover(
     let host = InteractiveHost {
         shared: shared.clone(),
         policy_revision: String::new(),
-        delegated_tools: false,
         input_request: None,
     };
     let mut detail = cleanup::recovered(&store, target)?;

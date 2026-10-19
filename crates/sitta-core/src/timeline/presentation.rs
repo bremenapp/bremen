@@ -167,7 +167,7 @@ pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<
     }))
 }
 
-pub(crate) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<AttemptChapter> {
+pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
     let id = a.id;
     let role = a
         .assignment
@@ -194,34 +194,30 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt, version: i64) -> Result<Atte
         handoff: None,
     };
     let mut rejected_for_response = false;
-    if version >= 24 {
-        // At most the latest assignment and transition, using the partial index.
-        for kind in ["assignment", "transition"] {
-            let raw: Option<String> = db.query_row("SELECT data FROM timeline_entries INDEXED BY timeline_chapters WHERE task_id=?1 AND json_extract(data,'$.source.attempt_id')=?2 AND json_extract(data,'$.payload.kind') IN ('assignment','transition') AND json_extract(data,'$.payload.kind')=?3 ORDER BY seq DESC LIMIT 1", params![a.task_id,id,kind], |r| r.get(0)).optional()?;
-            if let Some(raw) = raw {
-                let e: TimelineEntry = decode(raw)?;
-                match e.payload {
-                    Some(TimelinePayload::Assignment { planned_work }) => {
-                        c.planned_work = planned_work
-                    }
-                    Some(TimelinePayload::Transition {
-                        end_reason,
-                        assessment,
-                        handoff,
-                        planned_work,
-                    }) => {
-                        // A rejected execution can end as Failed while its
-                        // confirmed limit boundary asks for a user response.
-                        // An accepted question does not override a later failure.
-                        rejected_for_response = e.kind == TimelineKind::Error
-                            && end_reason == AttemptEndReason::AwaitingResponse;
-                        c.planned_work = planned_work.or(c.planned_work);
-                        c.end_reason = a.ended_ms.map(|_| end_reason);
-                        c.assessment = assessment;
-                        c.handoff = handoff;
-                    }
-                    _ => {}
+    // At most the latest assignment and transition, using the partial index.
+    for kind in ["assignment", "transition"] {
+        let raw: Option<String> = db.query_row("SELECT data FROM timeline_entries INDEXED BY timeline_chapters WHERE task_id=?1 AND json_extract(data,'$.source.attempt_id')=?2 AND json_extract(data,'$.payload.kind') IN ('assignment','transition') AND json_extract(data,'$.payload.kind')=?3 ORDER BY seq DESC LIMIT 1", params![a.task_id,id,kind], |r| r.get(0)).optional()?;
+        if let Some(raw) = raw {
+            let e: TimelineEntry = decode(raw)?;
+            match e.payload {
+                Some(TimelinePayload::Assignment { planned_work }) => c.planned_work = planned_work,
+                Some(TimelinePayload::Transition {
+                    end_reason,
+                    assessment,
+                    handoff,
+                    planned_work,
+                }) => {
+                    // A rejected execution can end as Failed while its
+                    // confirmed limit boundary asks for a user response.
+                    // An accepted question does not override a later failure.
+                    rejected_for_response = e.kind == TimelineKind::Error
+                        && end_reason == AttemptEndReason::AwaitingResponse;
+                    c.planned_work = planned_work.or(c.planned_work);
+                    c.end_reason = a.ended_ms.map(|_| end_reason);
+                    c.assessment = assessment;
+                    c.handoff = handoff;
                 }
+                _ => {}
             }
         }
     }
@@ -255,9 +251,6 @@ fn tail(db: &Connection, id: i64, stream: &str) -> Result<CheckOutput> {
 pub(super) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
     let run: CommandRun =
         decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)?;
-    if run.publication.is_some() {
-        return Ok(None);
-    }
     let after_attempt_id = match run.after_attempt_id {
         Some(id) => Some(id),
         None => {
@@ -304,7 +297,6 @@ pub(super) fn page_facts(
     db: &Connection,
     task: i64,
     entries: &[TimelineEntry],
-    version: i64,
 ) -> Result<(
     Vec<AttemptChapter>,
     Vec<TimelineCheck>,
@@ -365,60 +357,40 @@ pub(super) fn page_facts(
             )
             .optional()?;
         if let Some(raw) = raw {
-            chapters.push(chapter(db, &decode(raw)?, version)?);
+            chapters.push(chapter(db, &decode(raw)?)?);
         }
     }
     let mut receipts = Vec::new();
-    if version >= 15 {
-        for id in messages {
-            let (status, delivery, at, attempt, text, deleted): (
-                String,
-                Option<String>,
-                Option<i64>,
-                Option<i64>,
-                Option<String>,
-                bool,
-            ) = if version >= 33 {
-                db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?
-            } else if version >= 24 {
-                db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,None,false)))?
-            } else {
-                (
-                    db.query_row(
-                        "SELECT status FROM user_messages WHERE task_id=?1 AND id=?2",
-                        params![task, id],
-                        |r| r.get(0),
-                    )?,
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
-            };
-            let state = if status == "cancelled" {
-                Some(MessageDeliveryState::Cancelled)
-            } else {
-                match delivery.as_deref() {
-                    Some("pending") => Some(MessageDeliveryState::Pending),
-                    Some("delivered") => Some(MessageDeliveryState::Delivered),
-                    Some("handled") => Some(MessageDeliveryState::Handled),
-                    _ => None,
-                }
-            };
-            receipts.push(MessageDelivery {
-                text,
-                deleted,
-                editable: version >= 33
-                    && matches!(status.as_str(), "pending" | "applied")
-                    && delivery.as_deref() == Some("pending")
-                    && !deleted,
-                message_id: id,
-                state,
-                delivered_ms: at,
-                attempt_id: attempt,
-            });
-        }
+    for id in messages {
+        let (status, delivery, at, attempt, text, deleted): (
+            String,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            bool,
+        ) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
+        let state = if status == "cancelled" {
+            Some(MessageDeliveryState::Cancelled)
+        } else {
+            match delivery.as_deref() {
+                Some("pending") => Some(MessageDeliveryState::Pending),
+                Some("delivered") => Some(MessageDeliveryState::Delivered),
+                Some("handled") => Some(MessageDeliveryState::Handled),
+                _ => None,
+            }
+        };
+        receipts.push(MessageDelivery {
+            text,
+            deleted,
+            editable: matches!(status.as_str(), "pending" | "applied")
+                && delivery.as_deref() == Some("pending")
+                && !deleted,
+            message_id: id,
+            state,
+            delivered_ms: at,
+            attempt_id: attempt,
+        });
     }
     Ok((chapters, checks, receipts))
 }
@@ -591,7 +563,7 @@ pub(crate) fn check_handoff(
     let Some(attempt) = check.after_attempt_id else {
         return Ok(());
     };
-    let previous = chapter(db, &store::attempt(db, attempt)?, 24)?;
+    let previous = chapter(db, &store::attempt(db, attempt)?)?;
     let mut e = entry(
         TimelineKind::Handoff,
         if failed {

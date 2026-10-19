@@ -1164,7 +1164,6 @@ fn cancelled_command_with_owned_cleanup_releases_the_workspace() -> Result<()> {
         }
     }
     let mut p = Project::new()?;
-    p.use_legacy_cleanup()?;
     fs::write(p.workspace.join("api.py"), GOOD)?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let review = request(
@@ -1201,45 +1200,6 @@ fn cancelled_command_with_owned_cleanup_releases_the_workspace() -> Result<()> {
     assert_eq!(
         p.store.commands(p.task.id)?[0].outcome,
         Some(Outcome::Cancelled)
-    );
-    Ok(())
-}
-
-#[test]
-fn v9_upgrade_preserves_existing_records_and_does_not_start_work() -> Result<()> {
-    let mut p = Project::new()?;
-    p.store.reconcile_workspace(
-        p.task.id,
-        Progress {
-            completed: vec!["saved before upgrade".into()],
-            ..Progress::default()
-        },
-    )?;
-    let db = rusqlite::Connection::open(&p.db)?;
-    let before: String = db.query_row(
-        "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-        [p.task.id],
-        |r| r.get(0),
-    )?;
-    let team = p.store.default_team()?;
-    p.materialize_legacy_teams()?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE orchestrations; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=9;")?;
-    p.reopen()?;
-    let after: String = db.query_row(
-        "SELECT data FROM checkpoints WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-        [p.task.id],
-        |r| r.get(0),
-    )?;
-    assert_eq!(before, after);
-    assert_eq!(p.store.default_team()?.reference.id, team.reference.id);
-    assert_eq!(p.store.execution_snapshot(team.reference)?, team);
-    assert_eq!(p.store.task(p.task.id)?.team, Some(team.reference));
-    assert!(p.store.workflow(p.task.id)?.is_none());
-    assert!(p.store.report(p.task.id)?.attempts.is_empty());
-    assert!(p.store.commands(p.task.id)?.is_empty());
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        36
     );
     Ok(())
 }
@@ -1933,8 +1893,7 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
 }
 
 #[test]
-fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_and_replanning(
-) -> Result<()> {
+fn unresolved_team_settings_require_explicit_configuration() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let first = request(
@@ -1945,59 +1904,7 @@ fn unresolved_team_settings_and_legacy_workflows_require_explicit_configuration_
     );
     assert!(p.store.start_workflow(p.task.id, first.clone()).is_err());
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
-    start(&mut p, first.clone(), &[])?;
-    let original_team = p.store.task(p.task.id)?.team.unwrap();
-    let db = rusqlite::Connection::open(&p.db)?;
-    p.materialize_legacy_teams()?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; UPDATE orchestrations SET data=json_remove(data,'$.contract'); DROP TABLE agent_tools; DROP TABLE task_plans; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=11;")?;
-    let before: String = db.query_row(
-        "SELECT data FROM orchestrations WHERE task_id=?1",
-        [p.task.id],
-        |r| r.get(0),
-    )?;
-    p.reopen()?;
-    assert_eq!(p.store.task(p.task.id)?.team, Some(original_team));
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 0);
-    assert!(models.advance(&mut p, &mut Host::new()).is_err());
-    assert_eq!(
-        db.query_row(
-            "SELECT data FROM orchestrations WHERE task_id=?1",
-            [p.task.id],
-            |r| r.get::<_, String>(0)
-        )?,
-        before
-    );
-    assert!(p.store.report(p.task.id)?.attempts.is_empty());
-    p.store
-        .replan_workflow(p.task.id, first, "explicitly adopt role responsibilities")?;
-    let pinned = p.store.execution_snapshot(original_team)?;
-    let from_team =
-        flow::ModelRequest::configured(&pinned, "orchestrator", None, "inspect", "saved settings")?;
-    assert_eq!(
-        from_team.model,
-        p.store.workflow(p.task.id)?.unwrap().source.model
-    );
-    assert_eq!(
-        from_team.effort,
-        p.store.workflow(p.task.id)?.unwrap().source.effort
-    );
-    response(
-        &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Ask {
-                options: Vec::new(),
-                question: "Which endpoint?".into(),
-            },
-        ),
-        None,
-    )?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput("Which endpoint?".into())
-    );
-    assert_eq!(p.store.workflow(p.task.id)?.unwrap().contract, 3);
+    start(&mut p, first, &[])?;
     Ok(())
 }
 
@@ -2082,7 +1989,6 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
         sitta_core::codex::CodexAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
     assert_eq!(state.turns_started, 2);
     assert_eq!(report.attempts[0].submitted_turns, Some(2));
-    assert!(state.native_tools);
     assert!(report.attempts[0]
         .attempt
         .stop
@@ -2297,7 +2203,6 @@ fn native_continuation_preserves_owned_cleanup_at_the_handoff() -> Result<()> {
             (false, true, false),
         ] {
             let mut p = Project::new()?;
-            p.use_legacy_cleanup()?;
             let models = setup(&mut p, &[which])?;
             let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
             start(&mut p, first.clone(), &[])?;
@@ -2425,7 +2330,6 @@ fn message_between_native_turns_settles_owned_execution_before_closing() -> Resu
         .chain([(Provider::Codex, true)])
     {
         let mut p = Project::new()?;
-        p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first.clone(), &[])?;
@@ -2681,7 +2585,6 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
 
             id: "security".into(),
             name: "Security".into(),
-            kind: None,
             required: true,
             instructions: "Inspect security independently".into(),
             execution: ExecutionOverrides::default(),
@@ -4342,7 +4245,6 @@ fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
             }
         }
         let mut p = Project::new()?;
-        p.use_legacy_cleanup()?;
         let models = setup(&mut p, &[Provider::Codex])?;
         let first = request(
             &models.catalog,
@@ -4556,200 +4458,6 @@ fn another_limited_model_asks_again_and_stop_never_runs_a_candidate() -> Result<
     );
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     assert!(p.store.limit_question(p.task.id)?.is_none());
-    Ok(())
-}
-
-#[test]
-fn v18_workflows_keep_executed_models_but_retire_unexecuted_fallback_proposals() -> Result<()> {
-    for dispatched in [false, true] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
-        let first = request(
-            &models.catalog,
-            Provider::Codex,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        start(&mut p, first.clone(), &[])?;
-        let replacement = request(
-            &models.catalog,
-            Provider::Gemini,
-            "orchestrator",
-            flow::Purpose::Work,
-        );
-        if dispatched {
-            p.mode(Provider::Codex, "quota-high")?;
-            models.advance(&mut p, &mut Host::new())?;
-            let revision = p.store.workflow(p.task.id)?.unwrap().revision;
-            p.store.answer_limit(
-                p.task.id,
-                revision,
-                LimitChoice::Switch {
-                    effort: Some(replacement.effort.clone()),
-                    model: replacement.model.clone(),
-                },
-            )?;
-            response(
-                &p,
-                Provider::Gemini,
-                &decision(
-                    &p,
-                    flow::Action::Complete {
-                        assessment: Assessment {
-                            summary: "Done".into(),
-                            evidence: "Read fixture".into(),
-                            limitations: vec![],
-                        },
-                    },
-                ),
-                None,
-            )?;
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Advanced
-            );
-        }
-        let db = rusqlite::Connection::open(&p.db)?;
-        let mut value = serde_json::to_value(p.store.workflow(p.task.id)?.unwrap())?;
-        if dispatched {
-            value["source"]["fallback"] = json!("legacy");
-            // v18 kept the original planning request when its fallback ran.
-            value["orchestration_request"] = serde_json::to_value(&first)?;
-            value["orchestration_request"]["fallback"] = serde_json::Value::Null;
-        } else {
-            value["action"]["request"] = serde_json::to_value(&replacement)?;
-            value["action"]["request"]["fallback"] = json!("legacy");
-            value["action"]["request"]["alternatives"] = json!([]);
-            value["source"]["fallback"] = serde_json::Value::Null;
-        }
-        let raw = value.to_string();
-        db.execute(
-            "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
-            rusqlite::params![p.task.id, raw],
-        )?;
-        p.materialize_legacy_teams()?;
-        db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
-        p.reopen()?;
-        assert_eq!(
-            db.query_row(
-                "SELECT data FROM orchestrations WHERE task_id=?1",
-                [p.task.id],
-                |r| r.get::<_, String>(0)
-            )?,
-            raw
-        );
-        let flow = p.store.workflow(p.task.id)?.unwrap();
-        if dispatched {
-            assert_eq!(flow.source.model, replacement.model);
-            assert_eq!(p.store.task_model_changes(p.task.id)?.len(), 1);
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Completed
-            );
-            p.store
-                .send_message(p.task.id, "after-upgrade", "Explain the result")?;
-            response(
-                &p,
-                Provider::Gemini,
-                &serde_json::to_string(&flow::Decision {
-                    next_instruction: None,
-                    notes: vec![],
-                    pull_request: None,
-                    response: Some("Completed result explained".into()),
-                    plan: None,
-                    contribution: None,
-                    progress: Progress::default(),
-                    action: flow::Action::Reply,
-                })?,
-                None,
-            )?;
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Advanced
-            );
-            assert_eq!(
-                models.advance(&mut p, &mut Host::new())?,
-                flow::Status::Completed
-            );
-            assert_eq!(
-                p.store
-                    .workflow(p.task.id)?
-                    .unwrap()
-                    .orchestration_request
-                    .unwrap()
-                    .model,
-                replacement.model
-            );
-        } else {
-            let flow::Action::Model { request } = flow.action else {
-                panic!("missing action")
-            };
-            assert_eq!(request.model, first.model);
-            assert!(p.store.task_model_changes(p.task.id)?.is_empty());
-            assert!(p.store.report(p.task.id)?.attempts.is_empty());
-        }
-        let mut obsolete = serde_json::to_value(&replacement)?;
-        obsolete["fallback"] = json!("legacy");
-        assert!(serde_json::from_value::<flow::ModelRequest>(obsolete).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn v18_unexecuted_fallback_with_unresolved_primary_remains_readable_without_authorizing_it(
-) -> Result<()> {
-    let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Codex])?;
-    let first = request(
-        &models.catalog,
-        Provider::Codex,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
-    start(&mut p, first.clone(), &[])?;
-    let team = p.store.task(p.task.id)?.team.unwrap();
-    let mut config = p.store.execution_snapshot(team)?.config;
-    config.preferences = ExecutionPreferences::default();
-    for role in &mut config.roles {
-        role.execution = ExecutionOverrides::default();
-    }
-    let db = rusqlite::Connection::open(&p.db)?;
-    let mut legacy_team = serde_json::to_value(config)?;
-    legacy_team["fallbacks"] = json!([{"id":"explicit", "model":first.model, "effort":Preference::Fixed(first.effort.clone())}]);
-    db.execute(
-        "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-        rusqlite::params![team.id, team.revision, legacy_team.to_string()],
-    )?;
-    let mut workflow = serde_json::to_value(p.store.workflow(p.task.id)?.unwrap())?;
-    workflow["source"]["fallback"] = json!("explicit");
-    workflow["orchestration_request"]["fallback"] = json!("explicit");
-    workflow["action"]["request"]["fallback"] = json!("explicit");
-    let raw = workflow.to_string();
-    db.execute(
-        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
-        rusqlite::params![p.task.id, raw],
-    )?;
-    p.materialize_legacy_teams()?;
-    db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; ALTER TABLE teams DROP COLUMN ad_hoc; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=18;")?;
-    p.reopen()?;
-    let restored = p
-        .store
-        .workflow(p.task.id)?
-        .expect("historical workflow missing");
-    assert_eq!(restored.source.model, first.model);
-    assert!(p.store.task_model_changes(p.task.id)?.is_empty());
-    assert_eq!(
-        db.query_row(
-            "SELECT data FROM orchestrations WHERE task_id=?1",
-            [p.task.id],
-            |r| r.get::<_, String>(0)
-        )?,
-        raw
-    );
-    assert!(models
-        .advance(&mut p, &mut Host::new())
-        .is_ok_and(|status| matches!(status, flow::Status::Paused(_))));
-    assert!(p.store.report(p.task.id)?.attempts.is_empty());
     Ok(())
 }
 

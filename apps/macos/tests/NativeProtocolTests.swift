@@ -24,7 +24,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
       "recovery", "recovery_detail", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
-      "publication", "limit_question", "waiting_until", "task_plan", "native_plan",
+      "limit_question", "waiting_until", "task_plan", "native_plan",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
     }
@@ -576,8 +576,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(Set(roleSymbols) == Set(RoleSymbol.allCases))
     precondition(updatedRole.definition.symbol == .eye)
     precondition(createdTeam.config.roles[0].symbol == .eye)
-    precondition(createdTeam.config.permission_contract == .perCall)
-    precondition(createdTeam.config.roles[0].kind == nil)
     precondition(createdTeam.config.roles[0].execution == nil)
     precondition(inheritedTeam.config.roles[0].definition == updatedRole.reference)
     precondition(updatedRole.definition.effort == .level("low"))

@@ -235,32 +235,3 @@ impl Store {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[test]
-fn v34_adds_account_names_without_backfilling_old_tasks() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let path = root.path().join("tasks.sqlite");
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir(&workspace)?;
-    let mut store = Store::open(&path)?;
-    let task = store.create_task("Historical task", &workspace)?;
-    store.db.execute_batch(
-        "DROP TABLE task_account_labels; DROP TABLE account_labels; PRAGMA user_version=33;",
-    )?;
-    drop(store);
-    let store = Store::open(&path)?;
-    assert_eq!(
-        store
-            .db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-        36
-    );
-    assert!(store.report(task.id)?.account_labels.is_empty());
-    assert!(!store
-        .db
-        .prepare("SELECT * FROM chat_workspaces")?
-        .exists([])?);
-    store.set_account_labels(&[])?;
-    Ok(())
-}

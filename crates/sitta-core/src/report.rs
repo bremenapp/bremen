@@ -9,8 +9,8 @@ use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS task_report_revisions(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,revision INTEGER NOT NULL);")?;
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE task_report_revisions(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,revision INTEGER NOT NULL);")?;
     // Keep invalidation in the same transaction as every contributing record,
     // including writes from other connections and removal during cleanup.
     for (table, owner, update) in [
@@ -33,14 +33,13 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
             let previous = if operation == "UPDATE" {
                 format!("INSERT INTO task_report_revisions(task_id,revision) SELECT {old_owner},1 WHERE {old_owner} IS NOT NULL AND {old_owner} IS NOT {owner} ON CONFLICT(task_id) DO UPDATE SET revision=revision+1;")
             } else { String::new() };
-            db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS report_{table}_{operation} AFTER {operation} ON {table}{condition} BEGIN
+            db.execute_batch(&format!("CREATE TRIGGER report_{table}_{operation} AFTER {operation} ON {table}{condition} BEGIN
                 INSERT INTO task_report_revisions(task_id,revision) SELECT {owner},1 WHERE {owner} IS NOT NULL
                 ON CONFLICT(task_id) DO UPDATE SET revision=revision+1;
                 {previous}
                 END;"))?;
         }
     }
-    db.pragma_update(None, "user_version", 35)?;
     Ok(())
 }
 
@@ -330,41 +329,6 @@ mod tests {
             .unwrap()
             .account_labels
             .is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn version_34_reports_survive_migration_and_initialize_revisions() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("tasks.sqlite");
-        let workspace = root.path().join("workspace");
-        std::fs::create_dir(&workspace)?;
-        let mut store = Store::open(&path)?;
-        let task = store.create_task("migration fixture", &workspace)?;
-        store.db.execute("INSERT INTO task_account_labels VALUES(?1,'fixture','account','subscription','Preserved')", [task.id])?;
-        let before = serde_json::to_value(store.report(task.id)?)?;
-        let names: Vec<String> = store
-            .db
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'report_%'",
-            )?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for name in names {
-            store.db.execute_batch(&format!("DROP TRIGGER {name}"))?;
-        }
-        store
-            .db
-            .execute_batch("DROP TABLE task_report_revisions; PRAGMA user_version=34;")?;
-        drop(store);
-        let store = Store::open(&path)?;
-        let (revision, report) = store.report_update(task.id, None)?;
-        assert_eq!(serde_json::to_value(report.unwrap())?, before);
-        assert!(store.report_update(task.id, Some(revision))?.1.is_none());
-        store
-            .db
-            .execute("UPDATE tasks SET request='changed' WHERE id=?1", [task.id])?;
-        assert!(store.report_update(task.id, Some(revision))?.1.is_some());
         Ok(())
     }
 }

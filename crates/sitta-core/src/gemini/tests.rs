@@ -1,5 +1,3 @@
-// These tests retain the legacy file-tool compatibility contract.
-#![allow(deprecated)]
 use super::*;
 use std::{fs, process::Command};
 
@@ -75,7 +73,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
             "fixture",
         )
         .unwrap();
-    assert!(GeminiAttempt::connect(&mut store, attempt.id, &discovery).is_err());
+    assert!(GeminiAttempt::connect_native(&mut store, attempt.id, &discovery).is_err());
     assert!(store.process(attempt.id).unwrap().is_none());
 }
 
@@ -161,13 +159,11 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let attempt = store
             .start_attempt(task.id, a, &p, &discovery.quota.observations, "fixture")
             .unwrap();
-        for native in [false, true] {
-            let error = GeminiAttempt::connect_mode(&mut store, attempt.id, &discovery, native)
-                .err()
-                .expect("unadvertised speed must fail");
-            assert!(error.to_string().contains("speed"), "{error:#}");
-            assert!(store.process(attempt.id).unwrap().is_none());
-        }
+        let error = GeminiAttempt::connect_native(&mut store, attempt.id, &discovery)
+            .err()
+            .expect("unadvertised speed must fail");
+        assert!(error.to_string().contains("speed"), "{error:#}");
+        assert!(store.process(attempt.id).unwrap().is_none());
     }
 }
 
@@ -346,145 +342,12 @@ fn sandbox_blocks_workspace_and_settings_writes_and_child_commands() {
         "allowed"
     );
 }
-#[test]
-#[ignore = "requires SITTA_GEMINI_BIN and SITTA_GEMINI_MODEL; uses a real Antigravity subscription"]
-fn live_subscription_edit_reuse_and_cancel() {
-    let executable = PathBuf::from(
-        std::env::var_os("SITTA_GEMINI_BIN").expect("set SITTA_GEMINI_BIN explicitly"),
-    );
-    let model_name =
-        std::env::var("SITTA_GEMINI_MODEL").expect("set SITTA_GEMINI_MODEL explicitly");
-    let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().join("workspace");
-    fs::create_dir(&workspace).unwrap();
-    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-    let admit = |store: &mut Store, d: &GeminiDiscovery, request: &str| {
-        let task = store.create_task(request, &workspace).unwrap();
-        let mut a = assignment();
-        a.model.account = d.account.clone();
-        a.model.model = model_name.clone();
-        let attempt = store
-            .start_attempt(
-                task.id,
-                a.clone(),
-                &policy(&a),
-                &d.quota.observations,
-                "explicit live integration test",
-            )
-            .unwrap();
-        (task, attempt)
-    };
-    let wait_turn = |session: &mut GeminiAttempt, store: &mut Store| {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            assert!(Instant::now() < deadline, "live test deadline reached");
-            if let Some(GeminiEvent::Turn {
-                needs_continuation,
-                status,
-                ..
-            }) = session.next_event(store, Duration::from_secs(1)).unwrap()
-            {
-                if needs_continuation {
-                    session.continue_turn(store).unwrap();
-                } else {
-                    assert_ne!(status, TurnStatus::Running);
-                    break;
-                }
-            }
-        }
-    };
-    eprintln!("live: discover Gemini subscription");
-    let discovery = GeminiDiscovery::read(&mut store, &executable).unwrap();
-    eprintln!(
-        "live: {} models, {}% weekly used",
-        discovery.models.len(),
-        discovery.quota.observations[0].used_percent
-    );
-    let (task, attempt) = admit(
-        &mut store,
-        &discovery,
-        "Create and extend arithmetic functions",
-    );
-    let mut session = GeminiAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
-    let pid = session.running.as_ref().unwrap().record().leader.clone();
-    for prompt in [
-        "Use the structured file action proposal to create arithmetic.py containing exactly def add(a, b): return a + b, formatted as normal Python. No commands, tests or other files. Call finish directly.",
-        "Read arithmetic.py through a structured sitta_read_file action. Then use its returned hash in a sitta_write_file action to add subtract(a, b), returning a - b. Keep add unchanged. No commands or other files. Call finish directly."
-    ] {
-        eprintln!("live: start edit");session.start_turn(&mut store,prompt).unwrap();wait_turn(&mut session,&mut store);assert_eq!(session.state.turn_status,Some(TurnStatus::Completed));
-    }
-    assert_eq!(session.running.as_ref().unwrap().record().leader, pid);
-    assert!(session.close(&mut store).unwrap().confirmed());
-    let check = r#"import ast; from pathlib import Path; expected = 'def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n'; assert ast.dump(ast.parse(Path('arithmetic.py').read_text())) == ast.dump(ast.parse(expected))"#;
-    let checked = Command::new("/usr/bin/python3")
-        .args(["-I", "-c", check])
-        .current_dir(&workspace)
-        .status()
-        .unwrap();
-    assert!(checked.success());
-    let cp = store.handoff(task.id).unwrap().checkpoint.unwrap();
-    let v = store
-        .record_verification(
-            task.id,
-            Verification {
-                assessment: None,
-                checkpoint_id: cp.id,
-                workspace_revision: cp.workspace_revision,
-                verifier: "independent AST comparison".into(),
-                checks: vec![CheckResult {
-                    command: vec![
-                        "/usr/bin/python3".into(),
-                        "-I".into(),
-                        "-c".into(),
-                        check.into(),
-                    ],
-                    exit_code: checked.code().unwrap(),
-                }],
-            },
-        )
-        .unwrap();
-    store.complete_task(task.id, v).unwrap();
-    let report = store.report(task.id).unwrap();
-    assert_eq!(report.attempts[0].usage.len(), 1);
-    assert!(!report.tokens[0].tokens.incomplete);
-    eprintln!(
-        "live completed: {}",
-        json!({"state":report.task.state,"same_process":true,"turns":session.state.turns_started,"tokens":report.tokens,"meters":report.attempts[0].usage})
-    );
-    eprintln!("live: cancel active turn");
-    let discovery = GeminiDiscovery::read(&mut store, &executable).unwrap();
-    let (task, attempt) = admit(&mut store, &discovery, "Verify active cancellation");
-    let mut session = GeminiAttempt::connect(&mut store, attempt.id, &discovery).unwrap();
-    session.start_turn(&mut store,"Explain addition and subtraction in 30 short sentences in the summary. Do not request file actions. Finish with an empty actions array.").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        assert!(Instant::now() < deadline, "live response did not begin");
-        if matches!(
-            session
-                .next_event(&mut store, Duration::from_millis(100))
-                .unwrap(),
-            Some(GeminiEvent::Text(_))
-        ) {
-            break;
-        }
-    }
-    assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
-    session.interrupt(&mut store, Outcome::Cancelled).unwrap();
-    wait_turn(&mut session, &mut store);
-    assert!(session.close(&mut store).unwrap().confirmed());
-    let report = store.report(task.id).unwrap();
-    assert_eq!(report.task.state, TaskState::Interrupted);
-    eprintln!(
-        "live cancelled: {}",
-        json!({"state":report.task.state,"tokens":report.tokens,"meters":report.attempts[0].usage})
-    );
-}
-
 struct SessionFixture {
     _root: tempfile::TempDir,
     store: Store,
     task: Task,
     session: GeminiAttempt,
+    socket: PathBuf,
 }
 impl SessionFixture {
     fn new() -> Self {
@@ -493,7 +356,9 @@ impl SessionFixture {
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let task = store.create_task("protocol fixture", &workspace).unwrap();
-        let a = assignment();
+        // The echo peer keeps no conversation database, so nothing is saved on close.
+        let mut a = assignment();
+        a.writes_workspace = false;
         let p = policy(&a);
         let q = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
         let attempt = store
@@ -529,8 +394,7 @@ impl SessionFixture {
             usage_current: false,
             isolation_verified: true,
             protocol_failed: false,
-            native_tools: false,
-            turn_id: None,
+            turn_id: Some(format!("fixture-session:{}:1", attempt.id)),
             fully_idle: false,
             settled_turn: None,
             deferred_turns: Vec::new(),
@@ -543,6 +407,7 @@ impl SessionFixture {
         store
             .activate_provider_turn(attempt.id, &state, &p, &state.quota.observations, || Ok(()))
             .unwrap();
+        let socket = root.path().join("g");
         let session = GeminiAttempt {
             running: Some(running),
             wire,
@@ -551,9 +416,8 @@ impl SessionFixture {
             policy: p,
             state,
             events: VecDeque::new(),
-            continuation: None,
             transcript: transcript::Transcript::default(),
-            native: None,
+            native: native::NativeState::new(bridge::Bridge::bind(&socket).unwrap()),
             usage_baseline: None,
         };
         Self {
@@ -561,7 +425,46 @@ impl SessionFixture {
             store,
             task,
             session,
+            socket,
         }
+    }
+    /// The gate script's Stop hook for the running turn: the peer runs no tools.
+    fn stop_hook(&mut self) {
+        use std::io::{Read, Write};
+        let brain = self
+            .session
+            .profile
+            .root
+            .join("antigravity-cli/brain/fixture-session");
+        let hook = json!({"conversationId":"fixture-session","modelName":self.session.assignment.model.model,
+            "workspacePaths":[self.session.profile.cwd],"artifactDirectoryPath":brain,
+            "transcriptPath":brain.join(".system_generated/logs/transcript_full.jsonl"),
+            "executionNum":0,"fullyIdle":true,"terminationReason":"TERMINAL_STEP_TYPE"});
+        let mut peer = std::os::unix::net::UnixStream::connect(&self.socket).unwrap();
+        peer.write_all(hook.to_string().as_bytes()).unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.session.native.stop_seen {
+            assert!(Instant::now() < deadline, "the stop hook was not observed");
+            self.session
+                .next_event(&mut self.store, Duration::from_millis(20))
+                .unwrap();
+        }
+        let mut reply = Vec::new();
+        peer.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, bridge::STOP);
+    }
+    fn confirm(&mut self) {
+        let receipt = AgentStop {
+            scope: crate::StopScope::OwnedProcesses,
+            attempt_id: self.session.state.attempt_id,
+            turn_id: self.session.state.turn_id.clone().unwrap(),
+            external_writers_stopped: false,
+            detail: "the fixture peer starts no tools or processes".into(),
+        };
+        self.session
+            .confirm_native_stop(&mut self.store, &receipt)
+            .unwrap();
     }
     fn send(&mut self, value: Value) -> Result<()> {
         self.session.wire.send(&value)?;
@@ -585,9 +488,16 @@ impl SessionFixture {
         v
     }
     fn next_turn(&mut self) {
+        self.session.native.clear_turn().unwrap();
         self.session.state.turn_status = Some(TurnStatus::Running);
         self.session.state.turns_started += 1;
         self.session.state.usage_current = false;
+        self.session.state.fully_idle = false;
+        self.session.state.settled_turn = None;
+        self.session.state.turn_id = Some(format!(
+            "fixture-session:{}:{}",
+            self.session.state.attempt_id, self.session.state.turns_started
+        ));
         self.store
             .activate_provider_turn(
                 self.session.state.attempt_id,
@@ -603,9 +513,12 @@ impl SessionFixture {
 fn results_replace_one_cumulative_meter_and_missing_last_usage_stays_incomplete() {
     for complete in [true, false] {
         let mut p = SessionFixture::new();
+        p.stop_hook();
         p.send(SessionFixture::result(1, true)).unwrap();
         p.next_turn();
+        p.stop_hook();
         p.send(SessionFixture::result(2, complete)).unwrap();
+        p.confirm();
         assert!(p.session.close(&mut p.store).unwrap().confirmed());
         let report = p.store.report(p.task.id).unwrap();
         assert_eq!(report.attempts[0].usage.len(), 1);
@@ -643,32 +556,18 @@ fn foreign_session_native_tools_and_regressing_counters_keep_ownership() {
     }
 }
 #[test]
-fn cancellation_blocks_late_file_proposals_and_retains_incomplete_usage() {
+fn finish_tool_progress_is_data_and_completes_the_turn() {
     let mut p = SessionFixture::new();
-    p.store
-        .request_stop(p.session.state.attempt_id, Outcome::Cancelled)
-        .unwrap();
-    let mut v = SessionFixture::result(1, false);
-    v["result"]["structured_output"]["actions"] = json!([{"name":"sitta_write_file","path":"late.txt","content":"late","expected_sha256":null}]);
-    p.send(v).unwrap();
-    assert!(!p.task.workspace.join("late.txt").exists());
-    assert!(p.session.close(&mut p.store).unwrap().confirmed());
-    let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.task.state, TaskState::Interrupted);
-    assert!(report.tokens[0].tokens.incomplete);
-}
-
-#[test]
-fn finish_tool_progress_is_data_and_quota_stop_after_result_allows_handoff() {
-    let mut p = SessionFixture::new();
-    p.session.handle(&mut p.store,json!({"event":"step_update","step_update":{"conversation_id":"fixture-session","step_type":"tool","state":"ACTIVE","tool_name":"finish","tool_info":{"name":"finish","parameters":{"actions":[]}}}})).unwrap();
-    assert_eq!(p.session.state.turn_status, Some(TurnStatus::Running));
+    for state in ["ACTIVE", "DONE"] {
+        p.session.handle(&mut p.store,json!({"event":"step_update","step_update":{"conversation_id":"fixture-session","step_index":0,"step_type":"tool","state":state,"tool_name":"finish","tool_info":{"name":"finish","parameters":{"actions":[]}}}})).unwrap();
+        assert_eq!(p.session.state.turn_status, Some(TurnStatus::Running));
+    }
+    p.stop_hook();
     p.send(SessionFixture::result(1, true)).unwrap();
-    p.session.state.quota.observations[0].used_percent = 90.;
-    p.session.stop_for_quota(&mut p.store).unwrap();
+    p.confirm();
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
+    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Succeeded));
     assert!(!report.tokens[0].tokens.incomplete);
 }
 
@@ -814,122 +713,6 @@ fn an_unsupported_window_without_reset_blocks_only_its_read() {
         .unwrap();
 }
 #[test]
-fn failed_cancel_preserves_file_results_until_persistence_succeeds() {
-    let mut p = SessionFixture::new();
-    p.send(SessionFixture::result(1, true)).unwrap();
-    p.session.continuation = Some("saved file result".into());
-    p.store.db.execute_batch("CREATE TRIGGER fail_stop BEFORE UPDATE ON attempts BEGIN SELECT RAISE(FAIL, 'simulated storage error'); END;").unwrap();
-    assert!(p
-        .session
-        .interrupt(&mut p.store, Outcome::Cancelled)
-        .is_err());
-    assert_eq!(p.session.continuation.as_deref(), Some("saved file result"));
-    assert!(p
-        .store
-        .attempt(p.session.state.attempt_id)
-        .unwrap()
-        .stop_requested
-        .is_none());
-    assert!(p.session.close(&mut p.store).is_err());
-    p.store.db.execute_batch("DROP TRIGGER fail_stop").unwrap();
-    p.session
-        .interrupt(&mut p.store, Outcome::Cancelled)
-        .unwrap();
-    assert!(p.session.continuation.is_none());
-    assert!(p.session.close(&mut p.store).unwrap().confirmed());
-    assert_eq!(
-        p.store.report(p.task.id).unwrap().attempts[0]
-            .attempt
-            .outcome,
-        Some(Outcome::Cancelled)
-    );
-}
-#[test]
-fn separate_metadata_failure_preserves_completed_execution_for_fallback() {
-    let mut p = SessionFixture::new();
-    let mut value = SessionFixture::result(1, true);
-    value["result"]["structured_output"]["actions"] =
-        json!([{"name":"sitta_read_file","path":"file.txt","content":null,"expected_sha256":null}]);
-    // The fixture executable cannot service metadata; the execution receipt is valid.
-    p.send(value).unwrap();
-    assert!(!p.session.state.protocol_failed);
-    assert!(p.session.close(&mut p.store).unwrap().confirmed());
-    let report = p.store.report(p.task.id).unwrap();
-    assert_eq!(report.attempts[0].attempt.outcome, Some(Outcome::Fallback));
-    assert_ne!(report.task.state, TaskState::Blocked);
-    assert!(!report.tokens[0].tokens.incomplete);
-}
-#[test]
-fn large_read_batches_fit_the_wire_without_truncating_contents_or_losing_writes() {
-    for (content, read_count) in [("x".repeat(256 * 1024), 16), ("\0".repeat(256 * 1024), 15)] {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("large.txt"), &content).unwrap();
-        let read =
-            files::run(root.path(), "sitta_read_file", &json!({"path":"large.txt"})).unwrap();
-        let mut replies: Vec<_> = (0..read_count)
-            .map(|i| json!({"action":i,"result":read}))
-            .collect();
-        let write = files::run(
-            root.path(),
-            "sitta_write_file",
-            &json!({"path":"new.txt","content":"retained","expected_sha256":null}),
-        )
-        .unwrap();
-        if read_count == 15 {
-            replies.push(json!({"action":15,"result":write}));
-        }
-        let input = file_results(replies).unwrap();
-        JsonLines::validate_request(&user_message(&input)).unwrap();
-        let json = input
-            .split_once(": ")
-            .unwrap()
-            .1
-            .split_once("\nContinue")
-            .unwrap()
-            .0;
-        let replies: Vec<Value> = serde_json::from_str(json).unwrap();
-        assert!(replies[..read_count]
-            .iter()
-            .any(|r| r.get("error").is_some()));
-        assert!(replies[..read_count]
-            .iter()
-            .any(|r| r["result"]["content"] == content));
-        for r in &replies[..read_count] {
-            if r.get("result").is_some() {
-                assert_eq!(r["result"], read);
-            }
-        }
-        if read_count == 15 {
-            assert_eq!(replies[15]["result"], write);
-        }
-        assert_eq!(
-            fs::read_to_string(root.path().join("new.txt")).unwrap(),
-            "retained"
-        );
-    }
-}
-#[test]
-fn oversized_local_submission_preserves_turn_state_and_pending_results() {
-    let mut p = SessionFixture::new();
-    p.send(SessionFixture::result(1, true)).unwrap();
-    p.session.continuation = Some("x".repeat(4 * 1024 * 1024));
-    assert!(p
-        .session
-        .continue_turn(&mut p.store)
-        .unwrap_err()
-        .to_string()
-        .contains("exceeds size limit"));
-    assert!(!p.session.state.protocol_failed);
-    assert_eq!(p.session.state.turns_started, 1);
-    assert_eq!(p.session.state.turn_status, Some(TurnStatus::Completed));
-    assert!(p.session.continuation.is_some());
-    p.session
-        .interrupt(&mut p.store, Outcome::Cancelled)
-        .unwrap();
-    assert!(p.session.close(&mut p.store).unwrap().confirmed());
-}
-
-#[test]
 fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
     for valid in [true, false] {
         let mut p = SessionFixture::new();
@@ -947,6 +730,7 @@ fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
         };
         fs::write(path, data).unwrap();
         p.store.begin_timeline_turn(p.task.id).unwrap();
+        p.stop_hook();
         p.session
             .handle(&mut p.store, SessionFixture::result(1, true))
             .unwrap();
@@ -988,6 +772,7 @@ fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
             .unwrap()
             .contains("hidden control"));
         assert!(!p.session.state.protocol_failed);
+        p.confirm();
         assert!(p.session.close(&mut p.store).unwrap().confirmed());
         assert!(
             !p.store.report(p.task.id).unwrap().tokens[0]
@@ -1137,7 +922,7 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
         },
     )?;
     assert!(s.close(&mut p.store)?.confirmed());
-    s.native.as_mut().unwrap().clear_turn()?;
+    s.native.clear_turn()?;
     assert!(s.message_boundary_ready(&p.store)?);
     Ok(())
 }
@@ -1491,7 +1276,9 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
     assert!(p.session.handle(&mut p.store, foreign).is_err());
     assert_eq!(serde_json::to_value(&p.session.state).unwrap(), saved);
     tx.rollback().unwrap();
+    p.stop_hook();
     p.send(SessionFixture::result(1, true)).unwrap();
+    p.confirm();
     assert!(p.session.close(&mut p.store).unwrap().confirmed());
 }
 

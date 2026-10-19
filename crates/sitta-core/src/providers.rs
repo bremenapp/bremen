@@ -599,18 +599,12 @@ impl NativeSession {
     pub(crate) fn close_observed(
         &mut self,
         store: &mut Store,
-        for_messages: bool,
         cleanup: &mut WriterCleanup<'_>,
     ) -> Result<StopEvidence> {
         match self {
             Self::Codex(s) => s.close_with_cleanup(store, Some(cleanup)),
             Self::Claude(s) => s.close_with_cleanup(store, Some(cleanup)),
-            Self::Gemini(s) => {
-                if for_messages {
-                    s.discard_continuation()?;
-                }
-                s.close_with_cleanup(store, Some(cleanup))
-            }
+            Self::Gemini(s) => s.close_with_cleanup(store, Some(cleanup)),
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
@@ -618,12 +612,6 @@ impl NativeSession {
             Self::Codex(s) => s.abort(store, Outcome::Failed),
             Self::Claude(s) => s.abort(store, Outcome::Failed),
             Self::Gemini(s) => s.abort(store, Outcome::Failed),
-        }
-    }
-    pub fn close_for_messages(&mut self, store: &mut Store) -> Result<StopEvidence> {
-        match self {
-            Self::Gemini(s) => s.close_without_continuation(store),
-            _ => self.close(store),
         }
     }
 }

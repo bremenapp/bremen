@@ -206,18 +206,9 @@ pub enum Terminal {
 impl Session {
     fn identity(&self) -> (i64, Option<String>) {
         match self {
-            Self::Codex(s) => {
-                assert!(s.state().native_tools);
-                (s.state().attempt_id, s.state().turn_id.clone())
-            }
-            Self::Claude(s) => {
-                assert!(s.state().native_tools);
-                (s.state().attempt_id, s.state().turn_id.clone())
-            }
-            Self::Gemini(s) => {
-                assert!(s.state().native_tools);
-                (s.state().attempt_id, s.state().turn_id.clone())
-            }
+            Self::Codex(s) => (s.state().attempt_id, s.state().turn_id.clone()),
+            Self::Claude(s) => (s.state().attempt_id, s.state().turn_id.clone()),
+            Self::Gemini(s) => (s.state().attempt_id, s.state().turn_id.clone()),
         }
     }
     fn settle(&mut self, store: &mut Store) -> Result<()> {
@@ -288,17 +279,7 @@ impl Session {
                     _ => None,
                 },
                 Self::Gemini(s) => match s.next_event(store, wait)? {
-                    Some(GeminiEvent::Turn {
-                        status,
-                        needs_continuation,
-                        ..
-                    }) => {
-                        ensure!(
-                            !needs_continuation,
-                            "native turn requested legacy file continuation"
-                        );
-                        Some(status)
-                    }
+                    Some(GeminiEvent::Turn { status, .. }) => Some(status),
                     Some(GeminiEvent::Approval(r)) => {
                         let decision = file_permission(store, r.attempt_id, &r.params, true)?;
                         s.answer_approval(store, &r, decision)?;
@@ -447,69 +428,6 @@ impl Project {
             rusqlite::params![self.task.id, serde_json::to_string(&team)?],
         )?;
         self.task = self.store.task(self.task.id)?;
-        Ok(())
-    }
-
-    /// Simulate the creation-time cleanup contract of a pre-v28 task.
-    #[allow(dead_code)]
-    pub fn use_legacy_cleanup(&self) -> Result<()> {
-        let db = rusqlite::Connection::open(&self.db)?;
-        db.execute(
-            "UPDATE tasks SET observed_cleanup=0 WHERE id=?1",
-            [self.task.id],
-        )?;
-        Ok(())
-    }
-
-    /// Model a saved historical task before execution, without changing the
-    /// product's new-task defaults or widening already-running permissions.
-    #[allow(dead_code)] // Shared by test binaries that do not all load historical tasks.
-    pub fn use_legacy_permissions(&self) -> Result<()> {
-        self.use_legacy_cleanup()?;
-        let mut team = self.store.task_execution_snapshot(self.task.id)?;
-        if team.config.permission_contract == PermissionContract::LegacyRoles {
-            return Ok(());
-        }
-        ensure!(
-            self.store.report(self.task.id)?.attempts.is_empty()
-                && self.store.commands(self.task.id)?.is_empty(),
-            "historical permission fixture must precede execution"
-        );
-        team.config.permission_contract = PermissionContract::LegacyRoles;
-        let db = rusqlite::Connection::open(&self.db)?;
-        ensure!(
-            db.execute(
-                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-                rusqlite::params![
-                    team.reference.id,
-                    team.reference.revision,
-                    serde_json::to_string(&team.config)?
-                ],
-            )? == 1,
-            "historical permission fixture is missing its pinned team"
-        );
-        Ok(())
-    }
-
-    /// Old-schema fixtures store full configurations before role tables existed.
-    #[allow(dead_code)] // Shared by binaries that do not all build old-schema fixtures.
-    pub fn materialize_legacy_teams(&self) -> Result<()> {
-        let db = rusqlite::Connection::open(&self.db)?;
-        let refs = db
-            .prepare("SELECT team_id,revision FROM team_revisions WHERE json_type(data,'$.role_bindings') IS NOT NULL")?
-            .query_map([], |r| Ok(ExecutionRef { id: r.get(0)?, revision: r.get(1)? }))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for reference in refs {
-            let config = self.store.execution_snapshot(reference)?.config;
-            db.execute(
-                "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
-                rusqlite::params![
-                    reference.id,
-                    reference.revision,
-                    serde_json::to_string(&config)?
-                ],
-            )?;
-        }
         Ok(())
     }
 

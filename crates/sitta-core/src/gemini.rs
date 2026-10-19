@@ -9,7 +9,6 @@ mod protocol;
 mod session;
 mod transcript;
 use crate::{
-    file_tools as files,
     provider_io::{JsonLines, RPC_WAIT},
     supervisor::{ProviderStop, RunningProcess},
     *,
@@ -134,23 +133,6 @@ fn observe_quota_with_credits(
 fn user_message(input: &str) -> Value {
     json!({"event":"user","message":{"content":input}})
 }
-fn file_results(mut replies: Vec<Value>) -> Result<String> {
-    loop {
-        let input = format!("Sitta file action results (zero-based action indices): {}\nContinue the task. Use finish with actions and summary. Return actions=[] when done.", serde_json::to_string(&replies)?);
-        if JsonLines::validate_request(&user_message(&input)).is_ok() {
-            return Ok(input);
-        }
-        // Reads are repeatable; preserve every write receipt and error. Do not
-        // truncate file contents into an apparently complete read or split a
-        // tool reply over unsolicited model turns.
-        let reply = replies
-            .iter_mut()
-            .rev()
-            .find(|r| r.pointer("/result/content").is_some_and(Value::is_string))
-            .context("The Gemini file result exceeds the transport limit")?;
-        *reply = json!({"action":reply["action"],"error":"Read content omitted because the combined reply exceeds the transport limit. Request this file again in a smaller batch."});
-    }
-}
 #[derive(Clone, Debug)]
 pub struct GeminiDiscovery {
     executable: PathBuf,
@@ -272,9 +254,8 @@ pub struct GeminiAttempt {
     policy: Policy,
     state: GeminiState,
     events: VecDeque<GeminiEvent>,
-    continuation: Option<String>,
     transcript: transcript::Transcript,
-    native: Option<native::NativeState>,
+    native: native::NativeState,
     usage_baseline: Option<Usage>,
 }
 impl GeminiAttempt {
@@ -284,27 +265,9 @@ impl GeminiAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<GeminiState>> {
         store.provider_state(id)
     }
-    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
-    /// implement native approval and termination confirmation.
-    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
-    pub fn connect(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
-        Self::connect_mode(store, id, discovery, false)
-    }
     pub fn connect_native(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
-        Self::connect_mode(store, id, discovery, true)
-    }
-    fn connect_mode(
-        store: &mut Store,
-        id: i64,
-        discovery: &GeminiDiscovery,
-        native_tools: bool,
-    ) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let previous = if native_tools {
-            session::previous(store, &attempt, &discovery.cli_version)?
-        } else {
-            None
-        };
+        let previous = session::previous(store, &attempt, &discovery.cli_version)?;
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
         ensure!(
@@ -328,35 +291,28 @@ impl GeminiAttempt {
         if let Some(state) = &previous {
             session::restore(store, &profile, state)?;
         }
-        let native = if native_tools {
-            let workspace = store.task(attempt.task_id)?.workspace;
-            // The task's linked worktree stores its index/refs/objects outside
-            // the work directory. Admit only the recorded, validated repository
-            // metadata, never the source working files or arbitrary extra roots.
-            let git_metadata = store
-                .git_workspace(attempt.task_id)?
-                .and_then(|g| g.worktree)
-                .map(|w| w.common_directory);
-            let bridge = profile.enable_native(
-                &workspace,
-                assignment.writes_workspace,
-                git_metadata.as_deref(),
-                &discovery.account,
-            )?;
-            if assignment.writes_workspace {
-                profile.protect(&session::directory(store))?;
-            }
-            let mut native = native::NativeState::new(bridge);
-            native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
-            Some(native)
-        } else {
-            None
-        };
+        let workspace = store.task(attempt.task_id)?.workspace;
+        // The task's linked worktree stores its index/refs/objects outside
+        // the work directory. Admit only the recorded, validated repository
+        // metadata, never the source working files or arbitrary extra roots.
+        let git_metadata = store
+            .git_workspace(attempt.task_id)?
+            .and_then(|g| g.worktree)
+            .map(|w| w.common_directory);
+        let bridge = profile.enable_native(
+            &workspace,
+            assignment.writes_workspace,
+            git_metadata.as_deref(),
+            &discovery.account,
+        )?;
+        if assignment.writes_workspace {
+            profile.protect(&session::directory(store))?;
+        }
+        let mut native = native::NativeState::new(bridge);
+        native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
         let quota = refresh(store, &profile, &discovery.account)?;
         quota.authorize(&assignment, &policy, now()?)?;
         let mut args = vec![
-            "--agent".into(),
-            "sitta".into(),
             "--model".into(),
             assignment.model.model.clone(),
             "--input-format".into(),
@@ -365,16 +321,11 @@ impl GeminiAttempt {
             "stream-json".into(),
             "--print-timeout".into(),
             "0".into(),
-            "--disable-slash-commands".into(),
             "--json-schema".into(),
             serde_json::to_string(&protocol::schema())?,
             "-p".into(),
             "".into(),
         ];
-        if native_tools {
-            args.drain(..2);
-            args.retain(|arg| arg != "--disable-slash-commands");
-        }
         if let Some(state) = &previous {
             args.extend(["--conversation".into(), state.session_id.clone()]);
         }
@@ -410,21 +361,17 @@ impl GeminiAttempt {
                 usage_current: false,
                 isolation_verified: false,
                 protocol_failed: false,
-                native_tools,
                 turn_id: None,
                 fully_idle: false,
                 settled_turn: None,
                 deferred_turns: Vec::new(),
                 session_digest: None,
-                session_workspace: native_tools
-                    .then(|| store.task(attempt.task_id).map(|t| t.workspace))
-                    .transpose()?,
+                session_workspace: Some(workspace),
                 conversation_usage: None,
                 transcript_step: None,
                 last_tool_step: None,
             },
             events: VecDeque::new(),
-            continuation: None,
             transcript: previous
                 .as_ref()
                 .map_or_else(transcript::Transcript::default, |s| {
@@ -454,11 +401,6 @@ impl GeminiAttempt {
                         this.state.session_id.is_empty()
                             && v.pointer("/init/model").and_then(Value::as_str)
                                 == Some(this.assignment.model.model.as_str())
-                            && (native_tools
-                                || (v.pointer("/init/agent").and_then(Value::as_str)
-                                    == Some("sitta")
-                                    && v.pointer("/init/permission_mode").and_then(Value::as_str)
-                                        == Some("strict")))
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
                             && v.pointer("/init/json_schema") == Some(&protocol::schema()),
@@ -500,36 +442,14 @@ impl GeminiAttempt {
     }
     pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<u64> {
         ensure!(!input.trim().is_empty(), "The Gemini request is empty");
-        ensure!(
-            self.continuation.is_none(),
-            "Send the Gemini file request result first"
+        let prompt = format!(
+            "Task workspace: {}\nTask: {input}",
+            store
+                .task(store.attempt(self.state.attempt_id)?.task_id)?
+                .workspace
+                .display()
         );
-        let prompt = if self.native.is_some() {
-            format!(
-                "Task workspace: {}\nTask: {input}",
-                store
-                    .task(store.attempt(self.state.attempt_id)?.task_id)?
-                    .workspace
-                    .display()
-            )
-        } else {
-            format!("Sitta file tools: {}\nTask: {input}", files::specs())
-        };
         self.submit(store, &prompt)
-    }
-    /// Continue only after the caller has consumed the preceding turn's events.
-    /// This is a file-tool response, not an additional orchestration model call.
-    pub fn continue_turn(&mut self, store: &mut Store) -> Result<u64> {
-        let input = self
-            .continuation
-            .as_ref()
-            .context("There is no file result to send to Gemini")?
-            .clone();
-        let result = self.submit(store, &input);
-        if result.is_ok() {
-            self.continuation.take();
-        }
-        result
     }
     fn submit(&mut self, store: &mut Store, input: &str) -> Result<u64> {
         ensure!(
@@ -550,20 +470,16 @@ impl GeminiAttempt {
             .is_some_and(|t| self.state.deferred_turns.contains(t))
             && self.native_turn_quiet();
         // An unsent turn restores the previous turn's settled evidence.
-        let stop_seen = self.native.as_ref().is_some_and(|n| n.stop_seen);
-        if let Some(native) = &mut self.native {
-            ensure!(
-                self.state.turns_started == 0
-                    || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)
-                    || deferred,
-                "Confirm that the previous Gemini turn has stopped writing"
-            );
-            native.clear_turn()?;
-        }
+        let stop_seen = self.native.stop_seen;
+        ensure!(
+            self.state.turns_started == 0
+                || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)
+                || deferred,
+            "Confirm that the previous Gemini turn has stopped writing"
+        );
+        self.native.clear_turn()?;
         if let Err(error) = self.refresh(store) {
-            if let Some(native) = &mut self.native {
-                native.stop_seen = stop_seen;
-            }
+            self.native.stop_seen = stop_seen;
             return Err(error);
         }
         let previous = self.state.clone();
@@ -593,9 +509,7 @@ impl GeminiAttempt {
         );
         if !sent {
             self.state = previous;
-            if let Some(native) = &mut self.native {
-                native.stop_seen = stop_seen;
-            }
+            self.native.stop_seen = stop_seen;
             store.save_provider_state(self.state.attempt_id, &self.state)?;
         }
         if result.is_err() && sent {
@@ -611,10 +525,6 @@ impl GeminiAttempt {
         );
         self.events.push_back(event);
         Ok(())
-    }
-    fn stop_for_quota(&mut self, store: &mut Store) -> Result<()> {
-        store.request_stop(self.state.attempt_id, Outcome::Fallback)?;
-        self.emit(GeminiEvent::Quota(self.state.quota.clone()))
     }
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<GeminiEvent>> {
         self.poll_event(store, wait, false).map(|(event, _)| event)
@@ -639,7 +549,7 @@ impl GeminiAttempt {
             }
             let result = (|| {
                 self.refresh_native_quota(store)?;
-                let fds = self.native.as_mut().map(|n| n.bridge.fds()).unwrap_or(&[]);
+                let fds = self.native.bridge.fds();
                 let v = self
                     .wire
                     .next_with_fds(deadline.saturating_duration_since(Instant::now()), fds)?;
@@ -680,18 +590,14 @@ impl GeminiAttempt {
                         && text(step, "conversation_id")? == self.state.session_id,
                     "The Gemini event belongs to another turn"
                 );
-                if self.native.is_some()
-                    && matches!(text(step, "step_type")?, "tool" | "finish" | "subagent")
-                {
+                if matches!(text(step, "step_type")?, "tool" | "finish" | "subagent") {
                     self.native_step(store, step)?;
                     return store.save_provider_state(self.state.attempt_id, &self.state);
                 }
-                if self.native.is_some()
-                    && matches!(
-                        step["step_type"].as_str(),
-                        Some("checkpoint" | "system_message")
-                    )
-                {
+                if matches!(
+                    step["step_type"].as_str(),
+                    Some("checkpoint" | "system_message")
+                ) {
                     ensure!(
                         step.get("tool_name").is_none()
                             && step.get("tool_info").is_none()
@@ -766,13 +672,11 @@ impl GeminiAttempt {
             &self.state.session_id,
             self.state.turns_started,
         ) {
-            if self.native.is_some() {
-                content.turn_id = self.state.turn_id.clone().unwrap();
-            }
+            content.turn_id = self.state.turn_id.clone().unwrap();
             self.emit(GeminiEvent::Content(content))?;
         }
         self.state.transcript_step = self.transcript.last_step();
-        self.state.last_tool_step = self.native.as_ref().and_then(|s| s.last_started);
+        self.state.last_tool_step = self.native.last_started;
         if let Some(usage) =
             protocol::usage(&self.state.session_id, &self.assignment.model.model, v)?
         {
@@ -815,79 +719,18 @@ impl GeminiAttempt {
                     .context("The Gemini file request is missing")?
                     .clone(),
             )?;
+            // The structured response keeps the verified schema; a native run
+            // never proposes proxied file actions.
             ensure!(
-                proposal.actions.len() <= 16,
-                "The Gemini file request batch is too large"
-            );
-            ensure!(
-                !self.state.native_tools || proposal.actions.is_empty(),
+                proposal.actions.is_empty(),
                 "A native Gemini response contains a proxied file request"
             );
             summary = proposal.summary;
-            if !proposal.actions.is_empty() {
-                if self.refresh(store).is_err() {
-                    self.stop_for_quota(store)?;
-                    return self.emit(GeminiEvent::Turn {
-                        number: self.state.turns_started,
-                        status: TurnStatus::Completed,
-                        summary: "File operations stopped because usage discovery or policy validation failed".into(),
-                        needs_continuation: false,
-                    });
-                }
-                let mut replies = Vec::new();
-                for (index, action) in proposal.actions.into_iter().enumerate() {
-                    ensure!(files::known(&action.name), "Unknown Gemini file request");
-                    if self
-                        .state
-                        .quota
-                        .authorize(&self.assignment, &self.policy, now()?)
-                        .is_err()
-                    {
-                        self.stop_for_quota(store)?;
-                        break;
-                    }
-                    let args = serde_json::to_value(&action)?;
-                    let changed =
-                        (action.name == "sitta_write_file").then_some(action.path.as_str());
-                    let result =
-                        store.provider_file_tool(self.state.attempt_id, changed, |workspace| {
-                            files::run(workspace, &action.name, &args)
-                        });
-                    if result.is_ok() && changed.is_some() {
-                        self.emit(GeminiEvent::FileChange {
-                            paths: vec![action.path.clone()],
-                        })?;
-                    }
-                    replies.push(match result {
-                        Ok(value) => json!({"action":index,"result":value}),
-                        Err(error) => {
-                            json!({"action":index,"error":error.to_string()})
-                        }
-                    });
-                }
-                if store
-                    .attempt(self.state.attempt_id)?
-                    .stop_requested
-                    .is_none()
-                {
-                    self.continuation = Some(file_results(replies)?);
-                    if let Some(progress) = proposal.progress.filter(|s| !s.trim().is_empty()) {
-                        self.emit(GeminiEvent::Content(crate::content::ContentEvent::new(
-                            format!("{}:{}", self.state.session_id, self.state.turns_started),
-                            "progress",
-                            crate::content::ContentKind::Commentary,
-                            crate::content::ContentOperation::Replace,
-                            progress,
-                        )))?;
-                    }
-                }
-            }
         }
         self.emit(GeminiEvent::Turn {
             number: self.state.turns_started,
             status: self.state.turn_status.unwrap(),
             summary,
-            needs_continuation: self.continuation.is_some(),
         })
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
@@ -899,22 +742,7 @@ impl GeminiAttempt {
         } else {
             store.request_stop(self.state.attempt_id, outcome)?;
         }
-        self.continuation.take();
         self.wire.close_input();
-        Ok(())
-    }
-    /// New intent may supersede a file-result submission at a terminal boundary.
-    /// Discard only that unsent input; close still verifies isolation and output.
-    pub(crate) fn close_without_continuation(&mut self, store: &mut Store) -> Result<StopEvidence> {
-        self.discard_continuation()?;
-        self.close(store)
-    }
-    pub(crate) fn discard_continuation(&mut self) -> Result<()> {
-        ensure!(
-            self.state.turn_status != Some(TurnStatus::Running) && !self.state.protocol_failed,
-            "Gemini file exchange has not reached a safe boundary"
-        );
-        self.continuation.take();
         Ok(())
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
@@ -926,10 +754,8 @@ impl GeminiAttempt {
         cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
     ) -> Result<StopEvidence> {
         ensure!(
-            self.running.is_some()
-                && self.state.turn_status != Some(TurnStatus::Running)
-                && self.continuation.is_none(),
-            "Wait for the Gemini turn and file requests to finish before closing the connection"
+            self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
+            "Wait for the Gemini turn to finish before closing the connection"
         );
         if self.state.turn_status != Some(TurnStatus::Completed)
             && store
@@ -976,26 +802,22 @@ impl GeminiAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        let mut provider = ProviderStop {
-            scope: crate::StopScope::AllWriters,
+        // Sitta-owned processes are cleaned by the supervisor; external service
+        // and application effects are outside this receipt.
+        let writers_settled = self.state.isolation_verified
+            && !self.state.protocol_failed
+            && (self.state.turns_started == 0
+                || (self.native_terminal_ready() && self.state.settled_turn == self.state.turn_id))
+            && self.state.deferred_turns.is_empty();
+        let provider = ProviderStop {
+            scope: StopScope::OwnedProcesses,
             attempt_id: Some(self.state.attempt_id),
             provider_finished: (self.state.turns_started == 0 || self.state.turn_status.is_some())
-                && !self.state.protocol_failed,
-            external_writers_stopped: self.state.isolation_verified
                 && !self.state.protocol_failed
-                && (!self.state.native_tools
-                    || self.state.turns_started == 0
-                    || (self.native_terminal_ready()
-                        && self.state.settled_turn == self.state.turn_id))
-                && self.state.deferred_turns.is_empty(),
-            detail: "Confirmed restricted Gemini agents, isolation, turn completion and input/output completion".into(),
+                && writers_settled,
+            external_writers_stopped: false,
+            detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
         };
-        if self.state.native_tools {
-            provider.scope = StopScope::OwnedProcesses;
-            provider.provider_finished &= provider.external_writers_stopped;
-            provider.external_writers_stopped = false;
-            provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
-        }
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)
             && self.state.usage_current
@@ -1014,7 +836,6 @@ impl GeminiAttempt {
             .finish_with(store, provider, |store, outcome, evidence| {
                 if evidence.confirmed()
                     && outcome == Outcome::Succeeded
-                    && self.state.native_tools
                     && self.assignment.writes_workspace
                     && self.state.fully_idle
                     && self.state.usage_current
@@ -1033,7 +854,6 @@ impl GeminiAttempt {
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
         self.fail(store)?;
-        self.continuation.take();
         let evidence = self
             .running
             .as_mut()

@@ -10,7 +10,7 @@ pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Resul
             .tempdir()
             .map_err(Into::into),
     )?;
-    let mut spec = command(executable, &[], false)?;
+    let mut spec = command(executable, true)?;
     spec.args = vec![
         "app-server".into(),
         "generate-json-schema".into(),

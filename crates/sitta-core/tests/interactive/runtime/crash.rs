@@ -42,10 +42,7 @@ fn crash_host() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let s = view.snapshot()?;
-            if s.pending
-                .as_ref()
-                .is_some_and(|p| p.kind == "command_permission")
-            {
+            if codex_approval(&s) {
                 prompts.push(s);
                 break;
             }
@@ -80,15 +77,17 @@ impl Drop for Host {
         // Also clean up on an assertion failure after SIGKILL. This reviewed
         // fixture has no detached or remote writers.
         if let Ok(mut store) = Store::open(&self.db) {
-            if let Ok(commands) = store.commands(self.writer_task) {
-                for command in commands {
-                    if !command.stop.as_ref().is_some_and(StopEvidence::confirmed) {
-                        let _ = sitta_core::commands::recover(
+            if let Ok(report) = store.report(self.writer_task) {
+                for row in report.attempts {
+                    let attempt = row.attempt;
+                    if !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed) {
+                        let _ = sitta_core::supervisor::recover(
                             &mut store,
-                            command.id,
-                            CommandStop {
+                            attempt.id,
+                            sitta_core::supervisor::ProviderStop {
                                 scope: sitta_core::StopScope::AllWriters,
-                                command_id: Some(command.id),
+                                attempt_id: Some(attempt.id),
+                                provider_finished: true,
                                 external_writers_stopped: true,
                                 detail:
                                     "runtime crash fixture contains only its owned Python writer"
@@ -112,13 +111,11 @@ fn killed_runtime_restores_tasks_without_replaying_approval_or_command() -> Resu
         p.store
             .create_task_with_team("Survive application crash", &workspace, Some(team.id))?;
     p.store.start_workflow(second.id, first.clone())?;
-    response(&p, Provider::Codex, &decision(&p, flow::Action::Check {
-        commands: vec![CommandRequest {
-            program: "/usr/bin/python3".into(),
-            args: vec!["-c".into(), "import time\nwith open('executions','a') as f: f.write('started\\n')\nwhile True:\n with open('writes','a') as f: f.write('x')\n time.sleep(0.02)".into()],
-            directory: ".".into(),
-        }], on_success: None, on_failure: first,
-    }), None)?;
+    native_command_response(
+        &p,
+        &["/usr/bin/python3", "-c", "import time\nwith open('executions','a') as f: f.write('started\\n')\nwhile True:\n with open('writes','a') as f: f.write('x')\n time.sleep(0.02)"],
+        completion(),
+    )?;
     fs::write(
         p.root.path().join("runtime.json"),
         serde_json::to_vec(&json!({
@@ -185,15 +182,13 @@ fn killed_runtime_restores_tasks_without_replaying_approval_or_command() -> Resu
             .as_ref()
             .is_some_and(|p| p.kind == "recovery_cleanup")
     })?;
-    let command = p.store.commands(second.id)?.remove(0);
+    let attempt = p.store.report(second.id)?.attempts.remove(0).attempt;
     assert_eq!(
         owner,
-        ProcessOwner::Command {
-            command_id: command.id
+        ProcessOwner::Attempt {
+            attempt_id: attempt.id
         }
     );
-    assert!(command.stop.as_ref().unwrap().owned_processes_stopped);
-    assert!(!command.stop.as_ref().unwrap().confirmed());
     let bytes = fs::read(workspace.join("writes"))?;
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(bytes, fs::read(workspace.join("writes"))?);
@@ -204,23 +199,21 @@ fn killed_runtime_restores_tasks_without_replaying_approval_or_command() -> Resu
     // An unexpected host death is a failed command, not a saved user cancel.
     // Cleanup makes it eligible for explicit work, but does not restart it.
     assert_eq!(p.store.task(second.id)?.state, TaskState::Waiting);
-    assert_eq!(p.store.command(command.id)?.outcome, Some(Outcome::Failed));
-    assert!(p
-        .store
-        .record_command_verification(second.id, &[command.id], "crash check")
-        .is_err());
+    let stopped = p.store.attempt(attempt.id)?;
+    assert_eq!(stopped.outcome, Some(Outcome::Failed));
+    assert!(stopped.stop.as_ref().unwrap().confirmed());
     assert_eq!(p.store.report(second.id)?.attempts.len(), 1);
     assert_eq!(
         fs::read_to_string(workspace.join("executions"))?,
         "started\n"
     );
-    assert_eq!(p.store.commands(second.id)?.len(), 1);
+    assert_eq!(p.store.agent_tools(second.id, 0, 10)?.len(), 1);
     complete_response(&p)?;
     run(&mut second_view, &mut p)?;
     wait(&second_view, &p, |s| !s.running)?;
     assert_eq!(p.store.task(second.id)?.state, TaskState::Completed);
     assert_eq!(p.store.report(second.id)?.attempts.len(), 2);
-    assert_eq!(p.store.commands(second.id)?.len(), 1);
+    assert_eq!(p.store.agent_tools(second.id, 0, 10)?.len(), 1);
     assert_eq!(
         fs::read_to_string(workspace.join("executions"))?,
         "started\n"

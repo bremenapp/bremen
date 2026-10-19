@@ -32,9 +32,6 @@ fn fixture() -> Result<(Project, AppHost)> {
         })?;
     }
     p.pin_fixture_team(host.store.default_team()?.reference)?;
-    // These fixtures exercise retained approval prompts and stale UI receipts
-    // on historical tasks. New delegated execution is covered in core control tests.
-    p.use_legacy_permissions()?;
     host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     Ok((p, host))
 }
@@ -168,20 +165,28 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
     )?;
     Ok(())
 }
+/// A Codex native command behind a host approval; the task completes when
+/// it ends. The fixture keeps reading the protocol while the command runs, so
+/// cancellation terminates it.
 fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
     response(
         p,
         host,
-        flow::Action::Check {
-            commands: vec![CommandRequest {
-                program: "/usr/bin/python3".into(),
-                args: vec!["-c".into(), code.into()],
-                directory: ".".into(),
-            }],
-            on_success: None,
-            on_failure: host.store.workflow(p.task.id)?.unwrap().source,
+        flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Fixture command finished".into(),
+                evidence: "The approved command ran".into(),
+                limitations: vec![],
+            },
         },
-    )
+    )?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    payload["native_commands"] = json!([["/usr/bin/python3", "-c", code]]);
+    payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+    payload["detach"] = json!(true);
+    fs::write(path, serde_json::to_vec(&payload)?)?;
+    Ok(())
 }
 
 #[test]
@@ -465,10 +470,11 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
     host.dispatch(Request::Detach {})?;
     host.dispatch(Request::Shutdown {})?;
     assert!(!host.runtime.has_active_work());
-    let commands = host.store.commands(p.task.id)?;
-    assert!(commands[0].stop.as_ref().unwrap().owned_processes_stopped);
-    assert!(commands[0].stop.as_ref().unwrap().confirmed());
-    assert!(!commands[0].stop.as_ref().unwrap().external_writers_stopped);
+    let report = host.store.report(p.task.id)?;
+    let stop = report.attempts[0].attempt.stop.as_ref().unwrap();
+    assert!(stop.owned_processes_stopped);
+    assert!(stop.confirmed());
+    assert!(!stop.external_writers_stopped);
     drop(host);
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!p.workspace.join("late-write").exists());
@@ -487,7 +493,7 @@ fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
     run(&mut host)?;
     wait(&host, |s| s.pending.is_some())?;
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='stop_requested' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
     assert!(host.dispatch(Request::Shutdown {}).is_err());
     assert!(AppHost::open(p.root.path()).is_err());
     assert!(!snapshot(&host)?.running);
@@ -497,7 +503,11 @@ fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
         .is_err());
     db.execute_batch("DROP TRIGGER reject_cancel;")?;
     host.dispatch(Request::Shutdown {})?;
-    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    // The joined worker can no longer finish the attempt; the retried shutdown
+    // persists the cancellation and recovery settles the owned process later.
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Stopping);
+    let attempt = host.store.report(p.task.id)?.attempts.remove(0).attempt;
+    assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
     Ok(())
 }
 
@@ -632,14 +642,31 @@ fn native_contract_matches_swift() -> Result<()> {
     );
     assert_eq!(diff["files"][0]["additions"], 1);
     fs::remove_file(p.workspace.join("baseline-fixture"))?;
+    // A completed turn records the task plan and evidence that the state
+    // fixture shows beside the next turn's pending native approval.
+    response(
+        &p,
+        &host,
+        flow::Action::Complete {
+            assessment: Assessment {
+                summary: "Fixture planned".into(),
+                evidence: "The plan was recorded".into(),
+                limitations: vec![],
+            },
+        },
+    )?;
+    run(&mut host)?;
+    wait(&host, |s| !s.running)?;
     command(&p, &host, "print('must not execute without approval')")?;
+    // A message to the completed task starts the next turn itself.
     let s = snapshot(&host)?;
     let action = apply(
         &mut host,
-        Action::Run {
+        Action::Message {
             session: s.session,
-            revision: s.revision,
-            workflow_revision: s.workflow_revision,
+            message_id: "contract-followup".into(),
+            text: "Run the fixture command".into(),
+            reply_to: None,
         },
     )?;
     let pending = wait(&host, |s| s.pending.is_some())?;
@@ -1432,7 +1459,7 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     run(&mut host)?;
     let pending = wait(&host, |s| s.pending.is_some())?;
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='stop_requested' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
     assert!(host
         .dispatch(Request::TrashTask { task_id: p.task.id })
         .is_err());
@@ -1448,12 +1475,33 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
         .is_err());
     db.execute_batch("DROP TRIGGER reject_cancel;")?;
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
-    assert!(!snapshot(&host)?.running);
+    // The joined worker could not finish the attempt: the cancellation is
+    // saved, and recovery settles the owned process before trashing.
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Stopping);
+    let s = snapshot(&host)?;
+    assert!(!s.running);
     assert!(!host.runtime.has_active_work());
     assert!(respond(&mut host, &pending).is_err());
     assert!(!p.workspace.join("must-not-run").exists());
     assert!(host.store.commands(p.task.id)?.is_empty());
+    let owner = s.recovery.context("recovery owner")?;
+    apply(
+        &mut host,
+        Action::Recover {
+            session: s.session,
+            revision: s.revision,
+            workflow_revision: s.workflow_revision,
+            owner,
+        },
+    )?;
+    let cleanup = wait(&host, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|p| p.kind == "recovery_cleanup")
+    })?;
+    respond(&mut host, &cleanup)?;
+    wait(&host, |s| !s.running)?;
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
@@ -1463,26 +1511,21 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
 }
 
 #[test]
-fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
+fn limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let project = p.workspace.canonicalize()?;
     // A plain folder can only be used as the current folder.
     let info = host.dispatch(Request::ProjectInfo {
         project: p.workspace.clone(),
     })?;
     assert!(info["git"].is_null());
     let team = host.store.default_team()?.reference;
-    let created = host.dispatch(Request::CreateTask {
+    host.dispatch(Request::CreateTask {
         project: Some(p.workspace.clone()),
         mode: WorkspaceMode::Current,
         base: "HEAD".into(),
         team,
         request: "Remember the location".into(),
     })?;
-    assert_eq!(
-        created["home"]["project_modes"][project.to_str().unwrap()],
-        "current"
-    );
     approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
 
@@ -1522,10 +1565,6 @@ fn project_mode_limits_and_source_summary_are_saved_without_reconnecting() -> Re
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut reopened = AppHost::open(p.root.path())?;
-    assert_eq!(
-        reopened.settings.project_modes.get(&project),
-        Some(&WorkspaceMode::Current)
-    );
     assert!(reopened.settings.runtime.policy.models[0]
         .limits
         .iter()
@@ -1996,7 +2035,6 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             ],
             planner: None,
         })?)?;
-    assert_eq!(team.config.roles[0].kind, None);
     let task = host
         .store
         .create_task_with_team("Pinned", &p.workspace, Some(team.reference.id))?;
@@ -3331,9 +3369,6 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
         project: oldest.clone(),
         name: Some("Old project".into()),
     })?;
-    host.settings
-        .project_modes
-        .insert(p.workspace.clone(), WorkspaceMode::Current);
     for (base, expected) in [(None, "main"), (Some("feature"), "feature")] {
         host.dispatch(Request::SetProjectHidden {
             project: project.clone(),
@@ -3608,14 +3643,14 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
 
 #[test]
 fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -> Result<()> {
-    for shared_folder in [false, true] {
+    // A pending native approval keeps the running attempt's workspace lease, so
+    // the new task must use another project folder.
+    {
         let (p, mut host) = fixture()?;
         command(&p, &host, "print('check')")?;
         run(&mut host)?;
         wait(&host, |s| s.pending.is_some())?;
-        let project = if shared_folder {
-            p.workspace.clone()
-        } else {
+        let project = {
             let path = p.root.path().join("other-project");
             fs::create_dir(&path)?;
             path
@@ -3635,7 +3670,7 @@ fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -
             .task_id
             .unwrap();
         let db = rusqlite::Connection::open(&p.db)?;
-        db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
+        db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='stop_requested' BEGIN SELECT RAISE(FAIL,'injected'); END;")?;
         assert!(host.dispatch(Request::Shutdown {}).is_err());
         assert!(AppHost::open(p.root.path()).is_err());
         assert!(!snapshot(&host)?.running);

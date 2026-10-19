@@ -58,7 +58,7 @@ fn candidate_failed(
     );
     event.detail = format!("{model}: {error:#}");
     if let Some(attempt) = attempt {
-        let chapter = crate::timeline::chapter(&store.db, attempt, 25)?;
+        let chapter = crate::timeline::chapter(&store.db, attempt)?;
         event.source = Some(chapter.source);
         event.payload = Some(crate::timeline::TimelinePayload::Transition {
             end_reason: if error.is::<crate::policy::QuotaLimitReached>() {
@@ -185,10 +185,6 @@ pub enum ActionData<R> {
         #[serde(default, deserialize_with = "question::deserialize_options")]
         options: Vec<QuestionOption>,
     },
-    /// Historical proposal, read only for migration; new model replies reject it.
-    Publish {
-        request: PublicationRequest,
-    },
     /// Answer a follow-up while retaining the completed result.
     Reply,
 }
@@ -209,9 +205,6 @@ pub struct Workflow {
     /// Display-only wording. The accepted Ask action remains authoritative.
     #[serde(default)]
     pub conversation_question: Option<String>,
-    /// Old saved proposals need explicit replanning into the responsibility contract.
-    #[serde(default)]
-    pub contract: u32,
     pub task_id: i64,
     pub revision: i64,
     pub team: ExecutionRef,
@@ -242,8 +235,6 @@ pub struct Workflow {
     /// Original verification retained only while completed artifacts stay unchanged.
     #[serde(default)]
     pub completed_followup: Option<i64>,
-    #[serde(default)]
-    pub publication: Option<i64>,
     /// Most recent provider-observed PR, independent of completed artifact evidence.
     #[serde(default)]
     pub pull_request: Option<PullRequestObservation>,
@@ -422,7 +413,7 @@ impl ModelRequest {
             purpose: if function == Some(LEAD_CONVERSATION_FUNCTION) {
                 Purpose::ReadOnly
             } else {
-                team.config.initial_purpose(role)?
+                Purpose::Work
             },
             instructions: instructions.into(),
             reason: reason.into(),
@@ -484,11 +475,6 @@ impl ModelRequest {
             ensure!(
                 team.config.orchestrator.as_deref() == Some(self.role.as_str()),
                 "only the configured orchestrator may interpret completed follow-ups"
-            );
-        } else if team.config.permission_contract == PermissionContract::LegacyRoles {
-            ensure!(
-                Purpose::of(team.config.role(&self.role)?.kind.unwrap_or_default()) == self.purpose,
-                "model request changed the team's role kind"
             );
         }
         let preferences = team
@@ -575,7 +561,6 @@ impl DecisionData<IncomingRequest> {
             },
             ActionData::Complete { assessment } => Action::Complete { assessment },
             ActionData::Ask { question, options } => Action::Ask { question, options },
-            ActionData::Publish { request } => Action::Publish { request },
             ActionData::Reply => Action::Reply,
         };
         Ok(Decision {
@@ -637,7 +622,6 @@ impl Decision {
                 return Err(Rejected::new(Issue::Format, "question is empty").into());
             }
             Action::Ask { .. } | Action::Reply => {}
-            Action::Publish { .. } => return Err(Rejected::new(Issue::Format, "Use native Git/GitHub tools to publish, inspect actual results, then reply or complete. The publish action is retired.").into()),
         }
         Ok(decision)
     }
@@ -678,23 +662,11 @@ pub fn advance_at(
     store.apply_pending_messages(&mut flow)?;
     let task = store.task(task_id)?;
     if task.state == TaskState::Completed {
-        if matches!(flow.action, Action::Publish { .. }) {
-            if host.cancelled(Active::Task(task_id))? {
-                store.cancel_task(task_id)?;
-                return Ok(Status::Interrupted);
-            }
-            store.adopt_lead_contract(&mut flow)?;
-            return Ok(Status::Advanced);
-        }
         return Ok(Status::Completed);
     }
     if task.state == TaskState::Interrupted {
         return Ok(Status::Interrupted);
     }
-    ensure!(
-        matches!(flow.contract, 1..=3),
-        "saved workflow requires explicit replanning into role responsibilities"
-    );
     if let Some(repair) = &flow.decision_repair {
         if repair.repeated {
             return Ok(Status::Paused(repair.status()));
@@ -719,10 +691,6 @@ pub fn advance_at(
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
     }
-    if flow.contract < 3 {
-        store.adopt_lead_contract(&mut flow)?;
-        return Ok(Status::Advanced);
-    }
     if let Action::Ask { question, .. } = &flow.action {
         return Ok(Status::AwaitingInput(
             flow.conversation_question
@@ -743,7 +711,7 @@ pub fn advance_at(
         Action::Complete { assessment } => store
             .complete_workflow(&mut flow, storage::Evidence::Assessment(&assessment))
             .map(|_| Status::Completed),
-        Action::Ask { .. } | Action::Publish { .. } | Action::Reply => unreachable!(),
+        Action::Ask { .. } | Action::Reply => unreachable!(),
     };
     let status = result.unwrap_or_else(|error| Status::Paused(format!("{error:#}")));
     observe(
@@ -892,7 +860,7 @@ fn model_step(
                         store.end_timeline_turn(flow.task_id)?;
                         session.request_handoff(store)?;
                         settle_or_abort(store, &mut session, host)?;
-                        let evidence = session.close_for_messages(store, host)?;
+                        let evidence = session.close(store, host)?;
                         observe(
                             store,
                             host,
@@ -1376,7 +1344,7 @@ fn prompt_team(team: &ExecutionSnapshot) -> serde_json::Value {
                 .iter()
                 .map(|id| json!({"id":id,"unavailable":unavailable(&role.id, Some(id))}))
                 .collect();
-            json!({"id":role.id,"name":role.name,"kind":role.kind,
+            json!({"id":role.id,"name":role.name,
             "required":role.required,"instructions":role.instructions,
             "unavailable":unavailable(&role.id, None),"functions":functions})
         })
@@ -1389,7 +1357,7 @@ fn prompt_team(team: &ExecutionSnapshot) -> serde_json::Value {
         .collect();
     json!({"reference":team.reference,"name":config.name,
         "instructions":config.instructions,"orchestrator":config.orchestrator,
-        "permission_contract":config.permission_contract,"roles":roles,"functions":functions})
+        "roles":roles,"functions":functions})
 }
 
 fn prompt(
@@ -1438,7 +1406,7 @@ fn prompt(
         "purpose":request.purpose,"instructions":request.instructions,"reason":request.reason,"note_refs":request.note_refs});
     let mut context = json!({"shared_notes":shared_notes,"handoff":handoff, "execution":execution,
         "user_messages":user_messages, "previous_response":flow.last_response,
-        "workflow_contract":flow.contract,"responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"pull_request":flow.pull_request,"historical_publication":flow.publication.map(|id| store.publication(id).map(|p| json!({"id":p.id,"pull_request":p.pull_request,"cancelled":p.cancelled}))).transpose()?,"feedback":flow.feedback, "last_command":last_command,
+        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"pull_request":flow.pull_request,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
     if request.purpose == Purpose::Review {

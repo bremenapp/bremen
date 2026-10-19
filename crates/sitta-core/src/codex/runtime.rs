@@ -205,14 +205,16 @@ fn read_frame_bytes(
 mod tests;
 
 /// Metadata discovery has no thread and cannot execute configured MCP tools.
-/// The legacy transport isolates integrations; native execution preserves them.
-pub(super) fn settings(config: &Value, native: bool, executing: bool) -> Result<()> {
+/// A metadata probe must show every optional feature, delegation, notification
+/// and web search disabled. An execution keeps the profile and disables only
+/// screen tools.
+pub(super) fn settings(config: &Value, probe: bool) -> Result<()> {
     ensure!(
         config.get("forced_login_method").and_then(Value::as_str) == Some("chatgpt")
             && config.get("model_provider").and_then(Value::as_str) == Some("openai"),
         "Codex subscription authentication isolation was not applied"
     );
-    if native {
+    if !probe {
         for feature in ["browser_use", "browser_use_external", "computer_use"] {
             ensure!(
                 config
@@ -241,27 +243,10 @@ pub(super) fn settings(config: &Value, native: bool, executing: bool) -> Result<
     }
     ensure!(
         config
-            .pointer("/features/code_mode_host")
-            .and_then(Value::as_bool)
-            == Some(true),
-        "Codex dynamic tool host is unavailable"
-    );
-    ensure!(
-        config
             .get("notify")
             .and_then(Value::as_array)
             .is_some_and(Vec::is_empty),
         "Codex external notification command is still enabled"
     );
-    if executing {
-        if let Some(servers) = config.get("mcp_servers").and_then(Value::as_object) {
-            ensure!(
-                servers
-                    .values()
-                    .all(|v| v.get("enabled").and_then(Value::as_bool) == Some(false)),
-                "Codex MCP servers are still enabled"
-            );
-        }
-    }
     Ok(())
 }

@@ -11,16 +11,6 @@ pub enum Purpose {
     /// Historical read-only follow-up purpose. New follow-ups use normal call purposes.
     FollowUp,
 }
-impl Purpose {
-    pub(crate) fn of(kind: crate::RoleKind) -> Self {
-        match kind {
-            crate::RoleKind::Work => Self::Work,
-            crate::RoleKind::Review => Self::Review,
-            crate::RoleKind::ReadOnly => Self::ReadOnly,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelId {
     pub provider: String,
@@ -177,33 +167,6 @@ pub struct GitDiff {
     pub patch: Vec<u8>,
     pub total_bytes: u64,
     pub truncated: bool,
-}
-
-/// Historical fixed-publisher data, retained only to decode saved publications.
-/// No current status calculation or execution uses this record.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitDeliveryStatus {
-    pub task_id: i64,
-    pub workspace: PathBuf,
-    pub task_branch: String,
-    pub branch: Option<String>,
-    pub head_commit: String,
-    pub baseline_commit: String,
-    pub workspace_revision: String,
-    /// Fingerprint of local status and index entries, including index flags.
-    pub git_revision: String,
-    pub changes: Vec<GitFileStatus>,
-    pub operation_in_progress: bool,
-}
-
-/// Native porcelain status: index/worktree XY, with '.' for unchanged and
-/// '??' for an untracked file. Rename detection is disabled (delete + add).
-/// A staged removal and untracked replacement can share the same path.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitFileStatus {
-    pub path: PathBuf,
-    pub status: String,
-    pub conflicted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,9 +441,6 @@ pub struct CommandRun {
     pub after_attempt_id: Option<i64>,
     pub id: i64,
     pub task_id: i64,
-    /// Publication commands never count as artifact verification.
-    #[serde(default)]
-    pub publication: Option<PublicationCommand>,
     pub request: CommandRequest,
     pub working_directory: PathBuf,
     pub policy_revision: String,
@@ -494,31 +454,6 @@ pub struct CommandRun {
     pub stop: Option<StopEvidence>,
     pub process: Option<ProcessRecord>,
     pub final_revision: Option<String>,
-}
-
-/// Historical fixed-runner request retained for saved records and migration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicationRequest {
-    pub remote: String,
-    pub base: String,
-    pub commit_message: String,
-    pub title: String,
-    pub body: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PublicationStep {
-    Inspect,
-    Stage,
-    Commit,
-    Push,
-    CreatePullRequest,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PublicationCommand {
-    pub publication_id: i64,
-    pub step: PublicationStep,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -538,26 +473,6 @@ pub struct PullRequestObservation {
     pub observed_ms: i64,
     #[serde(flatten)]
     pub pr: PublishedPullRequest,
-}
-
-/// Historical fixed-runner observations and grants; never replayed as execution.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GitPublication {
-    pub id: i64,
-    pub task_id: i64,
-    pub verification_id: i64,
-    pub request: PublicationRequest,
-    pub review: GitDeliveryStatus,
-    pub tree: String,
-    pub remote_url: String,
-    pub repository: String,
-    pub commit: Option<String>,
-    pub committed_review: Option<GitDeliveryStatus>,
-    pub pull_request: Option<PublishedPullRequest>,
-    pub cancelled: bool,
-    pub last_error: Option<String>,
-    #[serde(default)]
-    pub permission: Option<CommandPermission>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

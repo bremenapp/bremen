@@ -118,8 +118,8 @@ fn journal_failure_rolls_back_the_state_change_and_its_cursor() {
     );
 }
 #[test]
-fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
-    let (root, store, task) = project();
+fn readers_cannot_modify_tasks_and_reject_other_schemas() {
+    let (root, store, _task) = project();
     let path = root.path().join("tasks.sqlite");
     let reader = TimelineReader::open(&path).unwrap();
     assert!(reader
@@ -129,15 +129,10 @@ fn readers_cannot_modify_tasks_and_old_tasks_show_missing_history() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    crate::teams::materialize_legacy_fixture(&store.db).unwrap();
-    store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries;DROP TABLE timeline_heads;DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications;DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=13;").unwrap();
+    store.db.pragma_update(None, "user_version", 2).unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
-    let store = Store::open(&path).unwrap();
-    let page = store.timeline(task.id, None, 10).unwrap();
-    assert!(page.prior_history_unavailable);
-    assert!(page.entries.is_empty());
-    assert_eq!(page.task.request, task.request);
+    assert!(Store::open(&path).is_err());
 }
 #[test]
 fn bounded_utf8_records_and_invalid_page_requests() {
@@ -578,7 +573,7 @@ fn screen_chapters_keep_assigned_history_and_observed_transition_evidence() {
     assert_eq!(empty.chapters[0].end_reason, None);
     // Old successful attempts without accepted structured evidence stay unknown.
     store.db.execute("DELETE FROM timeline_entries WHERE task_id=?1 AND json_extract(data,'$.source.attempt_id')=42",[task.id]).unwrap();
-    let old = presentation::chapter(&store.db, &a, 24).unwrap();
+    let old = presentation::chapter(&store.db, &a).unwrap();
     assert!(old.planned_work.is_none() && old.end_reason.is_none());
     let detail=store.db.prepare("EXPLAIN QUERY PLAN SELECT data FROM timeline_entries INDEXED BY timeline_chapters WHERE task_id=1 AND json_extract(data,'$.source.attempt_id')=42 AND json_extract(data,'$.payload.kind') IN ('assignment','transition') AND json_extract(data,'$.payload.kind')=?1 ORDER BY seq DESC LIMIT 1").unwrap().query_map(["assignment"],|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join(" ");
     assert!(detail.contains("timeline_chapters"), "{detail}");
@@ -607,23 +602,23 @@ fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() 
     });
     append(&store.db, task.id, transition.clone()).unwrap();
     assert_eq!(
-        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::Error)
     );
     transition.kind = TimelineKind::Error;
     append(&store.db, task.id, transition).unwrap();
     assert_eq!(
-        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::AwaitingResponse)
     );
     a.stop.as_mut().unwrap().external_writers_stopped = false;
     assert_eq!(
-        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::Error)
     );
     a.outcome = Some(Outcome::Cancelled);
     assert_eq!(
-        presentation::chapter(&store.db, &a, 25).unwrap().end_reason,
+        presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::Cancelled)
     );
 }
@@ -956,47 +951,6 @@ fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_
             .delivered_ms,
         receipt.delivered_ms
     );
-    let history: String = store
-        .db
-        .query_row(
-            "SELECT group_concat(data) FROM timeline_entries WHERE task_id=?1",
-            [task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    store
-        .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; PRAGMA user_version=24;")
-        .unwrap();
-    let reader = TimelineReader::open(&path).unwrap();
-    assert!(reader
-        .page(task.id, None, 100)
-        .unwrap()
-        .task
-        .initial_delivery
-        .is_none());
-    drop(reader);
-    drop(store);
-    store = Store::open(&path).unwrap();
-    store.record_message_sending(task.id, a.id, &[]).unwrap();
-    store.record_message_delivery(task.id, a.id, &[]).unwrap();
-    assert!(store
-        .timeline(task.id, None, 100)
-        .unwrap()
-        .task
-        .initial_delivery
-        .is_none());
-    assert_eq!(
-        store
-            .db
-            .query_row(
-                "SELECT group_concat(data) FROM timeline_entries WHERE task_id=?1",
-                [task.id],
-                |r| r.get::<_, String>(0)
-            )
-            .unwrap(),
-        history
-    );
     let new_task = store.create_task("New request", &task.workspace).unwrap();
     assert_eq!(
         store
@@ -1049,62 +1003,8 @@ fn model_change_projection_carries_a_stable_payload() {
 }
 
 #[test]
-fn upgrade_marks_historical_model_changes_without_rewriting_other_rows() {
-    let (root, store, task) = project();
-    let mut change = entry(TimelineKind::Handoff, "작업 모델 변경");
-    change.detail = "implementation: before → after. 시작 구성은 유지합니다.".into();
-    append(&store.db, task.id, change).unwrap();
-    append(
-        &store.db,
-        task.id,
-        entry(
-            TimelineKind::Handoff,
-            "Accepted completion assessment · awaiting final state confirmation",
-        ),
-    )
-    .unwrap();
-    let mut provider = entry(TimelineKind::Handoff, "작업 모델 변경");
-    provider.source = Some(TimelineSource {
-        attempt_id: 1,
-        role: "implementation".into(),
-        function: None,
-        provider: "openai".into(),
-        model: "before".into(),
-    });
-    append(&store.db, task.id, provider).unwrap();
-    let mut marked = entry(TimelineKind::Handoff, "작업 모델 변경");
-    marked.payload = Some(TimelinePayload::Assignment { planned_work: None });
-    append(&store.db, task.id, marked).unwrap();
-    let before = store.timeline(task.id, None, 100).unwrap();
-    store.db.pragma_update(None, "user_version", 31).unwrap();
-    drop(store);
-
-    let path = root.path().join("tasks.sqlite");
-    let store = Store::open(&path).unwrap();
-    assert_eq!(
-        store
-            .db
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        36
-    );
-    let reader = TimelineReader::open(&path).unwrap();
-    let after = reader.page(task.id, None, 100).unwrap();
-    let mut expected = serde_json::to_value(&before).unwrap();
-    expected["entries"][1]["payload"] = serde_json::json!({"kind":"task_model_changed"});
-    assert_eq!(serde_json::to_value(&after).unwrap(), expected);
-    drop(store);
-    drop(reader);
-    let reopened = Store::open(&path).unwrap();
-    assert_eq!(
-        serde_json::to_value(reopened.timeline(task.id, None, 100).unwrap()).unwrap(),
-        expected
-    );
-}
-
-#[test]
-fn request_and_resume_events_have_stable_kinds_and_upgrade_preserves_text() {
-    let (root, store, task) = project();
+fn request_and_resume_events_have_stable_kinds() {
+    let (_root, store, task) = project();
     for event in ["git_workspace_preparing", "user_resumed"] {
         store::audit(&store.db, task.id, None, event, &()).unwrap();
     }
@@ -1121,31 +1021,6 @@ fn request_and_resume_events_have_stable_kinds_and_upgrade_preserves_text() {
         page.entries[2].payload,
         Some(TimelinePayload::TaskResumed)
     ));
-    for caption in ["작업 요청", "작업 요청 · 작업 공간 준비", "작업 재개"] {
-        append(&store.db, task.id, entry(TimelineKind::Task, caption)).unwrap();
-    }
-    let mut provider = entry(TimelineKind::Task, "작업 요청");
-    provider.source = Some(TimelineSource {
-        attempt_id: 1,
-        role: "orchestrator".into(),
-        function: None,
-        provider: "openai".into(),
-        model: "model".into(),
-    });
-    append(&store.db, task.id, provider).unwrap();
-    let before = serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap();
-    store.db.pragma_update(None, "user_version", 32).unwrap();
-    drop(store);
-    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-    let mut expected = before;
-    for i in [3, 4] {
-        expected["entries"][i]["payload"] = serde_json::json!({"kind":"task_requested"});
-    }
-    expected["entries"][5]["payload"] = serde_json::json!({"kind":"task_resumed"});
-    assert_eq!(
-        serde_json::to_value(store.timeline(task.id, None, 100).unwrap()).unwrap(),
-        expected
-    );
 }
 #[test]
 fn a_pause_does_not_repeat_the_failure_it_follows() {

@@ -963,8 +963,6 @@ pub struct ClaudeState {
     pub external_writers_possible: bool,
     pub queue_cleared: bool,
     #[serde(default)]
-    pub native_tools: bool,
-    #[serde(default)]
     pub settled_turn: Option<String>,
     /// Terminal turns of this connection whose external-writer receipt waits
     /// for the handoff. Only `confirm_native_stop` clears them.
@@ -1001,9 +999,6 @@ pub enum ClaudeEvent {
     Turn {
         id: String,
         status: TurnStatus,
-    },
-    FileChange {
-        paths: Vec<String>,
     },
     RequestDenied {
         method: String,

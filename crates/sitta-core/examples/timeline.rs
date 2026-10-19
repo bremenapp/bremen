@@ -234,7 +234,6 @@ fn serve(
                 Some("message") => TimelineReference::Message(id),
                 Some("command") => TimelineReference::Command(id),
                 Some("verification") => TimelineReference::Verification(id),
-                Some("publication") => TimelineReference::Publication(id),
                 _ => anyhow::bail!("unknown reference"),
             };
             Ok(serde_json::to_vec(&reader.reference(task_id, &reference)?)?)

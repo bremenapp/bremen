@@ -2,8 +2,6 @@
 //!
 //! One connection serves sequential turns of an admitted attempt. Orchestration
 //! uses native file/search/command tools and resumes a work role's saved thread.
-//! The legacy file-tool entry point remains available for existing callers.
-use crate::file_tools as files;
 mod compatibility;
 mod isolation;
 mod native;
@@ -64,7 +62,11 @@ fn now() -> Result<i64> {
         .try_into()?)
 }
 
-fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<ProcessCommand> {
+/// A metadata probe disables delegation, notifications, web search and every
+/// optional feature so a connection check observes only the CLI's own metadata
+/// without starting a thread or model turn. An execution keeps the selected
+/// profile's tools and authorization and disables only screen tools.
+fn command(executable: &Path, probe: bool) -> Result<ProcessCommand> {
     ensure!(
         executable.is_absolute(),
         "Codex executable must be an absolute path"
@@ -79,14 +81,7 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
     ] {
         spec.args.extend(["-c".into(), value.into()]);
     }
-    // The legacy file-only transport has no native permission or tool bridge.
-    // Native sessions keep the selected profile's tools and authorization.
-    if native {
-        for feature in ["browser_use", "browser_use_external", "computer_use"] {
-            spec.args.extend(["--disable".into(), feature.into()]);
-        }
-    }
-    if !native {
+    if probe {
         for value in [
             "notify=[]",
             "agents.enabled=false",
@@ -97,20 +92,9 @@ fn command(executable: &Path, mcp_names: &[String], native: bool) -> Result<Proc
         for feature in DISABLED {
             spec.args.extend(["--disable".into(), (*feature).into()]);
         }
-        spec.args
-            .extend(["--enable".into(), "code_mode_host".into()]);
-        for name in mcp_names {
-            ensure!(
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
-                "unsupported MCP server name in Codex configuration"
-            );
-            spec.args.extend([
-                "-c".into(),
-                format!("mcp_servers.{name}.enabled=false").into(),
-            ]);
+    } else {
+        for feature in ["browser_use", "browser_use_external", "computer_use"] {
+            spec.args.extend(["--disable".into(), feature.into()]);
         }
     }
     spec.env_remove = [
@@ -134,7 +118,7 @@ fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
 }
 
 pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
-    let mut spec = command(executable, &[], false)?;
+    let mut spec = command(executable, true)?;
     spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
         .map(Into::into)
         .to_vec();
@@ -252,7 +236,6 @@ pub struct CodexDiscovery {
     executable: PathBuf,
     codex_home: runtime::Home,
     profile: Option<PathBuf>,
-    mcp_names: Vec<String>,
     pub account: String,
     pub plan: String,
     pub models: Vec<CodexModel>,
@@ -417,7 +400,7 @@ impl CodexDiscovery {
         profile: Option<&Path>,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
-        let mut spec = command(executable, &[], false)?;
+        let mut spec = command(executable, true)?;
         apply_profile(&mut spec, profile);
         let mut check = crate::providers::compatibility::Check::version(
             crate::providers::Provider::Codex,
@@ -551,21 +534,14 @@ impl CodexDiscovery {
         )?;
         check.require(
             "effective settings and feature isolation",
-            runtime::settings(&config["config"], false, false),
+            runtime::settings(&config["config"], true),
         )?;
-        let mcp_names = config
-            .get("config")
-            .and_then(|v| v.get("mcp_servers"))
-            .and_then(Value::as_object)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
         let mut discovery = Self {
             allow_credits,
             cli_version,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
-            mcp_names,
             account,
             plan,
             models,
@@ -618,32 +594,12 @@ impl CodexAttempt {
         &self.state
     }
 
-    /// Legacy Sitta-owned file tools. New hosts should use `connect_native` and
-    /// implement native approval and termination confirmation.
-    #[deprecated(note = "use connect_native with native approvals and cleanup evidence")]
-    pub fn connect(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
-        Self::connect_with_tools(store, id, discovery, false)
-    }
-
     /// Use Codex's own development tools within its workspace sandbox. Native
     /// permission requests must be answered by the trusted host; cleanup requires
     /// a fresh AgentStop receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
-        Self::connect_with_tools(store, id, discovery, true)
-    }
-
-    fn connect_with_tools(
-        store: &mut Store,
-        id: i64,
-        discovery: &CodexDiscovery,
-        native: bool,
-    ) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let previous_thread = if native {
-            native::previous_thread(store, &attempt)?
-        } else {
-            None
-        };
+        let previous_thread = native::previous_thread(store, &attempt)?;
         ensure!(
             attempt.assignment.model.provider == "openai"
                 && attempt.assignment.model.account == discovery.account,
@@ -661,9 +617,9 @@ impl CodexAttempt {
             .quota
             .authorize(&attempt.assignment, &policy, now()?)?;
         let workspace = store.task(attempt.task_id)?.workspace;
-        let mut spec = command(&discovery.executable, &discovery.mcp_names, native)?;
+        let mut spec = command(&discovery.executable, false)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
-        let native_policy = (native && !attempt.assignment.writes_workspace)
+        let native_policy = (!attempt.assignment.writes_workspace)
             .then(|| {
                 isolation::NativePolicy::apply(
                     &mut spec,
@@ -684,7 +640,7 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
-                hidden_thread: native && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
+                hidden_thread: previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
                 cli_version: String::new(),
                 account: discovery.account.clone(),
@@ -700,7 +656,6 @@ impl CodexAttempt {
                 background_cleaned: false,
                 turns_started: 0,
                 isolation_verified: false,
-                native_tools: native,
                 settled_turn: None,
                 deferred_turns: Vec::new(),
                 resumed: previous_thread.is_some(),
@@ -741,32 +696,18 @@ impl CodexAttempt {
         let config = config
             .get("config")
             .context("Codex effective configuration is unavailable")?;
-        runtime::settings(config, native, true)?;
+        runtime::settings(config, false)?;
         if let Some(policy) = &this.native_policy {
             policy.verify(config)?;
         }
         let workspace = store.task(attempt.task_id)?.workspace;
+        // The workflow supplies Sitta's task instructions in the turn input.
+        // The platform's configured developer instructions stay intact.
         let mut params = json!({"model":this.assignment.model.model,
-            "modelProvider":"openai", "cwd":workspace, "ephemeral":true, "approvalPolicy":"never",
-            "sandbox":"read-only",
-            "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace],
-            "dynamicTools":files::specs(),
-            "developerInstructions":"Sitta owns this task's planning, permissions, usage and verification. Work only on the supplied request. Use sitta_read_file and sitta_write_file for file work. Native shell, native patch, external tools and delegation are unavailable in this connection. Do not claim independent verification you did not perform."});
-        if native {
-            params["ephemeral"] = json!(false);
-            // The workflow supplies Sitta's task instructions in the turn input.
-            // Leave the platform's configured developer instructions intact.
-            for key in [
-                "approvalPolicy",
-                "sandbox",
-                "dynamicTools",
-                "developerInstructions",
-            ] {
-                params.as_object_mut().unwrap().remove(key);
-            }
-            if let Some(policy) = &this.native_policy {
-                params["permissions"] = json!(policy.name);
-            }
+            "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
+            "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace]});
+        if let Some(policy) = &this.native_policy {
+            params["permissions"] = json!(policy.name);
         }
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);
@@ -774,9 +715,7 @@ impl CodexAttempt {
             params.as_object_mut().unwrap().remove("ephemeral");
             "thread/resume"
         } else {
-            if native {
-                params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
-            }
+            params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
             "thread/start"
         };
         let response = this.rpc(store, method, params)?;
@@ -792,7 +731,7 @@ impl CodexAttempt {
             Path::new(text(&response, "cwd")?).canonicalize()? == workspace,
             "Codex workspace changed"
         );
-        if !this.assignment.writes_workspace || !native {
+        if !this.assignment.writes_workspace {
             ensure!(
                 response.pointer("/sandbox/type").and_then(Value::as_str) == Some("readOnly"),
                 "Codex read-only role permissions changed"
@@ -916,8 +855,7 @@ impl CodexAttempt {
             "Codex turn cannot start"
         );
         ensure!(
-            !self.state.native_tools
-                || self.state.turn_id.is_none()
+            self.state.turn_id.is_none()
                 || self.state.settled_turn == self.state.turn_id
                 || (self
                     .state
@@ -957,7 +895,7 @@ impl CodexAttempt {
             &self.state,
             &self.policy,
             &self.state.quota.observations,
-            self.state.native_tools,
+            true,
             || {
                 sent = true;
                 self.wire.request("turn/start", params)
@@ -1056,24 +994,20 @@ impl CodexAttempt {
     }
 
     fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
-        if self.state.native_tools
-            && value
-                .get("method")
-                .and_then(Value::as_str)
-                .is_some_and(native::approval_method)
+        if value
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(native::approval_method)
         {
             return self.native_approval(store, value);
         }
         if value.get("method").and_then(Value::as_str) == Some("item/tool/call") {
-            if self.state.native_tools {
-                self.wire.send(&json!({"id":value["id"],"result":{"success":false,"contentItems":[{"type":"inputText","text":"This client-provided tool has no handler in the Sitta connection. Other platform tools remain available."}]}}))?;
-                return self.emit(CodexEvent::RequestDenied {
-                    method: "item/tool/call".into(),
-                });
-            }
-            return self.file_tool(store, value);
+            self.wire.send(&json!({"id":value["id"],"result":{"success":false,"contentItems":[{"type":"inputText","text":"This client-provided tool has no handler in the Sitta connection. Other platform tools remain available."}]}}))?;
+            return self.emit(CodexEvent::RequestDenied {
+                method: "item/tool/call".into(),
+            });
         }
-        if self.state.native_tools && value["method"] == "serverRequest/resolved" {
+        if value["method"] == "serverRequest/resolved" {
             let params = &value["params"];
             if let Some(index) = self.approvals.iter().position(|request| {
                 request.request_id == params["requestId"]
@@ -1111,7 +1045,7 @@ impl CodexAttempt {
         }
         let method = text(&value, "method")?;
         let params = value.get("params").unwrap_or(&Value::Null);
-        if self.state.native_tools && self.state.thread_id.is_some() {
+        if self.state.thread_id.is_some() {
             let event_thread = params
                 .get("threadId")
                 .and_then(Value::as_str)
@@ -1143,39 +1077,17 @@ impl CodexAttempt {
                 return Ok(());
             }
         }
-        if self.state.native_tools {
-            if let Some(item) = params
-                .get("item")
-                .filter(|item| item["type"] == "collabAgentToolCall")
-            {
-                self.observe_children(item)?;
-            }
+        if let Some(item) = params
+            .get("item")
+            .filter(|item| item["type"] == "collabAgentToolCall")
+        {
+            self.observe_children(item)?;
         }
         // This connection belongs to one attempt. Stale/foreign progress can
         // be ignored, but evidence of an unexpected writer cannot be ignored.
         if matches!(method, "item/started" | "item/completed") {
             let item = params.get("item").context("missing Codex item")?;
-            let permitted = match text(item, "type")? {
-                "dynamicToolCall" => {
-                    self.state.native_tools
-                        || item
-                            .get("tool")
-                            .and_then(Value::as_str)
-                            .is_some_and(files::known)
-                }
-                "agentMessage" | "userMessage" | "reasoning" | "plan" | "contextCompaction" => true,
-                "commandExecution" | "fileChange" | "webSearch" | "imageView" | "sleep"
-                | "functionCallOutput" => self.state.native_tools,
-                _ => self.state.native_tools,
-            };
-            if !permitted {
-                self.state.external_writers_possible = true;
-                store.save_provider_state(self.state.attempt_id, &self.state)?;
-                return self.interrupt(store, Outcome::Fallback);
-            }
-            if self.state.native_tools
-                && matches!(text(item, "type")?, "commandExecution" | "fileChange")
-            {
+            if matches!(text(item, "type")?, "commandExecution" | "fileChange") {
                 let current = params.get("threadId").and_then(Value::as_str)
                     == self.state.thread_id.as_deref()
                     && params.get("turnId").and_then(Value::as_str)
@@ -1221,10 +1133,6 @@ impl CodexAttempt {
                     self.interrupt(store, Outcome::Fallback)?;
                 }
             }
-            state_changed = true;
-        } else if method == "hook/started" && !self.state.native_tools {
-            self.state.external_writers_possible = true;
-            self.interrupt(store, Outcome::Fallback)?;
             state_changed = true;
         } else {
             let thread = params.get("threadId").and_then(Value::as_str);
@@ -1293,20 +1201,15 @@ impl CodexAttempt {
                     let raw = params
                         .get("tokenUsage")
                         .context("missing Codex usage event")?;
-                    let usage = if self.state.native_tools {
-                        // `last` is one inference's usage, not all tool iterations.
-                        // Subtract only the saved conversation total before resume.
-                        let total = protocol::usage(thread, &self.assignment.model.model, raw)?;
-                        let usage = native::usage_since(
-                            &total,
-                            self.state.usage_baseline.as_ref(),
-                            self.state.resumed,
-                        )?;
-                        self.state.conversation_usage = Some(total);
-                        usage
-                    } else {
-                        protocol::usage(thread, &self.assignment.model.model, raw)?
-                    };
+                    // `last` is one inference's usage, not all tool iterations.
+                    // Subtract only the saved conversation total before resume.
+                    let total = protocol::usage(thread, &self.assignment.model.model, raw)?;
+                    let usage = native::usage_since(
+                        &total,
+                        self.state.usage_baseline.as_ref(),
+                        self.state.resumed,
+                    )?;
+                    self.state.conversation_usage = Some(total);
                     let seq = store
                         .attempt(self.state.attempt_id)?
                         .last_seq
@@ -1490,7 +1393,7 @@ impl CodexAttempt {
                                 )))?;
                             }
                         }
-                        "commandExecution" | "fileChange" if self.state.native_tools => {
+                        "commandExecution" | "fileChange" => {
                             self.state.settled_turn = None;
                             self.state.background_cleaned = false;
                             let run = native::tool(
@@ -1566,11 +1469,10 @@ impl CodexAttempt {
                                     == Some("final_answer"),
                             })?;
                         }
-                        kind if self.state.native_tools
-                            && !matches!(
-                                kind,
-                                "userMessage" | "plan" | "contextCompaction" | "agentMessage"
-                            ) =>
+                        kind if !matches!(
+                            kind,
+                            "userMessage" | "plan" | "contextCompaction" | "agentMessage"
+                        ) =>
                         {
                             let completed = method == "item/completed";
                             let status = if !completed {
@@ -1612,62 +1514,6 @@ impl CodexAttempt {
             store.save_provider_state(self.state.attempt_id, &self.state)?;
         }
         Ok(())
-    }
-
-    fn file_tool(&mut self, store: &mut Store, value: Value) -> Result<()> {
-        let id = value
-            .get("id")
-            .filter(|v| v.is_string() || v.is_u64())
-            .context("invalid Codex tool request ID")?;
-        let params = value
-            .get("params")
-            .context("missing Codex tool parameters")?;
-        ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && !self.state.protocol_failed
-                && params.get("threadId").and_then(Value::as_str)
-                    == self.state.thread_id.as_deref()
-                && params.get("turnId").and_then(Value::as_str) == self.state.turn_id.as_deref(),
-            "Codex tool request does not belong to the active turn"
-        );
-        if let Err(error) = self
-            .state
-            .quota
-            .authorize(&self.assignment, &self.policy, now()?)
-        {
-            store.record_quota_stop(self.state.attempt_id, &error)?;
-            self.interrupt(store, Outcome::Fallback)?;
-            self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
-            return self.wire.send(&json!({"id":id,"result":{"success":false,"contentItems":[{
-                "type":"inputText","text":format!("Execution stopped because the policy needs checking again: {error}")}]}}));
-        }
-        let name = text(params, "tool")?;
-        let args = params
-            .get("arguments")
-            .context("missing Codex tool arguments")?;
-        let result = (|| -> Result<Value> {
-            ensure!(
-                files::known(name) && params.get("namespace").is_none_or(Value::is_null),
-                "unsupported Codex file tool"
-            );
-            let path = text(args, "path")?;
-            let changed = (name == "sitta_write_file").then_some(path);
-            let result = store.provider_file_tool(self.state.attempt_id, changed, |workspace| {
-                files::run(workspace, name, args)
-            })?;
-            if changed.is_some() {
-                self.emit(CodexEvent::FileChange {
-                    paths: vec![path.into()],
-                })?;
-            }
-            Ok(result)
-        })();
-        let success = result.is_ok();
-        let output = match result {
-            Ok(value) => serde_json::to_string(&value)?,
-            Err(error) => format!("File tool rejected: {error}"),
-        };
-        self.wire.send(&json!({"id":id,"result":{"success":success,"contentItems":[{"type":"inputText","text":output}]}}))
     }
 
     /// Saves cancellation before sending even the protocol-level interrupt.
@@ -1768,21 +1614,25 @@ impl CodexAttempt {
                     )?;
                     self.confirm_native_stop(store, &receipt)?;
                 }
-                let mut provider = ProviderStop { scope: crate::StopScope::AllWriters, attempt_id:Some(self.state.attempt_id),
-            provider_finished:idle && !self.state.protocol_failed && self.state.turn_status != Some(TurnStatus::Running),
-            external_writers_stopped:self.state.isolation_verified && self.state.background_cleaned
-                && !self.state.external_writers_possible
-                && (!self.state.native_tools || self.state.turns_started == 0
-                    || (self.state.turn_id.is_some() && self.state.settled_turn == self.state.turn_id))
-                && self.state.deferred_turns.is_empty(),
-            detail:if self.state.native_tools { "native Codex connection; terminal turn, idle thread, background cleanup and host writer receipt checked separately" }
-                else { "validated file-only Codex connection; terminal turn, idle thread and background cleanup checked separately" }.into() };
-                if self.state.native_tools {
-                    provider.scope = StopScope::OwnedProcesses;
-                    provider.provider_finished &= provider.external_writers_stopped;
-                    provider.external_writers_stopped = false;
-                    provider.detail = "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into();
-                }
+                // Sitta-owned processes are cleaned by the supervisor; external
+                // service and application effects are outside this receipt.
+                let writers_settled = self.state.isolation_verified
+                    && self.state.background_cleaned
+                    && !self.state.external_writers_possible
+                    && (self.state.turns_started == 0
+                        || (self.state.turn_id.is_some()
+                            && self.state.settled_turn == self.state.turn_id))
+                    && self.state.deferred_turns.is_empty();
+                let provider = ProviderStop {
+                    scope: StopScope::OwnedProcesses,
+                    attempt_id: Some(self.state.attempt_id),
+                    provider_finished: idle
+                        && !self.state.protocol_failed
+                        && self.state.turn_status != Some(TurnStatus::Running)
+                        && writers_settled,
+                    external_writers_stopped: false,
+                    detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+                };
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id
                     && provider.provider_finished
