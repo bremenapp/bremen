@@ -348,7 +348,9 @@ fn cancellation_is_saved_before_interrupt_and_denies_late_writes() {
     }
 }
 #[test]
-fn quota_events_stop_the_turn_and_cannot_be_rolled_back_by_another_connection() {
+// The event stops the turn at the cap; the next connection's read is the
+// usage then, not a high-water mark of the event.
+fn quota_events_stop_the_turn_and_the_next_read_is_the_usage() {
     let mut p = Project::new();
     let mut s = p.connect();
     p.mode("limited");
@@ -363,11 +365,10 @@ fn quota_events_stop_the_turn_and_cannot_be_rolled_back_by_another_connection() 
     let mut reopened = Store::open(&p.store.path).unwrap();
     let d =
         ClaudeDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
-    assert_eq!(d.quota.observations[0].used_percent, 90.);
-    assert!(d
-        .quota
+    assert_eq!(d.quota.observations[0].used_percent, 10.);
+    d.quota
         .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
-        .is_err());
+        .unwrap();
 }
 #[test]
 fn rejected_observations_are_durable_and_never_submit_a_turn() {
@@ -572,7 +573,6 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
         ("/rateLimitType", json!("seven_day_opus")),
         ("/isUsingOverage", json!(true)),
         ("/overageDisabledReason", json!("out_of_credits")),
-        ("/unifiedWindows/five_hour/utilization", json!(0.95)),
         ("/unifiedWindows/five_hour/resetsAt", json!(at / 1000 - 1)),
         ("/unifiedWindows/seven_day/resetsAt", json!(at / 1000 - 1)),
     ] {
@@ -581,6 +581,17 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
         let rejected = protocol::rate_event(&p.discovery.account, &rejected, at).unwrap();
         assert!(!check(&rejected).is::<QuotaLimitReached>(), "{path}");
     }
+    // A rejection names the window it spent, whatever its last utilization.
+    let mut short = raw.clone();
+    short["unifiedWindows"]["five_hour"]["utilization"] = json!(0.95);
+    let short = protocol::rate_event(&p.discovery.account, &short, at).unwrap();
+    assert_eq!(
+        check(&short)
+            .downcast_ref::<QuotaLimitReached>()
+            .unwrap()
+            .window,
+        "300m"
+    );
     let mut unknown_reset = raw.clone();
     unknown_reset["unifiedWindows"]["five_hour"]["resetsAt"] = Value::Null;
     assert!(protocol::rate_event(&p.discovery.account, &unknown_reset, at).is_err());
@@ -590,18 +601,18 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
         .unwrap()
         .remove("exhaustion_only");
     let historical: ClaudeQuota = serde_json::from_value(historical).unwrap();
-    for merged in [
-        quota.clone().merge(Some(historical.clone()), at),
-        historical.merge(Some(quota.clone()), at),
-    ] {
-        assert!(!check(&merged).is::<QuotaLimitReached>());
-    }
+    assert!(!check(&historical).is::<QuotaLimitReached>());
+    // A later rejection with a moved reset is that window's limit, not an anomaly.
     let mut shifted = raw.clone();
     shifted["unifiedWindows"]["five_hour"]["resetsAt"] = json!(at / 1000 + 3602);
     let shifted = protocol::rate_event(&p.discovery.account, &shifted, at)
         .unwrap()
         .merge(Some(quota), at);
-    assert!(!check(&shifted).is::<QuotaLimitReached>());
+    let limit = check(&shifted);
+    assert_eq!(
+        limit.downcast_ref::<QuotaLimitReached>().unwrap().resets_ms,
+        (at / 1000 + 3602) * 1000
+    );
 }
 
 #[test]
@@ -618,28 +629,29 @@ fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
         .unwrap()
         .merge(None, at);
     assert_eq!(blocked.rejection_expires_ms, Some(short_reset));
-    for (path, value) in [
-        ("/unifiedWindows/five_hour/utilization", json!(0.95)),
-        ("/status", json!("unknown")),
-        ("/rateLimitType", json!("seven_day_opus")),
-        ("/overageDisabledReason", json!("out_of_credits")),
+    // A rejection holds until the window it names resets. An unclear status or
+    // limit blocks only the read that carried it; nothing anchors it to a week.
+    for (path, value, expiry) in [
+        (
+            "/unifiedWindows/five_hour/utilization",
+            json!(0.95),
+            Some(short_reset),
+        ),
+        ("/status", json!("unknown"), None),
+        ("/rateLimitType", json!("seven_day_opus"), Some(short_reset)),
+        (
+            "/overageDisabledReason",
+            json!("out_of_credits"),
+            Some(short_reset),
+        ),
     ] {
-        let mut conservative = raw.clone();
-        *conservative.pointer_mut(path).unwrap() = value;
-        let conservative = protocol::rate_event(&p.discovery.account, &conservative, at)
+        let mut event = raw.clone();
+        *event.pointer_mut(path).unwrap() = value;
+        let event = protocol::rate_event(&p.discovery.account, &event, at)
             .unwrap()
             .merge(None, at);
-        assert_eq!(
-            conservative.rejection_expires_ms,
-            Some(weekly_reset),
-            "{path}"
-        );
-        for merged in [
-            blocked.clone().merge(Some(conservative.clone()), at),
-            conservative.merge(Some(blocked.clone()), at),
-        ] {
-            assert_eq!(merged.rejection_expires_ms, Some(weekly_reset), "{path}");
-        }
+        assert!(event.blocked, "{path}");
+        assert_eq!(event.rejection_expires_ms, expiry, "{path}");
     }
     let mut sparse = raw.clone();
     sparse.as_object_mut().unwrap().remove("overageStatus");
@@ -949,7 +961,8 @@ fn failed_zero_counters_preserve_prior_reported_usage() {
     assert!(r.tokens[0].tokens.incomplete);
 }
 #[test]
-fn stale_reset_and_overage_snapshots_cannot_reauthorize_a_connection() {
+// A saved reset or overage state is not evidence against a fresh read.
+fn a_fresh_connection_read_replaces_saved_reset_and_overage_state() {
     for changed_reset in [true, false] {
         let mut p = Project::new();
         let mut q = p.discovery.quota.clone();
@@ -961,24 +974,24 @@ fn stale_reset_and_overage_snapshots_cannot_reauthorize_a_connection() {
         merge_quota(&mut p.store, &p.discovery.account, q, false).unwrap();
         let d = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
             .unwrap();
-        assert!(d
-            .quota
+        d.quota
             .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
-            .is_err());
+            .unwrap();
         assert!(!p.root.path().join("submitted").exists());
     }
 }
 
+// Only a reported exhaustion outlives its read. A past block, unreadable limit
+// or overage state, including one saved before expiries existed, ends with
+// the next clean read.
 #[test]
-fn rejection_expiry_survives_refresh_and_reopen_without_renewing() {
+fn past_rejections_do_not_outlive_the_read_that_reported_them() {
     for problem in ["blocked", "unsupported", "overage"] {
         let p = Project::new();
         let origin = 1_000i64;
         let hour = 3_600_000i64;
-        // Rebuilt snapshots, not fresh get_usage reads: an old block holds.
         let clean = |h: i64| {
             let mut q = p.discovery.quota.clone();
-            q.complete = false;
             for (o, hours) in q.observations.iter_mut().zip([5, 168]) {
                 o.observed_ms = origin + h * hour;
                 o.resets_ms = origin + (h / hours + 1) * hours * hour;
@@ -992,7 +1005,9 @@ fn rejection_expiry_survives_refresh_and_reopen_without_renewing() {
             "unsupported" => rejected.unsupported.push("unmapped".into()),
             _ => rejected.overage.as_mut().unwrap().disabled = false,
         }
-        // Exercise backward reading of snapshots written before expiry existed.
+        assert!(rejected
+            .authorize(&p.attempt.assignment, &p.policy, origin)
+            .is_err());
         let mut legacy = serde_json::to_value(&rejected).unwrap();
         legacy
             .as_object_mut()
@@ -1005,27 +1020,17 @@ fn rejection_expiry_survives_refresh_and_reopen_without_renewing() {
                 rusqlite::params![legacy.to_string(), p.discovery.account],
             )
             .unwrap();
-        for h in 1..=337 {
-            let at = origin + h * hour;
-            let fresh = clean(h);
-            fresh
-                .authorize(&p.attempt.assignment, &p.policy, at)
-                .unwrap();
-            let mut reopened = Store::open(&p.store.path).unwrap();
-            let q: ClaudeQuota = reopened
-                .merge_provider_snapshot("anthropic", &p.discovery.account, |old| {
-                    Ok(fresh.merge(old, at))
-                })
-                .unwrap();
-            assert_eq!(
-                q.authorize(&p.attempt.assignment, &p.policy, at).is_ok(),
-                h >= 168,
-                "{problem}, hour {h}"
-            );
-            if h < 168 {
-                assert_eq!(q.rejection_expires_ms, Some(origin + 168 * hour));
-            }
-        }
+        let at = origin + hour;
+        let fresh = clean(1);
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        let q: ClaudeQuota = reopened
+            .merge_provider_snapshot("anthropic", &p.discovery.account, |old| {
+                Ok(fresh.merge(old, at))
+            })
+            .unwrap();
+        q.authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap_or_else(|e| panic!("{problem}: {e:#}"));
+        assert_eq!(q.rejection_expires_ms, None, "{problem}");
     }
 }
 #[test]
@@ -1038,7 +1043,6 @@ fn expired_overage_requires_explicit_new_evidence() {
     let mut missing = p.discovery.quota.clone();
     missing.overage = None;
     let still_unknown = missing.merge(Some(old), at);
-    assert_eq!(still_unknown.rejection_expires_ms, Some(at - 1));
     assert!(still_unknown
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
@@ -1050,7 +1054,6 @@ fn expired_overage_requires_explicit_new_evidence() {
     let mut fresh_rejection = p.discovery.quota.clone();
     fresh_rejection.overage.as_mut().unwrap().disabled = false;
     let rejected = fresh_rejection.merge(Some(clear), at);
-    assert!(rejected.rejection_expires_ms.unwrap() > at);
     assert!(rejected
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
@@ -1471,23 +1474,20 @@ fn dormant_session_quota_keeps_weekly_caps_and_requires_matching_explicit_eviden
 }
 
 #[test]
-fn dormant_quota_cannot_erase_an_unexpired_active_window() {
+// The latest read decides: a window Claude now reports as not started is not
+// in use, whatever an earlier read said.
+fn a_dormant_read_replaces_an_earlier_active_window() {
     let p = Project::new();
     let at = now().unwrap();
     for used in [0., 95.] {
         let active = protocol::quota(&p.discovery.account, &quota_reply(used, 20.), at).unwrap();
         let dormant = protocol::quota(&p.discovery.account, &dormant_quota_reply(20.), at).unwrap();
         let merged = dormant.clone().merge(Some(active.clone()), at);
-        assert!(merged.blocked);
-        assert!(!merged.observations[0].window_not_started);
-        assert_eq!(merged.observations[0].used_percent, used);
-        assert_eq!(
-            merged.observations[0].resets_ms,
-            active.observations[0].resets_ms
-        );
-        assert!(merged
+        assert!(!merged.blocked);
+        assert!(merged.observations[0].window_not_started);
+        merged
             .authorize(&p.attempt.assignment, &p.policy, at)
-            .is_err());
+            .unwrap();
         let mut expired = active;
         expired.observations[0].resets_ms = at - 1;
         let merged = dormant.clone().merge(Some(expired), at);
@@ -1535,7 +1535,8 @@ fn screen_windows_include_extra_scopes_and_keep_unknown_values_missing() {
     let windows = next.display_windows.as_ref().unwrap();
     assert_eq!(windows[0].used_percent, Some(5.));
     assert_eq!(windows[2].observed_ms, 100);
-    assert_eq!(next.observations[0].used_percent, 10.);
+    // The event is the newer read of the five-hour window.
+    assert_eq!(next.observations[0].used_percent, 5.);
 }
 
 #[test]
@@ -2217,6 +2218,8 @@ fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() 
 }
 
 #[test]
+// A read with the Fable allowance replaces the last one; a read without it
+// keeps the last value until its window resets.
 fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
     let at = now().unwrap();
     let parse = |v: &Value| protocol::quota("fixture", v, at).unwrap();
@@ -2228,7 +2231,7 @@ fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
             .fable_weekly
             .unwrap()
             .used_percent,
-        95.
+        4.
     );
     assert_eq!(
         parse(&quota_reply(10., 20.))
@@ -2260,8 +2263,9 @@ fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
         .merge(Some(old.clone()), at)
         .unsupported
         .is_empty());
+    // An unreadable meter blocks the read that reported it, not the next one.
     old.unsupported.push("unknown_meter".into());
-    assert_eq!(low.merge(Some(old), at).unsupported, vec!["unknown_meter"]);
+    assert!(low.merge(Some(old), at).unsupported.is_empty());
 }
 
 #[test]
@@ -2287,65 +2291,81 @@ fn native_hook_lifecycle_does_not_interrupt_startup_or_claim_termination() {
     s.abort(&mut p.store, Outcome::Cancelled).unwrap();
 }
 
-// A real account (2026-10-19): one unexplained block saved at 10:09 kept every
-// Claude run out until the weekly reset, while get_usage read 9% and 25% with
-// nothing locked. A complete, clean read past the grace period lifts it.
+// A real account (2026-10-19): after a Pro to Max upgrade reset the weekly
+// window, a saved block and a 64% high-water kept every Claude run out until
+// the old weekly reset, while get_usage read 9% and 25% with nothing locked.
+// The latest read is the usage; only a reported exhaustion carries over.
 #[test]
-fn clean_usage_read_lifts_an_inherited_block_after_the_grace_period() {
+fn the_latest_usage_read_replaces_older_ones() {
     let p = Project::new();
     let account = p.discovery.account.clone();
     let old: ClaudeQuota = serde_json::from_str(
         &include_str!("tests/blocked_usage/snapshot.json").replace("ACCOUNT", &account),
     )
     .unwrap();
-    assert!(old.blocked && !old.exhaustion_only && old.blocked_since_ms.is_none());
+    assert!(old.blocked && !old.exhaustion_only);
     let usage: Value =
         serde_json::from_str(include_str!("tests/blocked_usage/get_usage.json")).unwrap();
     let at = 1_792_372_667_000;
     let fresh = protocol::quota(&account, &usage, at).unwrap();
-    assert!(fresh.complete && !fresh.blocked && fresh.unsupported.is_empty());
 
     let merged = fresh.clone().merge(Some(old.clone()), at);
     assert!(!merged.blocked);
     assert_eq!(merged.rejection_expires_ms, None);
-    assert_eq!(merged.block_reason, None);
     merged
         .authorize(&p.attempt.assignment, &p.policy, at)
         .unwrap();
-    // The high-water mark of the same weekly window stays.
-    let weekly = merged
+    let weekly = |q: &ClaudeQuota| {
+        q.observations
+            .iter()
+            .find(|o| o.bucket.window == "10080m")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(weekly(&merged).used_percent, 25.0);
+
+    // Claude refusing the weekly window holds until that window resets, even
+    // when a cached read right after says there is room.
+    let mut spent = old.clone();
+    spent.exhaustion_only = true;
+    spent.block_reason = Some("a Claude rate limit event reported status rejected".into());
+    let spent_week = spent
         .observations
-        .iter()
+        .iter_mut()
         .find(|o| o.bucket.window == "10080m")
         .unwrap();
-    assert_eq!(weekly.used_percent, 64.0);
-
-    // A block that began moments ago outlasts a read that may be cached.
-    let mut recent = old.clone();
-    recent.blocked_since_ms = Some(at - 60_000);
-    recent.block_reason = Some("a Claude rate limit event reported status unknown".into());
-    let held = fresh.clone().merge(Some(recent), at);
-    assert!(held.blocked);
-    assert_eq!(held.blocked_since_ms, Some(at - 60_000));
-    assert_eq!(held.rejection_expires_ms, old.rejection_expires_ms);
+    spent_week.used_percent = 100.0;
+    spent_week.resets_ms = weekly(&fresh).resets_ms;
+    spent.rejection_expires_ms = None;
+    let held = fresh.clone().merge(Some(spent.clone()), at);
+    assert!(held.blocked && held.exhaustion_only);
+    assert_eq!(held.rejection_expires_ms, Some(weekly(&fresh).resets_ms));
     let error = held
         .authorize(&p.attempt.assignment, &p.policy, at)
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
     assert!(
-        error.contains("rate limit event reported status unknown"),
+        error.is::<QuotaLimitReached>() || error.to_string().contains("rejected"),
         "{error}"
     );
+    // A new weekly window (a plan change) below its limit ends it.
+    let mut upgraded = usage.clone();
+    upgraded["rate_limits"]["seven_day"]["resets_at"] = json!("2026-10-26T01:59:59+00:00");
+    for row in upgraded["rate_limits"]["limits"].as_array_mut().unwrap() {
+        if row["group"] == "weekly" {
+            row["resets_at"] = json!("2026-10-26T01:59:59+00:00");
+        }
+    }
+    upgraded["rate_limits"]["model_scoped"][0]["resets_at"] = json!("2026-10-26T01:59:59+00:00");
+    let renewed = protocol::quota(&account, &upgraded, at)
+        .unwrap()
+        .merge(Some(spent), at);
+    assert!(!renewed.blocked);
+    renewed
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
 
-    // Exhaustion waits for its window to reset, whatever the read says.
-    let mut exhausted = old.clone();
-    exhausted.exhaustion_only = true;
-    let held = fresh.clone().merge(Some(exhausted), at);
-    assert!(held.blocked && held.exhaustion_only);
-
-    // A stored snapshot is never a fresh read.
-    let stored: ClaudeQuota =
-        serde_json::from_value(serde_json::to_value(&fresh).unwrap()).unwrap();
-    assert!(!stored.complete);
-    assert!(stored.merge(Some(old), at).blocked);
+    // A block Sitta only inferred is not carried into the next read.
+    let mut unknown = old;
+    unknown.block_reason = Some("a Claude rate limit event reported status unknown".into());
+    assert!(!fresh.merge(Some(unknown), at).blocked);
 }

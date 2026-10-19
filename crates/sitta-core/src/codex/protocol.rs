@@ -198,8 +198,11 @@ impl CodexQuota {
         }
     }
 
-    /// Same-window usage cannot fall because a later response is cached.
-    /// Missing windows retain their original freshness and reset evidence.
+    /// The latest read is the account's usage. A bucket the read leaves out
+    /// keeps its last value until it resets. The only thing carried across
+    /// reads is an exhaustion Codex reported: it holds until its reset, so a
+    /// cached read cannot restart work Codex just refused, unless the read
+    /// shows that window replaced by a new one below its limit.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         if let Some(mut old) = previous {
             if self.plan.is_none() {
@@ -213,29 +216,56 @@ impl CodexQuota {
             });
             self.display_windows = old.display_windows.take();
             self.replace_display_windows(windows, &old.observations);
-            if old.rejection_expires_ms.is_none_or(|end| end > now) {
-                for product in &old.blocked_products {
-                    if old.exhausted_products.contains(product) {
-                        self.exhaust(product, old.rejection_expires_ms);
-                    } else {
-                        self.block(product, old.rejection_expires_ms);
+            if let Some(expires) = old.rejection_expires_ms.filter(|end| *end > now) {
+                for product in old
+                    .exhausted_products
+                    .iter()
+                    .filter(|p| old.blocked_products.contains(p))
+                {
+                    if self.blocked_products.contains(product) {
+                        continue;
+                    }
+                    let full: Vec<_> = old
+                        .observations
+                        .iter()
+                        .filter(|o| &o.bucket.product == product && o.used_percent == 100.0)
+                        .collect();
+                    // Each spent window holds until it resets or this read shows
+                    // a new window in its place below the limit.
+                    let spent: Vec<_> = full
+                        .iter()
+                        .filter(|exhausted| {
+                            exhausted.resets_ms > now
+                                && !self.observations.iter().any(|o| {
+                                    o.bucket == exhausted.bucket
+                                        && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
+                                        && o.used_percent < 100.0
+                                })
+                        })
+                        .map(|o| (*o).clone())
+                        .collect();
+                    if !full.is_empty() && spent.is_empty() {
+                        continue;
+                    }
+                    let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
+                    self.exhaust(product, Some(until));
+                    // This read saw the same window, so the refusal is current.
+                    for mut exhausted in spent {
+                        if let Some(seen) = self
+                            .observations
+                            .iter()
+                            .find(|o| o.bucket == exhausted.bucket)
+                        {
+                            exhausted.observed_ms = seen.observed_ms;
+                        }
+                        self.observations.retain(|o| o.bucket != exhausted.bucket);
+                        self.observations.push(exhausted);
                     }
                 }
             }
-            for previous in old.observations.into_iter().filter(|o| o.resets_ms > now) {
-                if let Some(next) = self
-                    .observations
-                    .iter_mut()
-                    .find(|o| o.bucket == previous.bucket)
-                {
-                    let shifted = next.resets_ms.abs_diff(previous.resets_ms) > 1000;
-                    next.used_percent = next.used_percent.max(previous.used_percent);
-                    next.resets_ms = next.resets_ms.min(previous.resets_ms);
-                    if shifted {
-                        self.block(&previous.bucket.product, Some(previous.resets_ms));
-                    }
-                } else {
-                    self.observations.push(previous);
+            for missing in old.observations.into_iter().filter(|o| o.resets_ms > now) {
+                if !self.observations.iter().any(|o| o.bucket == missing.bucket) {
+                    self.observations.push(missing);
                 }
             }
         }
@@ -332,7 +362,7 @@ fn credits(bucket: &Value) -> Option<bool> {
 
 fn rejection_expiry(observations: &[QuotaObservation], exhausted: bool) -> Option<i64> {
     // A known exhausted window expires independently of other active windows.
-    // Without a full, usable window, retain the conservative rejection anchor.
+    // A reported exhaustion without a full window waits for the longest one.
     exhausted
         .then(|| {
             observations

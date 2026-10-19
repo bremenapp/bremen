@@ -187,20 +187,10 @@ pub struct ClaudeQuota {
     /// Expiry of the rejection evidence, independent of later window renewals.
     #[serde(default)]
     pub rejection_expires_ms: Option<i64>,
-    /// Why the account is blocked and since when, kept with the block so a
-    /// later read can tell what it is waiting on. Older snapshots have neither.
+    /// Why the account is blocked, for the rejection text.
     #[serde(default)]
     pub block_reason: Option<String>,
-    #[serde(default)]
-    pub blocked_since_ms: Option<i64>,
-    /// Set only on a fresh get_usage read that showed every limit row as
-    /// understood and unlocked. Never stored; a saved snapshot is not fresh.
-    #[serde(skip)]
-    pub complete: bool,
 }
-/// A clean get_usage read lifts an inherited non-exhaustion block only after
-/// this long, so a cached read taken right after the block cannot undo it.
-pub(super) const BLOCK_GRACE_MS: i64 = 15 * 60 * 1000;
 impl ClaudeQuota {
     fn block(&mut self, reason: &str) {
         if !self.blocked || self.block_reason.is_none() {
@@ -381,38 +371,26 @@ impl ClaudeQuota {
         admission?;
         Ok(())
     }
+    /// The reset that ends an exhaustion Claude reported. Older snapshots
+    /// have no separate expiry; the exhausted window's reset stands in.
     fn rejection_expiry(&self) -> Option<i64> {
-        if self.blocked
-            || !self.unsupported.is_empty()
-            || self.overage.as_ref().is_some_and(|e| !e.disabled)
-        {
-            // Older saved snapshots have no separate expiry. Anchor them once
-            // to their saved windows; subsequent reads must keep that anchor.
-            self.rejection_expires_ms
-                .or_else(|| {
-                    (self.blocked
-                        && self.exhaustion_only
-                        && self.unsupported.is_empty()
-                        && self.overage.as_ref().is_none_or(|e| e.disabled))
-                    .then(|| {
-                        self.observations
-                            .iter()
-                            .filter(|o| o.used_percent == 100.0 && o.resets_ms > o.observed_ms)
-                            .map(|o| o.resets_ms)
-                            .max()
-                    })
-                    .flatten()
-                })
-                .or_else(|| self.observations.iter().map(|o| o.resets_ms).max())
-        } else {
-            None
-        }
+        (self.blocked && self.exhaustion_only).then(|| {
+            self.rejection_expires_ms.or_else(|| {
+                self.observations
+                    .iter()
+                    .filter(|o| o.used_percent == 100.0 && o.resets_ms > o.observed_ms)
+                    .map(|o| o.resets_ms)
+                    .max()
+            })
+        })?
     }
-    /// Keep a same-window high-water mark across connections. A smaller cached
-    /// read cannot undo an observed limit. This does not prove server freshness.
+    /// The latest read is the account's usage. A window the read leaves out
+    /// keeps its last value until it resets. The only thing carried across
+    /// reads is an exhaustion Claude reported: it holds until its reset, so a
+    /// cached read cannot restart work Claude just refused, unless the read
+    /// shows that window replaced by a new one (a plan change resets usage).
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
-        let mut since = None;
         if let Some(old) = previous {
             if self.plan.is_none() {
                 self.plan = old.plan.clone();
@@ -420,114 +398,72 @@ impl ClaudeQuota {
             if self.credits_enabled.is_none() {
                 self.credits_enabled = old.credits_enabled;
             }
-            let validated_scopes = self.fable_weekly.is_some() && self.credits_enabled.is_some();
-            match (&mut self.fable_weekly, &old.fable_weekly) {
-                (None, Some(previous)) => self.fable_weekly = Some(previous.clone()),
-                (Some(current), Some(previous)) if previous.resets_ms > now => {
-                    if current.resets_ms.abs_diff(previous.resets_ms) <= 1000 {
-                        current.used_percent = current.used_percent.max(previous.used_percent);
-                        current.resets_ms = current.resets_ms.min(previous.resets_ms);
-                    } else {
-                        // An incompatible new window cannot erase a live limit.
-                        *current = previous.clone();
-                    }
-                }
-                _ => {}
+            if self.fable_weekly.is_none() {
+                self.fable_weekly = old.fable_weekly.clone().filter(|o| o.resets_ms > now);
             }
-            let old_expiry = old.rejection_expiry();
             crate::presentation::merge_display_windows(
                 &mut self.display_windows,
                 &self.observations,
                 old.display_windows.clone(),
                 &old.observations,
             );
-            let rejection_active = old_expiry.is_some_and(|expires| expires > now);
-            // A complete, clean read past the grace period answers a block
-            // that was not exhaustion. Exhaustion waits for its window reset.
-            let lifted = old.blocked
-                && !old.exhaustion_only
-                && self.complete
-                && old
-                    .blocked_since_ms
-                    .is_none_or(|t| now.saturating_sub(t) >= BLOCK_GRACE_MS);
-            if rejection_active && !lifted {
-                if old.blocked {
-                    self.exhaustion_only =
-                        old.exhaustion_only && (!self.blocked || self.exhaustion_only);
-                    if !self.blocked || self.block_reason.is_none() {
-                        self.block_reason = old.block_reason.clone();
-                    }
-                    since = old.blocked_since_ms;
-                }
-                self.blocked |= old.blocked;
-                for name in &old.unsupported {
-                    if validated_scopes
-                        && matches!(
-                            name.as_str(),
-                            "limits.weekly_scoped" | "model_scoped" | "weekly_scoped_shares"
-                        )
-                    {
-                        continue;
-                    }
-                    if !self.unsupported.contains(name) {
-                        self.unsupported.push(name.clone());
-                    }
-                }
-                rejection_expiry = rejection_expiry.max(old_expiry);
-            } else if rejection_active {
-                // Only what the lifted block leaves behind keeps the old anchor.
-                for name in &old.unsupported {
-                    if !self.unsupported.contains(name) {
-                        self.unsupported.push(name.clone());
-                    }
-                }
-                if !old.unsupported.is_empty() {
-                    rejection_expiry = rejection_expiry.max(old_expiry);
-                }
-            }
-            let mut anomaly = None;
-            for o in &mut self.observations {
-                if let Some(p) = old
+            if old.rejection_expiry().is_some_and(|end| end > now) {
+                // Each spent window holds until it resets or this read shows a
+                // new window in its place below the limit.
+                let spent: Vec<_> = old
                     .observations
                     .iter()
-                    .find(|p| p.bucket == o.bucket && p.resets_ms > now)
-                {
-                    if o.window_not_started {
-                        // A cached dormant row cannot erase an observed active
-                        // window, even when its last reported usage was zero.
-                        anomaly = Some("a usage window reported as not started was active before");
-                        self.exhaustion_only = false;
-                        rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
-                        *o = p.clone();
-                        continue;
+                    .filter(|exhausted| {
+                        exhausted.used_percent == 100.0
+                            && exhausted.resets_ms > now
+                            && !self.observations.iter().any(|o| {
+                                o.bucket == exhausted.bucket
+                                    && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
+                                    && o.used_percent < 100.0
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(until) = spent.iter().map(|o| o.resets_ms).max() {
+                    if !self.blocked {
+                        self.exhaustion_only = true;
+                        self.block_reason = old.block_reason.clone();
                     }
-                    if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
-                        anomaly = Some("a usage window's reset time changed within the window");
-                        self.exhaustion_only = false;
-                        rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
+                    self.blocked = true;
+                    rejection_expiry = rejection_expiry.max(Some(until));
+                    // This read saw the same window, so the refusal is current.
+                    for mut exhausted in spent {
+                        // A read that reports the window spent itself is newer.
+                        if self
+                            .observations
+                            .iter()
+                            .any(|o| o.bucket == exhausted.bucket && o.used_percent == 100.0)
+                        {
+                            continue;
+                        }
+                        if let Some(seen) = self
+                            .observations
+                            .iter()
+                            .find(|o| o.bucket == exhausted.bucket)
+                        {
+                            exhausted.observed_ms = seen.observed_ms;
+                        }
+                        self.observations.retain(|o| o.bucket != exhausted.bucket);
+                        self.observations.push(exhausted);
                     }
-                    if p.used_percent > o.used_percent {
-                        o.used_percent = p.used_percent;
-                    }
-                    o.resets_ms = o.resets_ms.min(p.resets_ms);
                 }
             }
-            if let Some(reason) = anomaly {
-                self.block(reason);
-            }
-            // Missing is not fresh disabled evidence, even after expiry. Keep
-            // its original anchor so later reads cannot renew an old rejection.
-            if self.overage.is_none()
-                || (old.overage.as_ref().is_some_and(|e| !e.disabled) && rejection_active)
-            {
-                if old.overage.as_ref().is_some_and(|e| !e.disabled) {
-                    rejection_expiry = rejection_expiry.max(old_expiry);
+            for missing in old.observations.into_iter().filter(|p| p.resets_ms > now) {
+                if !self.observations.iter().any(|o| o.bucket == missing.bucket) {
+                    self.observations.push(missing);
                 }
+            }
+            // Missing is not fresh disabled evidence; the old reading ages out.
+            if self.overage.is_none() {
                 self.overage = old.overage;
             }
         }
         self.rejection_expires_ms = rejection_expiry;
-        self.blocked_since_ms = self.blocked.then(|| since.unwrap_or(now));
         if !self.blocked {
             self.block_reason = None;
         }
@@ -733,10 +669,6 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         });
     }
     result.display_windows = Some(display_quota(v, now, &result.observations));
-    result.complete = !result.blocked
-        && result.unsupported.is_empty()
-        && result.overage.is_some()
-        && result.observations.iter().all(|o| !o.window_not_started);
     Ok(result)
 }
 
@@ -920,6 +852,21 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
             .cloned(),
     );
+    // A rejection names the window it ran out; that window is spent until it resets.
+    if result.exhaustion_only {
+        let spent = match v.get("rateLimitType").and_then(Value::as_str) {
+            Some("five_hour") => Some("300m"),
+            Some("seven_day") => Some("10080m"),
+            _ => None,
+        };
+        if let Some(o) = result
+            .observations
+            .iter_mut()
+            .find(|o| Some(o.bucket.window.as_str()) == spent)
+        {
+            o.used_percent = 100.0;
+        }
+    }
     result.display_windows = Some(display_rate_event(v, now, &result.observations));
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)
         && v.get("overageInUse")

@@ -268,7 +268,9 @@ fn all_applicable_quota_windows_and_credits_must_be_known() {
     }
 }
 #[test]
-fn persisted_high_water_and_reset_anomalies_cannot_reauthorize() {
+// The latest read is the usage, after a reopen too, and a moved reset is a
+// new window rather than an anomaly.
+fn the_latest_read_replaces_saved_usage_across_reopen() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("state.sqlite");
     let mut store = Store::open(&path).unwrap();
@@ -286,14 +288,14 @@ fn persisted_high_water_and_reset_anomalies_cannot_reauthorize() {
             Ok(q.merge(old, 2000))
         })
         .unwrap();
-    assert_eq!(q.observations[0].used_percent, 90.);
-    assert!(q
-        .authorize(&assignment(), &policy(&assignment()), 2000)
-        .is_err());
+    assert!(q.observations[0].used_percent < 2.);
+    q.authorize(&assignment(), &policy(&assignment()), 2000)
+        .unwrap();
     let mut next = protocol::quota("fixture", &quota_value(0.99), 3000).unwrap();
     next.observations[0].resets_ms += 60_000;
-    let q = next.merge(Some(q), 3000);
-    assert!(q.blocked_until_ms.is_some());
+    next.merge(Some(q), 3000)
+        .authorize(&assignment(), &policy(&assignment()), 3000)
+        .unwrap();
 }
 #[test]
 fn cumulative_tokens_include_cache_without_double_counting_reasoning() {
@@ -776,7 +778,9 @@ fn approval_drain_waits_for_partial_frames_and_rejects_eof() {
 }
 
 #[test]
-fn unsupported_windows_survive_cached_reads_reopen_and_keep_their_expiry() {
+// An unreadable window refuses the read that reported it; the next readable
+// read, after a reopen too, is the usage.
+fn unsupported_windows_block_only_the_read_that_reported_them() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("state.sqlite");
     let mut store = Store::open(&path).unwrap();
@@ -790,17 +794,11 @@ fn unsupported_windows_survive_cached_reads_reopen_and_keep_their_expiry() {
     drop(store);
     let mut store = Store::open(&path).unwrap();
     let q = observe_quota(&mut store, "fixture", &good, 3000).unwrap();
-    assert!(q.authorize(&a, &p, 3000).is_err());
-    let expiry = q.unsupported.as_ref().unwrap().expires_ms.unwrap();
-    let mut renewed = good.clone();
-    renewed["groups"][0]["buckets"][0]["reset_time"] = "2030-01-15T00:00:00Z".into();
-    let q = observe_quota(&mut store, "fixture", &renewed, expiry - 1000).unwrap();
-    assert_eq!(q.unsupported.unwrap().expires_ms, Some(expiry));
-    let q = observe_quota(&mut store, "fixture", &renewed, expiry + 1).unwrap();
-    q.authorize(&a, &p, expiry + 1).unwrap();
+    assert!(q.unsupported.is_none());
+    q.authorize(&a, &p, 3000).unwrap();
 }
 #[test]
-fn unsupported_window_without_reset_cannot_be_cleared_by_a_supported_shape() {
+fn an_unsupported_window_without_reset_blocks_only_its_read() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("state.sqlite")).unwrap();
     let mut value = quota_value(0.9);
@@ -811,10 +809,9 @@ fn unsupported_window_without_reset_cannot_be_cleared_by_a_supported_shape() {
     assert!(observe_quota(&mut store, "fixture", &value, 1000).is_err());
     let good = quota_value(0.99);
     let q = observe_quota(&mut store, "fixture", &good, 2000).unwrap();
-    assert!(q.unsupported.as_ref().unwrap().expires_ms.is_none());
-    assert!(q
-        .authorize(&assignment(), &policy(&assignment()), 2000)
-        .is_err());
+    assert!(q.unsupported.is_none());
+    q.authorize(&assignment(), &policy(&assignment()), 2000)
+        .unwrap();
 }
 #[test]
 fn failed_cancel_preserves_file_results_until_persistence_succeeds() {
@@ -1232,7 +1229,7 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
 fn screen_partial_gemini_observations_survive_strict_errors_without_changing_authority() {
     let assignment = assignment();
     let policy = policy(&assignment);
-    for previous in [None, Some(false), Some(true)] {
+    for previous in [false, true] {
         for (field, value, expected_percent, expected_reset) in [
             ("reset_time", Value::Null, Some(20.), None),
             ("reset_time", json!("invalid"), Some(20.), None),
@@ -1257,14 +1254,12 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
                 observations: Vec::new(),
                 credits_checked_ms: -1,
                 credits_enabled: false,
-                blocked_until_ms: None,
                 unsupported: None,
             };
-            if let Some(blocked) = previous {
+            if previous {
                 let mut raw = quota_value(0.5);
                 raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
                 before = protocol::quota("fixture", &raw, 100).unwrap();
-                before.blocked_until_ms = blocked.then_some(4000);
                 store
                     .merge_provider_snapshot("google:antigravity-cli", "fixture", |_| {
                         Ok(before.clone())
@@ -1292,7 +1287,7 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
             }
             assert_eq!(primary.resets_ms, expected_reset);
             assert_eq!(primary.observed_ms, 200);
-            if previous.is_some() {
+            if previous {
                 let retained = usage[0]
                     .windows
                     .iter()
