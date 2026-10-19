@@ -291,6 +291,13 @@ enum NativeRequests {
     typealias Reply = RolesReply
     let roles: [Int64]
   }
+  // Adds a default role the user lacks, by its recommendation-table key, with
+  // that row's recommended model and effort. It joins no crew.
+  struct AddRecommendedRole: NativeRequest {
+    static let operation = "add_recommended_role"
+    typealias Reply = RoleRevision
+    let role: String
+  }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"
     typealias Reply = ExecutionSnapshot

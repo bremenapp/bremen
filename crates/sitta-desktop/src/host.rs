@@ -151,6 +151,9 @@ pub(super) enum Request {
     ApplyRoleRecommendations {
         roles: Vec<i64>,
     },
+    AddRecommendedRole {
+        role: String,
+    },
     TaskExecution {
         task_id: i64,
         session: String,
@@ -1898,6 +1901,31 @@ impl AppHost {
                     &self.settings.catalog,
                 )?;
                 Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
+            }
+            Request::AddRecommendedRole { role } => {
+                let mut definition = sitta_core::RoleDefinition::starter(&role)?
+                    .context("Sitta has no default role for this recommendation")?;
+                ensure!(
+                    !self
+                        .store
+                        .roles()?
+                        .iter()
+                        .any(|r| r.definition.name == definition.name),
+                    "You already have a {} role",
+                    definition.name
+                );
+                let recommendations = sitta_core::recommendations::calculate(
+                    &self.settings.runtime.clients,
+                    &self.settings.catalog,
+                );
+                let choice = recommendations
+                    .for_role(&definition.name)
+                    .context("No connected model is recommended for this role yet")?;
+                definition.model = choice.model.clone();
+                definition.effort = choice.effort.clone();
+                Ok(serde_json::to_value(
+                    self.store.create_role(definition, &self.settings.catalog)?,
+                )?)
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;

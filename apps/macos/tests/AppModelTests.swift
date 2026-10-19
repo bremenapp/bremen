@@ -95,6 +95,7 @@ final class FakeNative: NativeCalling {
     checkTrunkWaitsForExecution()
     checkQueuedMessageEdits()
     checkCrewDeletion()
+    checkCrewChoiceSurvivesEdit()
     checkAccountRenameAndRemoval()
     checkAccountCredits()
     checkTaskAccountLabels()
@@ -609,6 +610,34 @@ private func checkCrewDeletion() {
   precondition(sent["replacement_default"].int == 3)
   native.reply("delete_team", fixtureJSON("{\"crews\":[\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":3,\"revision\":4}}"))
   precondition(teams().map(\.reference.id) == [2, 3] && model.crews?.default_team.id == 3)
+}
+
+// A chosen crew stays chosen when its roles change, and a new task uses the
+// revision the reloaded crew list reports.
+@MainActor
+private func checkCrewChoiceSurvivesEdit() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  func crews(_ revision: Int) -> JSON {
+    fixtureJSON(#"{"crews":[{"kind":"team","value":{"reference":{"id":1,"revision":\#(revision)},"config":{"name":"Default","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}],"models":[],"default_team":{"id":1,"revision":\#(revision)}}"#)
+  }
+  model.loadCrews()
+  native.reply("crews", crews(1))
+  model.newChoice = .team(1)
+  model.loadCrews()
+  native.reply("crews", crews(2))
+  precondition(model.newChoice == .team(1))
+  precondition(model.crewReference(1) == ExecutionReference(id: 1, revision: 2))
+
+  // Saving a pick as a crew hands the new crew back so the composer can choose it.
+  var saved: Int64?
+  model.createCrew(name: "Docs", bindings: []) { saved = $0.reference.id }
+  precondition(native.request("create_role_team")["name"].text == "Docs")
+  native.reply("create_role_team", fixtureJSON(#"{"reference":{"id":7,"revision":1},"config":{"name":"Docs","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}"#))
+  precondition(saved == 7)
 }
 
 @MainActor

@@ -211,6 +211,7 @@ private struct AccountRow: View {
   @State private var renaming = false
   @State private var draft = ""
   @FocusState private var nameFocused: Bool
+  @State private var nameHover = false
 
   private var usageProvider: String { ProviderID.usage(client.provider) }
   private var mine: CLIConnectionProgress? {
@@ -238,10 +239,6 @@ private struct AccountRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 10) {
-        Text(String(name.prefix(1)).uppercased()).font(Typeface.text(11, .semibold)).foregroundStyle(.white)
-          .frame(width: 24, height: 24)
-          .background(Circle().fill(Palette.provider(usageProvider)))
-          .opacity(client.account == nil ? 0.45 : 1)
         VStack(alignment: .leading, spacing: 2) {
           if renaming {
             TextField(name, text: $draft)
@@ -257,6 +254,18 @@ private struct AccountRow: View {
           } else {
             HStack(spacing: 7) {
               Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black)
+                .background(
+                  RoundedRectangle(cornerRadius: 5).fill(nameHover ? Palette.soft : .clear)
+                    .padding(.horizontal, -5).padding(.vertical, -2))
+                .contentShape(Rectangle())
+                .onHover { inside in
+                  guard inside != nameHover else { return }
+                  nameHover = inside
+                  if inside { NSCursor.iBeam.push() } else { NSCursor.pop() }
+                }
+                .onTapGesture(count: 2, perform: rename)
+                .tip("Double-click to rename")
+                .accessibilityAction(named: "Rename", rename)
               if let plan = usage?.plan { PlanBadge(plan: plan) }
             }
           }
@@ -267,12 +276,12 @@ private struct AccountRow: View {
       }
       if let mine, mine.stage == .failed, let error = mine.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+          .fixedSize(horizontal: false, vertical: true)
       }
-      if details { InheritanceList(model: model, provider: client.provider).padding(.leading, 34) }
+      if details { InheritanceList(model: model, provider: client.provider) }
       // Caps belong to a signed-in account; a registration gets them once connected.
       if let account = client.account, !running {
-        AccountCaps(model: model, provider: usageProvider, account: account).padding(.leading, 34)
+        AccountCaps(model: model, provider: usageProvider, account: account)
       }
     }
     .padding(.horizontal, 10).padding(.vertical, 10)
@@ -327,11 +336,7 @@ private struct AccountRow: View {
         Button("Check again") { model.beginConnection(client.provider, account: client.account) }
           .disabled(busyElsewhere)
       }
-      Button("Rename…") {
-        draft = client.label ?? ""
-        renaming = true
-        nameFocused = true
-      }
+      Button("Rename…", action: rename)
       Button("Show in Finder") {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])
       }
@@ -351,6 +356,14 @@ private struct AccountRow: View {
     .menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
     .foregroundStyle(Palette.fog).disabled(model.busy)
     .accessibilityLabel("\(name) account menu")
+  }
+
+  private func rename() {
+    if nameHover { NSCursor.pop() }
+    nameHover = false
+    draft = client.label ?? ""
+    renaming = true
+    nameFocused = true
   }
 
   private func saveName() {
