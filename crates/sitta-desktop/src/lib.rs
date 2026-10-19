@@ -17,4 +17,7 @@ mod storage;
 mod connections;
 
 #[cfg(target_os = "macos")]
+mod usage_refresh;
+
+#[cfg(target_os = "macos")]
 mod task_creation;

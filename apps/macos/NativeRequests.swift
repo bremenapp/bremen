@@ -183,6 +183,14 @@ enum NativeRequests {
     let provider: String
     var account: String? = nil
   }
+  // Reads one account's usage again in the background; Home lists it as
+  // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
+  struct RefreshUsage: NativeRequest {
+    static let operation = "refresh_usage"
+    typealias Reply = HomeReply
+    let provider: String
+    let account: String
+  }
   // Account is ClientConfiguration.account, the verified identity, never its label.
   struct SetAccountCredits: NativeRequest {
     static let operation = "set_account_credits"

@@ -122,6 +122,7 @@ final class FakeNative: NativeCalling {
     checkRecommendationUndo()
     checkElicitationAnswer()
     checkTaskTitle()
+    checkUsageRefresh()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -313,6 +314,33 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// Usage screens read again only what is old, or everything when asked, and
+// never mark the model busy.
+@MainActor
+private func checkUsageRefresh() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  let now = Int64(Date().timeIntervalSince1970 * 1000)
+  func usage(_ account: String, _ observed: Int64) -> ProviderUsage {
+    fixtureDecode(ProviderUsage.self, fixtureJSON("""
+      {"provider":"openai","account":"\(account)","windows":[{"product":"codex","window":"primary",
+       "duration_minutes":300,"used_percent":10,"resets_ms":\(now + 3_600_000),"observed_ms":\(observed)}]}
+      """))
+  }
+  let fresh = usage("fresh", now), old = usage("old", now - 10 * 60 * 1000)
+  model.refreshUsage([fresh, old])
+  precondition(native.count("refresh_usage") == 1 && !model.busy)
+  precondition(native.request("refresh_usage")["account"].text == "old")
+  // Asked once, an account is not asked again while its read is pending.
+  model.refreshUsage([old], force: true)
+  precondition(native.count("refresh_usage") == 1)
+  model.refreshUsage([fresh], force: true)
+  precondition(native.count("refresh_usage") == 2)
 }
 
 // A request written with markdown sections is named by its first line of prose.
