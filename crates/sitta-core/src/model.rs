@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// The admitted purpose of one model call; role names grant no permissions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +277,38 @@ pub struct Usage {
     pub is_final: bool,
 }
 
+/// How one outer turn's input was composed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptShape {
+    /// The rules and the whole task data, sent when an attempt starts.
+    Full,
+    /// A same-attempt turn: the changed assignment, plan and notes.
+    Continuation,
+    /// Lead conversation prose written from an accepted decision.
+    Conversation,
+}
+
+/// Sitta's share of one outer turn's input, measured as sent. The CLI adds its
+/// own system context and tool output on top, and bytes are not tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptInput {
+    /// Outer turn within the attempt, counted from 1.
+    pub turn: u64,
+    pub shape: PromptShape,
+    pub total_bytes: u64,
+    /// JSON-encoded bytes of each sent piece; the remainder is the envelope.
+    pub pieces: BTreeMap<String, u64>,
+    /// The provider resumed an earlier attempt's conversation of this execution.
+    pub resumed: bool,
+    /// The call went to the configured orchestrator role.
+    pub lead: bool,
+    /// None for a conversation call, which has no work purpose.
+    pub purpose: Option<Purpose>,
+    /// The call answers a rejected proposal.
+    pub decision_repair: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CheckResult {
     pub command: Vec<String>,
@@ -326,6 +358,10 @@ pub struct AttemptReport {
     pub speed_observations: Vec<crate::SpeedObservation>,
     pub attempt: Attempt,
     pub usage: Vec<Usage>,
+    /// What Sitta sent in each outer turn, in turn order. Historical attempts
+    /// have no records.
+    #[serde(default)]
+    pub inputs: Vec<PromptInput>,
     /// Observed outer turn requests submitted by Sitta, not provider-internal
     /// inference/tool calls. Missing historical counters or uncertain transport
     /// failures remain unknown; admitting an attempt alone is not a submission.

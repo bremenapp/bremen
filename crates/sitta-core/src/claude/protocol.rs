@@ -973,6 +973,9 @@ pub struct ClaudeState {
     pub session_persisted: bool,
     #[serde(default)]
     pub conversation_usage: Vec<Usage>,
+    /// This connection resumed an earlier attempt's saved session.
+    #[serde(default)]
+    pub resumed: bool,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {

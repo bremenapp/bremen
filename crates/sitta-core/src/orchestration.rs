@@ -787,10 +787,11 @@ fn model_step(
         };
         let policy = &current_policy;
         let is_conversation = candidate.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION);
-        let (mut prompt, input_command, mut message_ids) = if is_conversation {
-            (conversation::prompt(flow)?, None, vec![])
+        let (build, input_command, mut message_ids) = if is_conversation {
+            (None, None, vec![])
         } else {
-            prompt(store, flow, &candidate)?
+            let (build, input_command, message_ids) = prompt(store, flow, &candidate)?;
+            (Some(build), input_command, message_ids)
         };
         let admitted = store.start_attempt_in_workflow(
             flow.task_id,
@@ -848,6 +849,12 @@ fn model_step(
                     "connection failed after launch preparation; fresh cleanup is required",
                 ));
             }
+        };
+        // Whether the provider reopened an earlier conversation is known only
+        // after the connection, so the text is rendered here.
+        let mut prompt = match &build {
+            Some(build) => build.render(session.resumed()),
+            None => conversation::prompt(flow)?,
         };
         loop {
             let response = run_model(store, &mut session, &attempt, &prompt, &message_ids, host);
@@ -1169,7 +1176,7 @@ fn run_model(
     store: &mut Store,
     session: &mut Session,
     attempt: &Attempt,
-    prompt: &str,
+    prompt: &Prompt,
     message_ids: &[i64],
     host: &mut impl Host,
 ) -> Result<(Terminal, String)> {
@@ -1181,12 +1188,16 @@ fn run_model(
     store.begin_timeline_turn(attempt.task_id)?;
     let sending = store.record_message_sending(attempt.task_id, attempt.id, message_ids)?;
     let turns = session.turns_started();
-    let started = session.start(store, prompt);
+    let started = session.start(store, &prompt.text);
     if started.is_err() && session.turns_started() == turns {
         store.record_messages_unsent(attempt.task_id, attempt.id, sending)?;
     }
     started?;
     store.record_message_delivery(attempt.task_id, attempt.id, message_ids)?;
+    let mut input = prompt.input.clone();
+    input.turn = session.turns_started();
+    input.resumed = session.resumed();
+    store.record_prompt_input(attempt.id, &input)?;
     let mut final_text = String::new();
     let mut stopping = false;
     loop {
@@ -1360,11 +1371,88 @@ fn prompt_team(team: &ExecutionSnapshot) -> serde_json::Value {
         "roles":roles,"functions":functions})
 }
 
+/// One outer turn's text with the measured composition Sitta records for it.
+/// The turn number and resumed flag are filled in when the turn starts.
+pub(crate) struct Prompt {
+    pub text: String,
+    pub input: PromptInput,
+}
+impl Prompt {
+    /// Measure a prompt made of a fixed text followed by one JSON object,
+    /// recording the encoded size of each top-level piece. Nested `handoff`
+    /// pieces are measured separately because they change at different rates.
+    fn measured(
+        shape: PromptShape,
+        rules: &str,
+        heading: &str,
+        context: &serde_json::Map<String, serde_json::Value>,
+        lead: bool,
+        purpose: Option<Purpose>,
+        decision_repair: bool,
+    ) -> Result<Self> {
+        let mut pieces = std::collections::BTreeMap::new();
+        pieces.insert("rules".to_owned(), rules.len() as u64);
+        for (key, value) in context {
+            match value.as_object().filter(|_| key == "handoff") {
+                Some(nested) => {
+                    for (inner, value) in nested {
+                        pieces.insert(
+                            format!("{key}.{inner}"),
+                            serde_json::to_vec(value)?.len() as u64,
+                        );
+                    }
+                }
+                None => {
+                    pieces.insert(key.clone(), serde_json::to_vec(value)?.len() as u64);
+                }
+            }
+        }
+        let text = format!("{rules}\n{heading}\n{}", serde_json::to_string(context)?);
+        Ok(Self {
+            input: PromptInput {
+                turn: 0,
+                shape,
+                total_bytes: text.len() as u64,
+                pieces,
+                resumed: false,
+                lead,
+                purpose,
+                decision_repair,
+            },
+            text,
+        })
+    }
+}
+
+/// Task data gathered before admission; the text is rendered once the
+/// connection says whether the conversation was resumed.
+pub(crate) struct PromptBuild {
+    rules: String,
+    context: serde_json::Map<String, serde_json::Value>,
+    lead: bool,
+    purpose: Purpose,
+    decision_repair: bool,
+}
+impl PromptBuild {
+    fn render(&self, _resumed: bool) -> Prompt {
+        Prompt::measured(
+            PromptShape::Full,
+            &self.rules,
+            "Task data:",
+            &self.context,
+            self.lead,
+            Some(self.purpose),
+            self.decision_repair,
+        )
+        .expect("measured context was already serialized")
+    }
+}
+
 fn prompt(
     store: &Store,
     flow: &Workflow,
     request: &ModelRequest,
-) -> Result<(String, Option<i64>, Vec<i64>)> {
+) -> Result<(PromptBuild, Option<i64>, Vec<i64>)> {
     let mut handoff = store.handoff(flow.task_id)?;
     handoff.team = Some(store.task_execution_snapshot(flow.task_id)?);
     let (input_command, last_command) = store.last_workflow_command(flow.task_id)?;
@@ -1429,10 +1517,18 @@ fn prompt(
             json!({"reason":repair.reason, "rejected_response":repair.rejected_response})
         };
     }
-    let context = serde_json::to_string(&context)?;
-    check_context_size(&context)?;
+    check_context_size(&serde_json::to_string(&context)?)?;
+    let serde_json::Value::Object(context) = context else {
+        unreachable!("task context is an object")
+    };
     Ok((
-        format!("{instructions}\nTask data:\n{context}"),
+        PromptBuild {
+            rules: instructions,
+            context,
+            lead: snapshot.config.orchestrator.as_deref() == Some(request.role.as_str()),
+            purpose: request.purpose,
+            decision_repair: flow.decision_repair.is_some(),
+        },
         input_command,
         message_ids,
     ))

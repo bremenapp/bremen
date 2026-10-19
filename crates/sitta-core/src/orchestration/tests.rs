@@ -478,7 +478,8 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
         .send_message(task_id, "later", "This message has not been applied yet.")?;
     fixture.flow.last_response = Some("Earlier assessment, not fresh evidence.".into());
     let request = &fixture.flow.source;
-    let (text, command, message_ids) = prompt(&fixture.store, &fixture.flow, request)?;
+    let (build, command, message_ids) = prompt(&fixture.store, &fixture.flow, request)?;
+    let text = build.render(false).text;
     let data: serde_json::Value = serde_json::from_str(text.split_once("Task data:\n").unwrap().1)?;
     let original = serde_json::to_value(fixture.store.handoff(task_id)?)?;
     for field in ["task", "checkpoint", "previous_attempt"] {
@@ -522,7 +523,10 @@ fn compact_prompt_retains_task_evidence_and_followup_authority() -> Result<()> {
     assert!(data["handoff"]["team"].get("preferences").is_none());
     assert!(!text.contains("Do not perform edits or checks in follow_up."));
     fixture.flow.completed_followup = Some(1);
-    let (followup, _, _) = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?;
+    let followup = prompt(&fixture.store, &fixture.flow, &fixture.flow.source)?
+        .0
+        .render(false)
+        .text;
     assert!(followup.contains("including Git and GitHub tools"));
     assert!(followup.contains("Existing user instructions authorize their scope"));
     Ok(())
@@ -1201,7 +1205,10 @@ fn prompts_use_selected_native_product_tools_and_reject_other_products() -> Resu
     ] {
         request.model.provider = provider.into();
         request.model.product = product.into();
-        let (text, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
+        let text = prompt(&fixture.store, &fixture.flow, &request)?
+            .0
+            .render(false)
+            .text;
         assert!(text.contains(expected));
         assert!(!text.contains("Do not invoke native shell"));
         assert!(!text.contains("sitta-reader"));
@@ -1519,7 +1526,8 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
     let Action::Model { request } = &current.action else {
         unreachable!()
     };
-    let (input, _, ids) = prompt(&f.store, &current, request)?;
+    let (build, _, ids) = prompt(&f.store, &current, request)?;
+    let input = build.render(false).text;
     assert!(input.contains("new instruction") && !input.contains("old instruction"));
     assert_eq!(ids, vec![message, newer]);
     assert!(input.contains("preserve newer instruction"));
@@ -1542,7 +1550,8 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
         .execute("DELETE FROM leases WHERE task_id=?1", [id])?;
     f.store
         .change_pending_message(id, message, "new instruction", None)?;
-    let (input, _, ids) = prompt(&f.store, &f.store.workflow(id)?.unwrap(), request)?;
+    let (build, _, ids) = prompt(&f.store, &f.store.workflow(id)?.unwrap(), request)?;
+    let input = build.render(false).text;
     assert!(!input.contains("new instruction") && !ids.contains(&message));
     Ok(())
 }
@@ -1679,7 +1688,7 @@ fn question_options_remain_in_reply_context_after_unsent_edits_and_new_messages(
         let Action::Model { request } = &f.flow.action else {
             unreachable!()
         };
-        let (input, _, _) = prompt(&f.store, &f.flow, request)?;
+        let input = prompt(&f.store, &f.flow, request)?.0.render(false).text;
         assert!(input.contains("Inspect only the authentication module."));
         assert!(input.contains("Inspect every application module."));
         let messages = f.store.message_context(id, f.flow.user_message)?;

@@ -230,6 +230,7 @@ impl Store {
         for table in [
             "usage",
             "speed_observations",
+            "prompt_inputs",
             "processes",
             "provider_states",
         ] {

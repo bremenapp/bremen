@@ -914,6 +914,7 @@ impl ClaudeAttempt {
                 deferred_turns: Vec::new(),
                 session_persisted,
                 conversation_usage: Vec::new(),
+                resumed: previous.is_some(),
             },
             assignment: attempt.assignment,
             policy,

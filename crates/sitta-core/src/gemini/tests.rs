@@ -405,6 +405,7 @@ impl SessionFixture {
             conversation_usage: None,
             transcript_step: None,
             last_tool_step: None,
+            resumed: false,
         };
         store
             .activate_provider_turn(attempt.id, &state, &p, &state.quota.observations, || Ok(()))

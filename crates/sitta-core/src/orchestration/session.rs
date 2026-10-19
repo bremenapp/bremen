@@ -27,6 +27,9 @@ impl Session {
     pub fn turns_started(&self) -> u64 {
         self.run.turns_started()
     }
+    pub fn resumed(&self) -> bool {
+        self.run.resumed()
+    }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         self.run.start(store, prompt)
     }

@@ -375,6 +375,7 @@ impl GeminiAttempt {
                 conversation_usage: None,
                 transcript_step: None,
                 last_tool_step: None,
+                resumed: previous.is_some(),
             },
             events: VecDeque::new(),
             transcript: previous

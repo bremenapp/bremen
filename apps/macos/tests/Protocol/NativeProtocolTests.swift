@@ -207,6 +207,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(speedReport.rows[0].speedObservations[0].estimated_cost == nil)
     precondition(row.id.speed == .standard && row.speedObservations.isEmpty)
     try rejects(TaskUsageReport.AttemptUsage.self, changing(attemptJSON[0], "submitted_turns", to: nil))
+    // Recorded inputs add up per row; attempts without records keep the row unmeasured.
+    precondition(row.sentBytes == nil && row.sentTurns == 0)
+    let measured = changing(attemptJSON[0], "inputs", to: fixtureJSON(#"[{"turn":1,"shape":"full","total_bytes":1200,"pieces":{"rules":700,"execution":40},"resumed":false,"lead":true,"purpose":"work","decision_repair":false},{"turn":2,"shape":"continuation","total_bytes":300,"pieces":{"rules":100},"resumed":false,"lead":true,"purpose":null,"decision_repair":false}]"#))
+    let measuredReport = fixtureDecode(TaskUsageReport.self, changing(reportJSON, "attempts", to: .array([measured, attemptJSON[1]])))
+    precondition(measuredReport.rows[0].sentBytes == 1500 && measuredReport.rows[0].sentTurns == 2)
+    precondition(measuredReport.rows[0].id.role == "implementation" && measuredReport.attempts[0].inputs?[1].purpose == nil)
     let mixed = fixtureDecode(TaskUsageReport.self, changing(reportJSON, "attempts", to: .array([
       attemptJSON[0], changing(attemptJSON[1], "submitted_turns", to: .null)
     ])))

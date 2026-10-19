@@ -430,6 +430,14 @@ impl Event {
     }
 }
 impl NativeSession {
+    /// The connection reopened an earlier attempt's conversation of this execution.
+    pub fn resumed(&self) -> bool {
+        match self {
+            Self::Codex(s) => s.state().resumed,
+            Self::Claude(s) => s.state().resumed,
+            Self::Gemini(s) => s.state().resumed,
+        }
+    }
     pub fn turns_started(&self) -> u64 {
         match self {
             Self::Codex(s) => s.state().turns_started,

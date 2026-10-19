@@ -22,6 +22,8 @@ mod decision_repair;
 mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
+#[path = "prompt_inputs/mod.rs"]
+mod prompt_inputs;
 #[path = "shared_notes/mod.rs"]
 mod shared_notes;
 fn check() -> CommandRequest {
