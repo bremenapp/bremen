@@ -1,5 +1,8 @@
 import Foundation
 
+@testable import NativeFixtures
+@testable import Sitta
+
 private func changing(_ object: JSON, _ key: String, to value: JSON?) -> JSON {
   guard case .object(var fields) = object else { preconditionFailure("Expected object") }
   fields[key] = value

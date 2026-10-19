@@ -303,9 +303,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   }
 }
 
-@main
-struct SittaApplication {
-  @MainActor static func main() {
+public struct SittaApplication {
+  @MainActor public static func main() {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
