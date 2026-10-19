@@ -195,6 +195,26 @@ impl TaskRuntime {
         })
     }
 
+    /// End every wait for a usage reset as closing the app would: no process
+    /// runs during the wait, and its limit question is kept for the user.
+    /// Settings that replace the runtime call this first. Nothing ends while
+    /// other work still runs, since those settings wait for it anyway.
+    pub fn end_limit_waits(&mut self) -> Result<()> {
+        let mut waiting = Vec::new();
+        for (&id, task) in &self.tasks {
+            let state = task.execution.shared.state.lock().unwrap();
+            if state.running && state.waiting_until.is_some() {
+                waiting.push(id);
+            } else if task.cancel_pending || state.running {
+                return Ok(());
+            }
+        }
+        for id in waiting {
+            self.close_task(id)?;
+        }
+        Ok(())
+    }
+
     /// Invalidate every attached controller and join the task before deletion.
     pub fn close_task(&mut self, task_id: i64) -> Result<()> {
         if let Some(task) = self.tasks.get_mut(&task_id) {

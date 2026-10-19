@@ -88,7 +88,7 @@ fn shared_notes_survive_role_handoff_reopen_and_user_model_switch_without_extra_
         p.mode(Provider::Codex, "quota-high")?;
         assert!(matches!(
             models.advance(&mut p, &mut host)?,
-            flow::Status::AwaitingInput(_)
+            flow::Status::QuotaWait { .. }
         ));
         let revision = p.store.workflow(p.task.id)?.unwrap().revision;
         let replacement = request(

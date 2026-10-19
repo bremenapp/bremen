@@ -75,7 +75,8 @@ fn approve_fixture_file(host: &mut AppHost) -> Result<()> {
     let mut last_request = None;
     loop {
         let state = snapshot(host)?;
-        if !state.running {
+        // A limit now waits for the reset instead of stopping.
+        if !state.running || state.waiting_until.is_some() {
             return Ok(());
         }
         if let Some(request) = &state.pending {
@@ -92,6 +93,11 @@ fn approve_fixture_file(host: &mut AppHost) -> Result<()> {
         ensure!(Instant::now() < deadline, "unexpected state: {state:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+// Stopped, or waiting for a usage reset with no process running.
+fn settled(s: &Snapshot) -> bool {
+    !s.running || s.waiting_until.is_some()
 }
 
 fn wait(host: &AppHost, predicate: impl Fn(&Snapshot) -> bool) -> Result<Snapshot> {
@@ -1132,7 +1138,9 @@ fn native_contract_matches_swift() -> Result<()> {
     let (limit_project, mut limit_host) = fixture()?;
     limit_project.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut limit_host)?;
-    let limit = wait(&limit_host, |s| !s.running && s.limit_question.is_some())?;
+    let limit = wait(&limit_host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     replies.insert("limit_control".into(), serde_json::to_value(limit)?);
     replies.insert(
         "native_plan".into(),
@@ -1599,7 +1607,9 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         let (p, mut host) = fixture()?;
         p.mode(FixtureProvider::Codex, "quota-high")?;
         run(&mut host)?;
-        let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+        let question = wait(&host, |s| {
+            s.waiting_until.is_some() && s.limit_question.is_some()
+        })?;
         assert!(!question.can_run);
         assert!(question.question.is_none());
         let page = host.store.timeline(p.task.id, None, 200)?;
@@ -1666,9 +1676,12 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         };
         host.dispatch(request)?;
         if answer == "기다리기" {
-            let waiting = wait(&host, |s| s.waiting_until.is_some())?;
+            // The task was already waiting; the answer wakes it and it waits again.
+            let waiting = wait(&host, |s| {
+                s.waiting_until.is_some() && s.pending_messages == 0
+            })?;
             host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-            let reopened = snapshot(&host)?;
+            let reopened = wait(&host, |s| s.waiting_until.is_some())?;
             assert_eq!(reopened.workflow_revision, waiting.workflow_revision);
             assert_eq!(reopened.waiting_until, waiting.waiting_until);
             assert!(reopened.running);
@@ -1709,7 +1722,9 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let original = wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     assert!(host
         .store
         .limit_question(p.task.id)?
@@ -1781,7 +1796,9 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
     host.store
         .send_message_at(p.task.id, "saved", "멈추기", None)?;
     run(&mut host)?;
-    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let question = wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     apply(&mut host, unbound("saved"))?;
     assert!(snapshot(&host)?.limit_question.is_some());
     assert!(apply(&mut host, unbound("unreceived"))
@@ -1809,7 +1826,9 @@ fn a_committed_answer_retries_once_after_the_response_snapshot_fails() -> Result
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let question = wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     let db = rusqlite::Connection::open(&p.db)?;
     // Fail the host's post-action snapshot, after the receipt and stop decision
     // commit. The execution gate does not read this display plan on that path.
@@ -1853,7 +1872,9 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     response(
         &p,
         &host,
@@ -1865,7 +1886,11 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
             },
         },
     )?;
-    // End the explicit wait now; dispatch must still use fresh admission.
+    // Pause the automatic wait as closing the app does, then let the reset
+    // pass; dispatch must still use fresh admission.
+    host.runtime.end_limit_waits()?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let question = snapshot(&host)?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute(
         "UPDATE task_limits SET data=json_set(data,'$.resets_ms',0) WHERE task_id=?1",
@@ -2140,7 +2165,9 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         let result = host.dispatch(request)?;
         assert!(result["run_error"].is_null());
         let id = result["task_id"].as_i64().unwrap();
-        let question = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+        let question = wait(&host, |s| {
+            s.waiting_until.is_some() && s.limit_question.is_some()
+        })?;
         let selected = host.store.task_execution_snapshot(id)?;
         assert_eq!(
             selected.config.composition,
@@ -2178,7 +2205,9 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let original = wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     let pinned = host.store.task_execution_snapshot(p.task.id)?;
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
@@ -2319,7 +2348,9 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let limit = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    let limit = wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     let question = limit.limit_question.as_ref().unwrap();
     assert_eq!(question.reason, "The Sitta usage cap has been reached.");
     assert!(question.text().contains("reached the usage limit"));
@@ -3330,7 +3361,9 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
             fs::read_to_string(task.workspace.join("tracked.txt"))?,
             "base\n"
         );
-        let stopped = wait(&host, |s| !s.running && s.limit_question.is_some())?;
+        let stopped = wait(&host, |s| {
+            s.waiting_until.is_some() && s.limit_question.is_some()
+        })?;
         apply(
             &mut host,
             Action::AnswerLimit {
@@ -3344,7 +3377,7 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
         host.dispatch(Request::Detach {})?;
         host.dispatch(Request::OpenTask { task_id })?;
         assert_eq!(host.store.task(task_id)?.workspace, task.workspace);
-        assert!(!snapshot(&host)?.running);
+        wait(&host, |s| !s.running)?;
     }
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,
@@ -3403,7 +3436,7 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
         p.workspace.canonicalize()?
     );
     assert!(host.store.git_workspace(fallback_id)?.is_none());
-    wait(&host, |s| !s.running)?;
+    wait(&host, settled)?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
     let next = finish_creation(&mut host, &id)?;
     assert_eq!(next["state"], "ready", "{next}");
@@ -3411,7 +3444,7 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
         .store
         .git_workspace(next["result"]["task_id"].as_i64().unwrap())?
         .is_some());
-    wait(&host, |s| !s.running)?;
+    wait(&host, settled)?;
     host.dispatch(Request::OpenTask {
         task_id: fallback_id,
     })?;
@@ -3419,7 +3452,7 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
         host.store.task(fallback_id)?.workspace,
         p.workspace.canonicalize()?
     );
-    assert!(!snapshot(&host)?.running);
+    assert!(settled(&snapshot(&host)?));
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,
         "dirty\n"
@@ -3448,7 +3481,7 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
             .workspace,
         p.workspace.canonicalize()?
     );
-    wait(&host, |s| !s.running)?;
+    wait(&host, settled)?;
     init_creation_project(&p)?;
     let response = host.dispatch(Request::CreateTask {
         project: Some(p.workspace.clone()),
@@ -3461,7 +3494,7 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
         .store
         .git_workspace(response["task_id"].as_i64().unwrap())?
         .is_some());
-    wait(&host, |s| !s.running)?;
+    wait(&host, settled)?;
     Ok(())
 }
 
@@ -4600,7 +4633,9 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     let id = result["task_id"].as_i64().unwrap();
     let task = host.store.task(id)?;
     assert!(task.workspace.starts_with(host.directory.join("chats")));
-    wait(&host, |s| !s.running && s.limit_question.is_some())?;
+    wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
     let home = host.home(None)?;
     assert!(home["chats"]
         .as_array()

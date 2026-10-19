@@ -53,16 +53,17 @@ fn account_limit_waits_for_explicit_selection_and_executes_only_that_profile() -
                 "high"
             },
         )?;
+        // The limit waits for the reset until the user picks another account.
         for _ in 0..2 {
             assert!(matches!(
                 models.advance(&mut p, &mut Host::new())?,
-                flow::Status::AwaitingInput(_)
+                flow::Status::QuotaWait { .. }
             ));
             assert!(p.store.report(p.task.id)?.attempts.is_empty());
             assert!(p.store.task_model_changes(p.task.id)?.is_empty());
         }
         let question = p.store.limit_question(p.task.id)?.unwrap();
-        assert!(!question.waiting);
+        assert!(question.waiting);
         assert!(question.models.iter().any(|c| c.model == other));
         // A profile that was signed into another account must fail before a turn.
         fs::write(profile.join("fixture-account"), "unexpected@example.test")?;

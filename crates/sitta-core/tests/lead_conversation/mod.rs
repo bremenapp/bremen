@@ -214,7 +214,7 @@ fn conversation_limit_switch_is_explicit_and_does_not_replace_lead_model() -> Re
     p.mode(Provider::Claude, "high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
     let before = p.store.workflow(p.task.id)?.unwrap();
@@ -349,7 +349,7 @@ fn completed_followup_uses_conversation_without_replacing_verification() -> Resu
 }
 
 #[test]
-fn running_conversation_quota_preserves_lead_checkpoint_and_asks_before_retry() -> Result<()> {
+fn running_conversation_quota_preserves_lead_checkpoint_and_waits_before_retry() -> Result<()> {
     for mode in ["limited", "quota-before-first-turn"] {
         let (mut p, models) = configured(true)?;
         lead_response(&p, lead_supervision::complete())?;
@@ -359,7 +359,7 @@ fn running_conversation_quota_preserves_lead_checkpoint_and_asks_before_retry() 
         p.mode(Provider::Claude, mode)?;
         let status = models.advance(&mut p, &mut Host::new())?;
         assert!(
-            matches!(status, flow::Status::AwaitingInput(_)),
+            matches!(status, flow::Status::QuotaWait { .. }),
             "{status:?}"
         );
         let flow = p.store.workflow(p.task.id)?.unwrap();
@@ -436,7 +436,7 @@ fn conversation_connection_quota_before_launch_preserves_the_accepted_decision()
     let root = p.root.path().to_path_buf();
     let status = models.advance(&mut p, &mut RaiseQuota(root))?;
     assert!(
-        matches!(status, flow::Status::AwaitingInput(_)),
+        matches!(status, flow::Status::QuotaWait { .. }),
         "{status:?}"
     );
     assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
@@ -609,7 +609,7 @@ fn next_instruction_waits_for_conversation_quota_and_falls_back_without_extra_ca
     p.mode(Provider::Claude, "high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
-        flow::Status::AwaitingInput(_)
+        flow::Status::QuotaWait { .. }
     ));
     let snapshot = suggestion_snapshot(&p, &models)?;
     assert!(snapshot.limit_question.is_some());
