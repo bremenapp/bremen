@@ -120,6 +120,7 @@ final class FakeNative: NativeCalling {
     checkHiddenSettings()
     checkRecommendationUndo()
     checkElicitationAnswer()
+    checkTaskTitle()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -311,6 +312,15 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// A request written with markdown sections is named by its first line of prose.
+@MainActor
+private func checkTaskTitle() {
+  precondition("## 목표\n작업 하나가 연 PR을 모두 보관한다.\n\n## 할 일".taskTitle == "작업 하나가 연 PR을 모두 보관한다.")
+  precondition("\n  결제 재시도 막기  \n자세히".taskTitle == "결제 재시도 막기")
+  precondition("# Release notes\n## Draft".taskTitle == "Release notes")
+  precondition("#123 회귀 확인".taskTitle == "#123 회귀 확인")
 }
 
 // An MCP form answer goes to its prompt; declining never carries what was typed.

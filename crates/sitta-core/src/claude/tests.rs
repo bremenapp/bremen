@@ -975,8 +975,10 @@ fn rejection_expiry_survives_refresh_and_reopen_without_renewing() {
         let p = Project::new();
         let origin = 1_000i64;
         let hour = 3_600_000i64;
+        // Rebuilt snapshots, not fresh get_usage reads: an old block holds.
         let clean = |h: i64| {
             let mut q = p.discovery.quota.clone();
+            q.complete = false;
             for (o, hours) in q.observations.iter_mut().zip([5, 168]) {
                 o.observed_ms = origin + h * hour;
                 o.resets_ms = origin + (h / hours + 1) * hours * hour;
@@ -2283,4 +2285,67 @@ fn native_hook_lifecycle_does_not_interrupt_startup_or_claim_termination() {
         .is_none());
     assert!(s.state.settled_turn.is_none());
     s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+}
+
+// A real account (2026-10-19): one unexplained block saved at 10:09 kept every
+// Claude run out until the weekly reset, while get_usage read 9% and 25% with
+// nothing locked. A complete, clean read past the grace period lifts it.
+#[test]
+fn clean_usage_read_lifts_an_inherited_block_after_the_grace_period() {
+    let p = Project::new();
+    let account = p.discovery.account.clone();
+    let old: ClaudeQuota = serde_json::from_str(
+        &include_str!("tests/blocked_usage/snapshot.json").replace("ACCOUNT", &account),
+    )
+    .unwrap();
+    assert!(old.blocked && !old.exhaustion_only && old.blocked_since_ms.is_none());
+    let usage: Value =
+        serde_json::from_str(include_str!("tests/blocked_usage/get_usage.json")).unwrap();
+    let at = 1_792_372_667_000;
+    let fresh = protocol::quota(&account, &usage, at).unwrap();
+    assert!(fresh.complete && !fresh.blocked && fresh.unsupported.is_empty());
+
+    let merged = fresh.clone().merge(Some(old.clone()), at);
+    assert!(!merged.blocked);
+    assert_eq!(merged.rejection_expires_ms, None);
+    assert_eq!(merged.block_reason, None);
+    merged
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    // The high-water mark of the same weekly window stays.
+    let weekly = merged
+        .observations
+        .iter()
+        .find(|o| o.bucket.window == "10080m")
+        .unwrap();
+    assert_eq!(weekly.used_percent, 64.0);
+
+    // A block that began moments ago outlasts a read that may be cached.
+    let mut recent = old.clone();
+    recent.blocked_since_ms = Some(at - 60_000);
+    recent.block_reason = Some("a Claude rate limit event reported status unknown".into());
+    let held = fresh.clone().merge(Some(recent), at);
+    assert!(held.blocked);
+    assert_eq!(held.blocked_since_ms, Some(at - 60_000));
+    assert_eq!(held.rejection_expires_ms, old.rejection_expires_ms);
+    let error = held
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("rate limit event reported status unknown"),
+        "{error}"
+    );
+
+    // Exhaustion waits for its window to reset, whatever the read says.
+    let mut exhausted = old.clone();
+    exhausted.exhaustion_only = true;
+    let held = fresh.clone().merge(Some(exhausted), at);
+    assert!(held.blocked && held.exhaustion_only);
+
+    // A stored snapshot is never a fresh read.
+    let stored: ClaudeQuota =
+        serde_json::from_value(serde_json::to_value(&fresh).unwrap()).unwrap();
+    assert!(!stored.complete);
+    assert!(stored.merge(Some(old), at).blocked);
 }

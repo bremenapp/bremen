@@ -97,7 +97,7 @@ private struct TrashRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Text(row.task.request.split(separator: "\n").first.map(String.init) ?? row.task.request)
+      Text(row.task.request.taskTitle)
         .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(row.task.request)

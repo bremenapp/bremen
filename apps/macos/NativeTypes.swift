@@ -1713,3 +1713,18 @@ struct ShutdownStatus: Decodable, Sendable {
   let connecting: Bool
   var needsConfirmation: Bool { running_tasks > 0 || creating_task || connecting }
 }
+
+extension String {
+  // A request's name in lists and alerts: its first line of prose. Markdown
+  // headings like "## Goal" label sections, so they name the task only when
+  // nothing else is written.
+  var taskTitle: String {
+    let lines = split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    func heading(_ line: String) -> String? {
+      let marks = line.prefix { $0 == "#" }
+      guard (1...6).contains(marks.count), line.dropFirst(marks.count).first == " " else { return nil }
+      return line.dropFirst(marks.count).trimmingCharacters(in: .whitespaces)
+    }
+    return lines.first { heading($0) == nil } ?? lines.first.map { heading($0) ?? $0 } ?? self
+  }
+}

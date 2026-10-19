@@ -553,7 +553,7 @@ struct TaskRowView: View {
   }
 
   static func title(_ task: TaskRow) -> String {
-    task.request.split(separator: "\n").first.map(String.init) ?? task.request
+    task.request.taskTitle
   }
   private var muted: Bool { task.status?.reason == .interrupted }
 
@@ -802,10 +802,22 @@ private struct UsageMeters: View {
             .font(Typeface.text(11)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.fog)
             .frame(width: 54, alignment: .trailing)
           }
+          // Usage is read when a provider runs; an old read fades instead of
+          // passing for the current value.
+          .opacity(Self.stale(top) ? 0.45 : 1)
+          .help("Read " + Self.age(top.observed_ms))
         }
       }
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
+  }
+  static func stale(_ window: ProviderUsage.Window) -> Bool {
+    Date().timeIntervalSince1970 * 1000 - Double(window.observed_ms) > 3_600_000
+  }
+  static func age(_ ms: Int64) -> String {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.locale = Locale(identifier: "en_US")
+    return formatter.localizedString(for: Date(timeIntervalSince1970: Double(ms) / 1000), relativeTo: Date())
   }
 }
 
