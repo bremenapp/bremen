@@ -1142,6 +1142,12 @@ final class AppModel: ObservableObject {
 
   // Saved crews and roles for the new-task picker; read when the picker opens.
   @Published private(set) var crews: CrewsReply?
+  // A chosen crew's latest known revision: the crew list reloads after every edit.
+  func crewReference(_ id: Int64) -> ExecutionReference? {
+    crews?.crews.lazy.compactMap { if case .team(let team) = $0, team.reference.id == id { team.reference } else { nil } }.first
+      ?? teams.first { $0.reference.id == id }?.reference
+      ?? (home?.default_team.id == id ? home?.default_team : nil)
+  }
   func loadCrews() {
     guard opened && !closing else { return }
     native.call(NativeRequests.Crews()) { [weak self] result in
@@ -1323,8 +1329,10 @@ final class AppModel: ObservableObject {
 }
 
 // What the crew picker chose: a saved crew, or the Lead with any extra roles.
+// A crew is kept by id, so editing its roles keeps it chosen; sending uses its
+// current revision.
 enum CrewChoice: Equatable {
-  case team(ExecutionReference)
+  case team(Int64)
   case roles(Set<Int64>)
 }
 

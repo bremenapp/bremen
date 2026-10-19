@@ -242,17 +242,17 @@ struct NewTaskScreen: View {
 
   private var resolvedChoice: CrewChoice? {
     if let choice = model.newChoice { return choice }
-    guard let id = model.home?.default_team else { return nil }
+    guard let id = model.home?.default_team.id else { return nil }
     return .team(id)
   }
 
   // Which crew is picked, readable without opening the picker.
   private var chosenName: String {
     switch resolvedChoice {
-    case .team(let reference):
+    case .team(let id):
       // Home names the crews before the crew list loads.
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name
-        ?? model.teams.first { $0.reference.id == reference.id }?.config["name"].text ?? "Crew"
+      return model.savedTeams.first { $0.reference.id == id }?.config.name
+        ?? model.teams.first { $0.reference.id == id }?.config["name"].text ?? "Crew"
     case .roles(let ids):
       return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom crew"
     case nil:
@@ -262,8 +262,8 @@ struct NewTaskScreen: View {
 
   private var chosenSymbols: [RoleSymbol] {
     switch resolvedChoice {
-    case .team(let reference):
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.roles.map(\.symbol)
+    case .team(let id):
+      return model.savedTeams.first { $0.reference.id == id }?.config.roles.map(\.symbol)
         ?? [.compass]
     case .roles(let ids):
       return [.compass] + model.roleList.filter { ids.contains($0.id) }.map(\.definition.symbol)
@@ -274,8 +274,8 @@ struct NewTaskScreen: View {
 
   private var selection: CrewSelection? {
     switch resolvedChoice {
-    case .team(let reference):
-      return .team(reference)
+    case .team(let id):
+      return model.crewReference(id).map { .team($0) }
     case .roles(let ids):
       guard let lead = model.leadRoleReference else { return nil }
       let extra = model.roleList.filter { ids.contains($0.id) && $0.id != lead.id }.map(\.reference)
@@ -507,8 +507,8 @@ private struct CrewPicker: View {
     case .roles(let ids):
       let extra = ids.subtracting([model.leadRoleReference?.id ?? -1]).count
       return extra == 0 ? "Lead only" : "Lead + \(extra)"
-    case .team(let reference):
-      return model.savedTeams.first { $0.reference.id == reference.id }?.config.name ?? ""
+    case .team(let id):
+      return model.savedTeams.first { $0.reference.id == id }?.config.name ?? ""
     case nil:
       return ""
     }
@@ -517,9 +517,9 @@ private struct CrewPicker: View {
   private var teamList: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(model.savedTeams) { team in
-        let selected = choice == .team(team.reference)
+        let selected = choice == .team(team.reference.id)
         Button {
-          choose(.team(team.reference))
+          choose(.team(team.reference.id))
         } label: {
           HStack(spacing: 10) {
             Image(systemName: selected ? "largecircle.fill.circle" : "circle")
