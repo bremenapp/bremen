@@ -47,9 +47,5 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test product core
-        run: cargo test --workspace --all-targets --locked -- --test-threads=1
-      - name: Test native presentation and build the macOS app
-        run: ./scripts/test-macos.sh
+      - name: Run the local checks
+        run: ./scripts/check.sh

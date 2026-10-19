@@ -114,7 +114,8 @@ fn wait(
     _p: &Project,
     predicate: impl Fn(&Snapshot) -> bool,
 ) -> Result<Snapshot> {
-    let end = Instant::now() + Duration::from_secs(15);
+    // Only stops a hung test; parallel checks on a loaded Mac take far longer.
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         let s = c.snapshot()?;
         if predicate(&s) {
