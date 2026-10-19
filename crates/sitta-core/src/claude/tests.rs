@@ -187,9 +187,9 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
             &exe,
             root.path(),
             &account,
-            "fixture-model",
-            Some("low"),
+            ("fixture-model", Some("low")),
             None,
+            true,
             &crate::providers::compatibility::Check::new(
                 crate::providers::Provider::Claude,
                 CLI_VERSION,

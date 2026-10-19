@@ -53,6 +53,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = GeminiDiscovery {
+        unverified: Vec::new(),
         model_catalog: crate::providers::Provider::Gemini.model_catalog(),
         cli_version: CLI_VERSION.into(),
         executable: root.path().join("must-not-launch"),
@@ -87,6 +88,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = GeminiDiscovery {
+            unverified: Vec::new(),
             model_catalog: crate::providers::Provider::Gemini.model_catalog(),
             cli_version: CLI_VERSION.into(),
             executable: root.path().join("must-not-launch"),

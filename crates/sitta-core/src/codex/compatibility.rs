@@ -2,7 +2,17 @@
 use super::*;
 use crate::providers::compatibility::{output, Check};
 
-pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<()> {
+/// Optional protocol members the schema did or did not declare. Required
+/// members refuse the connection inside `validate` instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Schema {
+    /// `thread/start` accepts the hidden thread source and durable threads.
+    /// Without it new threads start without `threadSource` and may appear in
+    /// the Codex desktop's conversation list.
+    pub hidden_threads: bool,
+}
+
+pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<Schema> {
     let directory = check.require(
         "app-server protocol schema",
         tempfile::Builder::new()
@@ -218,7 +228,7 @@ fn require(check: &Check, feature: &'static str, valid: bool) -> Result<()> {
     )
 }
 
-fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) -> Result<()> {
+fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) -> Result<Schema> {
     require(
         check,
         "account and usage queries",
@@ -318,17 +328,26 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
                 json!("default"),
             ),
     )?;
-    require(
-        check,
-        "durable hidden threads",
-        field(
-            requests,
-            "ThreadStartParams",
-            "threadSource",
-            json!(HIDDEN_THREAD_SOURCE),
-        ) && field(requests, "ThreadStartParams", "ephemeral", json!(false))
-            && method(requests, "thread/resume"),
-    )?;
+    // Resume is required: a role's saved conversation must be reusable.
+    // Hiding new threads from the desktop list is a display concern, so a
+    // schema without it connects and names the gap instead.
+    require(check, "thread resume", method(requests, "thread/resume"))?;
+    let hidden_threads = check
+        .prefer(
+            "durable hidden threads",
+            if field(
+                requests,
+                "ThreadStartParams",
+                "threadSource",
+                json!(HIDDEN_THREAD_SOURCE),
+            ) && field(requests, "ThreadStartParams", "ephemeral", json!(false))
+            {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("missing protocol member"))
+            },
+        )
+        .is_some();
     require(
         check,
         "turn interruption and background process cleanup",
@@ -353,7 +372,8 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
         ]
         .iter()
         .all(|m| method(events, m)),
-    )
+    )?;
+    Ok(Schema { hidden_threads })
 }
 
 #[cfg(test)]

@@ -229,11 +229,20 @@ private struct AccountRow: View {
   }
   private var name: String { client.label ?? "Default" }
 
-  // A version outside the tested list that passed Sitta's checks when it connected.
-  static func untested(_ compatibility: CLICompatibility) -> String {
-    let tested = compatibility.tested_versions.joined(separator: ", ")
-    return "Untested version. Required checks passed when this account connected."
-      + (tested.isEmpty ? "" : " Tested: \(tested).")
+  // What the connection could not confirm: an untested version, optional
+  // checks that failed, or both. Nil when every check passed on a tested version.
+  static func caveat(_ compatibility: CLICompatibility) -> String? {
+    var lines: [String] = []
+    if compatibility.status == .capabilitiesVerified {
+      let tested = compatibility.tested_versions.joined(separator: ", ")
+      lines.append(
+        "Untested version. Required checks passed when this account connected."
+          + (tested.isEmpty ? "" : " Tested: \(tested)."))
+    }
+    if !compatibility.unverified.isEmpty {
+      lines.append("Connected without confirming: \(compatibility.unverified.joined(separator: ", ")).")
+    }
+    return lines.isEmpty ? nil : lines.joined(separator: "\n")
   }
 
   var body: some View {
@@ -301,9 +310,9 @@ private struct AccountRow: View {
           Text(([client.profile ?? client.executable, client.cli_version].compactMap { $0 }
             + (client.profile == nil ? ["default login"] : [])).joined(separator: " · "))
             .font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
-          if let compatibility = client.compatibility, compatibility.status == .capabilitiesVerified {
+          if let compatibility = client.compatibility, let caveat = Self.caveat(compatibility) {
             Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.fog)
-              .tip(Self.untested(compatibility)).accessibilityLabel(Self.untested(compatibility))
+              .tip(caveat).accessibilityLabel(caveat)
           }
           Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 7.5, weight: .semibold))
             .foregroundStyle(Palette.fog)

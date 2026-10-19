@@ -434,9 +434,9 @@ fn probe_fast_model(
     executable: &Path,
     workspace: &Path,
     account: &str,
-    model: &str,
-    effort: Option<&str>,
+    (model, effort): (&str, Option<&str>),
     profile: Option<&Path>,
+    hooks_verified: bool,
     check: &crate::providers::compatibility::Check,
 ) -> Result<FastAvailability> {
     let mut spec = command(executable, Some((model, effort)), None)?;
@@ -453,7 +453,11 @@ fn probe_fast_model(
             protocol::account(&init)?.0 == account,
             "The Claude account changed while checking Fast availability"
         );
-        validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
+        // The same optional check as discovery: an unverifiable hook listing
+        // must not turn an advertised Fast tier into an unavailable one.
+        if hooks_verified {
+            validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
+        }
         validate_fast_settings(
             &wire.call("get_settings", json!({}), wire::metadata)?,
             Some((model, effort)),
@@ -472,6 +476,8 @@ fn probe_fast_model(
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     pub(crate) cli_version: String,
+    /// Optional checks this connection could not confirm; see `CLICompatibility`.
+    pub(crate) unverified: Vec<String>,
     executable: PathBuf,
     profile: Option<PathBuf>,
     pub account: String,
@@ -616,11 +622,16 @@ impl ClaudeDiscovery {
         let (models, model_catalog) =
             check.require("model catalog", protocol::model_catalog(&init))?;
         check.record_catalog(&model_catalog);
-        let hooks = check.require(
-            "hook isolation",
-            wire.call("get_hooks_listing", json!({}), wire::metadata),
-        )?;
-        check.require("hook isolation", validate_hooks(&hooks))?;
+        // The metadata probe asks the CLI to disable user hooks for itself.
+        // Confirming that is optional: the connection also runs without hooks
+        // during probes only, and native execution preserves them anyway.
+        let hooks_verified = check
+            .prefer(
+                "hook isolation",
+                wire.call("get_hooks_listing", json!({}), wire::metadata),
+            )
+            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)))
+            .is_some();
         let settings = check.require(
             "billing and settings isolation",
             wire.call("get_settings", json!({}), wire::metadata),
@@ -629,24 +640,27 @@ impl ClaudeDiscovery {
             "billing and settings isolation",
             validate_fast_settings(&settings, None, allow_credits),
         )?;
-        let rules = check.require(
-            "per-tool approval rules",
-            wire.call("list_permission_rules", json!({}), wire::metadata),
-        )?;
-        check.require(
+        // Rule metadata only describes the user's existing approval rules; the
+        // approval path itself is the permission mode and prompt tool below.
+        if let Some(rules) = check.prefer(
             "permission rule metadata",
-            if rules
-                .pointer("/state/rules")
-                .and_then(Value::as_array)
-                .is_some()
-            {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!(
-                    "Claude permission rule metadata is unavailable"
-                ))
-            },
-        )?;
+            wire.call("list_permission_rules", json!({}), wire::metadata),
+        ) {
+            check.prefer(
+                "permission rule metadata",
+                if rules
+                    .pointer("/state/rules")
+                    .and_then(Value::as_array)
+                    .is_some()
+                {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Claude permission rule metadata is unavailable"
+                    ))
+                },
+            );
+        }
         check.require(
             "host tool approval mode",
             if init.get("current_permission_mode").and_then(Value::as_str) == Some("default") {
@@ -655,23 +669,28 @@ impl ClaudeDiscovery {
                 Err(anyhow::anyhow!("wrong permission mode"))
             },
         )?;
-        let mcp = check.require(
+        // Whether the probe's empty MCP configuration was honoured and whether
+        // the skill catalog is readable inform the screen; execution keeps the
+        // user's integrations and verifies its own MCP state when it connects.
+        if let Some(mcp) = check.prefer(
             "external tool isolation",
             wire.call("mcp_status", json!({}), wire::metadata),
-        )?;
-        check.require("external tool isolation", validate_mcp(&mcp))?;
-        let skills = check.require(
+        ) {
+            check.prefer("external tool isolation", validate_mcp(&mcp));
+        }
+        if let Some(skills) = check.prefer(
             "inherited skill catalog",
             wire.call("get_skills_dialog", json!({}), wire::metadata),
-        )?;
-        check.require(
-            "inherited skill catalog",
-            if skills.get("skills").and_then(Value::as_array).is_some() {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!("Claude skill metadata is unavailable"))
-            },
-        )?;
+        ) {
+            check.prefer(
+                "inherited skill catalog",
+                if skills.get("skills").and_then(Value::as_array).is_some() {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("Claude skill metadata is unavailable"))
+                },
+            );
+        }
         let receipt = check.require(
             "queued-input cancellation receipt",
             wire.call("interrupt", json!({"cancel_queued":true}), wire::metadata),
@@ -723,9 +742,9 @@ impl ClaudeDiscovery {
                         executable,
                         workspace,
                         &account,
-                        &model.model,
-                        model.efforts.first().map(String::as_str),
+                        (&model.model, model.efforts.first().map(String::as_str)),
                         profile,
+                        hooks_verified,
                         &check,
                     )
                     .or_else(|error| {
@@ -743,6 +762,7 @@ impl ClaudeDiscovery {
         }
         let mut discovery = Self {
             cli_version: check.version.clone(),
+            unverified: Vec::new(),
             fast_models,
             allow_credits,
             executable: executable.into(),
@@ -766,6 +786,7 @@ impl ClaudeDiscovery {
                 Ok(())
             },
         )?;
+        discovery.unverified = check.unverified();
         Ok(discovery)
     }
 }

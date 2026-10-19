@@ -141,6 +141,23 @@ thread_id = 'fixture-thread'"#,
 }
 
 #[test]
+fn schema_without_hidden_threads_connects_and_starts_visible_threads() -> Result<()> {
+    let mut p = Project::new("missing-hidden-protocol");
+    assert!(!p.discovery.hidden_threads);
+    assert_eq!(p.discovery.unverified, ["durable hidden threads"]);
+    let compatibility = crate::providers::Discovery::Codex(p.discovery.clone()).compatibility();
+    assert_eq!(compatibility.unverified, ["durable hidden threads"]);
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    assert!(!session.state.hidden_thread);
+    let params: Value = serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
+    assert!(params.get("threadSource").is_none(), "{params}");
+    assert_eq!(params["ephemeral"], false);
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    assert!(!p.root.path().join("turn-requests").exists());
+    Ok(())
+}
+
+#[test]
 fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> Result<()> {
     for mode in [
         "normal",

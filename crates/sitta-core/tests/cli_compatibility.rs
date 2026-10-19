@@ -6,7 +6,7 @@ use sitta_core::providers::{Client, CompatibilityError, CompatibilityStatus, Pro
 
 #[test]
 fn connection_checks_capabilities_without_model_turns() -> Result<()> {
-    for (provider, fixture, version, failures) in [
+    for (provider, fixture, version, failures, optional) in [
         (
             Provider::Codex,
             support::Provider::Codex,
@@ -15,7 +15,6 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-account-protocol", "account and usage queries"),
                 ("missing-approval-protocol", "tool approval requests"),
                 ("missing-fallback-protocol", "model fallback isolation"),
-                ("missing-hidden-protocol", "durable hidden threads"),
                 (
                     "missing-resume-fallback",
                     "model fallback isolation on thread resume",
@@ -42,6 +41,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("wrong-account", "billing evidence"),
                 ("missing-reset", "billing evidence"),
             ],
+            vec![("missing-hidden-protocol", "durable hidden threads")],
         ),
         (
             Provider::Claude,
@@ -50,13 +50,9 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             vec![
                 ("signed-out", "subscription account identity"),
                 ("apikey", "API-key exclusion"),
-                ("hooks", "hook isolation"),
                 ("advisor-still-enabled", "settings isolation"),
                 ("ultracode-still-enabled", "settings isolation"),
-                ("missing-permission-metadata", "permission rule metadata"),
                 ("wrong-permission-mode", "host tool approval mode"),
-                ("foreign-mcp", "external tool isolation"),
-                ("missing-skills", "inherited skill catalog"),
                 ("queued", "queued-input cancellation receipt"),
                 (
                     "missing-cancel-receipt",
@@ -64,6 +60,12 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ),
                 ("missing-window", "billing evidence"),
                 ("missing-extra", "additional-billing status"),
+            ],
+            vec![
+                ("hooks", "hook isolation"),
+                ("missing-permission-metadata", "permission rule metadata"),
+                ("foreign-mcp", "external tool isolation"),
+                ("missing-skills", "inherited skill catalog"),
             ],
         ),
         (
@@ -92,6 +94,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-hook-Stop", "approval, completion and Stop hooks"),
                 ("native-bad-hooks", "approval, completion and Stop hooks"),
             ],
+            vec![],
         ),
     ] {
         let mut project = support::Project::new()?;
@@ -109,6 +112,18 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             discovery.compatibility().status,
             CompatibilityStatus::CapabilitiesVerified
         );
+        assert!(discovery.compatibility().unverified.is_empty());
+        // An optional capability connects and is named, with the status and
+        // every required check unchanged.
+        for (mode, feature) in optional {
+            project.mode(fixture, mode)?;
+            let discovery = client
+                .discover(&mut project.store, &project.workspace)
+                .map_err(|error| anyhow::anyhow!("{mode}: {error:#}"))?;
+            let compatibility = discovery.compatibility();
+            assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
+            assert_eq!(compatibility.unverified, [feature], "{mode}");
+        }
         for (mode, missing) in failures {
             project.mode(fixture, mode)?;
             let error = client

@@ -137,6 +137,10 @@ fn user_message(input: &str) -> Value {
 pub struct GeminiDiscovery {
     executable: PathBuf,
     pub cli_version: String,
+    /// Every Antigravity check guards billing, approval, termination or the
+    /// account, so this stays empty; the field keeps the connection evidence
+    /// shape identical across providers.
+    pub(crate) unverified: Vec<String>,
     pub account: String,
     pub models: Vec<String>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -237,6 +241,7 @@ impl GeminiDiscovery {
             profile.verify_stream(&models[0], &account),
         )?;
         Ok(Self {
+            unverified: check.unverified(),
             cli_version: check.version,
             executable: executable.canonicalize()?,
             account,

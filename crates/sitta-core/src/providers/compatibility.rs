@@ -4,6 +4,7 @@ use crate::{provider_io::JsonLines, supervisor::ProcessCommand};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     os::unix::process::CommandExt,
     path::Path,
     process::{Child, Command, Stdio},
@@ -21,6 +22,12 @@ pub enum CompatibilityStatus {
 pub struct CLICompatibility {
     pub status: CompatibilityStatus,
     pub tested_versions: Vec<String>,
+    /// Optional capabilities this connection could not verify. Billing,
+    /// approval, termination and account checks never appear here: their
+    /// failure refuses the connection. Empty for connections saved before
+    /// optional checks existed.
+    #[serde(default)]
+    pub unverified: Vec<String>,
 }
 
 impl Provider {
@@ -32,7 +39,7 @@ impl Provider {
         }
     }
 
-    pub(crate) fn compatibility(self, version: &str) -> CLICompatibility {
+    pub(crate) fn compatibility(self, version: &str, unverified: &[String]) -> CLICompatibility {
         CLICompatibility {
             status: if self.tested_versions().contains(&version) {
                 CompatibilityStatus::TestedVersion
@@ -40,6 +47,7 @@ impl Provider {
                 CompatibilityStatus::CapabilitiesVerified
             },
             tested_versions: self.tested_versions().iter().map(|v| (*v).into()).collect(),
+            unverified: unverified.to_vec(),
         }
     }
 }
@@ -75,6 +83,7 @@ pub(crate) struct Check {
     provider: Provider,
     pub version: String,
     model_catalog: ModelCatalogDiagnostics,
+    unverified: RefCell<Vec<&'static str>>,
 }
 impl Check {
     pub fn new(provider: Provider, version: &str) -> Self {
@@ -82,9 +91,13 @@ impl Check {
             provider,
             version: version_token(version).unwrap_or("unknown").into(),
             model_catalog: provider.model_catalog(),
+            unverified: RefCell::new(Vec::new()),
         }
     }
 
+    /// A required capability: billing path and API-key exclusion, tool
+    /// approval, termination and write-stop confirmation, account identity and
+    /// the model catalog. Failure refuses the connection with this feature name.
     pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
         result.map_err(|_| {
             CompatibilityError {
@@ -95,6 +108,31 @@ impl Check {
             }
             .into()
         })
+    }
+
+    /// An optional capability: the connection proceeds without it and names
+    /// it in `CLICompatibility::unverified` so the screen can say what Sitta
+    /// could not confirm. Never use this for a check that guards money,
+    /// permissions, termination or account identity.
+    pub fn prefer<T>(&self, feature: &'static str, result: Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(_) => {
+                let mut unverified = self.unverified.borrow_mut();
+                if !unverified.contains(&feature) {
+                    unverified.push(feature);
+                }
+                None
+            }
+        }
+    }
+
+    pub fn unverified(&self) -> Vec<String> {
+        self.unverified
+            .borrow()
+            .iter()
+            .map(|feature| (*feature).into())
+            .collect()
     }
 
     pub fn record_catalog(&mut self, catalog: &ModelCatalogDiagnostics) {
@@ -223,5 +261,28 @@ mod tests {
         assert_eq!(error.model_catalog.source, catalog.source);
         assert_eq!(error.model_catalog.excluded, catalog.excluded);
         assert!(!error.to_string().contains("private detail"));
+    }
+
+    #[test]
+    fn optional_checks_record_their_feature_once_and_never_refuse() {
+        let check = Check::new(Provider::Codex, "0.159.2");
+        assert_eq!(check.prefer("durable hidden threads", Ok(1)), Some(1));
+        assert!(check.unverified().is_empty());
+        assert_eq!(
+            check.prefer::<()>("durable hidden threads", Err(anyhow::anyhow!("missing"))),
+            None
+        );
+        assert_eq!(
+            check.prefer::<()>("durable hidden threads", Err(anyhow::anyhow!("again"))),
+            None
+        );
+        assert_eq!(check.unverified(), ["durable hidden threads"]);
+        let compatibility = Provider::Codex.compatibility("0.159.2", &check.unverified());
+        assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
+        assert_eq!(compatibility.unverified, ["durable hidden threads"]);
+        let saved: CLICompatibility =
+            serde_json::from_str(r#"{"status":"tested_version","tested_versions":["0.159.2"]}"#)
+                .unwrap();
+        assert!(saved.unverified.is_empty());
     }
 }
