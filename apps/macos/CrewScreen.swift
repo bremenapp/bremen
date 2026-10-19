@@ -1381,7 +1381,7 @@ private struct ChipLegend: View {
 }
 
 // Wraps its children onto new lines when the row runs out of width.
-private struct Flow: Layout {
+struct Flow: Layout {
   var spacing: CGFloat = 4
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let width = proposal.width ?? .infinity

@@ -119,6 +119,7 @@ final class FakeNative: NativeCalling {
     try await checkCreationRetryAfterQuitCancel()
     checkHiddenSettings()
     checkRecommendationUndo()
+    checkElicitationAnswer()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
     try await checkNativeBridge()
@@ -310,6 +311,35 @@ private func checkLimitAnswer() {
   precondition(sent["workflow_revision"].int == 3 && sent["choice"]["choice"].text == "switch")
   precondition(sent["choice"]["model"]["model"].text == "gpt-6-astra")
   precondition(sent["choice"]["effort"]["value"].text == "medium")
+}
+
+// An MCP form answer goes to its prompt; declining never carries what was typed.
+@MainActor
+private func checkElicitationAnswer() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  guard case .object(var fields) = view("elicit"), case .object(var control) = fields["control"] else {
+    preconditionFailure()
+  }
+  control["pending"] = fixtureJSON(#"""
+    {"id":9,"kind":"mcp_elicitation","detail":{"params":{"mode":"form","message":"Pick","requestedSchema":
+     {"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}}}}
+    """#)
+  fields["control"] = .object(control)
+  native.reply("open_task", .object(fields))
+  let typed: JSON = .object(["name": .string("Sitta")])
+  model.action(.respondElicitation(.decline, typed))
+  let declined = native.request("action")["action"]
+  precondition(declined["action"].text == "respond_elicitation" && declined["request_id"].int == 9)
+  precondition(declined["decision"].text == "decline" && declined["content"] == .null)
+  native.reply("action", error: "local fixture response")
+  model.action(.respondElicitation(.accept, typed))
+  let accepted = native.request("action")["action"]
+  precondition(accepted["decision"].text == "accept" && accepted["content"] == typed)
 }
 
 // The trunk waits for the task's execution snapshot, which names the Lead, so
