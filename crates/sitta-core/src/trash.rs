@@ -15,17 +15,6 @@ pub struct TrashedTask {
     pub purging: bool,
 }
 
-pub(crate) fn migrate(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE task_trash(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),deleted_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,purging INTEGER NOT NULL DEFAULT 0,last_cleanup_ms INTEGER NOT NULL DEFAULT 0);
-        CREATE INDEX task_trash_expiry ON task_trash(expires_ms);
-        CREATE TABLE task_sequence(value INTEGER NOT NULL,reclaim_pending INTEGER NOT NULL DEFAULT 0);
-        INSERT INTO task_sequence(value) SELECT coalesce(max(id),0) FROM tasks;
-        CREATE TRIGGER task_sequence_insert AFTER INSERT ON tasks BEGIN UPDATE task_sequence SET value=max(value,NEW.id); END;
-        ALTER TABLE timeline_heads ADD COLUMN capture_start_seq INTEGER NOT NULL DEFAULT 0;
-        PRAGMA user_version=18;")?;
-    Ok(())
-}
-
 pub(crate) fn ensure_active(db: &Connection, id: i64) -> Result<()> {
     let trashed: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
@@ -261,7 +250,6 @@ impl Store {
         tx.execute("DELETE FROM workspace_baselines WHERE task_id=?1", [id])?;
         // Order follows foreign keys; shared teams and provider observations stay.
         for table in [
-            "publications",
             "agent_tools",
             "events",
             "commands",
@@ -699,31 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_preserves_legacy_omissions_and_allocates_fresh_task_ids() {
-        let (root, store, task) = fixture();
-        store
-            .db
-            .execute(
-                "UPDATE timeline_heads SET omitted=1 WHERE task_id=?1",
-                [task.id],
-            )
-            .unwrap();
-        store
-            .db
-            .execute("DELETE FROM timeline_entries WHERE task_id=?1", [task.id])
-            .unwrap();
-        crate::teams::materialize_legacy_fixture(&store.db).unwrap();
-        store.db.execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP INDEX IF EXISTS timeline_chapters; ALTER TABLE user_messages DROP COLUMN delivery; ALTER TABLE user_messages DROP COLUMN delivered_ms; ALTER TABLE user_messages DROP COLUMN delivered_attempt_id; DROP TABLE task_model_changes; DROP TABLE task_limits; DROP TABLE team_roles; DROP TABLE role_revisions; DROP TABLE roles; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; ALTER TABLE timeline_heads DROP COLUMN capture_start_seq; DROP TABLE workspace_files; DROP TABLE workspace_texts; DROP TABLE workspace_baselines; PRAGMA user_version=17;").unwrap();
-        drop(store);
-        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let page = store.timeline(task.id, None, 100).unwrap();
-        assert_eq!(page.omitted_through, Some(1));
-        assert!(page.entries.is_empty());
-        assert!(store.create_task("new", &task.workspace).unwrap().id > task.id);
-    }
-
-    #[test]
-    fn database_opens_enable_incremental_vacuum_once() {
+    fn database_opens_keep_incremental_vacuum() {
         let (root, store, task) = fixture();
         let pragma = |store: &Store, name| {
             store
@@ -735,22 +699,10 @@ mod tests {
         let schema = pragma(&store, "schema_version");
         drop(store);
         let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        // VACUUM increments schema_version; unchanged means no rewrite on reopen.
         assert_eq!(pragma(&store, "schema_version"), schema);
-        // Recreate the pre-incremental on-disk format while preserving records.
-        store
-            .db
-            .execute_batch("PRAGMA auto_vacuum=NONE; VACUUM;")
-            .unwrap();
-        assert_eq!(pragma(&store, "auto_vacuum"), 0);
-        drop(store);
-        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         assert_eq!(pragma(&store, "auto_vacuum"), 2);
         assert_eq!(store.task(task.id).unwrap().request, task.request);
-        let converted = pragma(&store, "schema_version");
-        drop(store);
-        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        // VACUUM increments schema_version; unchanged means no repeated rewrite.
-        assert_eq!(pragma(&store, "schema_version"), converted);
     }
 
     #[test]

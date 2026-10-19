@@ -1,5 +1,3 @@
-// These tests retain the legacy file-tool compatibility contract.
-#![allow(deprecated)]
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt, thread};
 use tempfile::TempDir;
@@ -47,43 +45,10 @@ fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
     let alias = project.root.path().join("codex-alias");
     std::os::unix::fs::symlink(&launcher, &alias)?;
     let discovery = CodexDiscovery::read(&mut project.store, &alias, &project.task.workspace)?;
-    let mut attempt = CodexAttempt::connect(&mut project.store, project.attempt.id, &discovery)?;
+    let mut attempt =
+        CodexAttempt::connect_native(&mut project.store, project.attempt.id, &discovery)?;
     attempt.abort(&mut project.store, Outcome::Cancelled)?;
     Ok(())
-}
-
-#[test]
-fn legacy_file_transport_requires_delegation_isolation() {
-    for native in [false] {
-        for mode in [
-            "agents-enabled",
-            "agents-missing",
-            "agents-null",
-            "agents-invalid",
-        ] {
-            let mut p = Project::new("normal");
-            p.mode(mode);
-            let connected = if native {
-                CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
-            } else {
-                CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery)
-            };
-            let error = connected
-                .err()
-                .expect("unverified delegation must be rejected");
-            assert!(
-                error.to_string().contains("subagent isolation"),
-                "{error:#}"
-            );
-            assert!(!p.root.path().join("thread-params").exists());
-            assert!(!p.root.path().join("turn-requests").exists());
-            let state = CodexAttempt::saved(&p.store, p.attempt.id)
-                .unwrap()
-                .unwrap();
-            assert!(!state.isolation_verified);
-            assert_eq!(state.turns_started, 0);
-        }
-    }
 }
 
 #[test]
@@ -275,12 +240,13 @@ fn verified_capabilities_accept_tested_and_untested_versions() {
         let discovery =
             CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
         assert_eq!(discovery.cli_version, version);
-        let mut session = CodexAttempt::connect(&mut p.store, p.attempt.id, &discovery).unwrap();
+        let mut session =
+            CodexAttempt::connect_native(&mut p.store, p.attempt.id, &discovery).unwrap();
         assert_eq!(session.state().cli_version, version);
         session
             .start_turn(&mut p.store, "exercise the verified protocol")
             .unwrap();
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         assert!(session.close(&mut p.store).unwrap().confirmed());
     }
 }
@@ -392,7 +358,7 @@ impl Project {
         }
     }
     fn connect(&mut self) -> CodexAttempt {
-        CodexAttempt::connect(&mut self.store, self.attempt.id, &self.discovery).unwrap()
+        CodexAttempt::connect_native(&mut self.store, self.attempt.id, &self.discovery).unwrap()
     }
     fn mode(&self, mode: &str) {
         fs::write(self.root.path().join("mode"), mode).unwrap();
@@ -416,6 +382,29 @@ fn completed(session: &mut CodexAttempt, store: &mut Store) {
         }
     }
 }
+/// A finished turn with the handoff receipt and checkpoint a host records
+/// between native turns. The fixture runs nothing outside the supervised
+/// process group; cases that leave background work or foreign activity behind
+/// fail to settle and stay blocked.
+fn finished(session: &mut CodexAttempt, store: &mut Store) {
+    completed(session, store);
+    if session.settle_native(store).is_err() {
+        return;
+    }
+    let receipt = AgentStop {
+        scope: crate::StopScope::AllWriters,
+        attempt_id: session.state.attempt_id,
+        turn_id: session.state.turn_id.clone().unwrap(),
+        external_writers_stopped: true,
+        detail: "the fixture peer starts no external writers".into(),
+    };
+    if session.confirm_native_stop(store, &receipt).is_ok() {
+        let seq = store.attempt(session.state.attempt_id).unwrap().last_seq + 1;
+        store
+            .save_checkpoint(session.state.attempt_id, seq, Progress::default())
+            .unwrap();
+    }
+}
 
 #[test]
 fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
@@ -435,12 +424,13 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
     )
     .is_ok());
     let mut reopened = Store::open(&p.store.path).unwrap();
-    let mut session = CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).unwrap();
+    let mut session =
+        CodexAttempt::connect_native(&mut reopened, p.attempt.id, &p.discovery).unwrap();
     for _ in 0..2 {
         session
             .start_turn(&mut reopened, "use the saved execution selection")
             .unwrap();
-        completed(&mut session, &mut reopened);
+        finished(&mut session, &mut reopened);
         let sent: Value =
             serde_json::from_slice(&fs::read(p.root.path().join("turn-params")).unwrap()).unwrap();
         assert_eq!(sent["effort"], "high");
@@ -461,7 +451,7 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
     native.abort(&mut p.store, Outcome::Cancelled).unwrap();
     p = Project::with_effort("normal", "high");
     p.discovery.models[0].efforts = vec!["low".into()];
-    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
     assert!(p.store.process(p.attempt.id).unwrap().is_none());
 }
 
@@ -474,7 +464,7 @@ fn one_connection_handles_multiple_turns_without_double_counting() {
         session
             .start_turn(&mut p.store, "change the fixture")
             .unwrap();
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         while session.events.pop_front().is_some() {}
     }
     assert_eq!(session.running.as_ref().unwrap().record().leader, pid);
@@ -507,103 +497,15 @@ fn one_connection_handles_multiple_turns_without_double_counting() {
 }
 
 #[test]
-fn owned_file_tool_updates_checkpoint_through_the_protocol() {
-    let mut p = Project::new("file-tool");
-    let mut session = p.connect();
-    session
-        .start_turn(&mut p.store, "write using Sitta")
-        .unwrap();
-    completed(&mut session, &mut p.store);
-    assert_eq!(
-        fs::read_to_string(p.task.workspace.join("owned.txt")).unwrap(),
-        "product tool"
-    );
-    let reply: Value =
-        serde_json::from_slice(&fs::read(p.root.path().join("file-result")).unwrap()).unwrap();
-    assert_eq!(reply["success"], true);
-    let checkpoint = p.store.handoff(p.task.id).unwrap().checkpoint.unwrap();
-    assert!(checkpoint
-        .progress
-        .completed
-        .iter()
-        .any(|s| s.ends_with("owned.txt")));
-    assert!(session.close(&mut p.store).unwrap().confirmed());
-}
-
-#[test]
-fn file_tools_reject_stale_content_path_escapes_and_cancellation() {
-    use std::os::unix::fs::symlink;
-    let mut p = Project::new("");
-    let workspace = &p.task.workspace;
-    let content = json!({"path":"file.txt","content":"first","expected_sha256":null});
-    p.store
-        .provider_file_tool(p.attempt.id, Some("file.txt"), |w| {
-            files::run(w, "sitta_write_file", &content)
-        })
-        .unwrap();
-    let read = files::run(workspace, "sitta_read_file", &json!({"path":"file.txt"})).unwrap();
-    assert_eq!(read["content"], "first");
-    assert!(files::run(workspace, "sitta_write_file", &content).is_err());
-    let replacement =
-        json!({"path":"file.txt","content":"second","expected_sha256":read["sha256"]});
-    p.store
-        .provider_file_tool(p.attempt.id, Some("file.txt"), |w| {
-            files::run(w, "sitta_write_file", &replacement)
-        })
-        .unwrap();
-    fs::write(p.root.path().join("outside"), "keep").unwrap();
-    symlink(p.root.path().join("outside"), workspace.join("link")).unwrap();
-    symlink(p.root.path(), workspace.join("dir-link")).unwrap();
-    for path in [
-        "../outside",
-        "/tmp/file",
-        ".git/config",
-        "link",
-        "dir-link/outside",
-    ] {
-        assert!(files::run(
-            workspace,
-            "sitta_write_file",
-            &json!({"path":path,"content":"bad","expected_sha256":null})
-        )
-        .is_err());
-    }
-    assert_eq!(
-        fs::read_to_string(p.root.path().join("outside")).unwrap(),
-        "keep"
-    );
-    fs::hard_link(workspace.join("file.txt"), workspace.join("hard-link")).unwrap();
-    let read = files::run(workspace, "sitta_read_file", &json!({"path":"file.txt"})).unwrap();
-    assert!(files::run(
-        workspace,
-        "sitta_write_file",
-        &json!({"path":"file.txt","content":"bad","expected_sha256":read["sha256"]})
-    )
-    .is_err());
-    p.store
-        .request_stop(p.attempt.id, Outcome::Cancelled)
-        .unwrap();
-    assert!(p
-        .store
-        .provider_file_tool(p.attempt.id, Some("new.txt"), |w| files::run(
-            w,
-            "sitta_write_file",
-            &json!({"path":"new.txt","content":"bad","expected_sha256":null})
-        ))
-        .is_err());
-    assert!(!workspace.join("new.txt").exists());
-}
-
-#[test]
 fn missing_last_turn_usage_is_not_promoted_to_a_complete_total() {
     let mut p = Project::new("");
     let mut session = p.connect();
     session.start_turn(&mut p.store, "first").unwrap();
-    completed(&mut session, &mut p.store);
+    finished(&mut session, &mut p.store);
     session.events.clear();
     p.mode("no-usage");
     session.start_turn(&mut p.store, "second").unwrap();
-    completed(&mut session, &mut p.store);
+    finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
     let report = p.store.report(p.task.id).unwrap();
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(100));
@@ -618,7 +520,7 @@ fn cancellation_is_saved_before_rpc_and_partial_usage_survives() {
         .start_turn(&mut p.store, "wait for cancellation")
         .unwrap();
     session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
-    completed(&mut session, &mut p.store);
+    finished(&mut session, &mut p.store);
     assert_eq!(
         fs::read_to_string(p.root.path().join("cancel-observed")).unwrap(),
         "Cancelled"
@@ -643,7 +545,7 @@ fn cancellation_handles_queued_starts_and_already_terminal_turns() {
             p.store.attempt(p.attempt.id).unwrap().stop_requested,
             Some(Outcome::Cancelled)
         );
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         assert!(session.close(&mut p.store).unwrap().confirmed());
         assert!(!session.state.protocol_failed);
         assert_eq!(
@@ -670,7 +572,7 @@ fn quota_is_refreshed_before_each_turn_and_events_interrupt_active_work() {
     session
         .start_turn(&mut p.store, "run until quota update")
         .unwrap();
-    completed(&mut session, &mut p.store);
+    finished(&mut session, &mut p.store);
     assert_eq!(
         p.store.attempt(p.attempt.id).unwrap().stop_requested,
         Some(Outcome::Fallback)
@@ -714,13 +616,13 @@ fn cancellation_during_quota_refresh_prevents_turn_submission() {
 
 #[test]
 fn unexpected_execution_or_remaining_background_work_keeps_the_lease() {
-    for mode in ["command", "native-file", "unclean", "late-command"] {
+    for mode in ["unclean", "late-command"] {
         let mut p = Project::new(mode);
         let mut session = p.connect();
         session
             .start_turn(&mut p.store, "test cleanup evidence")
             .unwrap();
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         match session.close(&mut p.store) {
             Ok(proof) => assert!(!proof.confirmed()),
             Err(_) => {
@@ -775,13 +677,13 @@ fn malformed_and_oversized_output_fail_closed_without_hanging() {
 
 #[test]
 fn stderr_is_drained_and_usage_before_eof_is_included() {
-    for mode in ["stderr", "late-usage", "request"] {
+    for mode in ["stderr", "late-usage"] {
         let mut p = Project::new(mode);
         let mut session = p.connect();
         session
             .start_turn(&mut p.store, "test pipe behavior")
             .unwrap();
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         assert!(session.close(&mut p.store).unwrap().confirmed());
         assert_eq!(
             p.store.report(p.task.id).unwrap().tokens[0]
@@ -827,36 +729,12 @@ fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
 }
 
 #[test]
-fn v2_migration_preserves_active_attempt_and_rejects_unsupported_cli() {
-    let p = Project::new("old-version");
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store
-        .db
-        .execute_batch(
-            "ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=2;",
-        )
-        .unwrap();
-    let mut reopened = Store::open(&p.store.path).unwrap();
-    assert_eq!(reopened.attempt(p.attempt.id).unwrap().id, p.attempt.id);
-    assert!(CodexAttempt::connect(&mut reopened, p.attempt.id, &p.discovery).is_err());
-    assert!(!p.root.path().join("turn-requests").exists());
-}
-
-/// Explicit opt-in only: this consumes the user's managed ChatGPT subscription.
-/// Test deadlines bound this fixture; the product has no overall turn deadline.
-#[test]
-#[ignore = "requires SITTA_CODEX_BIN and SITTA_CODEX_MODEL; uses a real ChatGPT subscription"]
-fn live_subscription_edit_reuse_and_cancel() {
-    live_edit_reuse_and_cancel(false);
-}
-
-#[test]
 #[ignore = "requires SITTA_CODEX_BIN and SITTA_CODEX_MODEL; uses a real ChatGPT subscription"]
 fn live_native_subscription_edit_tools_resume_and_cancel() {
-    live_edit_reuse_and_cancel(true);
+    live_edit_reuse_and_cancel();
 }
 
-fn live_edit_reuse_and_cancel(native: bool) {
+fn live_edit_reuse_and_cancel() {
     let executable =
         PathBuf::from(std::env::var_os("SITTA_CODEX_BIN").expect("set SITTA_CODEX_BIN explicitly"));
     let model_name = std::env::var("SITTA_CODEX_MODEL").expect("set SITTA_CODEX_MODEL explicitly");
@@ -939,48 +817,38 @@ fn live_edit_reuse_and_cancel(native: bool) {
         &discovery,
         "Create and extend two pure arithmetic functions",
     );
-    let mut session =
-        CodexAttempt::connect_with_tools(&mut store, attempt.id, &discovery, native).unwrap();
+    let mut session = CodexAttempt::connect_native(&mut store, attempt.id, &discovery).unwrap();
     let pid = session.running.as_ref().unwrap().record().leader.clone();
-    let prompts = if native {
-        [
+    let prompts = [
         "Use native apply_patch to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
         "Use native apply_patch to add subtract(a, b), returning a - b, to arithmetic.py, keeping add(a, b) unchanged. Then run exactly /usr/bin/true with the native command tool. No other commands, delegation or files. Finish briefly.",
-    ]
-    } else {
-        [
-        "Use sitta_write_file to create arithmetic.py containing exactly a Python function add(a, b) that returns a + b. Do not run commands, delegate, add tests or create other files. Finish briefly.",
-        "Use sitta_read_file and sitta_write_file to add subtract(a, b), returning a - b, to arithmetic.py, keeping add(a, b) unchanged. Do not run commands, delegate or create other files. Finish briefly.",
-    ]
-    };
+    ];
     let settle = |session: &mut CodexAttempt, store: &mut Store| {
-        if native {
-            let tools = session.settle_native(store).unwrap();
-            for run in &tools {
-                if let AgentTool::Command {
-                    command, exit_code, ..
-                } = &run.tool
-                {
-                    // A literal true invocation cannot leave a detached writer.
-                    // Reject any extra shell syntax or different command.
-                    let parsed = Command::new("/usr/bin/python3").args(["-I", "-c",
-                        "import shlex,sys; a=shlex.split(sys.argv[1]); a=shlex.split(a[2]) if len(a)==3 and a[0] in ['/bin/zsh','/bin/bash','/bin/sh'] and a[1] in ['-lc','-c'] else a; assert a==['/usr/bin/true']"])
-                        .arg(command).status().unwrap();
-                    assert!(
-                        parsed.success(),
-                        "unexpected native fixture command: {command}"
-                    );
-                    assert_eq!(*exit_code, Some(0));
-                }
+        let tools = session.settle_native(store).unwrap();
+        for run in &tools {
+            if let AgentTool::Command {
+                command, exit_code, ..
+            } = &run.tool
+            {
+                // A literal true invocation cannot leave a detached writer.
+                // Reject any extra shell syntax or different command.
+                let parsed = Command::new("/usr/bin/python3").args(["-I", "-c",
+                    "import shlex,sys; a=shlex.split(sys.argv[1]); a=shlex.split(a[2]) if len(a)==3 and a[0] in ['/bin/zsh','/bin/bash','/bin/sh'] and a[1] in ['-lc','-c'] else a; assert a==['/usr/bin/true']"])
+                    .arg(command).status().unwrap();
+                assert!(
+                    parsed.success(),
+                    "unexpected native fixture command: {command}"
+                );
+                assert_eq!(*exit_code, Some(0));
             }
-            session.confirm_native_stop(store, &AgentStop { scope: crate::StopScope::AllWriters, attempt_id:session.state.attempt_id,
-                turn_id:session.state.turn_id.clone().unwrap(), external_writers_stopped:true,
-                detail:"only synchronous native patches and a checked literal /usr/bin/true invocation ran".into() }).unwrap();
-            let seq = store.attempt(session.state.attempt_id).unwrap().last_seq + 1;
-            store
-                .save_checkpoint(session.state.attempt_id, seq, Progress::default())
-                .unwrap();
         }
+        session.confirm_native_stop(store, &AgentStop { scope: crate::StopScope::AllWriters, attempt_id:session.state.attempt_id,
+            turn_id:session.state.turn_id.clone().unwrap(), external_writers_stopped:true,
+            detail:"only synchronous native patches and a checked literal /usr/bin/true invocation ran".into() }).unwrap();
+        let seq = store.attempt(session.state.attempt_id).unwrap().last_seq + 1;
+        store
+            .save_checkpoint(session.state.attempt_id, seq, Progress::default())
+            .unwrap();
     };
     for prompt in prompts {
         eprintln!("live: start file-edit turn");
@@ -992,45 +860,43 @@ fn live_edit_reuse_and_cancel(native: bool) {
     assert_eq!(session.running.as_ref().unwrap().record().leader, pid);
     eprintln!("live: verify provider and process cleanup");
     assert!(session.close(&mut store).unwrap().confirmed());
-    if native {
-        let thread = session.state.thread_id.clone();
-        let baseline = session.state.conversation_usage.clone().unwrap();
-        let policy = store.admission_policy(attempt.id).unwrap();
-        store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
-        let resumed = store
-            .start_attempt(
-                task.id,
-                attempt.assignment.clone(),
-                &policy,
-                &discovery.quota.observations,
-                "resume the native role after database reopen",
-            )
-            .unwrap();
-        let mut session = CodexAttempt::connect_native(&mut store, resumed.id, &discovery).unwrap();
-        assert_eq!(session.state.thread_id, thread);
-        assert!(session.state.resumed);
-        session
-            .start_turn(
-                &mut store,
-                "Name the two functions you just created. Do not invoke tools or edit anything.",
-            )
-            .unwrap();
-        wait_turn(&mut session, &mut store);
-        settle(&mut session, &mut store);
-        assert!(session.close(&mut store).unwrap().confirmed());
-        let total = session.state.conversation_usage.as_ref().unwrap();
-        let report = store.report(task.id).unwrap();
-        assert_eq!(report.attempts.len(), 2);
-        assert_eq!(report.tokens[0].tokens.input_tokens, total.input_tokens);
-        assert!(total.input_tokens.unwrap() > baseline.input_tokens.unwrap());
-        assert!(store
-            .agent_tools(task.id, 0, 100)
-            .unwrap()
-            .iter()
-            .any(|r| matches!(r.tool, AgentTool::Command { .. })));
-        eprintln!("live native: same process for two turns, resumed thread after reopen, no cumulative usage double count");
-    }
+    let thread = session.state.thread_id.clone();
+    let baseline = session.state.conversation_usage.clone().unwrap();
+    let policy = store.admission_policy(attempt.id).unwrap();
+    store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let resumed = store
+        .start_attempt(
+            task.id,
+            attempt.assignment.clone(),
+            &policy,
+            &discovery.quota.observations,
+            "resume the native role after database reopen",
+        )
+        .unwrap();
+    let mut session = CodexAttempt::connect_native(&mut store, resumed.id, &discovery).unwrap();
+    assert_eq!(session.state.thread_id, thread);
+    assert!(session.state.resumed);
+    session
+        .start_turn(
+            &mut store,
+            "Name the two functions you just created. Do not invoke tools or edit anything.",
+        )
+        .unwrap();
+    wait_turn(&mut session, &mut store);
+    settle(&mut session, &mut store);
+    assert!(session.close(&mut store).unwrap().confirmed());
+    let total = session.state.conversation_usage.as_ref().unwrap();
+    let report = store.report(task.id).unwrap();
+    assert_eq!(report.attempts.len(), 2);
+    assert_eq!(report.tokens[0].tokens.input_tokens, total.input_tokens);
+    assert!(total.input_tokens.unwrap() > baseline.input_tokens.unwrap());
+    assert!(store
+        .agent_tools(task.id, 0, 100)
+        .unwrap()
+        .iter()
+        .any(|r| matches!(r.tool, AgentTool::Command { .. })));
+    eprintln!("live native: same process for two turns, resumed thread after reopen, no cumulative usage double count");
     let check = r#"import ast; from pathlib import Path; expected = 'def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n'; assert ast.dump(ast.parse(Path('arithmetic.py').read_text())) == ast.dump(ast.parse(expected))"#;
     // Parse, never execute, the generated file. The checker is independent of
     // the implementing model and rejects additional functions or side effects.
@@ -1066,7 +932,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
     eprintln!(
         "live completed: {}",
         serde_json::to_string(&json!({"model":model_name,
-        "turns":if native { 3 } else { 2 },"same_process_first_two_turns":true,"state":report.task.state,"tokens":report.tokens,
+        "turns":3,"same_process_first_two_turns":true,"state":report.task.state,"tokens":report.tokens,
         "meters":report.attempts[0].usage}))
         .unwrap()
     );
@@ -1078,8 +944,7 @@ fn live_edit_reuse_and_cancel(native: bool) {
         &discovery,
         "Verify cancellation of a provider turn",
     );
-    let mut session =
-        CodexAttempt::connect_with_tools(&mut store, attempt.id, &discovery, native).unwrap();
+    let mut session = CodexAttempt::connect_native(&mut store, attempt.id, &discovery).unwrap();
     session
         .start_turn(
             &mut store,
@@ -1101,25 +966,23 @@ fn live_edit_reuse_and_cancel(native: bool) {
 }
 
 #[test]
-fn unsafe_events_from_other_turns_or_threads_keep_the_lease() {
-    for mode in ["stale-start", "stale-completed", "foreign-start"] {
-        let mut p = Project::new(mode);
-        let mut session = p.connect();
-        for _ in 0..2 {
-            session.start_turn(&mut p.store, "fixture").unwrap();
-            completed(&mut session, &mut p.store);
-            session.events.clear();
-        }
-        assert!(!session.close(&mut p.store).unwrap().confirmed(), "{mode}");
-        assert!(session.state.external_writers_possible);
-        assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
-        assert!(
-            CodexAttempt::saved(&p.store, p.attempt.id)
-                .unwrap()
-                .unwrap()
-                .external_writers_possible
-        );
+fn unsafe_events_from_other_turns_keep_the_lease() {
+    let mut p = Project::new("stale-start");
+    let mut session = p.connect();
+    for _ in 0..2 {
+        session.start_turn(&mut p.store, "fixture").unwrap();
+        finished(&mut session, &mut p.store);
+        session.events.clear();
     }
+    assert!(!session.close(&mut p.store).unwrap().confirmed());
+    assert!(session.state.external_writers_possible);
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    assert!(
+        CodexAttempt::saved(&p.store, p.attempt.id)
+            .unwrap()
+            .unwrap()
+            .external_writers_possible
+    );
 }
 
 #[test]
@@ -1146,7 +1009,7 @@ fn empty_unmapped_quota_buckets_block_snapshots_and_events() {
     let mut session = p.connect();
     p.mode("empty-quota-event");
     session.start_turn(&mut p.store, "wait for quota").unwrap();
-    completed(&mut session, &mut p.store);
+    finished(&mut session, &mut p.store);
     assert_eq!(
         p.store.attempt(p.attempt.id).unwrap().stop_requested,
         Some(Outcome::Fallback)
@@ -1314,66 +1177,6 @@ fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
 }
 
 #[test]
-fn file_creation_honors_umask_and_replacement_preserves_mode() {
-    for (mask, expected) in [(0o077, 0o600), (0o027, 0o640), (0o022, 0o644)] {
-        let mut child = Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--ignored",
-                "--exact",
-                "codex::tests::file_permission_child",
-            ])
-            .env("SITTA_TEST_FILE_MODE", expected.to_string());
-        // umask is process-global: only change it in an isolated test child.
-        unsafe {
-            child.pre_exec(move || {
-                libc::umask(mask);
-                Ok(())
-            });
-        }
-        let result = child.output().unwrap();
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-}
-
-#[test]
-#[ignore = "subprocess fixture for file permission tests"]
-fn file_permission_child() {
-    let expected: u32 = std::env::var("SITTA_TEST_FILE_MODE")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let created = files::run(
-        root.path(),
-        "sitta_write_file",
-        &json!({"path":"private.txt", "content":"first", "expected_sha256":null}),
-    )
-    .unwrap();
-    let path = root.path().join("private.txt");
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        expected
-    );
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
-    files::run(
-        root.path(),
-        "sitta_write_file",
-        &json!({"path":"private.txt", "content":"second", "expected_sha256":created["sha256"]}),
-    )
-    .unwrap();
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o750
-    );
-}
-
-#[test]
 // A stop at Sitta's cap ends with it: the next connection's read is the usage.
 fn a_lower_read_after_a_cap_stop_is_the_usage() {
     let mut p = Project::new("");
@@ -1499,33 +1302,8 @@ fn account_denial_survives_another_connections_bucket_event() {
         p.store.attempt(p.attempt.id).unwrap().stop_requested,
         Some(Outcome::Fallback)
     );
-    completed(&mut s, &mut p.store);
+    finished(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
-}
-
-#[test]
-fn stale_quota_stops_before_a_file_tool_reply() {
-    let mut p = Project::new("hold");
-    let mut session = p.connect();
-    session.start_turn(&mut p.store, "wait").unwrap();
-    for o in &mut session.state.quota.observations {
-        o.observed_ms = 0;
-    }
-    session
-        .handle(
-            &mut p.store,
-            json!({"id":"stale-tool","method":"item/tool/call","params":{
-        "threadId":session.state.thread_id,"turnId":session.state.turn_id,"tool":"sitta_write_file",
-        "arguments":{"path":"forbidden.txt","content":"bad","expected_sha256":null}}}),
-        )
-        .unwrap();
-    assert!(!p.task.workspace.join("forbidden.txt").exists());
-    assert_eq!(
-        p.store.attempt(p.attempt.id).unwrap().stop_requested,
-        Some(Outcome::Fallback)
-    );
-    completed(&mut session, &mut p.store);
-    assert!(session.close(&mut p.store).unwrap().confirmed());
 }
 
 #[test]
@@ -2447,7 +2225,7 @@ fn advertised_subscription_speeds_are_sent_without_rewriting_requested_values() 
         session
             .start_turn(&mut p.store, "protocol speed fixture")
             .unwrap();
-        completed(&mut session, &mut p.store);
+        finished(&mut session, &mut p.store);
         let sent: Value =
             serde_json::from_slice(&fs::read(p.root.path().join("turn-params")).unwrap()).unwrap();
         assert_eq!(sent["serviceTierForTurn"], speed.codex_tier());
@@ -2476,11 +2254,11 @@ fn speed_billing_and_missing_capabilities_fail_before_codex_execution() {
         let capability = &p.discovery.capabilities()[0];
         assert!(capability.validate_speed(Speed::Ultrafast).is_err());
         assert!(!capability.unavailable_speeds.is_empty());
-        assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+        assert!(CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
     }
     p.discovery.plan = "pro".into();
     p.discovery.models[0].service_tiers.clear();
-    assert!(CodexAttempt::connect(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
     assert!(!p.root.path().join("turn-requests").exists());
 }
 

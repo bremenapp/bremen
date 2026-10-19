@@ -452,22 +452,6 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::FileChange { paths })
-                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::FileChange { paths }) => {
-                        let mut e = entry(
-                            TimelineKind::Tool,
-                            format!("File changes · {}", paths.len()),
-                        );
-                        e.detail = paths
-                            .iter()
-                            .take(16)
-                            .map(|p| clip(p, 128).0)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        e.truncated = paths.len() > 16;
-                        e.source = Some(source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
                     ProviderEvent::Codex(C::Turn { status, .. }) => {
                         if *status != crate::codex::TurnStatus::Running {
                             self.finish_content(

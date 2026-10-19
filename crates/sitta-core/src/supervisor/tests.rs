@@ -830,19 +830,14 @@ fn claim_inheritance_host() {
 }
 
 #[test]
-fn prepared_launch_recovery_and_v1_migration_preserve_tasks() {
+fn prepared_launch_recovery_preserves_tasks() {
     let p = Project::new();
     let id = p.attempt.id;
     let task = p.task.id;
-    crate::teams::remove_schema_for_legacy_fixture(&p.store.db);
-    p.store
-        .db
-        .execute_batch("ALTER TABLE tasks DROP COLUMN observed_cleanup; ALTER TABLE tasks DROP COLUMN initial_delivery; DROP TABLE IF EXISTS task_model_changes; DROP TABLE IF EXISTS task_limits; DROP TABLE IF EXISTS team_roles; DROP TABLE IF EXISTS role_revisions; DROP TABLE IF EXISTS roles; DROP TABLE git_workspaces; DROP TABLE command_output; DROP TABLE command_leases; DROP TABLE commands; ALTER TABLE verifications DROP COLUMN valid; DROP TABLE provider_snapshots; DROP TABLE provider_states; DROP TABLE processes; DROP TABLE task_trash; DROP TRIGGER task_sequence_insert; DROP TABLE task_sequence; DROP TABLE timeline_entries; DROP TABLE timeline_heads; DROP TABLE timeline_meta; DROP TABLE user_messages; DROP TABLE publications; DROP TABLE IF EXISTS workspace_files; DROP TABLE IF EXISTS workspace_texts; DROP TABLE IF EXISTS workspace_baselines; PRAGMA user_version=1;")
-        .unwrap();
-    let mut migrated = p.reopen();
-    assert_eq!(migrated.task(task).unwrap().state, TaskState::Running);
-    migrated.prepare_process(id).unwrap();
-    drop(migrated);
+    let mut reopened = p.reopen();
+    assert_eq!(reopened.task(task).unwrap().state, TaskState::Running);
+    reopened.prepare_process(id).unwrap();
+    drop(reopened);
     let mut reopened = p.reopen();
     assert!(recover(&mut reopened, id, ProviderStop::default())
         .unwrap()

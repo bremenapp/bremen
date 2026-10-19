@@ -425,30 +425,23 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
                     format!("responsibility is unfinished: {}", duty.role),
                 )
             })?;
-        let needs_review = if team.config.permission_contract == PermissionContract::PerCall {
-            duty.requires_review
-        } else {
-            team.config.role(&duty.role)?.kind == Some(RoleKind::Review)
-        };
-        if needs_review {
-            if team.config.permission_contract == PermissionContract::PerCall {
-                let source = attempt(db, result.attempt_id)?;
-                if result.purpose != Some(Purpose::Review) {
-                    return Err(Rejected::new(
-                        Issue::UnfinishedRole,
-                        format!(
-                            "responsibility requires review-purpose evidence: {}",
-                            duty.role
-                        ),
-                    )
-                    .into());
-                }
-                ensure!(source.assignment.purpose == Some(Purpose::Review)
-                    && !source.assignment.writes_workspace
-                    && source.outcome == Some(Outcome::Succeeded)
-                    && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
-                    "responsibility requires a successful review-purpose attempt with confirmed cleanup");
+        if duty.requires_review {
+            let source = attempt(db, result.attempt_id)?;
+            if result.purpose != Some(Purpose::Review) {
+                return Err(Rejected::new(
+                    Issue::UnfinishedRole,
+                    format!(
+                        "responsibility requires review-purpose evidence: {}",
+                        duty.role
+                    ),
+                )
+                .into());
             }
+            ensure!(source.assignment.purpose == Some(Purpose::Review)
+                && !source.assignment.writes_workspace
+                && source.outcome == Some(Outcome::Succeeded)
+                && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
+                "responsibility requires a successful review-purpose attempt with confirmed cleanup");
             let mut tools = db.prepare(
                 "SELECT t.data,a.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2 ORDER BY t.id",
             )?;
@@ -529,7 +522,6 @@ mod tests {
             definition: None,
             id: "compatibility".into(),
             name: "Compatibility".into(),
-            kind: None,
             required: true,
             instructions: "Check existing callers".into(),
             execution: ExecutionOverrides::default(),

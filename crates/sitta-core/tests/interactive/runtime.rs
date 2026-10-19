@@ -14,20 +14,8 @@ fn runtime(p: &Project, models: &Models) -> Result<TaskRuntime> {
     )
 }
 
-fn command_response(p: &Project, first: flow::ModelRequest) -> Result<()> {
-    response(
-        p,
-        Provider::Codex,
-        &decision(
-            p,
-            flow::Action::Check {
-                commands: vec![check()],
-                on_success: None,
-                on_failure: first,
-            },
-        ),
-        None,
-    )
+fn command_response(p: &Project, _first: flow::ModelRequest) -> Result<()> {
+    native_command_response(p, &["/usr/bin/true"], completion())
 }
 
 #[test]
@@ -38,11 +26,7 @@ fn views_share_one_worker_and_live_approval_after_every_view_detaches() -> Resul
     let mut view = app.open_task(p.task.id)?;
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     run(&mut view, &mut p)?;
-    let old = wait(&view, &p, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "command_permission")
-    })?;
+    let old = wait(&view, &p, codex_approval)?;
     drop(view);
     let mut view = app.open_task(p.task.id)?;
     let mut other = app.open_task(p.task.id)?;
@@ -86,7 +70,7 @@ fn shutdown_reports_failed_cancellation_but_joins_and_allows_persistence_retry()
     run(&mut view, &mut p)?;
     wait(&view, &p, |s| s.pending.is_some())?;
     let db = rusqlite::Connection::open(&p.db)?;
-    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='user_cancelled' BEGIN SELECT RAISE(FAIL,'injected cancellation failure'); END;")?;
+    db.execute_batch("CREATE TRIGGER reject_cancel BEFORE INSERT ON events WHEN NEW.kind='stop_requested' BEGIN SELECT RAISE(FAIL,'injected cancellation failure'); END;")?;
     assert!(app
         .shutdown()
         .unwrap_err()
@@ -99,7 +83,11 @@ fn shutdown_reports_failed_cancellation_but_joins_and_allows_persistence_retry()
     assert!(send_message(&mut view, "after-failure", "Try again").is_err());
     db.execute_batch("DROP TRIGGER reject_cancel;")?;
     app.shutdown()?;
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+    // The joined worker can no longer finish the attempt; the retried shutdown
+    // persists the cancellation and recovery settles the owned process later.
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Stopping);
+    let attempt = p.store.report(p.task.id)?.attempts.remove(0).attempt;
+    assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
     Ok(())
 }
 
@@ -130,31 +118,18 @@ fn shutdown_stops_owned_tasks_without_claiming_unrelated_processes_stopped() -> 
         p.store
             .create_task_with_team("Independent command", &other_workspace, Some(team.id))?;
     p.store.start_workflow(other_task.id, first.clone())?;
-    let command = CommandRequest {
-        program: "/usr/bin/python3".into(),
-        args: vec!["-c".into(), "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)".into()],
-        directory: ".".into(),
-    };
-    response(
+    native_command_response(
         &p,
-        Provider::Codex,
-        &decision(
-            &p,
-            flow::Action::Check {
-                commands: vec![command],
-                on_success: None,
-                on_failure: first,
-            },
-        ),
-        None,
+        &["/usr/bin/python3", "-c", "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)"],
+        completion(),
     )?;
     let mut app = runtime(&p, &models)?;
     let mut first_view = app.open_task(p.task.id)?;
     let mut second_view = app.open_task(other_task.id)?;
     run(&mut first_view, &mut p)?;
-    wait(&first_view, &p, |s| s.pending.is_some())?;
+    wait(&first_view, &p, codex_approval)?;
     run(&mut second_view, &mut p)?;
-    let approval = wait(&second_view, &p, |s| s.pending.is_some())?;
+    let approval = wait(&second_view, &p, codex_approval)?;
     respond(&mut second_view, &mut p, &approval, true)?;
     let end = Instant::now() + Duration::from_secs(15);
     while !other_workspace.join("started").exists() {
@@ -166,22 +141,22 @@ fn shutdown_stops_owned_tasks_without_claiming_unrelated_processes_stopped() -> 
     assert!(!first_view.snapshot()?.running);
     assert!(!second_view.snapshot()?.running);
     assert!(p.store.commands(p.task.id)?.is_empty());
-    let commands = p.store.commands(other_task.id)?;
-    assert_eq!(commands.len(), 1);
-    let stop = commands[0].stop.as_ref().unwrap();
+    let report = p.store.report(other_task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    let attempt = &report.attempts[0].attempt;
+    let stop = attempt.stop.as_ref().unwrap();
     assert!(stop.owned_processes_stopped, "{stop:?}");
     assert!(stop.provider_finished, "{stop:?}");
     assert!(!stop.external_writers_stopped, "{stop:?}");
-    assert!(commands[0].ended_ms.is_some());
-    assert_eq!(commands[0].outcome, Some(Outcome::Cancelled));
-    assert!(commands[0].final_revision.is_some());
-    assert_eq!(p.store.task(other_task.id)?.state, TaskState::Interrupted);
-    assert!(second_view.snapshot()?.recovery.is_none());
     assert!(stop.confirmed());
     assert_eq!(stop.scope, sitta_core::StopScope::OwnedProcesses);
+    assert!(attempt.ended_ms.is_some());
+    assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+    assert_eq!(p.store.task(other_task.id)?.state, TaskState::Interrupted);
+    assert!(second_view.snapshot()?.recovery.is_none());
     let db = rusqlite::Connection::open(&p.db)?;
     let retained: i64 = db.query_row(
-        "SELECT COUNT(*) FROM command_leases WHERE task_id=?1",
+        "SELECT COUNT(*) FROM leases WHERE task_id=?1",
         [other_task.id],
         |row| row.get(0),
     )?;
@@ -267,7 +242,6 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             flow::Purpose::Work,
         );
         start(&mut p, first, &[])?;
-        p.use_legacy_permissions()?;
         response(
             &p,
             provider,

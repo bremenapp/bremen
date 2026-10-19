@@ -298,44 +298,6 @@ mod tests {
     }
 
     #[test]
-    fn large_valid_file_batches_preserve_current_and_later_thinking() {
-        let (root, path) = setup();
-        let replies: Vec<_> = (0..15)
-            .map(|i| json!({"action":i,"result":{"content":"a".repeat(256*1024),"sha256":"0".repeat(64)}}))
-            .collect();
-        let input = super::super::file_results(replies).unwrap();
-        crate::provider_io::JsonLines::validate_request(&super::super::user_message(&input))
-            .unwrap();
-        let actions: Vec<_> = (0..2)
-            .map(|i| json!({"name":"sitta_write_file","path":format!("file{i}.txt"),"content":"b".repeat(175000),"expected_sha256":"0".repeat(64)}))
-            .collect();
-        let output = json!({"actions":actions,"summary":"Edited two files."});
-        crate::provider_io::JsonLines::validate_request(&json!({"event":"result","result":{"structured_output":output,"response":output.to_string()}})).unwrap();
-        let mut user = row(0, "USER_EXPLICIT", "USER_INPUT", "");
-        user["content"] = input.into();
-        let mut thought = row(1, "MODEL", "PLANNER_RESPONSE", "검사 후 수정합니다.");
-        thought["tool_calls"] = json!([{"name":"finish","arguments":output}]);
-        append(&path, &[user, thought]);
-        assert!(fs::metadata(&path).unwrap().len() > 4 * 1024 * 1024);
-        let mut reader = Transcript::default();
-        let events = reader.read(root.path(), "session", 1);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].text, "검사 후 수정합니다.");
-        assert!(reader.read(root.path(), "session", 1).is_empty());
-        append(
-            &path,
-            &[
-                row(2, "USER_EXPLICIT", "USER_INPUT", ""),
-                row(3, "MODEL", "PLANNER_RESPONSE", "다음 검사입니다."),
-            ],
-        );
-        let events = reader.read(root.path(), "session", 2);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].text, "다음 검사입니다.");
-        assert_eq!(events[0].turn_id, "session:2");
-    }
-
-    #[test]
     fn terminal_errors_preserve_recovery_and_next_turn_thinking() {
         let (root, path) = setup();
         let mut error = row(

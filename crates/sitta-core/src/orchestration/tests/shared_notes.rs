@@ -364,35 +364,3 @@ fn workers_cannot_select_notes_or_expand_an_inherited_review_selection() -> Resu
     .is_err());
     Ok(())
 }
-
-#[test]
-fn older_task_records_have_no_notes_without_backfill() -> Result<()> {
-    let f = CompletedCheck::new()?;
-    let path = f.store.path.clone();
-    let task_id = f.flow.task_id;
-    let mut request = serde_json::to_value(&f.flow.source)?;
-    request.as_object_mut().unwrap().remove("note_refs");
-    assert!(serde_json::from_value::<ModelRequest>(request)?
-        .note_refs
-        .is_empty());
-    let entries = f.store.timeline(task_id, None, 100)?.entries;
-    assert!(entries.iter().all(|e| e.notes.is_empty()));
-    f.store
-        .db
-        .execute_batch("DROP TABLE shared_notes; PRAGMA user_version=29;")?;
-    drop(f.store);
-    let store = Store::open(&path)?;
-    assert_eq!(
-        store
-            .db
-            .query_row("SELECT count(*) FROM shared_notes", [], |r| r
-                .get::<_, i64>(0))?,
-        0
-    );
-    let reopened = store.timeline(task_id, None, 100)?.entries;
-    assert_eq!(
-        serde_json::to_value(entries)?,
-        serde_json::to_value(reopened)?
-    );
-    Ok(())
-}

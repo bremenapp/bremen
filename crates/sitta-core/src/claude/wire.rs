@@ -1,5 +1,5 @@
+use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
-use crate::{file_tools, provider_io::JsonLines};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -79,62 +79,13 @@ pub(super) fn response(v: Value) -> Result<Value> {
         .cloned()
         .context("The Claude control response is missing")
 }
-pub(super) fn mcp_specs() -> Value {
-    let mut value = file_tools::specs();
-    for tool in value.as_array_mut().unwrap() {
-        tool.as_object_mut().unwrap().remove("type");
-    }
-    value
-}
-pub(super) fn mcp_reply(wire: &mut Wire, value: &Value, result: Value) -> Result<()> {
-    let id = super::protocol::text(value, "request_id")?;
-    let message = value
-        .pointer("/request/message")
-        .context("The Claude MCP message is missing")?;
-    let response = if let Some(id) = message.get("id") {
-        ensure!(
-            id.is_string() || id.is_i64(),
-            "Invalid Claude MCP request ID"
-        );
-        json!({"mcp_response":{"jsonrpc":"2.0","id":id,"result":result}})
-    } else {
-        json!({})
-    };
-    wire.reply(id, response)
-}
+/// A metadata connection never executes tools: any control request during a
+/// probe is denied and ends the check.
 pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
     ensure!(
         value.get("type").and_then(Value::as_str) == Some("control_request"),
         "An unexpected event arrived on the Claude metadata connection"
     );
-    let request = value
-        .get("request")
-        .context("The Claude control request is missing")?;
-    ensure!(
-        super::protocol::text(request, "subtype")? == "mcp_message"
-            && super::protocol::text(request, "server_name")? == "sitta",
-        "An external Claude tool connection was detected"
-    );
-    let message = request
-        .get("message")
-        .context("The Claude MCP message is missing")?;
-    let result = match super::protocol::text(message, "method")? {
-        "initialize" => {
-            ensure!(
-                message
-                    .pointer("/params/protocolVersion")
-                    .and_then(Value::as_str)
-                    == Some("2025-11-25"),
-                "Unverified MCP version"
-            );
-            json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sitta","version":env!("CARGO_PKG_VERSION")}})
-        }
-        "tools/list" => json!({"tools":mcp_specs()}),
-        "notifications/initialized" | "notifications/cancelled" | "ping" => json!({}),
-        _ => {
-            wire.deny(super::protocol::text(&value, "request_id")?)?;
-            anyhow::bail!("Claude requested tool execution during metadata discovery");
-        }
-    };
-    mcp_reply(wire, &value, result)
+    wire.deny(super::protocol::text(&value, "request_id")?)?;
+    anyhow::bail!("Claude requested tool execution during metadata discovery");
 }

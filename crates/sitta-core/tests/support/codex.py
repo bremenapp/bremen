@@ -94,6 +94,8 @@ def usage(n, tid=None):
     notify('thread/tokenUsage/updated', {'threadId':thread_id, 'turnId':tid or turn,
       'tokenUsage':{'total':{'inputTokens':n,'outputTokens':n//10,'cachedInputTokens':n//5,'reasoningOutputTokens':n//20,'totalTokens':n+n//10},'last':{}}})
 background_processes = []
+detached_workers = []
+interrupted = threading.Event()
 child_status = {}
 def complete(state):
     global status
@@ -157,7 +159,7 @@ def native_permission(plan, item, method):
             notify('account/updated', {})
         if not metadata(answer.get('method'), answer.get('id')): break
     if answer.get('method') == 'turn/interrupt':
-        db = sqlite3.connect(root/'tasks.sqlite')
+        db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
         reply(answer['id'], {}); item['status'] = 'declined'
@@ -233,6 +235,18 @@ def native_work(plan):
         if thread_sandbox == 'read-only':
             executed = ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny file-write*)(deny network*)'] + command
         process = subprocess.Popen(executed, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if plan.get('detach'):
+            # The turn ends when the command does; turn/interrupt terminates it first.
+            background_processes.append((process, item['id']))
+            def finish_detached(process=process, item=item):
+                finish_command(process, item)
+                if mode() != 'no-usage': usage(count*100)
+                if interrupted.is_set(): return
+                if plan.get('text') is not None:
+                    notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
+                complete('completed')
+            worker = threading.Thread(target=finish_detached); worker.start(); detached_workers.append(worker)
+            return
         if plan.get('parallel_commands') and index == 0:
             background_processes.append((process, item['id']))
             worker = threading.Thread(target=finish_command, args=(process, item))
@@ -253,6 +267,7 @@ def native_work(plan):
     if plan.get('text') is not None:
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
     complete('completed')
+    if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
 
 final_answer = "done"
 features = {}
@@ -375,7 +390,7 @@ for line in sys.stdin:
           'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
         (root/'turn-params').write_text(json.dumps(p))
-        count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i
+        count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i; interrupted.clear()
         if native:
             ledger = root/'native-threads.json'; threads = json.loads(ledger.read_text())
             threads[thread_id] = count; ledger.write_text(json.dumps(threads))
@@ -436,18 +451,25 @@ for line in sys.stdin:
         path = Path('owned.txt' if mode()=='file-tool' else 'result.txt')
         expected = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
         if native:
-            native_work({'write': {'path':str(path), 'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else str(count)}})
+            # A reply deferred until completion cannot wait for a host approval.
+            native_work({'write': {'path':str(path), 'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else str(count)}, 'preapproved': mode()=='early-events'})
             continue
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
         send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'sitta_write_file','arguments':{'path':str(path),'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else ('product tool' if mode()=='file-tool' else str(count)),'expected_sha256':expected}}})
     elif method == 'turn/interrupt':
         if p['threadId'] in child_status:
             child_status[p['threadId']] = 'idle'; (root/'child-interrupted').touch(); reply(i,{}); continue
-        db = sqlite3.connect(root/'tasks.sqlite')
+        db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
         if mode() == 'terminal-interrupt-race':
             send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
+        if detached_workers:
+            interrupted.set()
+            for process, _ in background_processes:
+                if process.poll() is None: process.terminate()
+            for worker in detached_workers: worker.join()
+            detached_workers.clear()
         reply(i,{})
         complete('interrupted')
     elif method == 'thread/backgroundTerminals/clean':

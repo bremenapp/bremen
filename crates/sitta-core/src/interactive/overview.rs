@@ -209,9 +209,8 @@ impl TaskRuntime {
             coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            coalesce(json_extract(o.data,'$.pull_request.state'),json_extract(p.data,'$.pull_request.state')),coalesce(json_extract(o.data,'$.pull_request.url'),json_extract(p.data,'$.pull_request.url')),substr(t.request,1,180)
+            json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180)
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
-            LEFT JOIN publications p ON p.id=json_extract(o.data,'$.publication')
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
         let rows = query.query_map([], |r| {
             Ok((

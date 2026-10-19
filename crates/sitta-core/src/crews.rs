@@ -269,31 +269,3 @@ mod tests {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[test]
-fn v33_removes_recommendation_provenance_and_preserves_tasks_and_choices() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let database = root.path().join("tasks.sqlite");
-    let workspace = root.path().join("role-recommendations");
-    std::fs::create_dir(&workspace)?;
-    let mut store = Store::open(&database)?;
-    let task = store.create_task("역할별 모델 추천\nHistorical request", &workspace)?;
-    let snapshot = store.task_execution_snapshot(task.id)?;
-    store.db.execute("UPDATE team_revisions SET data=json_set(data,'$.origin',json('{\"set\":\"legacy\",\"version\":\"old\",\"applied\":[]}'))", [])?;
-    store
-        .db
-        .execute_batch("ALTER TABLE user_messages DROP COLUMN deleted; PRAGMA user_version=32;")?;
-    drop(store);
-    let store = Store::open(&database)?;
-    assert_eq!(store.task(task.id)?.request, task.request);
-    assert_eq!(store.task(task.id)?.workspace, task.workspace);
-    assert_eq!(store.task_execution_snapshot(task.id)?, snapshot);
-    let origins: i64 = store.db.query_row(
-        "SELECT count(*) FROM team_revisions WHERE json_type(data,'$.origin') IS NOT NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    assert_eq!(origins, 0);
-    Ok(())
-}

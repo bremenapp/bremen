@@ -130,8 +130,7 @@ pub(super) fn previous(
         }
         let state: Option<GeminiState> = store.provider_state(previous.id)?;
         return Ok(state.filter(|s| {
-            s.native_tools
-                && s.session_digest.is_some()
+            s.session_digest.is_some()
                 && s.session_workspace.as_ref() == Some(&workspace)
                 && s.cli_version == cli_version
                 && s.account == owner.assignment.model.account

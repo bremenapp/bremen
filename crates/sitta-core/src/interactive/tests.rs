@@ -80,13 +80,9 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     let mut host = InteractiveHost {
         shared: controller.execution.shared.clone(),
         policy_revision: "fixture".into(),
-        delegated_tools: false,
         input_request: None,
     };
-    assert_eq!(
-        host.poll_request("command_permission", || Ok(json!({})))?,
-        None
-    );
+    assert_eq!(host.poll_request("fixture_prompt", || Ok(json!({})))?, None);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     let snapshot = controller.snapshot()?;
     controller.apply(Action::Respond {
@@ -96,7 +92,7 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
         accept: false,
     })?;
     assert_eq!(
-        host.poll_request("command_permission", || unreachable!())?,
+        host.poll_request("fixture_prompt", || unreachable!())?,
         Some(false)
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
@@ -558,7 +554,6 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
     let mut host = InteractiveHost {
         shared: controller.execution.shared.clone(),
         policy_revision: "fixture".into(),
-        delegated_tools: true,
         input_request: None,
     };
     let detail = json!({"params":{"mode":"form","serverName":"test","requestedSchema":{

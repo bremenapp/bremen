@@ -54,13 +54,10 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
         .iter()
         .any(|flag| v == flag)
     });
-    let index = spec
-        .args
-        .iter()
-        .position(|v| v == "--system-prompt")
-        .context("missing Claude prompt")?;
-    spec.args[index] = "--append-system-prompt".into();
-    spec.args[index + 1] = "Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into();
+    spec.args.extend([
+        "--append-system-prompt".into(),
+        "Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into(),
+    ]);
     let index = spec
         .args
         .iter()
@@ -104,12 +101,12 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_mcp(value: &Value) -> Result<bool> {
+pub(super) fn validate_mcp(value: &Value) -> Result<()> {
     ensure!(
         value.get("mcpServers").and_then(Value::as_array).is_some(),
         "Claude MCP status is unavailable"
     );
-    Ok(true)
+    Ok(())
 }
 
 fn clipped(text: &str) -> String {
@@ -122,8 +119,7 @@ fn clipped(text: &str) -> String {
 
 impl ClaudeAttempt {
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
-        if !self.state.native_tools
-            || self.state.turn_status != Some(TurnStatus::Running)
+        if self.state.turn_status != Some(TurnStatus::Running)
             || self.state.protocol_failed
             || !self
                 .state
@@ -668,9 +664,7 @@ impl ClaudeAttempt {
     /// writer receipt. Historical or uncertain executions require the host.
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         ensure!(
-            self.state.native_tools
-                && self.state.turn_status.is_some()
-                && self.state.turn_status != Some(TurnStatus::Running),
+            self.state.turn_status.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "The Claude turn has not ended"
         );
         // A background task can outlive its parent's result. Stop those tasks
@@ -731,8 +725,7 @@ impl ClaudeAttempt {
 
     /// The terminal-turn checks of `confirm_native_stop`, without the receipt.
     pub(super) fn native_turn_quiet(&self) -> bool {
-        self.state.native_tools
-            && self.state.queue_cleared
+        self.state.queue_cleared
             && self.state.turn_status.is_some()
             && self.state.turn_status != Some(TurnStatus::Running)
             && !self.state.protocol_failed
@@ -764,8 +757,7 @@ impl ClaudeAttempt {
 
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
-            self.state.native_tools
-                && self.state.queue_cleared
+            self.state.queue_cleared
                 && self.state.turn_status.is_some()
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && !self.state.protocol_failed

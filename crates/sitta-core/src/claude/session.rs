@@ -27,8 +27,7 @@ pub(super) fn previous(
         }
         let state: Option<ClaudeState> = store.provider_state(previous.id)?;
         return Ok(state.filter(|s| {
-            s.native_tools
-                && s.session_persisted
+            s.session_persisted
                 && s.cli_version == cli_version
                 && s.account == owner.assignment.model.account
                 && !s.protocol_failed
