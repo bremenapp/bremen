@@ -718,14 +718,11 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   let request: String
   let prepared: Bool
   let state: String
-  // Draft, until the core sends it (name to settle with it): every pull request
-  // the task opened, newest last. Absent means unknown; the row then falls back
-  // to the status's single pull request.
-  var pull_requests: [TaskPullRequest]? = nil
 }
-// A pull request as last observed; its state can be stale until observed again.
-struct TaskPullRequest: Decodable, Equatable, Sendable {
-  enum State: String, Decodable, Sendable { case open, merged, closed }
+// A pull request a task opened, for its sidebar row. The status carries one URL
+// today; state, title and the diff size come with the core's per-task list.
+struct TaskPullRequest: Equatable, Sendable {
+  enum State: String, Sendable { case open, merged, closed }
   let number: Int
   let url: String
   let state: State?

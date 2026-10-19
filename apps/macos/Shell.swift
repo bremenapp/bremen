@@ -580,6 +580,8 @@ struct TaskRowView: View {
 struct TaskPullRequests: Equatable {
   let all: [TaskPullRequest]
   // The one the row names: open first, then unknown, merged, closed; newest within each.
+  // A card only adds something once there are several or one carries details.
+  var hasCard: Bool { all.count > 1 || all.contains { $0.state != nil || $0.title != nil } }
   var lead: TaskPullRequest? {
     all.enumerated().max { a, b in
       (Self.rank(a.element.state), a.offset) < (Self.rank(b.element.state), b.offset)
@@ -605,7 +607,7 @@ private struct PullRequestMark: View {
     Text(pullRequests.lead.map { "#\($0.number)" } ?? "")
       .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
       .frame(minHeight: 18).contentShape(Rectangle())
-      .onHover { hovering = $0 }
+      .onHover { hovering = $0 && pullRequests.hasCard }
       .task(id: hovering) {
         guard hovering else { return shown = false }
         try? await Task.sleep(for: .milliseconds(350))
@@ -735,15 +737,12 @@ extension ProviderUsage {
 }
 
 extension AppModel {
-  // The row's pull requests; until the core sends the list, the status's one.
+  // The row's pull requests: the status's one until the core sends the list.
   func pullRequests(_ task: TaskRow) -> TaskPullRequests? {
-    var all = task.pull_requests ?? []
-    if all.isEmpty, let url = task.status?.pull_request_url,
+    guard let url = task.status?.pull_request_url,
       let number = url.split(separator: "/").last.flatMap({ Int($0) })
-    {
-      all = [TaskPullRequest(number: number, url: url, state: nil)]
-    }
-    return all.isEmpty ? nil : TaskPullRequests(all: all)
+    else { return nil }
+    return TaskPullRequests(all: [TaskPullRequest(number: number, url: url, state: nil)])
   }
   // The name a project goes by: the user's, else its folder's.
   func projectName(_ path: String) -> String {
