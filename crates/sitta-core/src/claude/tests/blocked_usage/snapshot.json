@@ -1,0 +1,84 @@
+{
+ "plan": "max",
+ "credits_enabled": false,
+ "display_windows": [
+  {
+   "product": "claude-code",
+   "window": "300m",
+   "duration_minutes": 300,
+   "used_percent": 7.0,
+   "resets_ms": 1792386599797,
+   "observed_ms": 1792372155887
+  },
+  {
+   "product": "claude-code",
+   "window": "10080m",
+   "duration_minutes": 10080,
+   "used_percent": 25.0,
+   "resets_ms": 1792634399797,
+   "observed_ms": 1792372155887
+  },
+  {
+   "product": "claude-code",
+   "window": "extra_usage",
+   "duration_minutes": null,
+   "used_percent": null,
+   "resets_ms": null,
+   "observed_ms": 1792372155887
+  },
+  {
+   "product": "claude-code",
+   "window": "limits.[\"weekly_scoped\",\"weekly\",{\"model\":{\"display_name\":\"Fable\",\"id\":null},\"surface\":null}]",
+   "duration_minutes": 10080,
+   "used_percent": 4.0,
+   "resets_ms": 1792634399797,
+   "observed_ms": 1792372155887
+  }
+ ],
+ "observations": [
+  {
+   "bucket": {
+    "provider": "anthropic",
+    "account": "ACCOUNT",
+    "product": "claude-code",
+    "window": "300m"
+   },
+   "used_percent": 7.0,
+   "observed_ms": 1792372155887,
+   "resets_ms": 1792386599797,
+   "window_not_started": false
+  },
+  {
+   "bucket": {
+    "provider": "anthropic",
+    "account": "ACCOUNT",
+    "product": "claude-code",
+    "window": "10080m"
+   },
+   "used_percent": 64.0,
+   "observed_ms": 1792372155887,
+   "resets_ms": 1792634399537,
+   "window_not_started": false
+  }
+ ],
+ "fable_weekly": {
+  "bucket": {
+   "provider": "anthropic",
+   "account": "ACCOUNT",
+   "product": "claude-code",
+   "window": "10080m"
+  },
+  "used_percent": 4.0,
+  "observed_ms": 1792372155887,
+  "resets_ms": 1792634399797,
+  "window_not_started": false
+ },
+ "overage": {
+  "disabled": true,
+  "observed_ms": 1792372155887
+ },
+ "blocked": true,
+ "exhaustion_only": false,
+ "unsupported": [],
+ "rejection_expires_ms": 1792634399537
+}

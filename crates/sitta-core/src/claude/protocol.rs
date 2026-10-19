@@ -187,8 +187,27 @@ pub struct ClaudeQuota {
     /// Expiry of the rejection evidence, independent of later window renewals.
     #[serde(default)]
     pub rejection_expires_ms: Option<i64>,
+    /// Why the account is blocked and since when, kept with the block so a
+    /// later read can tell what it is waiting on. Older snapshots have neither.
+    #[serde(default)]
+    pub block_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_since_ms: Option<i64>,
+    /// Set only on a fresh get_usage read that showed every limit row as
+    /// understood and unlocked. Never stored; a saved snapshot is not fresh.
+    #[serde(skip)]
+    pub complete: bool,
 }
+/// A clean get_usage read lifts an inherited non-exhaustion block only after
+/// this long, so a cached read taken right after the block cannot undo it.
+pub(super) const BLOCK_GRACE_MS: i64 = 15 * 60 * 1000;
 impl ClaudeQuota {
+    fn block(&mut self, reason: &str) {
+        if !self.blocked || self.block_reason.is_none() {
+            self.block_reason = Some(reason.into());
+        }
+        self.blocked = true;
+    }
     /// Refresh only expired, otherwise usable evidence. A reported rejection,
     /// enabled overage or reached cap still stops work without a metadata retry.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
@@ -251,8 +270,16 @@ impl ClaudeQuota {
             "The Claude account or product does not match"
         );
         ensure!(
-            (!self.blocked || self.exhaustion_only) && self.unsupported.is_empty(),
-            "Claude usage is blocked or a usage window could not be interpreted"
+            self.unsupported.is_empty(),
+            "Claude reported usage limits Sitta cannot interpret: {}",
+            self.unsupported.join(", ")
+        );
+        ensure!(
+            !self.blocked || self.exhaustion_only,
+            "Claude usage is blocked: {}",
+            self.block_reason
+                .as_deref()
+                .unwrap_or("reason not recorded")
         );
         let rule = p
             .models
@@ -385,6 +412,7 @@ impl ClaudeQuota {
     /// read cannot undo an observed limit. This does not prove server freshness.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
+        let mut since = None;
         if let Some(old) = previous {
             if self.plan.is_none() {
                 self.plan = old.plan.clone();
@@ -414,10 +442,22 @@ impl ClaudeQuota {
                 &old.observations,
             );
             let rejection_active = old_expiry.is_some_and(|expires| expires > now);
-            if rejection_active {
+            // A complete, clean read past the grace period answers a block
+            // that was not exhaustion. Exhaustion waits for its window reset.
+            let lifted = old.blocked
+                && !old.exhaustion_only
+                && self.complete
+                && old
+                    .blocked_since_ms
+                    .is_none_or(|t| now.saturating_sub(t) >= BLOCK_GRACE_MS);
+            if rejection_active && !lifted {
                 if old.blocked {
                     self.exhaustion_only =
                         old.exhaustion_only && (!self.blocked || self.exhaustion_only);
+                    if !self.blocked || self.block_reason.is_none() {
+                        self.block_reason = old.block_reason.clone();
+                    }
+                    since = old.blocked_since_ms;
                 }
                 self.blocked |= old.blocked;
                 for name in &old.unsupported {
@@ -434,7 +474,18 @@ impl ClaudeQuota {
                     }
                 }
                 rejection_expiry = rejection_expiry.max(old_expiry);
+            } else if rejection_active {
+                // Only what the lifted block leaves behind keeps the old anchor.
+                for name in &old.unsupported {
+                    if !self.unsupported.contains(name) {
+                        self.unsupported.push(name.clone());
+                    }
+                }
+                if !old.unsupported.is_empty() {
+                    rejection_expiry = rejection_expiry.max(old_expiry);
+                }
             }
+            let mut anomaly = None;
             for o in &mut self.observations {
                 if let Some(p) = old
                     .observations
@@ -444,14 +495,14 @@ impl ClaudeQuota {
                     if o.window_not_started {
                         // A cached dormant row cannot erase an observed active
                         // window, even when its last reported usage was zero.
-                        self.blocked = true;
+                        anomaly = Some("a usage window reported as not started was active before");
                         self.exhaustion_only = false;
                         rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
                         *o = p.clone();
                         continue;
                     }
                     if p.resets_ms.abs_diff(o.resets_ms) > 1000 {
-                        self.blocked = true;
+                        anomaly = Some("a usage window's reset time changed within the window");
                         self.exhaustion_only = false;
                         rejection_expiry = rejection_expiry.max(Some(p.resets_ms));
                     }
@@ -460,6 +511,9 @@ impl ClaudeQuota {
                     }
                     o.resets_ms = o.resets_ms.min(p.resets_ms);
                 }
+            }
+            if let Some(reason) = anomaly {
+                self.block(reason);
             }
             // Missing is not fresh disabled evidence, even after expiry. Keep
             // its original anchor so later reads cannot renew an old rejection.
@@ -473,6 +527,10 @@ impl ClaudeQuota {
             }
         }
         self.rejection_expires_ms = rejection_expiry;
+        self.blocked_since_ms = self.blocked.then(|| since.unwrap_or(now));
+        if !self.blocked {
+            self.block_reason = None;
+        }
         self
     }
 }
@@ -568,8 +626,12 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             observation(account, key, used, reset.try_into()?, now)?
         };
         result.observations.push(observed);
-        if !w.get("locked_reason").is_none_or(Value::is_null) {
-            result.blocked = true;
+        if let Some(reason) = w.get("locked_reason").filter(|v| !v.is_null()) {
+            result.block(&format!(
+                "Claude locked the {} window ({})",
+                if key == "300m" { "five-hour" } else { "weekly" },
+                reason.as_str().unwrap_or("no reason given")
+            ));
         }
     }
     let validated_fable = super::scoped_quota::parse(account, q, now)?;
@@ -671,6 +733,10 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         });
     }
     result.display_windows = Some(display_quota(v, now, &result.observations));
+    result.complete = !result.blocked
+        && result.unsupported.is_empty()
+        && result.overage.is_some()
+        && result.observations.iter().all(|o| !o.window_not_started);
     Ok(result)
 }
 
@@ -814,6 +880,12 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
         ),
         ..ClaudeQuota::default()
     };
+    if result.blocked {
+        result.block_reason = Some(format!(
+            "a Claude rate limit event reported status {}",
+            v.get("status").and_then(Value::as_str).unwrap_or("missing")
+        ));
+    }
     if !matches!(
         v.get("rateLimitType").and_then(Value::as_str),
         Some("five_hour" | "seven_day")

@@ -1,6 +1,7 @@
 use super::*;
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
 use crate::orchestration::{Activity, ProviderEvent, Status};
+use rusqlite::OptionalExtension;
 use std::{collections::BTreeMap, time::Instant};
 
 /// At most one 8 KiB stream chunk is pending. There is no subscriber queue and
@@ -321,7 +322,21 @@ impl Store {
                 status: Status::Paused(reason),
             } => {
                 let mut e = entry(TimelineKind::Error, "Task paused");
-                e.detail = reason.clone();
+                // A candidate failure just before already says why; say it once.
+                self.flush_timeline()?;
+                let previous: Option<String> = self
+                    .db
+                    .query_row(
+                        "SELECT json_extract(data,'$.detail') FROM timeline_entries \
+                         WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
+                        [task_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if !previous.is_some_and(|detail| detail.ends_with(reason.as_str())) {
+                    e.detail = reason.clone();
+                }
                 self.observe_timeline(*task_id, e)?;
             }
             Activity::Provider { attempt: a, event } => {

@@ -31,7 +31,7 @@ struct TaskAlerts {
       guard delivery != .off,
         previousPreferences.map({ Self.delivery(status, $0) != .off }) ?? true
       else { continue }
-      let title = row.request.split(separator: "\n").first.map(String.init) ?? row.request
+      let title = row.request.taskTitle
       alerts.append(Alert(task: row.id, title: title, body: body, sound: delivery == .sound))
     }
     // Only trash/removal drops a task; restoring it establishes a fresh baseline.

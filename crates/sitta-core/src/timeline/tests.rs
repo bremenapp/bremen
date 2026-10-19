@@ -1147,3 +1147,37 @@ fn request_and_resume_events_have_stable_kinds_and_upgrade_preserves_text() {
         expected
     );
 }
+#[test]
+fn a_pause_does_not_repeat_the_failure_it_follows() {
+    let (_root, mut store, task) = project();
+    let mut failed = entry(
+        TimelineKind::Error,
+        "Cannot continue with the current candidate",
+    );
+    failed.detail = "claude-opus-5-5: Claude usage is blocked: a reset changed".into();
+    store.observe_timeline(task.id, failed).unwrap();
+    let reason = "Claude usage is blocked: a reset changed".to_string();
+    let paused = crate::orchestration::Status::Paused(reason.clone());
+    store
+        .capture_activity(&crate::orchestration::Activity::Status {
+            task_id: task.id,
+            status: &paused,
+        })
+        .unwrap();
+    let other = crate::orchestration::Status::Paused("Something else stopped it".into());
+    store
+        .capture_activity(&crate::orchestration::Activity::Status {
+            task_id: task.id,
+            status: &other,
+        })
+        .unwrap();
+    let page = store.timeline(task.id, None, 10).unwrap();
+    let pauses: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| e.text == "Task paused")
+        .collect();
+    assert_eq!(pauses.len(), 2);
+    assert_eq!(pauses[0].detail, "");
+    assert_eq!(pauses[1].detail, "Something else stopped it");
+}

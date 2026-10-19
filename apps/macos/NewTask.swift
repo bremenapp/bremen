@@ -366,7 +366,7 @@ private struct CreationThread: View {
   }
 
   private var title: String {
-    model.newRequest.split(separator: "\n").first.map(String.init) ?? model.newRequest
+    model.newRequest.taskTitle
   }
 
   private var progress: some View {
