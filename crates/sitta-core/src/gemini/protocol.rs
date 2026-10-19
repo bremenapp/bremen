@@ -176,7 +176,6 @@ pub struct GeminiQuota {
     pub credits_enabled: bool,
     #[serde(alias = "credits_disabled_ms")]
     pub credits_checked_ms: i64,
-    pub blocked_until_ms: Option<i64>,
     #[serde(default)]
     pub unsupported: Option<GeminiQuotaRejection>,
 }
@@ -190,9 +189,7 @@ impl GeminiQuota {
             "The Gemini account or product does not match"
         );
         ensure!(
-            self.blocked_until_ms.is_none_or(|v| v <= at)
-                && self.unsupported.as_ref().is_none_or(|r| !r.active(at))
-                && self.observations.len() == 1,
+            self.unsupported.as_ref().is_none_or(|r| !r.active(at)) && self.observations.len() == 1,
             "Refresh the Gemini usage limits"
         );
         ensure!(
@@ -220,6 +217,9 @@ impl GeminiQuota {
         );
         Ok(())
     }
+    /// The latest read is the account's usage; a read without the usage
+    /// window keeps the last one until it resets. Nothing Sitta inferred from
+    /// comparing reads blocks the next one.
     pub(super) fn merge(mut self, old: Option<Self>, at: i64) -> Self {
         if let Some(old) = old {
             crate::presentation::merge_display_windows(
@@ -228,35 +228,12 @@ impl GeminiQuota {
                 old.display_windows.clone(),
                 &old.observations,
             );
-            if let Some(previous) = old.unsupported.filter(|r| r.active(at)) {
-                self.unsupported = Some(match self.unsupported.take() {
-                    Some(next) => GeminiQuotaRejection {
-                        expires_ms: match (previous.expires_ms, next.expires_ms) {
-                            (Some(a), Some(b)) => Some(a.max(b)),
-                            _ => None,
-                        },
-                    },
-                    None => previous,
-                });
-            }
-            if self.observations.is_empty() && self.unsupported.is_some() {
-                self.observations = old.observations.clone();
-            }
-            self.blocked_until_ms = self
-                .blocked_until_ms
-                .max(old.blocked_until_ms.filter(|v| *v > at));
-            for next in &mut self.observations {
-                if let Some(previous) = old
+            if self.observations.is_empty() {
+                self.observations = old
                     .observations
-                    .iter()
-                    .find(|p| p.bucket == next.bucket && p.resets_ms > at)
-                {
-                    if previous.resets_ms.abs_diff(next.resets_ms) > 1000 {
-                        self.blocked_until_ms = self.blocked_until_ms.max(Some(previous.resets_ms));
-                    }
-                    next.used_percent = next.used_percent.max(previous.used_percent);
-                    next.resets_ms = next.resets_ms.min(previous.resets_ms);
-                }
+                    .into_iter()
+                    .filter(|o| o.resets_ms > at)
+                    .collect();
             }
         }
         self
@@ -358,7 +335,6 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         observations: vec![observation.context("The Gemini weekly usage limit is missing")?],
         credits_checked_ms: at,
         credits_enabled: false,
-        blocked_until_ms: None,
         unsupported: None,
     })
 }

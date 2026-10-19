@@ -1225,18 +1225,20 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
         .unwrap()
         .remove("exhausted_products");
     let historical: CodexQuota = serde_json::from_value(historical).unwrap();
-    for merged in [
-        quota.clone().merge(Some(historical.clone()), at),
-        historical.merge(Some(quota.clone()), at),
-    ] {
-        assert!(!check(&merged).is::<QuotaLimitReached>());
-    }
+    assert!(!check(&historical).is::<QuotaLimitReached>());
+    // A later exhaustion with a moved reset is that window's limit, not an anomaly.
     let mut shifted = raw.clone();
     shifted["rateLimits"]["primary"]["resetsAt"] = json!(at / 1000 + 3602);
     let shifted = protocol::quota(&p.discovery.account, &shifted, at)
         .unwrap()
         .merge(Some(quota), at);
-    assert!(!check(&shifted).is::<QuotaLimitReached>());
+    assert_eq!(
+        check(&shifted)
+            .downcast_ref::<QuotaLimitReached>()
+            .unwrap()
+            .resets_ms,
+        (at / 1000 + 3602) * 1000
+    );
 }
 
 #[test]
@@ -1265,12 +1267,9 @@ fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
             Some(weekly_reset),
             "{path}"
         );
-        for merged in [
-            blocked.clone().merge(Some(conservative.clone()), at),
-            conservative.merge(Some(blocked.clone()), at),
-        ] {
-            assert_eq!(merged.rejection_expires_ms, Some(weekly_reset), "{path}");
-        }
+        // The newer read decides; an older read's longer anchor is not kept.
+        let merged = blocked.clone().merge(Some(conservative), at);
+        assert_eq!(merged.rejection_expires_ms, Some(short_reset), "{path}");
     }
     let mut both = raw.clone();
     both["rateLimits"]["secondary"]["usedPercent"] = json!(100);
@@ -1375,27 +1374,27 @@ fn file_permission_child() {
 }
 
 #[test]
-fn cached_lower_quota_cannot_reopen_a_rejected_window() {
+// A stop at Sitta's cap ends with it: the next connection's read is the usage.
+fn a_lower_read_after_a_cap_stop_is_the_usage() {
     let mut p = Project::new("");
     let mut session = p.connect();
     p.mode("quota-high");
     assert!(session.start_turn(&mut p.store, "blocked").is_err());
-    p.mode("");
-    assert!(session.start_turn(&mut p.store, "still blocked").is_err());
     assert!(!p.root.path().join("turn-requests").exists());
     assert!(session.close(&mut p.store).unwrap().confirmed());
+    p.mode("");
     let mut reopened = Store::open(&p.store.path).unwrap();
     let d =
         CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
-    assert_eq!(d.quota.observations[0].used_percent, 90.);
-    assert!(d
-        .quota
+    assert_eq!(d.quota.observations[0].used_percent, 10.);
+    d.quota
         .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
-        .is_err());
+        .unwrap();
 }
 
 #[test]
-fn denied_included_usage_keeps_high_water_across_refresh_and_reopen() {
+// Denied included usage stops the turn; a later read that allows it is the usage.
+fn denied_included_usage_ends_with_the_read_that_reported_it() {
     for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
         let mut p = Project::new("");
         let mut s = p.connect();
@@ -1403,23 +1402,22 @@ fn denied_included_usage_keeps_high_water_across_refresh_and_reopen() {
         assert!(s.start_turn(&mut p.store, "denied included usage").is_err());
         assert_eq!(s.state.quota.observations[0].used_percent, 90.);
         assert_ne!(s.state.quota.ordinary_usage_allowed, Some(true));
-        p.mode("");
-        assert!(s.start_turn(&mut p.store, "cached lower usage").is_err());
         assert!(!p.root.path().join("turn-requests").exists());
         assert!(s.close(&mut p.store).unwrap().confirmed());
+        p.mode("");
         let mut reopened = Store::open(&p.store.path).unwrap();
         let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
             .unwrap();
-        assert_eq!(d.quota.observations[0].used_percent, 90.);
-        assert!(d
-            .quota
+        assert_eq!(d.quota.observations[0].used_percent, 10.);
+        d.quota
             .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
-            .is_err());
+            .unwrap();
     }
 }
 
 #[test]
-fn discovery_persists_denied_included_usage_observations() {
+// A failed discovery saves what it saw; the next read replaces it.
+fn discovery_reads_replace_denied_included_usage() {
     for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
         let mut p = Project::new("");
         p.mode(mode);
@@ -1430,11 +1428,10 @@ fn discovery_persists_denied_included_usage_observations() {
         let mut reopened = Store::open(&p.store.path).unwrap();
         let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
             .unwrap();
-        assert_eq!(d.quota.observations[0].used_percent, 90.);
-        assert!(d
-            .quota
+        assert_eq!(d.quota.observations[0].used_percent, 10.);
+        d.quota
             .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
-            .is_err());
+            .unwrap();
         assert!(!p.root.path().join("turn-requests").exists());
     }
 }
@@ -1495,8 +1492,9 @@ fn account_denial_survives_another_connections_bucket_event() {
         json!({"method":"account/rateLimits/updated","params":{"rateLimits":event}}),
     )
     .unwrap();
+    // The account denial holds; the bucket event is the latest usage.
     assert_eq!(s.state.quota.ordinary_usage_allowed, Some(false));
-    assert_eq!(s.state.quota.observations[0].used_percent, 90.);
+    assert_eq!(s.state.quota.observations[0].used_percent, 10.);
     assert_eq!(
         p.store.attempt(p.attempt.id).unwrap().stop_requested,
         Some(Outcome::Fallback)
@@ -1531,7 +1529,10 @@ fn stale_quota_stops_before_a_file_tool_reply() {
 }
 
 #[test]
-fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry() {
+// A bucket event is the latest read of the windows it carries; windows it
+// leaves out keep their last value. A moved reset is a new window, and an
+// unreadable bucket blocks only while it is reported.
+fn quota_events_replace_their_windows_and_keep_missing_ones() {
     let p = Project::new("");
     let at = now().unwrap();
     let mut initial = p.discovery.quota.clone();
@@ -1545,13 +1546,13 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
     let mut q = initial.clone();
     q.update_bucket(&p.discovery.account, &update(10., at + 10_000), at)
         .unwrap();
-    assert_eq!(q.observations[0].used_percent, 90.);
+    assert_eq!(q.observations[0].used_percent, 10.);
     assert_eq!(q.observations.len(), 2);
     assert_eq!(
         q.observations[1].observed_ms,
         initial.observations[1].observed_ms
     );
-    assert!(q.authorize(&p.attempt.assignment, &p.policy, at).is_err());
+    q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
     let mut fresh = p.discovery.quota.clone();
     fresh.observations[0].resets_ms = at + 30_000;
     fresh.observations[1].resets_ms = at + 20_000;
@@ -1562,13 +1563,11 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
     renewed
         .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
         .unwrap();
-    // A shifted reset before expiry cannot erase an existing limit or extend
-    // its rejection forever as later windows roll forward.
     let shifted = fresh.clone().merge(Some(initial), at);
-    assert_eq!(shifted.rejection_expires_ms, Some(at + 10_000));
-    assert!(shifted
-        .authorize(&p.attempt.assignment, &p.policy, at)
-        .is_err());
+    assert_eq!(shifted.rejection_expires_ms, None);
+    shifted
+        .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
+        .unwrap();
     fresh
         .merge(Some(shifted), at + 10_001)
         .authorize(&p.attempt.assignment, &p.policy, at + 10_001)
@@ -1586,7 +1585,7 @@ fn quota_events_preserve_high_water_missing_windows_and_fixed_rejection_expiry()
         .quota
         .clone()
         .merge(Some(blocked), at + 604_800_001);
-    assert!(clear.blocked_products.contains(&"unmapped".to_owned()));
+    assert!(!clear.blocked_products.contains(&"unmapped".to_owned()));
     assert_eq!(clear.rejection_expires_ms, None);
 }
 
@@ -1948,12 +1947,13 @@ fn provider_submission_uses_and_records_current_policy_even_with_the_same_revisi
 }
 
 #[test]
-fn screen_windows_preserve_reported_values_without_weakening_high_water() {
+// Display and admission now read the same latest value.
+fn screen_windows_show_the_latest_reported_values() {
     let raw = json!({"accountId":"display","ordinaryUsageAllowed":true,"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":90,"resetsAt":1000},"secondary":null}}});
     let mut q = protocol::quota("display", &raw, 100).unwrap();
     assert_eq!(q.display_windows.as_ref().unwrap().len(), 1);
     q.update_bucket("display",&json!({"limitId":"codex","primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":1000},"secondary":{"windowDurationMins":10080,"usedPercent":30,"resetsAt":2000}}),200).unwrap();
-    assert_eq!(q.observations[0].used_percent, 90.);
+    assert_eq!(q.observations[0].used_percent, 20.);
     let display = q.display_windows.as_ref().unwrap();
     assert_eq!(display[0].used_percent, Some(20.));
     assert_eq!(display[0].observed_ms, 200);
@@ -1967,8 +1967,7 @@ fn screen_windows_preserve_reported_values_without_weakening_high_water() {
         assert_eq!(display[0].used_percent, Some(40.));
         assert_eq!(display[1].observed_ms, 200);
         assert_eq!(display[1].duration_minutes, Some(10080));
-        // Screen IDs must join the policy and limit question while showing the
-        // latest display value, not the conservative admission high-water mark.
+        // Screen IDs must join the policy and limit question.
         let usage = crate::providers::saved_usage(
             "openai",
             "display".into(),

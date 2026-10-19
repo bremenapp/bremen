@@ -256,9 +256,8 @@ fn run(provider: Provider) -> Result<()> {
         let discovery = client.discover(&mut store, &root)?;
         if let Discovery::Gemini(d) = &discovery {
             eprintln!(
-                "Gemini quota: observations={}, blocked_until_ms={:?}, unsupported={:?}",
+                "Gemini quota: observations={}, unsupported={:?}",
                 d.quota.observations.len(),
-                d.quota.blocked_until_ms,
                 d.quota.unsupported
             );
         }
@@ -335,9 +334,8 @@ fn metadata_preflight_without_model_calls() -> Result<()> {
         let discovery = client.discover(&mut store, &root)?;
         if let Discovery::Gemini(d) = &discovery {
             eprintln!(
-                "Gemini quota: observations={}, blocked_until_ms={:?}, unsupported={:?}",
+                "Gemini quota: observations={}, unsupported={:?}",
                 d.quota.observations.len(),
-                d.quota.blocked_until_ms,
                 d.quota.unsupported
             );
         }
@@ -345,7 +343,7 @@ fn metadata_preflight_without_model_calls() -> Result<()> {
         if provider == Provider::Gemini {
             let refreshed = client.discover(&mut store, &root)?;
             if let Discovery::Gemini(d) = &refreshed {
-                eprintln!("Gemini repeated quota: resets_before={:?}, resets_after={:?}, blocked_until_ms={:?}, unsupported={:?}", discovery.observations().iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.observations.iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.blocked_until_ms, d.quota.unsupported);
+                eprintln!("Gemini repeated quota: resets_before={:?}, resets_after={:?}, unsupported={:?}", discovery.observations().iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.observations.iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.unsupported);
             }
             refreshed.check_quota(&client)?;
         }
