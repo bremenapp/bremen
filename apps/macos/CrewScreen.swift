@@ -1213,7 +1213,8 @@ private struct RecommendationsCard: View {
       VStack(spacing: 0) {
         HStack(spacing: 0) {
           Text("Role").frame(width: 150, alignment: .leading)
-          Text("Recommended, in order").frame(maxWidth: .infinity, alignment: .leading)
+          Text("Candidates, in order").frame(maxWidth: .infinity, alignment: .leading)
+          ChipLegend().padding(.trailing, 8)
           Color.clear.frame(width: 84)
         }
         .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.horizontal, 8).frame(height: 30)
@@ -1304,9 +1305,9 @@ extension RoleRecommendationCandidate {
   }
 }
 
-// One model in a role's order. Outlined: the recommendation, with its effort.
-// Filled with Now: what the role uses; when that is the recommendation at
-// another effort, Now carries the effort in use.
+// One model in a role's order. The recommendation glows in the action blue,
+// with its effort; the model in use has a dashed edge. One chip can be both:
+// when only the effort changes, the effort in use is struck through.
 private struct CandidateChip: View {
   let name: String
   let provider: String
@@ -1317,31 +1318,65 @@ private struct CandidateChip: View {
   let nowEffort: Effort?
   var faded = false
   var why: String? = nil
-  private var nowText: String {
-    if picked, inUse, nowEffort != effort, let level = EffortText.text(nowEffort) { return "Now " + level }
-    return "Now"
+  private var changedEffort: String? {
+    picked && inUse && nowEffort != effort ? EffortText.text(nowEffort) : nil
+  }
+  private var label: Text {
+    guard picked || inUse, let level = EffortText.text(effort) else { return Text(name) }
+    guard let changedEffort else { return Text(name + " · " + level) }
+    return Text(name + " · ")
+      + Text(changedEffort).strikethrough().foregroundColor(Palette.fog).fontWeight(.regular)
+      + Text(" " + level)
   }
   var body: some View {
     HStack(spacing: 6) {
-      if inUse {
-        Text(nowText).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
-          .padding(.horizontal, 5).frame(height: 16).background(Capsule().fill(Palette.sheet))
-      }
       ProviderMark(provider: provider, size: 6).opacity(faded ? 0.4 : 1)
-      Text(picked || inUse ? [name, EffortText.text(effort)].compactMap { $0 }.joined(separator: " · ") : name)
+      label
     }
     .font(Typeface.text(12.5, picked ? .semibold : .regular))
     .foregroundStyle(picked || inUse ? Palette.black : faded ? Palette.fog : Palette.ink)
-    .padding(.leading, inUse ? 5 : 9).padding(.trailing, 9).frame(height: 26)
-    .background {
-      RoundedRectangle(cornerRadius: 7).fill(inUse ? Palette.selection : picked ? Palette.sheet : .clear)
-        .overlay { if picked { RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.brand, lineWidth: 1.5) } }
-    }
+    .padding(.horizontal, 9).frame(height: 26)
+    .background { ChipFace(picked: picked, inUse: inUse) }
     .tip(why ?? "")
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(
-      [name, picked ? "recommended" : nil, inUse ? "in use" + (nowText == "Now" ? "" : ", " + nowText.lowercased()) : nil,
+      [name, picked ? "recommended" : nil, inUse ? "in use" + (changedEffort.map { " at " + $0 } ?? "") : nil,
        faded ? "unavailable: " + (why ?? "") : nil].compactMap { $0 }.joined(separator: ", "))
+  }
+}
+
+// The chip's face, shared with the legend above the table.
+private struct ChipFace: View {
+  let picked: Bool
+  let inUse: Bool
+  var radius: CGFloat = 7
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: radius)
+    if picked {
+      shape.fill(Palette.brand.opacity(0.12))
+        .overlay(shape.strokeBorder(Palette.brand, lineWidth: 1.5))
+        .shadow(color: Palette.brand.opacity(0.45), radius: 9)
+        .shadow(color: Palette.brand.opacity(0.25), radius: 2)
+    } else if inUse {
+      shape.strokeBorder(Palette.fog, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+    }
+  }
+}
+
+// Says once what the two chip faces mean.
+private struct ChipLegend: View {
+  var body: some View {
+    HStack(spacing: 14) {
+      item(picked: true, "Recommended")
+      item(picked: false, "In use")
+    }
+    .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+  }
+  private func item(picked: Bool, _ title: String) -> some View {
+    HStack(spacing: 6) {
+      ChipFace(picked: picked, inUse: !picked, radius: 4).frame(width: 18, height: 12)
+      Text(title)
+    }
   }
 }
 
