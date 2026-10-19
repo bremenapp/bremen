@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex, RwLock},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock},
     thread::{self, JoinHandle},
 };
 
@@ -45,8 +45,16 @@ impl RuntimeSettings {
     }
     fn snapshot(&self) -> RuntimeConfig {
         RuntimeConfig {
-            clients: self.clients.read().unwrap().clone(),
-            policy: self.policy.read().unwrap().clone(),
+            clients: self
+                .clients
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            policy: self
+                .policy
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
     }
 }
@@ -234,6 +242,15 @@ struct Shared {
     state: Mutex<State>,
     ready: Condvar,
 }
+impl Shared {
+    /// A panic while this lock was held poisons it. SQLite remains the source
+    /// of truth and every action revalidates on receipt, so later readers,
+    /// the worker's final status write and shutdown keep using the state
+    /// instead of turning one caught panic into a runtime that cannot stop.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 #[derive(Default)]
 struct Execution {
@@ -266,7 +283,7 @@ impl TaskController {
     }
     pub fn snapshot(&self) -> Result<Snapshot> {
         let store = &self.store;
-        let state = self.execution.shared.state.lock().unwrap();
+        let state = self.execution.shared.lock();
         // Every Store read below uses this connection. Keep one committed DB
         // version while other connections update task, workflow and message rows.
         // Runtime state is separately guarded; actions still revalidate on receipt.
@@ -419,7 +436,7 @@ impl TaskController {
             return self.start_recovery(revision, workflow_revision, owner);
         }
         let store = &mut self.store;
-        let mut state = self.execution.shared.state.lock().unwrap();
+        let mut state = self.execution.shared.lock();
         ensure!(!state.closed, "The app runtime has shut down");
         let is_message = matches!(&action, Action::Message { .. });
         ensure!(
@@ -650,7 +667,13 @@ impl TaskController {
                     )),
             "Confirm termination and resume the interrupted task before running"
         );
-        if let Some(worker) = self.execution.worker.lock().unwrap().take() {
+        if let Some(worker) = self
+            .execution
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             let _ = worker.join();
         }
         state.running = true;
@@ -669,13 +692,18 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("sitta-task".into())
             .spawn(move || loop {
-                let waiting_policy = config.policy.read().unwrap().clone();
+                let waiting_policy = config
+                    .policy
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&path, task_id, &config, shared.clone(), revision)
                 }));
                 if let Ok(Ok(flow::Status::QuotaWait { resets_ms, reason })) = &result {
                     if wait_for_reset(&shared, *resets_ms, reason, || {
-                        *config.policy.read().unwrap() != waiting_policy
+                        *config.policy.read().unwrap_or_else(PoisonError::into_inner)
+                            != waiting_policy
                             || Store::open(&path)
                                 .and_then(|store| store.limit_question(task_id))
                                 .map_or(true, |question| {
@@ -716,7 +744,7 @@ impl TaskController {
                         "The worker exited. Confirm termination before resuming the task.".into()
                     }
                 };
-                let mut state = shared.state.lock().unwrap();
+                let mut state = shared.lock();
                 // Serialize the final inbox check with receipt, so a message
                 // racing worker shutdown either joins this worker or starts the next.
                 if !state.closed {
@@ -754,7 +782,13 @@ impl TaskController {
                 break;
             });
         match worker {
-            Ok(worker) => *self.execution.worker.lock().unwrap() = Some(worker),
+            Ok(worker) => {
+                *self
+                    .execution
+                    .worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(worker)
+            }
             Err(error) => {
                 state.running = false;
                 state.status = Some(error.to_string());
@@ -806,7 +840,7 @@ fn wait_for_reset_with_clock(
     let wake = resets_ms
         .saturating_add(RESET_MARGIN_MS)
         .max(now().saturating_add(MIN_RETRY_MS));
-    let mut state = shared.state.lock().unwrap();
+    let mut state = shared.lock();
     if state.closed {
         return false;
     }
@@ -871,7 +905,7 @@ fn run(
         "The task execution record changed"
     );
     {
-        let state = host.shared.state.lock().unwrap();
+        let state = host.shared.lock();
         if state.closed {
             return Ok(flow::Status::Interrupted);
         }
@@ -886,7 +920,7 @@ fn run(
     loop {
         // Discover only when the current action needs a model.
         let pending = {
-            let state = host.shared.state.lock().unwrap();
+            let state = host.shared.lock();
             if state.closed {
                 return Ok(flow::Status::Interrupted);
             }
@@ -900,7 +934,11 @@ fn run(
         // under the policy saved at that boundary. Running tasks keep their
         // selected clients: removal rejects those accounts, and later workers
         // snapshot the updated registry. No per-step client copy is needed.
-        config.policy = shared_config.policy.read().unwrap().clone();
+        config.policy = shared_config
+            .policy
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         host.policy_revision = config.policy.revision.clone();
         let waiting_for_limit = store.limit_question(task_id)?.is_some_and(|q| {
             !q.waiting || crate::store::now().map_or(true, |now| now < q.resets_ms)
@@ -911,7 +949,10 @@ fn run(
         {
             // Keep profiles alive while metadata is being read, even for an
             // account offered only as a possible limit-answer choice.
-            let clients = shared_config.clients.read().unwrap();
+            let clients = shared_config
+                .clients
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
             catalog = Some(flow::discover(&mut store, task_id, &clients, &config.policy)?.0);
         }
         let status = flow::advance_at(
@@ -929,13 +970,13 @@ fn run(
         let mut saved = store
             .workflow(task_id)?
             .context("The task execution record was not found")?;
-        let applied = if !host.shared.state.lock().unwrap().closed {
+        let applied = if !host.shared.lock().closed {
             store.apply_pending_messages(&mut saved)?
         } else {
             false
         };
         {
-            let mut state = host.shared.state.lock().unwrap();
+            let mut state = host.shared.lock();
             state.pending = None;
             state.answer = None;
             host.input_request = None;
@@ -999,7 +1040,7 @@ impl InteractiveHost {
         if let Some(input) = &mut self.input_request {
             input.approval = Some(request.clone());
         }
-        if self.shared.state.lock().unwrap().cancelling {
+        if self.shared.lock().cancelling {
             return Ok(Some(ApprovalDecision::Cancel.into()));
         }
         Ok(accepted)
@@ -1014,7 +1055,7 @@ impl InteractiveHost {
             return Ok(());
         }
         let input = self.input_request.take().unwrap();
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock();
         ensure!(
             state
                 .pending
@@ -1036,7 +1077,7 @@ impl InteractiveHost {
             serde_json::to_vec(&detail)?.len() <= 256 * 1024,
             "The request exceeds the display limit. Execution stopped without approval."
         );
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock();
         if state.closed || (state.cancelling && kind != "command_cleanup") {
             return Ok(None);
         }
@@ -1083,7 +1124,7 @@ impl InteractiveHost {
                 .is_none_or(|request| request.kind == kind),
             "The input request type changed"
         );
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock();
         let answer = if state.closed || state.cancelling {
             ApprovalDecision::Cancel.into()
         } else if let Some(answer) = state.answer.take() {
@@ -1104,7 +1145,7 @@ impl InteractiveHost {
         if self.request(kind, detail)?.is_none() {
             return Ok(false);
         }
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.lock();
         loop {
             if state.closed {
                 state.pending = None;
@@ -1124,7 +1165,7 @@ impl flow::Host for InteractiveHost {
         &mut self,
         _request: &CommandRequest,
     ) -> Result<Option<CommandPermission>> {
-        let state = self.shared.state.lock().unwrap();
+        let state = self.shared.lock();
         Ok(Some(CommandPermission {
             policy_revision: self.policy_revision.clone(),
             allowed: !state.closed && !state.cancelling,
@@ -1190,7 +1231,7 @@ impl flow::Host for InteractiveHost {
         }))
     }
     fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
-        let state = self.shared.state.lock().unwrap();
+        let state = self.shared.lock();
         Ok(state.cancelling || state.closed)
     }
 }

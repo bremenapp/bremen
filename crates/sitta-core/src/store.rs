@@ -703,7 +703,10 @@ impl Store {
     /// Refresh a cached policy at a turn or tool admission, never on a timer.
     pub(crate) fn refresh_policy(&self, task_id: i64, policy: &mut Policy) -> Result<()> {
         if let Some(source) = &self.live_policy {
-            *policy = source.read().unwrap().clone();
+            *policy = source
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
         }
         crate::limits::apply_grants(&self.db, task_id, policy)
     }
@@ -796,7 +799,10 @@ impl Store {
                 })
             })
             .transpose()?;
-        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+        let live = self
+            .live_policy
+            .as_ref()
+            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db
@@ -934,7 +940,10 @@ impl Store {
             );
             Ok(())
         })?;
-        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+        let live = self
+            .live_policy
+            .as_ref()
+            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1031,7 +1040,10 @@ impl Store {
         {
             // Reject invalid selections and permissions before inspecting files.
             // Drop this policy guard before scanning so live edits can proceed.
-            let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+            let live = self
+                .live_policy
+                .as_ref()
+                .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
             let mut policy = live.as_deref().unwrap_or(policy).clone();
             let tx = self.db.unchecked_transaction()?;
             crate::limits::apply_grants(&tx, task_id, &mut policy)?;
@@ -1045,7 +1057,10 @@ impl Store {
             );
             Ok(())
         })?;
-        let live = self.live_policy.as_ref().map(|p| p.read().unwrap());
+        let live = self
+            .live_policy
+            .as_ref()
+            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db

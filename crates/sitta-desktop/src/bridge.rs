@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
     ffi::{c_char, CStr, CString},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
@@ -95,13 +95,28 @@ impl Drop for ThreadSignals {
     }
 }
 
+/// A panic inside a request poisons this lock. Ordinary requests then fail so
+/// the user restarts the app, but the quit path must still reach the host:
+/// otherwise the app can neither stop its CLI children nor quit, and they keep
+/// running on the user's subscription until the next launch recovers them.
+fn host_guard(
+    app: &Mutex<Option<AppHost>>,
+    closing: bool,
+) -> Result<MutexGuard<'_, Option<AppHost>>> {
+    match app.lock() {
+        Ok(host) => Ok(host),
+        Err(poisoned) if closing => Ok(poisoned.into_inner()),
+        Err(_) => Err(anyhow::anyhow!(
+            "The app runtime stopped unexpectedly. Quit and restart the app."
+        )),
+    }
+}
+
 fn dispatch(input: &[u8]) -> Result<Value> {
     anyhow::ensure!(input.len() <= 1024 * 1024, "The app request is too large");
     let request: Request = serde_json::from_slice(input)?;
-    let mut host = APP
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .map_err(|_| anyhow::anyhow!("The app runtime stopped unexpectedly. Restart the app."))?;
+    let closing = matches!(request, Request::Shutdown {} | Request::ShutdownStatus {});
+    let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
         anyhow::ensure!(host.is_none(), "The app is already open");
         *host = Some(AppHost::open(&directory)?);
@@ -203,6 +218,26 @@ mod tests {
         assert_eq!(observer.queue(HOME).unwrap().1, HOME);
         observer.callback = None;
         assert!(observer.queue(STORAGE).is_none());
+    }
+
+    #[test]
+    fn quit_requests_reach_a_host_whose_lock_a_panic_poisoned() {
+        let app: Mutex<Option<AppHost>> = Mutex::new(None);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let poisoned = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = app.lock().unwrap();
+                    panic!("request failed while holding the host");
+                })
+                .join()
+                .is_err()
+        });
+        std::panic::set_hook(previous);
+        assert!(poisoned && app.is_poisoned());
+        assert!(host_guard(&app, false).is_err());
+        assert!(host_guard(&app, true).unwrap().is_none());
     }
 
     #[test]

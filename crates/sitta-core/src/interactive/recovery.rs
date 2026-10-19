@@ -80,7 +80,7 @@ impl TaskController {
         workflow_revision: i64,
         target: ProcessOwner,
     ) -> Result<()> {
-        let mut state = self.execution.shared.state.lock().unwrap();
+        let mut state = self.execution.shared.lock();
         ensure!(!state.closed, "The app runtime has shut down");
         ensure!(
             state.revision == revision,
@@ -88,7 +88,13 @@ impl TaskController {
         );
         ensure!(!state.running, "Already running");
         check(&self.store, self.task_id, workflow_revision, target)?;
-        if let Some(worker) = self.execution.worker.lock().unwrap().take() {
+        if let Some(worker) = self
+            .execution
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             let _ = worker.join();
         }
         state.running = true;
@@ -113,7 +119,7 @@ impl TaskController {
                 Ok(Err(error)) => format!("Termination confirmation stopped: {error:#}"),
                 Err(_) => "The termination confirmation worker stopped unexpectedly. Check termination again.".into(),
             };
-            let mut state = shared.state.lock().unwrap();
+            let mut state = shared.lock();
             state.running = false;
             state.recovering = false;
             state.cancelling = false;
@@ -124,7 +130,13 @@ impl TaskController {
             shared.ready.notify_all();
         });
         match worker {
-            Ok(worker) => *self.execution.worker.lock().unwrap() = Some(worker),
+            Ok(worker) => {
+                *self
+                    .execution
+                    .worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(worker)
+            }
             Err(error) => {
                 state.running = false;
                 state.recovering = false;
@@ -179,7 +191,7 @@ fn recover(
     }
     // Serialize accepting the receipt with Cancel/close, then verify the same
     // durable owner and acquire fresh physical evidence before releasing it.
-    let state = shared.state.lock().unwrap();
+    let state = shared.lock();
     if state.closed || state.cancelling {
         return Ok(false);
     }

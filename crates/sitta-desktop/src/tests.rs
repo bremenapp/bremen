@@ -67,8 +67,10 @@ fn respond(host: &mut AppHost, s: &Snapshot) -> Result<Value> {
         },
     )
 }
+// These deadlines only stop a hung test; a passing run returns as soon as the
+// state is reached. Fifteen seconds expired under a loaded parallel check.
 fn approve_fixture_file(host: &mut AppHost) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut last_request = None;
     loop {
         let state = snapshot(host)?;
@@ -98,7 +100,7 @@ fn settled(s: &Snapshot) -> bool {
 }
 
 fn wait(host: &AppHost, predicate: impl Fn(&Snapshot) -> bool) -> Result<Snapshot> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let s = snapshot(host)?;
         if predicate(&s) {

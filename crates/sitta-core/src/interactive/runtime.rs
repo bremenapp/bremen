@@ -31,9 +31,7 @@ impl TaskRuntime {
     pub fn active_task_count(&self) -> usize {
         self.tasks
             .values()
-            .filter(|task| {
-                task.cancel_pending || task.execution.shared.state.lock().unwrap().running
-            })
+            .filter(|task| task.cancel_pending || task.execution.shared.lock().running)
             .count()
     }
 
@@ -48,9 +46,7 @@ impl TaskRuntime {
         ids.extend(
             self.tasks
                 .iter()
-                .filter(|(_, task)| {
-                    task.cancel_pending || task.execution.shared.state.lock().unwrap().running
-                })
+                .filter(|(_, task)| task.cancel_pending || task.execution.shared.lock().running)
                 .map(|(id, _)| *id),
         );
         ids.sort_unstable();
@@ -109,7 +105,11 @@ impl TaskRuntime {
         }
         save()?;
         *clients = next.clients.clone();
-        *self.config.policy.write().unwrap() = next.policy.clone();
+        *self
+            .config
+            .policy
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = next.policy.clone();
         Ok(())
     }
 
@@ -130,9 +130,13 @@ impl TaskRuntime {
     /// progress keeps the policy it was admitted with.
     pub fn set_policy(&mut self, policy: Policy) -> Result<()> {
         ensure!(!self.closed, "The app runtime has shut down");
-        *self.config.policy.write().unwrap() = policy;
+        *self
+            .config
+            .policy
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = policy;
         for task in self.tasks.values() {
-            let mut state = task.execution.shared.state.lock().unwrap();
+            let mut state = task.execution.shared.lock();
             state.changed();
             task.execution.shared.ready.notify_all();
         }
@@ -153,7 +157,7 @@ impl TaskRuntime {
         if self
             .tasks
             .get(&task_id)
-            .is_some_and(|task| task.execution.shared.state.lock().unwrap().closed)
+            .is_some_and(|task| task.execution.shared.lock().closed)
         {
             self.close_task(task_id)?;
         }
@@ -163,11 +167,17 @@ impl TaskRuntime {
         self.tasks.retain(|_, task| {
             if task.cancel_pending
                 || Arc::strong_count(&task.execution) > 1
-                || task.execution.shared.state.lock().unwrap().running
+                || task.execution.shared.lock().running
             {
                 return true;
             }
-            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+            if let Some(worker) = task
+                .execution
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
                 let _ = worker.join();
             }
             false
@@ -202,7 +212,7 @@ impl TaskRuntime {
     pub fn end_limit_waits(&mut self) -> Result<()> {
         let mut waiting = Vec::new();
         for (&id, task) in &self.tasks {
-            let state = task.execution.shared.state.lock().unwrap();
+            let state = task.execution.shared.lock();
             if state.running && state.waiting_until.is_some() {
                 waiting.push(id);
             } else if task.cancel_pending || state.running {
@@ -219,7 +229,7 @@ impl TaskRuntime {
     pub fn close_task(&mut self, task_id: i64) -> Result<()> {
         if let Some(task) = self.tasks.get_mut(&task_id) {
             {
-                let mut state = task.execution.shared.state.lock().unwrap();
+                let mut state = task.execution.shared.lock();
                 task.cancel_pending |= state.running && !state.recovering;
                 state.closed = true;
                 state.cancelling = true;
@@ -233,7 +243,13 @@ impl TaskRuntime {
             } else {
                 Ok(())
             };
-            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+            if let Some(worker) = task
+                .execution
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
                 worker
                     .join()
                     .map_err(|_| anyhow::anyhow!("The task worker exited unexpectedly"))?;
@@ -253,7 +269,7 @@ impl TaskRuntime {
         self.closed = true;
         let mut errors = Vec::new();
         for task in self.tasks.values_mut() {
-            let mut state = task.execution.shared.state.lock().unwrap();
+            let mut state = task.execution.shared.lock();
             if !state.closed && state.running && !state.recovering {
                 task.cancel_pending = true;
             }
@@ -278,7 +294,13 @@ impl TaskRuntime {
             }
         }
         for (&task_id, task) in &self.tasks {
-            if let Some(worker) = task.execution.worker.lock().unwrap().take() {
+            if let Some(worker) = task
+                .execution
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
                 if worker.join().is_err() {
                     errors.push(format!("The worker for task {task_id} exited unexpectedly"));
                 }
