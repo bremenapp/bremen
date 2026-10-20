@@ -58,7 +58,8 @@ final class AppModel: ObservableObject {
       loadFiles(session: control.session)
     }
   }
-  @Published private(set) var preview: FilePreview?
+  // Each panel tile that shows a file has its own preview, by tile id.
+  @Published private(set) var previews: [Int: FilePreview] = [:]
   // The Lead's member ID from the task's pinned execution; nil until loaded.
   private var leadRole: String?
   @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
@@ -430,7 +431,7 @@ final class AppModel: ObservableObject {
     files = nil
     filesError = nil
     filesKey = nil
-    preview = nil
+    previews = [:]
     leadRole = nil
     executionMembers = [:]
     taskCrew = nil
@@ -551,34 +552,44 @@ final class AppModel: ObservableObject {
         self.filesKey = key
         self.filesError = nil
         if self.files != value { self.files = value }
-        // An open file is read again when the workspace moved on.
-        if case .loaded(let content) = self.preview {
-          self.openFile(content.path, name: content.display_path, quietly: true)
+        // Open files are read again when the workspace moved on.
+        for (tile, preview) in self.previews {
+          if case .loaded(let content) = preview {
+            self.openFile(content.path, name: content.display_path, tile: tile, quietly: true)
+          }
         }
       }
     }
   }
-  func openFile(_ path: [UInt8], name: String, quietly: Bool = false) {
+  func openFile(_ path: [UInt8], name: String, tile: Int, quietly: Bool = false) {
     guard let selected, let control else { return }
-    if !quietly { preview = .loading(path: path, name: name) }
+    if !quietly { previews[tile] = .loading(path: path, name: name) }
     let epoch = generation
     native.call(NativeRequests.ReadFile(task_id: selected, session: control.session, path: path)) {
       [weak self] result in
-      guard let self, self.generation == epoch, self.preview?.path == path else { return }
+      guard let self, self.generation == epoch, self.previews[tile]?.path == path else { return }
       switch result {
-      case .success(let content): if self.preview != .loaded(content) { self.preview = .loaded(content) }
-      case .failure(let failure): self.preview = .failed(path: path, name: name, message: failure.message)
+      case .success(let content): if self.previews[tile] != .loaded(content) { self.previews[tile] = .loaded(content) }
+      case .failure(let failure): self.previews[tile] = .failed(path: path, name: name, message: failure.message)
       }
     }
   }
-  func closeFile() { preview = nil }
+  func closeFile(tile: Int) { previews[tile] = nil }
+  // A file dragged or split into a panel tile.
+  func open(_ item: PaneDrag, tile: Int) {
+    switch item {
+    case .file(let path, let name): openFile(path, name: name, tile: tile)
+    case .threadFile(let path): openFile(atPath: path, tile: tile)
+    case .tile: break
+    }
+  }
   // A path from the thread, absolute or relative to the workspace.
-  func openFile(atPath path: String) {
+  func openFile(atPath path: String, tile: Int) {
     guard let relative = Self.relative(path, in: workspace?.path) else {
-      preview = .failed(path: Array(path.utf8), name: path, message: "The file is outside the task's folder")
+      previews[tile] = .failed(path: Array(path.utf8), name: path, message: "The file is outside the task's folder")
       return
     }
-    openFile(Array(relative.utf8), name: relative)
+    openFile(Array(relative.utf8), name: relative, tile: tile)
   }
   nonisolated static func relative(_ path: String, in root: String?) -> String? {
     var path = path
@@ -1076,7 +1087,7 @@ final class AppModel: ObservableObject {
     files = nil
     filesError = nil
     filesKey = nil
-    preview = nil
+    previews = [:]
     leadRole = nil
     executionMembers = [:]
     taskCrew = nil

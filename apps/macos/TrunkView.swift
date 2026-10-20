@@ -629,6 +629,7 @@ extension EnvironmentValues {
 private struct FlowChips: View {
   let files: [FileTouch]
   @Environment(\.openFile) private var openFile
+  @Environment(\.paneSplit) private var split
   var body: some View {
     // Wrap with a simple flow: macOS 14 has no built-in flow layout.
     FlowLayout(spacing: 6) {
@@ -636,6 +637,8 @@ private struct FlowChips: View {
         Button { openFile?(file.path) } label: { chip(file) }
           .buttonStyle(.tactile(.row, radius: 7)).disabled(openFile == nil)
           .help(file.path)
+          .onDrag { PaneDrag.threadFile(file.path).provider() }
+          .splitMenu(.threadFile(file.path), split: split)
       }
     }
   }

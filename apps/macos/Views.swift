@@ -15,7 +15,9 @@ struct WorkspaceView: View {
   // The changes pane opens by itself once a task has changed files; a user's
   // own toggle for a task wins.
   @State private var paneChoice: [Int64: Bool] = [:]
-  @State private var paneTab: PaneTab = .changes
+  // The panel's tiles, back to one when the task changes; never saved.
+  @State private var pane = PaneLayout()
+  @State private var tileSizes: [Int: CGSize] = [:]
   @AppStorage("paneWidth") private var paneWidth = Double(ReviewPane.defaultWidth)
   // First run is shown while no provider was connected and the user has not
   // started yet; existing setups skip it.
@@ -131,6 +133,8 @@ struct WorkspaceView: View {
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
       .onChange(of: proxy.size.width) { _, value in width = value }
+      // Another task has its own files, so the panel goes back to one tile.
+      .onChange(of: model.selected) { _, _ in pane = PaneLayout(tab: pane.focusedTab) }
     }
   }
   // The button and ⌘N share this path: always a fresh draft.
@@ -197,10 +201,18 @@ struct WorkspaceView: View {
             .id(id)
             .environment(\.openFile) { path in
               withAnimation(reduceMotion ? nil : Motion.ease) {
-                paneTab = .files
+                pane.focusedTab = .files
                 paneBinding(id).wrappedValue = true
               }
-              model.openFile(atPath: path)
+              model.openFile(atPath: path, tile: pane.focused)
+            }
+            .environment(\.paneSplit) { item, edge in
+              withAnimation(reduceMotion ? nil : Motion.ease) { paneBinding(id).wrappedValue = true }
+              var tile = pane.focused
+              withAnimation(reduceMotion ? nil : Motion.spring) {
+                tile = pane.place(at: pane.focused, edge, size: tileSizes[pane.focused])
+              }
+              model.open(item, tile: tile)
             }
           VStack(alignment: .leading, spacing: 10) {
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
@@ -217,7 +229,7 @@ struct WorkspaceView: View {
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
         if paneBinding(id).wrappedValue {
-          TaskPane(model: model, tab: $paneTab, width: $paneWidth, reading: reading(id)) {
+          TaskPane(model: model, layout: $pane, tileSizes: $tileSizes, width: $paneWidth, reading: reading(id)) {
             withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
           }
           .transition(.move(edge: .trailing))
@@ -235,7 +247,7 @@ struct WorkspaceView: View {
   }
   // An open file widens the pane only while the conversation keeps its minimum column.
   private func reading(_ id: Int64) -> Bool {
-    guard paneTab == .files, model.preview != nil else { return false }
+    guard pane.tiles.contains(where: { $0.tab == .files && model.previews[$0.id] != nil }) else { return false }
     let side = sidebarShown ? 256 : Sidebar.railWidth
     return width - side - ReviewPane.readingWidth - 3 * Elevation.margin >= Self.column
   }
