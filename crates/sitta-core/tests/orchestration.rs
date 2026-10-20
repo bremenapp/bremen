@@ -1601,7 +1601,8 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
         if reviewer == Provider::Claude {
             let path = p.root.path().join("claude/workflow.json");
             let mut payload: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-            payload["expected_input_fragments"] = json!(["commands", "exit_code"]);
+            // The saved passing check reaches the reviewer in the task data.
+            payload["expected_input_fragments"] = json!(["command", "exit_code"]);
             fs::write(path, serde_json::to_vec(&payload)?)?;
         }
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
@@ -1617,7 +1618,7 @@ fn development_checks_handoff_to_the_configured_independent_reviewer() -> Result
         assert!(!actual.assignment.writes_workspace);
         if reviewer == Provider::Codex {
             let submitted = fs::read_to_string(p.root.path().join("codex/turn-params"))?;
-            assert!(submitted.contains("commands") && submitted.contains("exit_code"));
+            assert!(submitted.contains("command") && submitted.contains("exit_code"));
         }
         response(
             &p,

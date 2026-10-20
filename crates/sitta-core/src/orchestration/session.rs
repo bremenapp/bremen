@@ -30,6 +30,9 @@ impl Session {
     pub fn resumed(&self) -> bool {
         self.run.resumed()
     }
+    pub fn session_instruction_bytes(&self) -> u64 {
+        self.run.session_instruction_bytes()
+    }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         self.run.start(store, prompt)
     }

@@ -592,11 +592,15 @@ pub struct CodexAttempt {
     owned_children: BTreeMap<String, String>,
     message_background_items: HashSet<String>,
     commentary_items: HashSet<String>,
+    session_instruction_bytes: u64,
 }
 
 impl CodexAttempt {
     pub fn saved(store: &Store, id: i64) -> Result<Option<CodexState>> {
         store.provider_state(id)
+    }
+    pub fn session_instruction_bytes(&self) -> u64 {
+        self.session_instruction_bytes
     }
     pub fn state(&self) -> &CodexState {
         &self.state
@@ -638,6 +642,9 @@ impl CodexAttempt {
                 )
             })
             .transpose()?;
+        // Sitta's fixed task rules go to the thread's developer instructions,
+        // which Codex renders ahead of the conversation as a developer message.
+        let rules = crate::orchestration::session_instructions(store, &attempt)?;
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
             running.take_stdin().context("missing Codex input")?,
@@ -687,6 +694,7 @@ impl CodexAttempt {
             owned_children: BTreeMap::new(),
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
+            session_instruction_bytes: 0,
         };
         store.save_provider_state(id, &this.state)?;
         let initialized = initialize(&mut this.wire)?;
@@ -710,10 +718,21 @@ impl CodexAttempt {
             policy.verify(config)?;
         }
         let workspace = store.task(attempt.task_id)?.workspace;
-        // The workflow supplies Sitta's task instructions in the turn input.
-        // The platform's configured developer instructions stay intact.
+        // The developerInstructions override replaces the configured value, so
+        // the platform's own developer instructions are read back from the
+        // effective configuration and kept in front of the rules.
+        this.session_instruction_bytes = rules.len() as u64;
+        let developer_instructions = match config
+            .get("developer_instructions")
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+        {
+            Some(configured) => format!("{configured}\n\n{rules}"),
+            None => rules,
+        };
         let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
+            "developerInstructions":developer_instructions,
             "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
             params["permissions"] = json!(policy.name);

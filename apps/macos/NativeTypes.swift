@@ -1611,6 +1611,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     let turn: UInt64
     let shape: String
     let total_bytes: UInt64
+    // Rules handed to the CLI's session-level instructions when the attempt
+    // opened its conversation; absent for records before they were measured.
+    var session_bytes: UInt64? = nil
     let pieces: [String: UInt64]
     let resumed: Bool
     let lead: Bool

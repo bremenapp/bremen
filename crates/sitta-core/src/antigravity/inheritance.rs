@@ -1,19 +1,28 @@
 //! Preserve the platform's user configuration without recursively copying it.
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-pub(super) fn inherit(root: &Path, allow_credits: bool) -> Result<Value> {
+/// The name of Sitta's rule file among the user's global rules. A user rule
+/// of the same name would be shadowed, so the connection refuses it instead.
+const RULE_FILE: &str = "sitta-task-rules.md";
+
+pub(super) fn inherit(root: &Path, allow_credits: bool, rules: Option<&str>) -> Result<Value> {
     let home =
         PathBuf::from(std::env::var_os("HOME").context("The user home directory is unavailable")?)
             .join(".gemini");
-    inherit_from(root, &home, allow_credits)
+    inherit_from(root, &home, allow_credits, rules)
 }
 
-fn inherit_from(root: &Path, home: &Path, allow_credits: bool) -> Result<Value> {
+fn inherit_from(
+    root: &Path,
+    home: &Path,
+    allow_credits: bool,
+    rules: Option<&str>,
+) -> Result<Value> {
     let config = home.join("config");
     fs::remove_file(root.join("config/agents/sitta.md"))?;
     fs::remove_dir(root.join("config/agents"))?;
@@ -27,10 +36,33 @@ fn inherit_from(root: &Path, home: &Path, allow_credits: bool) -> Result<Value> 
                 continue;
             }
             let target = root.join("config").join(entry.file_name());
-            if !target.exists() {
-                std::os::unix::fs::symlink(entry.path(), target)?;
+            if target.exists() {
+                continue;
             }
+            if rules.is_some() && entry.file_name() == "rules" && entry.path().is_dir() {
+                // The CLI loads only the files directly inside the global
+                // rules folder, so each entry of the user's folder is linked
+                // into Sitta's own folder, which also carries the task rules.
+                fs::create_dir(&target)?;
+                for rule in fs::read_dir(entry.path())? {
+                    let rule = rule?;
+                    ensure!(
+                        rule.file_name() != RULE_FILE,
+                        "A user rule file conflicts with Sitta's task rule name"
+                    );
+                    std::os::unix::fs::symlink(rule.path(), target.join(rule.file_name()))?;
+                }
+                continue;
+            }
+            std::os::unix::fs::symlink(entry.path(), target)?;
         }
+    }
+    if let Some(rules) = rules {
+        let folder = root.join("config/rules");
+        if !folder.exists() {
+            fs::create_dir(&folder)?;
+        }
+        fs::write(folder.join(RULE_FILE), rules)?;
     }
     for name in ["AGENTS.md", "GEMINI.md"] {
         if home.join(name).exists() {
@@ -81,13 +113,30 @@ mod tests {
         )?;
         fs::write(home.join("config/projects/user.json"), "{}")?;
         fs::write(home.join("config/hooks.json"), r#"{"user-hook":{}}"#)?;
+        fs::create_dir_all(home.join("config/rules/nested"))?;
+        fs::write(home.join("config/rules/style.md"), "user rule")?;
+        fs::write(home.join("config/rules/nested/deep.md"), "nested rule")?;
         let original = json!({"useG1Credits":true,"modelProvider":"external","gcp":{"project":"user"},"permissions":{"allow":["mcp(custom)"]},"toolPermission":"strict"});
         fs::write(
             home.join("antigravity-cli/settings.json"),
             original.to_string(),
         )?;
-        let hooks = inherit_from(&root, &home, false)?;
+        let hooks = inherit_from(&root, &home, false, Some("task rules"))?;
         assert!(hooks.get("user-hook").is_some());
+        // The global rules folder is Sitta's own: the user's top-level rules
+        // are linked into it next to the task rules, nested files stay out.
+        let rules = root.join("config/rules");
+        assert!(!fs::symlink_metadata(&rules)?.file_type().is_symlink());
+        assert!(fs::symlink_metadata(rules.join("style.md"))?
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(rules.join("style.md"))?, "user rule");
+        // A nested entry is linked as is for `rules.json` references; the CLI
+        // itself loads only the files directly inside the folder.
+        assert!(fs::symlink_metadata(rules.join("nested"))?
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(rules.join(RULE_FILE))?, "task rules");
         assert_eq!(
             fs::read_to_string(root.join("config/agents/custom.md"))?,
             "platform helper"
@@ -109,6 +158,43 @@ mod tests {
             )?)?,
             original
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rules_folder_is_created_without_user_rules_and_refuses_a_name_clash() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join("config"))?;
+        let fresh = || -> Result<PathBuf> {
+            let root = dir
+                .path()
+                .join(format!("private-{}", fs::read_dir(dir.path())?.count()));
+            fs::create_dir_all(root.join("config/agents"))?;
+            fs::create_dir_all(root.join("config/projects"))?;
+            fs::create_dir_all(root.join("antigravity-cli"))?;
+            fs::write(root.join("config/agents/sitta.md"), "legacy")?;
+            fs::write(root.join("config/mcp_config.json"), "{}")?;
+            fs::write(root.join("config/projects/default-cli-project.json"), "{}")?;
+            Ok(root)
+        };
+        let root = fresh()?;
+        inherit_from(&root, &home, false, Some("task rules"))?;
+        assert_eq!(
+            fs::read_to_string(root.join("config/rules").join(RULE_FILE))?,
+            "task rules"
+        );
+        // The connection check carries no task rules and links nothing extra.
+        let root = fresh()?;
+        inherit_from(&root, &home, false, None)?;
+        assert!(!root.join("config/rules").exists());
+        fs::create_dir_all(home.join("config/rules"))?;
+        fs::write(home.join("config/rules").join(RULE_FILE), "user rule")?;
+        let root = fresh()?;
+        assert!(inherit_from(&root, &home, false, Some("task rules"))
+            .unwrap_err()
+            .to_string()
+            .contains("conflicts with Sitta's task rule name"));
         Ok(())
     }
 }

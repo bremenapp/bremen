@@ -351,6 +351,8 @@ for line in sys.stdin:
         config['forced_login_method'] = 'chatgpt'
         config['model_provider'] = 'openai'
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
+        configured = root/'configured-developer-instructions'
+        config['developer_instructions'] = configured.read_text() if configured.exists() else None
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
         elif mode() == 'agents-null': config['agents']['enabled'] = None
@@ -379,7 +381,7 @@ for line in sys.stdin:
                 sources[thread_id] = p.get('threadSource')
                 sources_file.write_text(json.dumps(sources))
             with (root/'thread-requests').open('a') as log:
-                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral')})+'\n')
+                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.2')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}

@@ -806,8 +806,12 @@ pub struct ClaudeAttempt {
     native: native::NativeState,
     _runtime: Option<tempfile::TempDir>,
     usage_baseline: Vec<Usage>,
+    session_instruction_bytes: u64,
 }
 impl ClaudeAttempt {
+    pub fn session_instruction_bytes(&self) -> u64 {
+        self.session_instruction_bytes
+    }
     pub fn saved(store: &Store, id: i64) -> Result<Option<ClaudeState>> {
         store.provider_state(id)
     }
@@ -863,7 +867,10 @@ impl ClaudeAttempt {
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
-        native::configure(&mut spec)?;
+        let addition = native::system_prompt_addition(&crate::orchestration::session_instructions(
+            store, &attempt,
+        )?);
+        native::configure(&mut spec, &addition)?;
         let runtime = if a.writes_workspace {
             None
         } else {
@@ -928,6 +935,7 @@ impl ClaudeAttempt {
             native: native::NativeState::default(),
             _runtime: runtime,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
+            session_instruction_bytes: addition.len() as u64,
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;

@@ -654,7 +654,8 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
     let mut spec = command(Path::new("/fixture/claude"), None, None).unwrap();
     spec.env_remove
         .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
-    super::super::native::configure(&mut spec).unwrap();
+    let addition = super::super::native::system_prompt_addition("Execute the Sitta task.");
+    super::super::native::configure(&mut spec, &addition).unwrap();
     for flag in [
         "--tools",
         "--allowedTools",
@@ -674,7 +675,15 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
     assert!(!spec
         .env
         .contains_key(std::ffi::OsStr::new("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")));
-    assert!(spec.args.iter().any(|v| v == "--append-system-prompt"));
+    // The task rules travel in the system prompt, after Sitta's lead-in.
+    let index = spec
+        .args
+        .iter()
+        .position(|v| v == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(spec.args[index + 1].to_str().unwrap(), addition);
+    assert!(addition.starts_with("Sitta coordinates this task's crew"));
+    assert!(addition.ends_with("\n\nExecute the Sitta task."));
 }
 
 fn next_attempt(p: &mut Project, assignment: Assignment) {

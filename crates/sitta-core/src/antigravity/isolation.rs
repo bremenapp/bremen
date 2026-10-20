@@ -33,6 +33,13 @@ pub(super) fn quoted(path: &Path) -> Result<String> {
     );
     Ok(serde_json::to_string(value)?)
 }
+/// Sitta's task rules as a global rule file of the private profile. The
+/// `always_on` trigger puts the whole content in the system prompt on every
+/// turn; a file without valid frontmatter is silently discarded by the CLI.
+pub(super) fn rule_file(rules: &str) -> String {
+    format!("---\ntrigger: always_on\ndescription: Sitta task rules for this role.\n---\n{rules}\n")
+}
+
 pub(super) fn sandbox(executable: &Path, root: &Path) -> Result<String> {
     // Settings, agents, hooks and MCP definitions remain read-only even to agy.
     // Children inherit the profile. No shell/browser/editor executable is allowed.
@@ -96,12 +103,15 @@ impl Profile {
         Ok(())
     }
     /// Native execution inherits user configuration and adds a lifecycle observer.
+    /// `rules` is the task rule file the profile's global rules carry for
+    /// every turn; the model-free connection check passes none.
     pub fn enable_native(
         &mut self,
         workspace: &Path,
         writes: bool,
         git_metadata: Option<&Path>,
         expected_account: &str,
+        rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
         let workspace = workspace.canonicalize()?;
         let socket = self.root.join("config/g");
@@ -123,7 +133,7 @@ impl Profile {
         let handler = json!({"type":"command","command":command,"timeout":86400});
         let post_command = format!("{command} post");
         let post_handler = json!({"type":"command","command":post_command,"timeout":86400});
-        let mut hooks = super::inheritance::inherit(&self.root, self.allow_credits)?;
+        let mut hooks = super::inheritance::inherit(&self.root, self.allow_credits, rules)?;
         let hooks_object = hooks.as_object_mut().context("Invalid Antigravity hooks")?;
         ensure!(
             !hooks_object.contains_key("sitta-gate"),

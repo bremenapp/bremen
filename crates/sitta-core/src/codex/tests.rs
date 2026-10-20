@@ -171,9 +171,15 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         let effective = p.root.path().join("effective-developer-instructions");
         fs::write(&configured, "Preserve the project's delivery instructions.")?;
         let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        // The thread's developer instructions keep the configured text in
+        // front of Sitta's task rules.
+        let rules =
+            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
+        assert!(rules.starts_with("Execute the Sitta task"));
+        assert_eq!(session.session_instruction_bytes(), rules.len() as u64);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&effective)?)?,
-            json!(fs::read_to_string(&configured)?)
+            json!(format!("{}\n\n{rules}", fs::read_to_string(&configured)?))
         );
         session.start_turn(&mut p.store, "No tools are needed.")?;
         completed(&mut session, &mut p.store);
@@ -215,7 +221,7 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         let connected = CodexAttempt::connect_native(&mut p.store, attempt.id, &p.discovery);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&effective)?)?,
-            json!(fs::read_to_string(&configured)?)
+            json!(format!("{}\n\n{rules}", fs::read_to_string(&configured)?))
         );
         let requests = fs::read_to_string(p.root.path().join("thread-requests"))?;
         let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;

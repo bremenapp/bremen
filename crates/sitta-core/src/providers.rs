@@ -450,6 +450,15 @@ impl NativeSession {
             Self::Antigravity(s) => s.state().turns_started,
         }
     }
+    /// Bytes of the rules this connection handed to the CLI's session-level
+    /// instructions, excluding the user's own inherited instructions.
+    pub fn session_instruction_bytes(&self) -> u64 {
+        match self {
+            Self::Codex(s) => s.session_instruction_bytes(),
+            Self::Claude(s) => s.session_instruction_bytes(),
+            Self::Antigravity(s) => s.session_instruction_bytes(),
+        }
+    }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         match self {
             Self::Codex(s) => s.start_turn(store, prompt).map(drop),
