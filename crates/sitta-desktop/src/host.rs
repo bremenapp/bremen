@@ -348,6 +348,8 @@ impl AppHost {
             unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
             "Another Sitta instance is already using this store"
         );
+        sitta_core::diagnostics::install(&directory);
+        sitta_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
         let mut legacy_credits = Vec::new();
         let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {

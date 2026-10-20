@@ -31,6 +31,7 @@ mod command_store;
 pub mod commands;
 pub mod content;
 mod crews;
+pub mod diagnostics;
 #[cfg(target_os = "macos")]
 pub mod gemini;
 #[cfg(target_os = "macos")]

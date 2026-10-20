@@ -138,8 +138,31 @@ fn dispatch(input: &[u8]) -> Result<Value> {
         .dispatch(request)?;
     if shutdown {
         *host = None;
+        sitta_core::diagnostic!("host", "closed");
+        sitta_core::diagnostics::flush(std::time::Duration::from_secs(1));
     }
     Ok(result)
+}
+
+/// The op alone names a failed request in the diagnostics log; the rest of
+/// the body is task text, paths and settings that stay out of it.
+///
+/// # Safety
+/// `input` is null or points to a NUL-terminated string for this call.
+unsafe fn request_op(input: *const c_char) -> String {
+    if input.is_null() {
+        return "empty".into();
+    }
+    request_op_of(unsafe { CStr::from_ptr(input) }.to_bytes())
+}
+fn request_op_of(input: &[u8]) -> String {
+    #[derive(serde::Deserialize)]
+    struct Op {
+        op: String,
+    }
+    serde_json::from_slice::<Op>(input)
+        .map(|request| request.op)
+        .unwrap_or_else(|_| "unknown".into())
 }
 
 pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
@@ -179,8 +202,14 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
     });
     let response = match result {
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
-        Ok(Err(error)) => failure_response(&error),
+        Ok(Err(error)) => {
+            sitta_core::diagnostic!("host", "request {} failed: {error:#}", unsafe {
+                request_op(input)
+            });
+            failure_response(&error)
+        }
         Err(_) => {
+            sitta_core::diagnostic!("host", "request {} panicked", unsafe { request_op(input) });
             json!({ "ok": false, "error": "The app runtime stopped unexpectedly. Check the task state, then restart the app." })
         }
     };

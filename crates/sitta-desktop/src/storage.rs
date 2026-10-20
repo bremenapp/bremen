@@ -12,8 +12,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const MANAGED_PATHS: [&str; 10] = [
+const MANAGED_PATHS: [&str; 12] = [
     "settings.json",
+    "diagnostics.log",
+    "diagnostics.log.1",
     "desktop.lock",
     "tasks.sqlite",
     "tasks.sqlite-wal",

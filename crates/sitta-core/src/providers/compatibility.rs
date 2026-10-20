@@ -1,6 +1,9 @@
 //! Connection evidence describes this executable, not a version-based grant.
 use super::{ModelCatalogDiagnostics, Provider};
-use crate::{provider_io::JsonLines, supervisor::ProcessCommand};
+use crate::{
+    provider_io::{protocol_failure, JsonLines},
+    supervisor::ProcessCommand,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -219,7 +222,9 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
             Err(_) if wire.output_closed() => break,
             Err(error) => return Err(error),
         }
-        ensure!(Instant::now() < deadline, "metadata timed out");
+        if Instant::now() >= deadline {
+            return Err(protocol_failure("metadata timed out"));
+        }
     }
     loop {
         let child = process.0.as_ref().unwrap();
@@ -230,7 +235,9 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
                 break;
             }
         }
-        ensure!(Instant::now() < deadline, "metadata exit timed out");
+        if Instant::now() >= deadline {
+            return Err(protocol_failure("metadata exit timed out"));
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     process.0.take();

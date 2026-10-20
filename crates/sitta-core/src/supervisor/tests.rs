@@ -437,6 +437,35 @@ fn normal_exit_drains_both_streams_and_requires_independent_completion() {
 }
 
 #[test]
+fn diagnostics_name_the_process_boundaries_without_arguments_or_environment() {
+    let log = crate::diagnostics::install_for_tests();
+    let mut p = Project::new();
+    let mut spec =
+        command("import os; raise SystemExit(0 if os.environ['SITTA_TEST_SECRET'] else 1)");
+    spec.args.push("--token=ARGUMENT-SECRET-7f3a".into());
+    spec.env
+        .insert("SITTA_TEST_SECRET".into(), "ENVIRONMENT-SECRET-9c1d".into());
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, spec).unwrap();
+    let pid = running.record().leader.as_ref().unwrap().pid;
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap();
+    crate::diagnostics::flush(Duration::from_secs(5));
+    let text = fs::read_to_string(log).unwrap();
+    let id = p.attempt.id;
+    for expected in [
+        format!(" process attempt {id} started python3 pid={pid}\n"),
+        format!(" process attempt {id} exited code=Some(0) signal=None\n"),
+        format!(" process attempt {id} stop evidence: owned_processes_stopped=true provider_finished=true external_writers_stopped=true scope=AllWriters\n"),
+    ] {
+        assert!(text.contains(&expected), "missing {expected:?} in {text}");
+    }
+    assert!(!text.contains("ARGUMENT-SECRET") && !text.contains("ENVIRONMENT-SECRET"));
+    assert!(!text.contains("SITTA_TEST_SECRET") && !text.contains("SystemExit"));
+}
+
+#[test]
 fn nonzero_exit_keeps_failure_status() {
     let mut p = Project::new();
     let mut running =
