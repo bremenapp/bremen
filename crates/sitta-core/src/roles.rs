@@ -1,5 +1,5 @@
-//! Independent role definitions. Teams pin a definition revision; editing a role
-//! advances only saved teams, never the snapshots already selected by tasks.
+//! Independent role definitions. Crews pin a definition revision; editing a role
+//! advances only saved crews, never the snapshots already selected by tasks.
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -96,7 +96,7 @@ pub struct RoleDefinition {
 impl RoleDefinition {
     /// All default roles, including those outside the saved crew.
     pub fn defaults() -> Result<Vec<Self>> {
-        let config = ExecutionConfig::starter("Default".into(), true)?;
+        let config = CrewConfig::starter("Default".into(), true)?;
         config
             .roles
             .iter()
@@ -107,7 +107,7 @@ impl RoleDefinition {
     /// One default role by its recommendation-table key, so a user without it
     /// can add it later. Saved roles are never changed to match.
     pub fn starter(key: &str) -> Result<Option<Self>> {
-        let config = ExecutionConfig::starter("Default".into(), true)?;
+        let config = CrewConfig::starter("Default".into(), true)?;
         config
             .roles
             .iter()
@@ -167,7 +167,7 @@ pub struct RoleRevision {
 
 /// Shared with execution admission; null only means no known tool blocker.
 pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'static str> {
-    requires_computer_use.then_some("Computer Use is unavailable. Sitta's current Codex, Claude and Gemini connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
+    requires_computer_use.then_some("Computer Use is unavailable. Sitta's current Codex, Claude and Antigravity connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
 impl Serialize for RoleRevision {
@@ -213,12 +213,14 @@ pub struct RoleBinding {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompositionKind {
+    /// Stored and sent as `saved_team`, the name the Swift app decodes.
     #[default]
-    SavedTeam,
+    #[serde(rename = "saved_team")]
+    Saved,
     AdHoc,
 }
 
-fn definition(config: &ExecutionConfig, role: &ExecutionRole) -> Result<RoleDefinition> {
+fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
         requires_computer_use: role.requires_computer_use,
         conversation: role.conversation.clone(),
@@ -297,7 +299,7 @@ fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 }
 
 /// New writes only: historical snapshots keep their original lead binding.
-pub(crate) fn require_lead(config: &ExecutionConfig) -> Result<()> {
+pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
     let lead = config
         .orchestrator
         .as_deref()
@@ -313,33 +315,33 @@ pub(crate) fn require_lead(config: &ExecutionConfig) -> Result<()> {
 /// crew bound to the first four. Called once inside the schema transaction.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
     let defaults = RoleDefinition::defaults()?;
-    let mut config = ExecutionConfig::new("Default")?;
+    let mut config = CrewConfig::new("Default")?;
     for (member, definition) in config.roles.iter_mut().zip(defaults.iter().cloned()) {
         let role = insert(db, definition)?;
         member.definition = Some(role.reference);
         member.execution = overrides(role.execution());
     }
-    let team = crate::teams::insert(db, config)?;
-    db.execute("INSERT INTO team_default VALUES(1,?1)", [team.reference.id])?;
-    index_team(db, &team)?;
-    for definition in defaults.into_iter().skip(team.config.roles.len()) {
+    let crew = crate::crews::insert(db, config)?;
+    db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
+    index_crew(db, &crew)?;
+    for definition in defaults.into_iter().skip(crew.config.roles.len()) {
         insert(db, definition)?;
     }
     Ok(())
 }
 
-pub(crate) fn normalize(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
+pub(crate) fn normalize(db: &Connection, config: &mut CrewConfig) -> Result<()> {
     require_lead(config)?;
     normalize_definitions(db, config)
 }
 
 // Historical configurations may lack a lead. Import their definitions without
 // turning a new-write requirement into a database-open requirement.
-fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Result<()> {
+fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()> {
     config.validate()?;
     ensure!(
         config.runtime_models.is_empty(),
-        "task model changes cannot be saved as team settings"
+        "task model changes cannot be saved as crew settings"
     );
     let mut seen = std::collections::HashSet::new();
     for index in 0..config.roles.len() {
@@ -349,16 +351,16 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
             let saved = current(db, reference.id)?;
             ensure!(
                 saved.reference == reference,
-                "role changed; reload before saving the team"
+                "role changed; reload before saving the crew"
             );
-            // Role defaults are independent of this team's resolved values.
+            // Role defaults are independent of this crew's resolved values.
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
             value.conversation = saved.definition.conversation.clone();
             ensure!(
                 saved.definition == value,
-                "edit the independent role instead of its team snapshot"
+                "edit the independent role instead of its crew snapshot"
             );
             ensure!(
                 role.execution == overrides(saved.execution())
@@ -391,17 +393,17 @@ fn normalize_definitions(db: &Connection, config: &mut ExecutionConfig) -> Resul
     Ok(())
 }
 
-pub(crate) fn index_team(db: &Connection, team: &ExecutionSnapshot) -> Result<()> {
+pub(crate) fn index_crew(db: &Connection, crew: &CrewRevision) -> Result<()> {
     db.execute(
         "DELETE FROM team_roles WHERE team_id=?1",
-        [team.reference.id],
+        [crew.reference.id],
     )?;
-    if team.config.composition == CompositionKind::SavedTeam {
-        for role in &team.config.roles {
+    if crew.config.composition == CompositionKind::Saved {
+        for role in &crew.config.roles {
             if let Some(reference) = role.definition {
                 db.execute(
                     "INSERT INTO team_roles VALUES(?1,?2)",
-                    params![team.reference.id, reference.id],
+                    params![crew.reference.id, reference.id],
                 )?;
             }
         }
@@ -449,7 +451,7 @@ fn compose(
     planner: Option<i64>,
     models: Option<&[RoleBinding]>,
     _catalog: &[ModelCapabilities],
-) -> Result<ExecutionConfig> {
+) -> Result<CrewConfig> {
     ensure!(!selected.is_empty(), "select at least one role");
     let selected_roles = selected
         .iter()
@@ -470,7 +472,7 @@ fn compose_revisions(
     selected_roles: Vec<RoleRevision>,
     planner: Option<i64>,
     models: Option<&[RoleBinding]>,
-) -> Result<ExecutionConfig> {
+) -> Result<CrewConfig> {
     let selected: Vec<_> = selected_roles.iter().map(|r| r.reference).collect();
     // Legacy callers may name the selected Lead, but cannot designate another role.
     ensure!(
@@ -489,7 +491,7 @@ fn compose_revisions(
         ensure!(leads.len() == 1, "Include exactly one Lead role");
         leads[0].reference.id
     };
-    let mut config = ExecutionConfig::new(name)?;
+    let mut config = CrewConfig::new(name)?;
     config.roles.clear();
     config.functions.clear();
     config.orchestrator = None;
@@ -512,7 +514,7 @@ fn compose_revisions(
         }
         let mut functions = Vec::new();
         for function in &role.definition.functions {
-            let function = ExecutionFunction {
+            let function = CrewFunction {
                 id: format!("{id}/{}", function.id),
                 name: function.name.clone(),
                 instructions: function.instructions.clone(),
@@ -521,7 +523,7 @@ fn compose_revisions(
             functions.push(function.id.clone());
             config.functions.push(function);
         }
-        config.roles.push(ExecutionRole {
+        config.roles.push(CrewRole {
             requires_computer_use: role.definition.requires_computer_use,
             conversation: role.definition.conversation.clone(),
 
@@ -563,11 +565,8 @@ pub(crate) struct SavedComposition {
     pub instructions: String,
 }
 
-pub(crate) fn restore_composition(
-    db: &Connection,
-    saved: SavedComposition,
-) -> Result<ExecutionConfig> {
-    let mut config = ExecutionConfig::new(saved.name)?;
+pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> Result<CrewConfig> {
+    let mut config = CrewConfig::new(saved.name)?;
     config.instructions = saved.instructions;
     config.orchestrator = saved.orchestrator;
     config.roles.clear();
@@ -584,7 +583,7 @@ pub(crate) fn restore_composition(
         );
         for (id, function) in member.functions.iter().zip(&role.definition.functions) {
             if !config.functions.iter().any(|f| f.id == *id) {
-                config.functions.push(ExecutionFunction {
+                config.functions.push(CrewFunction {
                     id: id.clone(),
                     name: function.name.clone(),
                     instructions: function.instructions.clone(),
@@ -592,7 +591,7 @@ pub(crate) fn restore_composition(
                 });
             }
         }
-        config.roles.push(ExecutionRole {
+        config.roles.push(CrewRole {
             execution: overrides(role.execution()),
             requires_computer_use: role.definition.requires_computer_use,
             conversation: role.definition.conversation,
@@ -615,12 +614,12 @@ pub(crate) fn snapshot(
     db: &Connection,
     selected: &[RoleRef],
     planner: Option<i64>,
-) -> Result<ExecutionRef> {
+) -> Result<CrewRef> {
     let mut config = compose(db, "Ad hoc roles".into(), selected, planner, None, &[])?;
     config.composition = CompositionKind::AdHoc;
-    let team = crate::teams::insert(db, config)?;
-    db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [team.reference.id])?;
-    Ok(team.reference)
+    let crew = crate::crews::insert(db, config)?;
+    db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
+    Ok(crew.reference)
 }
 
 fn update_role_in(
@@ -684,18 +683,18 @@ fn update_role_in(
 
 // Refresh each affected crew once, even when a recommendation changes several
 // members. The old revisions remain pinned by existing tasks.
-pub(crate) fn refresh_role_teams(db: &Connection, roles: &[RoleRevision]) -> Result<()> {
-    let mut teams = std::collections::BTreeMap::new();
+pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Result<()> {
+    let mut crews = std::collections::BTreeMap::new();
     for role in roles {
         let refs = db.prepare("SELECT t.id,t.revision FROM teams t JOIN team_roles r ON r.team_id=t.id WHERE r.role_id=?1 AND t.deleted=0 AND t.ad_hoc=0")?
-            .query_map([role.reference.id], |r| Ok(ExecutionRef { id:r.get(0)?,revision:r.get(1)? }))?
+            .query_map([role.reference.id], |r| Ok(CrewRef { id:r.get(0)?,revision:r.get(1)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for reference in refs {
-            teams.insert(reference.id, reference);
+            crews.insert(reference.id, reference);
         }
     }
-    for reference in teams.into_values() {
-        let mut config = crate::teams::revision(db, reference)?.config;
+    for reference in crews.into_values() {
+        let mut config = crate::crews::revision(db, reference)?.config;
         let mut retired = Vec::new();
         for member in &mut config.roles {
             let Some(role) = roles
@@ -716,7 +715,7 @@ pub(crate) fn refresh_role_teams(db: &Connection, roles: &[RoleRevision]) -> Res
                     })
                     .cloned()
                     .unwrap_or_else(|| format!("{}/{}", member.id, function.id));
-                let next = ExecutionFunction {
+                let next = CrewFunction {
                     id: id.clone(),
                     name: function.name.clone(),
                     instructions: function.instructions.clone(),
@@ -755,7 +754,7 @@ pub(crate) fn refresh_role_teams(db: &Connection, roles: &[RoleRevision]) -> Res
             !retired.contains(&f.id) || config.roles.iter().any(|r| r.functions.contains(&f.id))
         });
         require_lead(&config)?;
-        crate::teams::write_revision(db, reference, config)?;
+        crate::crews::write_revision(db, reference, config)?;
     }
     Ok(())
 }
@@ -793,7 +792,7 @@ impl Store {
         )?;
         ensure!(
             !in_use,
-            "remove the role from saved teams before deleting it"
+            "remove the role from saved crews before deleting it"
         );
         tx.execute("UPDATE roles SET deleted=1 WHERE id=?1", [expected.id])?;
         tx.commit()?;
@@ -843,19 +842,19 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let role = update_role_in(&tx, expected, definition, catalog)?;
-        refresh_role_teams(&tx, std::slice::from_ref(&role))?;
+        refresh_role_crews(&tx, std::slice::from_ref(&role))?;
         tx.commit()?;
         Ok(role)
     }
 
     /// Save role membership; execution settings belong to the selected roles.
-    pub fn create_role_team(
+    pub fn create_crew_from_roles(
         &mut self,
         name: impl Into<String>,
         bindings: &[RoleBinding],
         planner: Option<i64>,
         catalog: &[ModelCapabilities],
-    ) -> Result<ExecutionSnapshot> {
+    ) -> Result<CrewRevision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -868,29 +867,29 @@ impl Store {
             Some(bindings),
             catalog,
         )?;
-        let team = crate::teams::insert(&tx, config)?;
-        index_team(&tx, &team)?;
+        let crew = crate::crews::insert(&tx, config)?;
+        index_crew(&tx, &crew)?;
         tx.commit()?;
-        Ok(team)
+        Ok(crew)
     }
 
-    /// Replace a saved team's membership using current role definitions and
+    /// Replace a saved crew's membership using current role definitions and
     /// their execution settings. Existing task snapshots keep their revision.
-    pub fn update_role_team(
+    pub fn update_crew_roles(
         &mut self,
-        expected: ExecutionRef,
+        expected: CrewRef,
         bindings: &[RoleBinding],
         planner: Option<i64>,
         catalog: &[ModelCapabilities],
-    ) -> Result<ExecutionSnapshot> {
+    ) -> Result<CrewRevision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
-            crate::teams::choose(&tx, Some(expected.id))? == expected,
-            "team changed; reload before editing"
+            crate::crews::choose(&tx, Some(expected.id))? == expected,
+            "crew changed; reload before editing"
         );
-        let previous = crate::teams::revision(&tx, expected)?.config;
+        let previous = crate::crews::revision(&tx, expected)?.config;
         let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();
         let planner = planner.or_else(|| {
             previous
@@ -915,9 +914,9 @@ impl Store {
             catalog,
         )?;
         config.instructions = previous.instructions;
-        let team = crate::teams::write_revision(&tx, expected, config)?;
+        let crew = crate::crews::write_revision(&tx, expected, config)?;
         tx.commit()?;
-        Ok(team)
+        Ok(crew)
     }
 
     /// Apply model/effort to role definitions as one transaction. Return updated
@@ -967,7 +966,7 @@ impl Store {
                 role
             });
         }
-        refresh_role_teams(&tx, &changed)?;
+        refresh_role_crews(&tx, &changed)?;
         tx.commit()?;
         Ok(result)
     }

@@ -26,7 +26,7 @@ impl Provider {
                 state: InheritanceState::Inherited,
                 reason: match (self, item) {
                     (_, "mcp" | "plugins") => Some("Uses configured platform integrations. External service charges are outside Sitta's model usage caps and are unreported unless the service provides them."),
-                    (Self::Gemini, "hooks") => Some("Preserves user hooks and adds a lifecycle observer. The current headless connection uses saved platform permissions; interactive permission prompts are not yet relayed."),
+                    (Self::Antigravity, "hooks") => Some("Preserves user hooks and adds a lifecycle observer. The current headless connection uses saved platform permissions; interactive permission prompts are not yet relayed."),
                     _ => None,
                 }.map(str::to_owned),
             }).collect()
@@ -38,7 +38,7 @@ mod tests {
     use super::*;
     #[test]
     fn native_connections_preserve_platform_customizations_and_explain_cost_scope() {
-        for provider in [Provider::Codex, Provider::Claude, Provider::Gemini] {
+        for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
             let items = provider.inheritance();
             assert_eq!(items.len(), 6);
             assert!(items

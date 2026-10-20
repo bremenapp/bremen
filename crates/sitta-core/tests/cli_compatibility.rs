@@ -69,8 +69,8 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             ],
         ),
         (
-            Provider::Gemini,
-            support::Provider::Gemini,
+            Provider::Antigravity,
+            support::Provider::Antigravity,
             "1.4.0",
             vec![
                 ("credits-mismatch", "billing and settings isolation"),
@@ -156,7 +156,7 @@ fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<
     for (provider, fixture, expected) in [
         (Provider::Codex, support::Provider::Codex, 1),
         (Provider::Claude, support::Provider::Claude, 2),
-        (Provider::Gemini, support::Provider::Gemini, 1),
+        (Provider::Antigravity, support::Provider::Antigravity, 1),
     ] {
         let mut project = support::Project::new()?;
         let fixture_client = project.fixture(fixture)?;
@@ -237,7 +237,7 @@ fn installed_cli_compatibility_without_model_calls() -> Result<()> {
     for (provider, variable) in [
         (Provider::Codex, "SITTA_CODEX_BIN"),
         (Provider::Claude, "SITTA_CLAUDE_BIN"),
-        (Provider::Gemini, "SITTA_GEMINI_BIN"),
+        (Provider::Antigravity, "SITTA_GEMINI_BIN"),
     ] {
         let executable = std::env::var_os(variable).expect(variable);
         let client = Client::new(provider, executable.into());

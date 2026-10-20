@@ -99,13 +99,13 @@ pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> 
     .transpose()
 }
 
-pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<ExecutionSnapshot> {
+pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<CrewRevision> {
     let task = task_including_trash(db, task_id)?;
-    let mut team = crate::teams::revision(db, task.team.context("task has no configuration")?)?;
+    let mut crew = crate::crews::revision(db, task.crew.context("task has no configuration")?)?;
     let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role,json_extract(data,'$.function'))")?;
     for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
         let change: TaskModelChange = decode(data?)?;
-        team.config.runtime_models.insert(
+        crew.config.runtime_models.insert(
             change
                 .function
                 .as_ref()
@@ -117,7 +117,7 @@ pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<Execu
             },
         );
     }
-    Ok(team)
+    Ok(crew)
 }
 
 /// Bind fresh task-only exceptions to an otherwise unchanged global policy.
@@ -163,7 +163,7 @@ impl Store {
 
     /// Effective execution values for this task. `execution_snapshot` remains the
     /// unchanged starting snapshot; explicit model changes are separately saved.
-    pub fn task_execution_snapshot(&self, task: i64) -> Result<ExecutionSnapshot> {
+    pub fn task_crew_revision(&self, task: i64) -> Result<CrewRevision> {
         effective_execution(&self.db, task)
     }
 }

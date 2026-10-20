@@ -8,7 +8,7 @@ fn configured_role(enabled: bool) -> Result<(Project, Models)> {
     let mut p = Project::new()?;
     let models = setup(
         &mut p,
-        &[Provider::Codex, Provider::Claude, Provider::Gemini],
+        &[Provider::Codex, Provider::Claude, Provider::Antigravity],
     )?;
     let lead = p
         .store
@@ -39,7 +39,7 @@ fn configured_role(enabled: bool) -> Result<(Project, Models)> {
     let lead = p
         .store
         .update_role(lead.reference, definition, &models.catalog)?;
-    let team = p.store.create_role_team(
+    let crew = p.store.create_crew_from_roles(
         "Lead only",
         &[RoleBinding {
             role: lead.reference,
@@ -48,10 +48,10 @@ fn configured_role(enabled: bool) -> Result<(Project, Models)> {
         None,
         &models.catalog,
     )?;
-    p.pin_fixture_team(team.reference)?;
+    p.pin_fixture_team(crew.reference)?;
     let request = flow::ModelRequest::configured(
-        &team,
-        &team.config.roles[0].id,
+        &crew,
+        &crew.config.roles[0].id,
         None,
         "Inspect the fixture",
         "User request",
@@ -123,7 +123,7 @@ fn unset_conversation_adds_no_call_and_enabled_prose_preserves_decision_evidence
             .filter(|a| {
                 a.attempt
                     .assignment
-                    .team
+                    .crew
                     .as_ref()
                     .unwrap()
                     .function
@@ -220,7 +220,7 @@ fn conversation_limit_switch_is_explicit_and_does_not_replace_lead_model() -> Re
     let before = p.store.workflow(p.task.id)?.unwrap();
     let replacement = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "unused",
         flow::Purpose::ReadOnly,
     );
@@ -233,21 +233,21 @@ fn conversation_limit_switch_is_explicit_and_does_not_replace_lead_model() -> Re
         },
     )?;
     p.reopen()?;
-    let team = p.store.task_execution_snapshot(p.task.id)?;
-    let lead = team.config.orchestrator.as_deref().unwrap();
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead = crew.config.orchestrator.as_deref().unwrap();
     assert_eq!(
-        team.config.configured_execution(lead, None)?.0.provider,
+        crew.config.configured_execution(lead, None)?.0.provider,
         "openai"
     );
     assert_eq!(
-        team.config
+        crew.config
             .configured_execution(lead, Some(LEAD_CONVERSATION_FUNCTION))?
             .0,
         replacement.model
     );
     response(
         &p,
-        Provider::Gemini,
+        Provider::Antigravity,
         r#"{"response":"응답입니다.","question":"표현을 다듬은 질문입니다."}"#,
         None,
     )?;
@@ -397,7 +397,7 @@ fn conversation_connection_quota_before_launch_preserves_the_accepted_decision()
     impl flow::Host for RaiseQuota {
         fn activity(&mut self, event: flow::Activity<'_>) {
             if matches!(event, flow::Activity::Assigned(_)) {
-                fs::write(self.0.join("gemini/mode"), "high").unwrap();
+                fs::write(self.0.join("antigravity/mode"), "high").unwrap();
             }
         }
         fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
@@ -413,14 +413,14 @@ fn conversation_connection_quota_before_launch_preserves_the_accepted_decision()
     let (mut p, models) = configured(true)?;
     lead_response(&p, lead_supervision::complete())?;
     models.advance(&mut p, &mut Host::new())?;
-    // Switch explicitly to Gemini so its connect-time quota check can reject
+    // Switch explicitly to Antigravity so its connect-time quota check can reject
     // after admission but before a process is prepared.
     p.mode(Provider::Claude, "high")?;
     models.advance(&mut p, &mut Host::new())?;
     let flow = p.store.workflow(p.task.id)?.unwrap();
     let writer = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "unused",
         flow::Purpose::ReadOnly,
     );

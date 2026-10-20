@@ -20,11 +20,11 @@ pub(super) struct Prose {
 }
 
 pub(super) fn suggestion(
-    team: &ExecutionSnapshot,
+    crew: &CrewRevision,
     flow: &Workflow,
     decision: &Decision,
 ) -> Option<String> {
-    if team.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
+    if crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
         && matches!(decision.action, Action::Complete { .. } | Action::Reply)
     {
         normalize_next_instruction(decision.next_instruction.as_deref())
@@ -34,14 +34,14 @@ pub(super) fn suggestion(
 }
 
 pub(super) fn queue(
-    team: &ExecutionSnapshot,
+    crew: &CrewRevision,
     next: &mut Workflow,
     decision: &Decision,
     attempt_id: i64,
     completed: bool,
 ) -> Result<bool> {
-    if team.config.orchestrator.as_deref() != Some(next.source.role.as_str())
-        || team.config.role(&next.source.role)?.conversation.is_none()
+    if crew.config.orchestrator.as_deref() != Some(next.source.role.as_str())
+        || crew.config.role(&next.source.role)?.conversation.is_none()
         || !matches!(
             decision.action,
             Action::Ask { .. } | Action::Complete { .. } | Action::Reply
@@ -50,7 +50,7 @@ pub(super) fn queue(
         return Ok(false);
     }
     let request = ModelRequest::configured(
-        team,
+        crew,
         &next.source.role,
         Some(LEAD_CONVERSATION_FUNCTION),
         "Write only the user-facing prose from the accepted Lead decision.",
@@ -59,7 +59,7 @@ pub(super) fn queue(
     next.pending_conversation = Some(PendingConversation {
         decision: {
             let mut accepted = decision.clone();
-            accepted.next_instruction = suggestion(team, next, decision);
+            accepted.next_instruction = suggestion(crew, next, decision);
             accepted
         },
         source: next.source.clone(),
@@ -211,5 +211,5 @@ pub(super) fn finish(
 }
 
 pub(crate) fn is_assignment(assignment: &Assignment) -> bool {
-    assignment.team.as_ref().and_then(|b| b.function.as_deref()) == Some(LEAD_CONVERSATION_FUNCTION)
+    assignment.crew.as_ref().and_then(|b| b.function.as_deref()) == Some(LEAD_CONVERSATION_FUNCTION)
 }

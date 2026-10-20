@@ -115,7 +115,7 @@ pub(crate) fn audit(
                 .transpose()?
                 .is_some_and(|s| s.provider == "google")
             {
-                e.detail = "Gemini thought summaries appear after each model response ends. File operation progress and final responses are also shown.".into();
+                e.detail = "Antigravity thought summaries appear after each model response ends. File operation progress and final responses are also shown.".into();
             }
             e
         }

@@ -23,23 +23,23 @@ fn author(f: &CompletedCheck) -> Result<i64> {
 #[test]
 fn optional_notes_ignore_malformed_entries_without_rejecting_decisions() -> Result<()> {
     let f = CompletedCheck::new()?;
-    let team = f.store.task_execution_snapshot(f.flow.task_id)?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
     for raw in [
         json!(null),
         json!(false),
         json!({"kind":"fact"}),
         json!([null, {"kind":"fact","text":"missing references"}, {"kind":"question","text":"no target"}, {"kind":"concern","text":"","secret":"unknown"}]),
     ] {
-        let decision = Decision::parse(&json!({"notes":raw,"progress":Progress::default(),"action":{"kind":"ask","question":"Continue?"}}).to_string(), &team)?;
+        let decision = Decision::parse(&json!({"notes":raw,"progress":Progress::default(),"action":{"kind":"ask","question":"Continue?"}}).to_string(), &crew)?;
         assert!(decision.notes.is_empty());
     }
     let mut raw = json!({"notes":[fact("Observed"),{"kind":"question","text":"Confirm scope","target":"orchestrator"},false,{"kind":"concern","text":"Potential stale result"}],"progress":Progress::default(),"action":{"kind":"ask","question":"Continue?"}});
-    let parsed = Decision::parse(&raw.to_string(), &team)?;
+    let parsed = Decision::parse(&raw.to_string(), &crew)?;
     assert_eq!(parsed.notes.len(), 3);
     notes::save(&f.store.db, f.flow.task_id, author(&f)?, &parsed.notes)?;
     // Unknown targets and oversize entries are also optional, not task failures.
-    raw["notes"] = json!([{ "kind":"question","text":"Unknown recipient","target":"not-a-team-role" }, {"kind":"concern","text":"x".repeat(2049)}]);
-    let parsed = Decision::parse(&raw.to_string(), &team)?;
+    raw["notes"] = json!([{ "kind":"question","text":"Unknown recipient","target":"not-a-crew-role" }, {"kind":"concern","text":"x".repeat(2049)}]);
+    let parsed = Decision::parse(&raw.to_string(), &crew)?;
     notes::save(&f.store.db, f.flow.task_id, author(&f)?, &parsed.notes)?;
     assert_eq!(count(&f)?, 3);
     Ok(())

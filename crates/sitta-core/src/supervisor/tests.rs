@@ -98,7 +98,7 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                     reason: "fixture execution selection".into(),
                 }),
                 role: "implementation".into(),
-                team: None,
+                crew: None,
                 billing: Billing::Subscription,
                 writes_workspace: true,
             },

@@ -80,7 +80,7 @@ fn approve_command(provider: Provider, params: &serde_json::Value, root: &Path) 
                 .as_str()
                 .context("missing Bash command")?
         }
-        Provider::Gemini => {
+        Provider::Antigravity => {
             ensure!(
                 params["tool_name"] == "run_command",
                 "unexpected native tool"
@@ -153,7 +153,7 @@ macro_rules! exercise {
                 }
             }
             // Codex grants in-workspace native commands through its verified
-            // sandbox. Claude and Gemini require a host approval for each call.
+            // sandbox. Claude and Antigravity require a host approval for each call.
             ensure!(approved || ($client.provider == Provider::Codex && observed_command.is_some()), "missing native command permission or observation");
             let writer_pid: i32 = fs::read_to_string($root.join("writer.pid"))?.trim().parse()?;
             let writer = identity(writer_pid)?.context("writer exited before observation")?.0;
@@ -254,9 +254,9 @@ fn run(provider: Provider) -> Result<()> {
         let mut store = Store::open(&database)?;
         let task = store.create_task("explicit native CLI lifecycle verification", &root)?;
         let discovery = client.discover(&mut store, &root)?;
-        if let Discovery::Gemini(d) = &discovery {
+        if let Discovery::Antigravity(d) = &discovery {
             eprintln!(
-                "Gemini quota: observations={}, unsupported={:?}",
+                "Antigravity quota: observations={}, unsupported={:?}",
                 d.quota.observations.len(),
                 d.quota.unsupported
             );
@@ -286,15 +286,15 @@ fn run(provider: Provider) -> Result<()> {
                     ClaudeEvent,
                     end
                 ),
-                Discovery::Gemini(d) => exercise!(
+                Discovery::Antigravity(d) => exercise!(
                     store,
                     root,
                     client,
                     attempt,
                     d,
-                    gemini,
-                    GeminiAttempt,
-                    GeminiEvent,
+                    antigravity,
+                    AntigravityAttempt,
+                    AntigravityEvent,
                     end
                 ),
             }
@@ -319,7 +319,7 @@ fn claude_normal_cancel_and_forced_exit() -> Result<()> {
 #[test]
 #[ignore = "requires explicit SITTA_GEMINI_BIN/MODEL; consumes a real subscription"]
 fn antigravity_normal_cancel_and_forced_exit() -> Result<()> {
-    run(Provider::Gemini)
+    run(Provider::Antigravity)
 }
 
 #[test]
@@ -329,28 +329,28 @@ fn metadata_preflight_without_model_calls() -> Result<()> {
     let root = temp.path().join("workspace");
     fs::create_dir(&root)?;
     let mut store = Store::open(&temp.path().join("tasks.sqlite"))?;
-    for provider in [Provider::Codex, Provider::Claude, Provider::Gemini] {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
         let client = Client::live(provider)?;
         let discovery = client.discover(&mut store, &root)?;
-        if let Discovery::Gemini(d) = &discovery {
+        if let Discovery::Antigravity(d) = &discovery {
             eprintln!(
-                "Gemini quota: observations={}, unsupported={:?}",
+                "Antigravity quota: observations={}, unsupported={:?}",
                 d.quota.observations.len(),
                 d.quota.unsupported
             );
         }
         discovery.check_quota(&client)?;
-        if provider == Provider::Gemini {
+        if provider == Provider::Antigravity {
             let refreshed = client.discover(&mut store, &root)?;
-            if let Discovery::Gemini(d) = &refreshed {
-                eprintln!("Gemini repeated quota: resets_before={:?}, resets_after={:?}, unsupported={:?}", discovery.observations().iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.observations.iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.unsupported);
+            if let Discovery::Antigravity(d) = &refreshed {
+                eprintln!("Antigravity repeated quota: resets_before={:?}, resets_after={:?}, unsupported={:?}", discovery.observations().iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.observations.iter().map(|o| o.resets_ms).collect::<Vec<_>>(), d.quota.unsupported);
             }
             refreshed.check_quota(&client)?;
         }
         let capabilities = match &discovery {
             Discovery::Codex(d) => d.capabilities(),
             Discovery::Claude(d) => d.capabilities(),
-            Discovery::Gemini(d) => d.capabilities(),
+            Discovery::Antigravity(d) => d.capabilities(),
         };
         ensure!(
             capabilities.iter().any(|c| c.model.model == client.model),

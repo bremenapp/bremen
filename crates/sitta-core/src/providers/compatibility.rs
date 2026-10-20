@@ -35,7 +35,7 @@ impl Provider {
         match self {
             Self::Codex => crate::codex::CLI_VERSIONS,
             Self::Claude => &[crate::claude::CLI_VERSION],
-            Self::Gemini => crate::gemini::CLI_VERSIONS,
+            Self::Antigravity => crate::antigravity::CLI_VERSIONS,
         }
     }
 
@@ -66,7 +66,7 @@ impl std::fmt::Display for CompatibilityError {
         let name = match self.provider {
             Provider::Codex => "Codex",
             Provider::Claude => "Claude Code",
-            Provider::Gemini => "Antigravity CLI",
+            Provider::Antigravity => "Antigravity CLI",
         };
         write!(
             f,

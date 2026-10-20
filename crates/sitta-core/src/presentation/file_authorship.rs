@@ -126,11 +126,11 @@ mod tests {
     use rusqlite::params;
     use serde_json::json;
 
-    fn save_attempt(store: &Store, task: i64, id: i64, team: ExecutionRef, role: &str) {
+    fn save_attempt(store: &Store, task: i64, id: i64, crew: CrewRef, role: &str) {
         let attempt: Attempt = serde_json::from_value(json!({
             "id":id,"task_id":task,"assignment":{
                 "model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},
-                "team":{"team":team,"function":null},
+                "team":{"team":crew,"function":null},
                 "role":role,"billing":"Subscription","writes_workspace":true
             },"reason":"fixture","started_ms":0,"ended_ms":1,"last_seq":0,
             "stop_requested":null,"outcome":"Succeeded","stop":null,
@@ -219,11 +219,11 @@ mod tests {
         fs::write(workspace.join("deleted"), "before")?;
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let task = store.create_task("Authors", &workspace)?;
-        let team = store.default_team()?;
-        let first = &team.config.roles[0];
-        let last = &team.config.roles[1];
-        save_attempt(&store, task.id, 10, team.reference, &first.id);
-        save_attempt(&store, task.id, 20, team.reference, &last.id);
+        let crew = store.default_crew()?;
+        let first = &crew.config.roles[0];
+        let last = &crew.config.roles[1];
+        save_attempt(&store, task.id, 10, crew.reference, &first.id);
+        save_attempt(&store, task.id, 20, crew.reference, &last.id);
         fs::create_dir(workspace.join("src"))?;
         for path in ["src/shared", "manual", "command-only", "failed-only"] {
             fs::write(workspace.join(path), "changed\n")?;
@@ -289,7 +289,7 @@ mod tests {
         let other_dir = root.path().join("other");
         fs::create_dir(&other_dir)?;
         let other = store.create_task("Other", &other_dir)?;
-        save_attempt(&store, other.id, 30, team.reference, &first.id);
+        save_attempt(&store, other.id, 30, crew.reference, &first.id);
         save_tool(
             &store,
             other.id,
@@ -427,13 +427,13 @@ mod tests {
             } else {
                 store.create_task("Authors", &source)?
             };
-            let team = store.default_team()?;
+            let crew = store.default_crew()?;
             save_attempt(
                 &store,
                 task.id,
                 10,
-                team.reference,
-                &team.config.roles[0].id,
+                crew.reference,
+                &crew.config.roles[0].id,
             );
             store.db.execute("UPDATE attempts SET data=json_set(data,'$.ended_ms',null,'$.outcome',null) WHERE id=10", [])?;
             store.db.execute(
@@ -503,7 +503,7 @@ mod tests {
                     Some(10),
                     "managed={managed}, {name:?}"
                 );
-                assert_eq!(file.last_role.as_ref().unwrap().id, team.config.roles[0].id);
+                assert_eq!(file.last_role.as_ref().unwrap().id, crew.config.roles[0].id);
             }
             fs::set_permissions(
                 task.workspace.join("mode"),

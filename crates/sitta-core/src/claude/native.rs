@@ -56,7 +56,7 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
     });
     spec.args.extend([
         "--append-system-prompt".into(),
-        "Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into(),
+        "Sitta coordinates this task's crew, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into(),
     ]);
     let index = spec
         .args

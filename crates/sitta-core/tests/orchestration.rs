@@ -83,7 +83,7 @@ impl flow::Host for Host {
                     }) => format!("output:{text}"),
                     ProviderEvent::Codex(_) => "codex".into(),
                     ProviderEvent::Claude(_) => "claude".into(),
-                    ProviderEvent::Gemini(_) => "gemini".into(),
+                    ProviderEvent::Antigravity(_) => "antigravity".into(),
                 };
                 format!("provider:{}:{detail}", attempt.id)
             }
@@ -129,9 +129,9 @@ impl flow::Host for Host {
             },
         ))
     }
-    fn gemini_approval(
+    fn antigravity_approval(
         &mut self,
-        request: &gemini::GeminiApproval,
+        request: &antigravity::AntigravityApproval,
     ) -> Result<Option<codex::ApprovalDecision>> {
         Ok(Some(
             if matches!(
@@ -167,7 +167,7 @@ fn provider(value: Provider) -> flow::Provider {
     match value {
         Provider::Codex => flow::Provider::Codex,
         Provider::Claude => flow::Provider::Claude,
-        Provider::Gemini => flow::Provider::Gemini,
+        Provider::Antigravity => flow::Provider::Antigravity,
     }
 }
 struct Models {
@@ -197,7 +197,7 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
         let caps = match &d {
             support::Discovery::Codex(d) => d.capabilities(),
             support::Discovery::Claude(d) => d.capabilities(),
-            support::Discovery::Gemini(d) => d.capabilities(),
+            support::Discovery::Antigravity(d) => d.capabilities(),
         };
         for cap in &caps {
             policies.push(ModelPolicy {
@@ -243,7 +243,7 @@ fn request(
     note_refs: vec![],
     speed: Default::default(),
         role: role.into(), function: None, model: cap.model.clone(),
-        effort: if which == Provider::Gemini { Effort::ModelDefined } else { Effort::Level("high".into()) },
+        effort: if which == Provider::Antigravity { Effort::ModelDefined } else { Effort::Level("high".into()) },
         purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
     }
 }
@@ -252,8 +252,8 @@ fn start(
     initial: flow::ModelRequest,
     roles: &[flow::ModelRequest],
 ) -> Result<flow::Workflow> {
-    let team = p.store.default_team()?;
-    let mut config = team.config;
+    let crew = p.store.default_crew()?;
+    let mut config = crew.config;
     config.preferences = ExecutionPreferences {
         speed: Default::default(),
         model: Preference::Fixed(initial.model.clone()),
@@ -280,7 +280,7 @@ fn start(
         p.root.path().join("review-roles.json"),
         serde_json::to_vec(&reviews)?,
     )?;
-    let saved = p.store.update_team(team.reference, config)?;
+    let saved = p.store.update_crew(crew.reference, config)?;
     p.pin_fixture_team(saved.reference)?;
     p.store.start_workflow(p.task.id, initial)
 }
@@ -291,7 +291,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         flow::Action::Model { request } => request,
         _ => &flow.source,
     };
-    let team = p.store.execution_snapshot(flow.team).unwrap();
+    let crew = p.store.crew_revision(flow.crew).unwrap();
     let existing = p.store.task_plan(p.task.id).unwrap();
     let review_path = p.root.path().join("review-roles.json");
     let reviews: Vec<String> = if review_path.exists() {
@@ -300,7 +300,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         vec![]
     };
     let plan = existing.is_none().then(|| TaskPlan {
-        responsibilities: team
+        responsibilities: crew
             .config
             .roles
             .iter()
@@ -312,7 +312,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
                 acceptance: "Greeting shape and trimming satisfy the request".into(),
             })
             .collect(),
-        omitted: team
+        omitted: crew
             .config
             .roles
             .iter()
@@ -322,7 +322,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
                 reason: "Not needed for this fixture's scope".into(),
             })
             .collect(),
-        reason: "Fixture responsibilities for the selected team".into(),
+        reason: "Fixture responsibilities for the selected crew".into(),
     });
     let contribution = Some(Assessment {
         summary: "Fixture role inspected its scope".into(),
@@ -534,7 +534,7 @@ fn all_providers_repair_failed_api_checks_and_finish_in_a_git_worktree() -> Resu
         assert_eq!(commands[0].process.as_ref().unwrap().exit_code, Some(1));
         assert_eq!(commands[1].process.as_ref().unwrap().exit_code, Some(0));
         assert_eq!(commands[2].process.as_ref().unwrap().exit_code, Some(0));
-        if writer == Provider::Gemini {
+        if writer == Provider::Antigravity {
             let page = p.store.timeline(p.task.id, None, 200)?;
             let tools = p.store.agent_tools(p.task.id, 0, 20)?;
             assert_eq!(tools.len(), 2);
@@ -750,13 +750,13 @@ fn assessment_completion_rejects_changed_artifacts_and_rolls_back_failed_saves()
 #[test]
 fn completed_decisions_preserve_team_context_and_user_answers() -> Result<()> {
     let mut p = Project::new()?;
-    let team = p.store.default_team()?;
-    let mut config = team.config;
+    let crew = p.store.default_crew()?;
+    let mut config = crew.config;
     config.instructions = "TEAM-CONTEXT-MARKER".into();
     config.roles[0].definition = None;
 
     config.roles[0].instructions = "ROLE-CONTEXT-MARKER".into();
-    let updated = p.store.update_team(team.reference, config)?;
+    let updated = p.store.update_crew(crew.reference, config)?;
     p.pin_fixture_team(updated.reference)?;
     let models = setup(&mut p, &[Provider::Claude])?;
     let first = request(
@@ -2066,10 +2066,10 @@ fn native_continuations_keep_one_connection_and_resume_after_host_checks() -> Re
 /// Provider turns started in the first attempt, read from each fixture's log.
 fn provider_turns(p: &Project, which: Provider) -> Result<usize> {
     Ok(match which {
-        Provider::Gemini => {
+        Provider::Antigravity => {
             let attempt = p.store.report(p.task.id)?.attempts[0].attempt.id;
             usize::try_from(
-                gemini::GeminiAttempt::saved(&p.store, attempt)?
+                antigravity::AntigravityAttempt::saved(&p.store, attempt)?
                     .unwrap()
                     .turns_started,
             )?
@@ -2110,7 +2110,7 @@ fn continuation_plan(
         }
         rows.push(row);
     }
-    let file = if which == Provider::Gemini {
+    let file = if which == Provider::Antigravity {
         "workflow-native.json"
     } else {
         "workflow.json"
@@ -2166,9 +2166,9 @@ fn native_continuation_preserves_owned_cleanup_at_the_handoff() -> Result<()> {
             );
             Ok(Some(codex::ApprovalDecision::Approve))
         }
-        fn gemini_approval(
+        fn antigravity_approval(
             &mut self,
-            _: &gemini::GeminiApproval,
+            _: &antigravity::AntigravityApproval,
         ) -> Result<Option<codex::ApprovalDecision>> {
             Ok(Some(codex::ApprovalDecision::Approve))
         }
@@ -2297,9 +2297,9 @@ fn message_between_native_turns_settles_owned_execution_before_closing() -> Resu
         ) -> Result<Option<codex::ApprovalDecision>> {
             Ok(Some(codex::ApprovalDecision::Approve))
         }
-        fn gemini_approval(
+        fn antigravity_approval(
             &mut self,
-            _: &gemini::GeminiApproval,
+            _: &antigravity::AntigravityApproval,
         ) -> Result<Option<codex::ApprovalDecision>> {
             Ok(Some(codex::ApprovalDecision::Approve))
         }
@@ -2572,9 +2572,9 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), GOOD)?;
         let models = setup(&mut p, &[provider])?;
-        let team = p.store.default_team()?;
-        let mut config = team.config;
-        config.roles.push(ExecutionRole {
+        let crew = p.store.default_crew()?;
+        let mut config = crew.config;
+        config.roles.push(CrewRole {
             requires_computer_use: false,
             conversation: None,
 
@@ -2590,7 +2590,7 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
             execution: ExecutionOverrides::default(),
             functions: vec![],
         });
-        p.store.update_team(team.reference, config)?;
+        p.store.update_crew(crew.reference, config)?;
         let first = request(
             &models.catalog,
             provider,
@@ -3518,9 +3518,9 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
         queued: bool,
     }
     impl flow::Host for QueueMessage {
-        fn gemini_approval(
+        fn antigravity_approval(
             &mut self,
-            _: &gemini::GeminiApproval,
+            _: &antigravity::AntigravityApproval,
         ) -> Result<Option<codex::ApprovalDecision>> {
             Ok(Some(codex::ApprovalDecision::Approve))
         }
@@ -3537,14 +3537,14 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
                 "native_file_result" => matches!(
                     event,
                     flow::Activity::Provider {
-                        event: flow::ProviderEvent::Gemini(gemini::GeminiEvent::Tool(
-                            AgentToolRun {
+                        event: flow::ProviderEvent::Antigravity(
+                            antigravity::AntigravityEvent::Tool(AgentToolRun {
                                 display: None,
                                 status: AgentToolStatus::Completed,
                                 tool: AgentTool::FileChange { .. },
                                 ..
-                            }
-                        )),
+                            })
+                        ),
                         ..
                     }
                 ),
@@ -3571,9 +3571,9 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
     for (provider, boundary) in [
         (Provider::Codex, "initial"),
         (Provider::Claude, "initial"),
-        (Provider::Gemini, "initial"),
+        (Provider::Antigravity, "initial"),
         (Provider::Codex, "continuation"),
-        (Provider::Gemini, "native_file_result"),
+        (Provider::Antigravity, "native_file_result"),
     ] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("api.py"), BAD)?;
@@ -3638,8 +3638,8 @@ fn followup_at_unsent_provider_boundaries_preserves_confirmed_cleanup() -> Resul
                 let state = claude::ClaudeAttempt::saved(&p.store, attempt.id)?.unwrap();
                 (state.turns_started, state.protocol_failed)
             }
-            Provider::Gemini => {
-                let state = gemini::GeminiAttempt::saved(&p.store, attempt.id)?.unwrap();
+            Provider::Antigravity => {
+                let state = antigravity::AntigravityAttempt::saved(&p.store, attempt.id)?.unwrap();
                 (state.turns_started, state.protocol_failed)
             }
         };
@@ -3828,12 +3828,12 @@ fn claude_native_continues_and_resumes_after_host_check_and_database_reopen() ->
 }
 
 #[test]
-fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() -> Result<()> {
+fn antigravity_native_continues_and_resumes_after_host_check_and_database_reopen() -> Result<()> {
     let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Gemini])?;
+    let models = setup(&mut p, &[Provider::Antigravity])?;
     let first = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "orchestrator",
         flow::Purpose::Work,
     );
@@ -3853,8 +3853,8 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
         },
     ))?;
     second.plan = None;
-    p.mode(Provider::Gemini, "workflow")?;
-    let root = p.root.path().join("gemini");
+    p.mode(Provider::Antigravity, "workflow")?;
+    let root = p.root.path().join("antigravity");
     fs::write(
         root.join("workflow-native.json"),
         serde_json::to_vec(&json!([
@@ -3866,7 +3866,8 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 1);
-    let before = gemini::GeminiAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
+    let before =
+        antigravity::AntigravityAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
     assert_eq!(before.turns_started, 2);
     assert!(before.session_digest.is_some());
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
@@ -3879,7 +3880,7 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     fs::remove_file(root.join("workflow-native.json"))?;
     response(
         &p,
-        Provider::Gemini,
+        Provider::Antigravity,
         &decision(
             &p,
             flow::Action::Ask {
@@ -3895,7 +3896,8 @@ fn gemini_native_continues_and_resumes_after_host_check_and_database_reopen() ->
     );
     let report = p.store.report(p.task.id)?;
     assert_eq!(report.attempts.len(), 2);
-    let after = gemini::GeminiAttempt::saved(&p.store, report.attempts[1].attempt.id)?.unwrap();
+    let after =
+        antigravity::AntigravityAttempt::saved(&p.store, report.attempts[1].attempt.id)?.unwrap();
     assert_eq!(before.session_id, after.session_id);
     assert_eq!((after.turns_started, after.reported_turns), (1, 3));
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(300));
@@ -3957,7 +3959,7 @@ fn usage_refusal_waits_for_the_reset_before_any_model_change() -> Result<()> {
         purpose: None,
         model: first.model.clone(),
         role: first.role.clone(),
-        team: None,
+        crew: None,
         selection: Some(ExecutionSelection {
             preferences: ExecutionPreferences::default(),
             effort: first.effort.clone(),
@@ -3968,7 +3970,7 @@ fn usage_refusal_waits_for_the_reset_before_any_model_change() -> Result<()> {
     };
     let error = p
         .store
-        .resolve_team_assignment(p.task.id, bypass, None, &models.catalog)
+        .resolve_crew_assignment(p.task.id, bypass, None, &models.catalog)
         .unwrap_err();
     assert!(error.to_string().contains("usage-limit question"));
 
@@ -4039,7 +4041,7 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
     impl flow::Host for RaiseQuota {
         fn activity(&mut self, event: flow::Activity<'_>) {
             if matches!(event, flow::Activity::Assigned(_)) {
-                fs::write(self.0.join("gemini/mode"), "high").unwrap();
+                fs::write(self.0.join("antigravity/mode"), "high").unwrap();
             }
         }
         fn command_permission(&mut self, _: &CommandRequest) -> Result<Option<CommandPermission>> {
@@ -4053,10 +4055,10 @@ fn quota_rejected_before_launch_remains_an_awaiting_response_chapter() -> Result
         }
     }
     let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Gemini])?;
+    let models = setup(&mut p, &[Provider::Antigravity])?;
     let first = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "orchestrator",
         flow::Purpose::Work,
     );
@@ -4288,7 +4290,7 @@ fn quota_on_continuation_waits_only_after_confirmed_cleanup() -> Result<()> {
 fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admission() -> Result<()>
 {
     let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Codex, Provider::Gemini])?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Antigravity])?;
     let first = request(
         &models.catalog,
         Provider::Codex,
@@ -4296,7 +4298,7 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
         flow::Purpose::Work,
     );
     start(&mut p, first.clone(), &[])?;
-    let snapshot = p.store.execution_snapshot(p.task.team.unwrap())?;
+    let snapshot = p.store.crew_revision(p.task.crew.unwrap())?;
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
@@ -4305,7 +4307,7 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
     let revision = p.store.workflow(p.task.id)?.unwrap().revision;
     let other = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "orchestrator",
         flow::Purpose::Work,
     )
@@ -4373,14 +4375,14 @@ fn explicit_limit_model_change_preserves_snapshot_and_completes_with_fresh_admis
         .is_err());
     assert!(p.store.limit_question(p.task.id)?.is_none());
     p.reopen()?;
-    assert_eq!(p.store.execution_snapshot(p.task.team.unwrap())?, snapshot);
+    assert_eq!(p.store.crew_revision(p.task.crew.unwrap())?, snapshot);
     let changes = p.store.task_model_changes(p.task.id)?;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].previous, first.model);
     assert_eq!(changes[0].model, other);
     response(
         &p,
-        Provider::Gemini,
+        Provider::Antigravity,
         &decision(
             &p,
             flow::Action::Complete {
@@ -4540,7 +4542,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let mut p = Project::new()?;
     let models = setup(
         &mut p,
-        &[Provider::Codex, Provider::Gemini, Provider::Claude],
+        &[Provider::Codex, Provider::Antigravity, Provider::Claude],
     )?;
     let original_model = request(
         &models.catalog,
@@ -4551,7 +4553,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     .model;
     let switched_model = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "unused",
         flow::Purpose::Work,
     )
@@ -4575,7 +4577,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let role = p
         .store
         .update_role(lead.reference, definition, &models.catalog)?;
-    let team = p.store.create_role_team(
+    let crew = p.store.create_crew_from_roles(
         "Inherited",
         &[RoleBinding {
             role: role.reference,
@@ -4584,10 +4586,10 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         Some(role.reference.id),
         &models.catalog,
     )?;
-    p.pin_fixture_team(team.reference)?;
+    p.pin_fixture_team(crew.reference)?;
     let first = flow::ModelRequest::configured(
-        &team,
-        &team.config.roles[0].id,
+        &crew,
+        &crew.config.roles[0].id,
         None,
         "Inspect the fixture",
         "User request",
@@ -4610,7 +4612,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         question.model
     );
     assert_eq!(p.store.workflow(p.task.id)?.unwrap().revision, revision);
-    assert_eq!(p.store.task_execution_snapshot(p.task.id)?, team);
+    assert_eq!(p.store.task_crew_revision(p.task.id)?, crew);
     p.store.answer_limit(
         p.task.id,
         revision,
@@ -4622,7 +4624,7 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     let change = serde_json::to_value(p.store.task_model_changes(p.task.id)?)?;
     response(
         &p,
-        Provider::Gemini,
+        Provider::Antigravity,
         &decision(
             &p,
             flow::Action::Complete {
@@ -4645,16 +4647,16 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     );
     let next_workspace = p.root.path().join("future-role-work");
     fs::create_dir(&next_workspace)?;
-    let future = p.store.create_task_with_team(
+    let future = p.store.create_task_with_saved_crew(
         "Use updated role",
         &next_workspace,
-        Some(team.reference.id),
+        Some(crew.reference.id),
     )?;
     assert_eq!(
         p.store
-            .task_execution_snapshot(future.id)?
+            .task_crew_revision(future.id)?
             .config
-            .configured_execution(&team.config.roles[0].id, None)?
+            .configured_execution(&crew.config.roles[0].id, None)?
             .0,
         future_model
     );
@@ -4664,12 +4666,12 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
         .update_role(updated.reference, definition, &models.catalog)?;
     p.reopen()?;
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert_eq!(p.store.execution_snapshot(team.reference)?, team);
+    assert_eq!(p.store.crew_revision(crew.reference)?, crew);
     assert_eq!(
         p.store
-            .task_execution_snapshot(p.task.id)?
+            .task_crew_revision(p.task.id)?
             .config
-            .configured_execution(&team.config.roles[0].id, None)?
+            .configured_execution(&crew.config.roles[0].id, None)?
             .0,
         switched_model
     );
@@ -4679,9 +4681,9 @@ fn role_model_edits_preserve_pending_limits_task_switches_and_completed_snapshot
     );
     assert_eq!(
         p.store
-            .task_execution_snapshot(future.id)?
+            .task_crew_revision(future.id)?
             .config
-            .configured_execution(&team.config.roles[0].id, None)?
+            .configured_execution(&crew.config.roles[0].id, None)?
             .0,
         future_model
     );
@@ -4700,7 +4702,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
         flow::Purpose::Work,
     );
     start(&mut p, first.clone(), &[])?;
-    let pinned = p.store.execution_snapshot(p.task.team.unwrap())?;
+    let pinned = p.store.crew_revision(p.task.crew.unwrap())?;
     p.mode(Provider::Codex, "quota-high")?;
     assert!(matches!(
         models.advance(&mut p, &mut Host::new())?,
@@ -4753,7 +4755,7 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
         .unwrap()
         .confirmed());
     assert_eq!(serde_json::to_value(&models.policy)?, original_policy);
-    assert_eq!(p.store.execution_snapshot(p.task.team.unwrap())?, pinned);
+    assert_eq!(p.store.crew_revision(p.task.crew.unwrap())?, pinned);
     Ok(())
 }
 

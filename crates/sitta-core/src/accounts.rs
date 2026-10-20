@@ -32,7 +32,7 @@ fn matches(model: &ModelId, provider: &str, account: &str) -> bool {
     model.provider == provider && model.account == account
 }
 
-impl ExecutionConfig {
+impl CrewConfig {
     /// Effective choices, including legacy functions and task-local switches.
     pub fn selected_models(&self) -> Result<Vec<ModelId>> {
         let mut models = Vec::new();
@@ -108,11 +108,7 @@ pub(crate) fn account_label(db: &Connection, model: &ModelId) -> Result<Option<S
         .optional()?)
 }
 
-pub(crate) fn capture_labels(
-    db: &Connection,
-    task_id: i64,
-    config: &ExecutionConfig,
-) -> Result<()> {
+pub(crate) fn capture_labels(db: &Connection, task_id: i64, config: &CrewConfig) -> Result<()> {
     for model in config.selected_models()? {
         db.execute("INSERT OR IGNORE INTO task_account_labels SELECT ?1,provider,account,product,label FROM account_labels WHERE provider=?2 AND account=?3 AND product=?4", params![task_id, model.provider, model.account, model.product])?;
     }
@@ -214,7 +210,7 @@ impl Store {
             )?;
             revisions.push(role);
         }
-        crate::roles::refresh_role_teams(&tx, &revisions)?;
+        crate::roles::refresh_role_crews(&tx, &revisions)?;
         // Provider snapshots are current account evidence, not attempt history.
         let snapshot_provider = if provider == "google" {
             "google:antigravity-cli"

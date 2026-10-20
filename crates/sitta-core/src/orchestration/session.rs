@@ -189,7 +189,7 @@ impl Session {
     }
     pub fn can_continue(&self) -> bool {
         match &self.run {
-            NativeSession::Gemini(run) => run.native_turn_quiet(),
+            NativeSession::Antigravity(run) => run.native_turn_quiet(),
             _ => true,
         }
     }

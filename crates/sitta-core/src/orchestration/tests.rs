@@ -1,16 +1,16 @@
 use super::*;
 use tempfile::TempDir;
 
-fn parse_action(action: serde_json::Value, team: &ExecutionSnapshot) -> Result<Decision> {
+fn parse_action(action: serde_json::Value, crew: &CrewRevision) -> Result<Decision> {
     Decision::parse(
         &json!({"progress":Progress::default(),"action":action}).to_string(),
-        team,
+        crew,
     )
 }
 
 #[test]
 fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Result<()> {
-    let mut config = ExecutionConfig::new("Proposals")?;
+    let mut config = CrewConfig::new("Proposals")?;
     config.preferences = ExecutionPreferences {
         speed: Default::default(),
         model: Preference::Fixed(ModelId {
@@ -21,15 +21,15 @@ fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Resu
         }),
         effort: Preference::Fixed("high".into()),
     };
-    let team = ExecutionSnapshot {
-        reference: ExecutionRef { id: 1, revision: 1 },
+    let crew = CrewRevision {
+        reference: CrewRef { id: 1, revision: 1 },
         config,
     };
     let work = json!({"role":"implementation","function":null,"purpose":"work","instructions":"Repair the failure","reason":"Failed check"});
     let review = json!({"role":"verification","purpose":"review","instructions":"Inspect independently","reason":"Verify repair"});
     let action = json!({"kind":"check","commands":[{"program":"/usr/bin/true","args":[],"directory":"."}],
         "on_failure":work,"on_success":review});
-    let decision = parse_action(action.clone(), &team)?;
+    let decision = parse_action(action.clone(), &crew)?;
     let Action::Check {
         on_failure,
         on_success,
@@ -47,14 +47,14 @@ fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Resu
     let reopened: Decision = serde_json::from_value(saved.clone())?;
     assert_eq!(serde_json::to_value(reopened)?, saved);
     assert_eq!(
-        serde_json::to_value(Decision::parse(&saved.to_string(), &team)?)?,
+        serde_json::to_value(Decision::parse(&saved.to_string(), &crew)?)?,
         saved
     );
     // Purpose remains a per-call model choice even for resumed legacy replies.
     for purpose in [Purpose::Work, Purpose::ReadOnly, Purpose::Review] {
         for mut proposal in [action.clone(), saved["action"].clone()] {
             proposal["on_success"]["purpose"] = serde_json::to_value(purpose)?;
-            let Action::Check { on_success, .. } = parse_action(proposal, &team)?.action else {
+            let Action::Check { on_success, .. } = parse_action(proposal, &crew)?.action else {
                 unreachable!()
             };
             assert_eq!(on_success.unwrap().purpose, purpose);
@@ -65,11 +65,11 @@ fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Resu
         .as_object_mut()
         .unwrap()
         .remove("purpose");
-    assert!(parse_action(missing, &team).unwrap_err().is::<Rejected>());
+    assert!(parse_action(missing, &crew).unwrap_err().is::<Rejected>());
     let mut optional = action.clone();
     optional.as_object_mut().unwrap().remove("on_success");
     assert!(matches!(
-        parse_action(optional, &team)?.action,
+        parse_action(optional, &crew)?.action,
         Action::Check {
             on_success: None,
             ..
@@ -86,33 +86,33 @@ fn role_proposals_resolve_check_branches_and_validate_legacy_execution() -> Resu
         ] {
             let mut legacy = saved.clone();
             legacy["action"][slot][field] = value.clone();
-            let error = Decision::parse(&legacy.to_string(), &team).unwrap_err();
+            let error = Decision::parse(&legacy.to_string(), &crew).unwrap_err();
             assert!(
                 !error.is::<Rejected>(),
                 "execution drift must not trigger content repair"
             );
             let mut partial = action.clone();
             partial[slot][field] = value;
-            assert!(parse_action(partial, &team).is_err());
+            assert!(parse_action(partial, &crew).is_err());
         }
         let mut unknown = action.clone();
-        unknown[slot]["role"] = json!("outside-team");
-        assert!(parse_action(unknown, &team).is_err());
+        unknown[slot]["role"] = json!("outside-crew");
+        assert!(parse_action(unknown, &crew).is_err());
         let mut disabled = action.clone();
         disabled[slot]["function"] = json!("disabled");
-        assert!(parse_action(disabled, &team).is_err());
+        assert!(parse_action(disabled, &crew).is_err());
     }
     for field in ["fallback", "alternatives", "writes_workspace"] {
         let mut invalid = work.clone();
         invalid[field] = json!(true);
-        assert!(parse_action(json!({"kind":"model","request":invalid}), &team).is_err());
+        assert!(parse_action(json!({"kind":"model","request":invalid}), &crew).is_err());
     }
     Ok(())
 }
 
 #[test]
 fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<()> {
-    let mut config = ExecutionConfig::new("Prompt team")?;
+    let mut config = CrewConfig::new("Prompt crew")?;
     let model = ModelId {
         provider: "fixture".into(),
         account: "local".into(),
@@ -127,7 +127,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
     config.roles[1].required = true;
     config.roles[1].execution.effort = Some(Preference::Fixed("high".into()));
     config.functions = vec![
-        ExecutionFunction {
+        CrewFunction {
             id: "inspect".into(),
             name: "Inspect".into(),
             instructions: "Inspect independently and retain limitations.".into(),
@@ -140,7 +140,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
                 effort: None,
             }),
         },
-        ExecutionFunction {
+        CrewFunction {
             id: "local".into(),
             name: "Local".into(),
             instructions: "No model call or permission grant.".into(),
@@ -160,35 +160,35 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
             effort: Preference::Fixed("medium".into()),
         },
     );
-    let team = ExecutionSnapshot {
-        reference: ExecutionRef {
+    let crew = CrewRevision {
+        reference: CrewRef {
             id: 42,
             revision: 3,
         },
         config,
     };
-    let context = prompt_team(&team);
-    assert_eq!(context["instructions"], team.config.instructions);
+    let context = prompt_crew(&crew);
+    assert_eq!(context["instructions"], crew.config.instructions);
     assert_eq!(context["orchestrator"], "orchestrator");
-    for (index, role) in team.config.roles.iter().enumerate() {
+    for (index, role) in crew.config.roles.iter().enumerate() {
         let projected = &context["roles"][index];
         assert_eq!(projected["id"], role.id);
         assert_eq!(projected["instructions"], role.instructions);
         assert_eq!(projected["required"], role.required);
         for function in std::iter::once(None).chain(role.functions.iter().filter_map(|id| {
-            team.config
+            crew.config
                 .functions
                 .iter()
                 .find(|f| &f.id == id)
                 .filter(|f| f.execution.is_some())
                 .map(|_| Some(id.as_str()))
         })) {
-            let expected = ModelRequest::configured(&team, &role.id, function, "work", "test")?;
+            let expected = ModelRequest::configured(&crew, &role.id, function, "work", "test")?;
             let decision = parse_action(
                 json!({"kind":"model","request":{
                     "role":role.id,"function":function,"purpose":expected.purpose,"instructions":"work","reason":"test"
                 }}),
-                &team,
+                &crew,
             )?;
             let Action::Model { request } = decision.action else {
                 unreachable!()
@@ -200,7 +200,7 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
         }
     }
     assert!(context["roles"][1]["functions"][1]["unavailable"].is_string());
-    for (index, function) in team.config.functions.iter().enumerate() {
+    for (index, function) in crew.config.functions.iter().enumerate() {
         assert_eq!(
             context["functions"][index]["instructions"],
             function.instructions
@@ -214,10 +214,10 @@ fn role_proposals_preserve_instructions_and_resolve_saved_execution() -> Result<
 
 #[test]
 fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() -> Result<()> {
-    let mut config = ExecutionConfig::new("Legacy team")?;
+    let mut config = CrewConfig::new("Legacy crew")?;
     config.roles[0].required = true;
     config.roles[0].functions = vec!["legacy".into()];
-    config.functions = vec![ExecutionFunction {
+    config.functions = vec![CrewFunction {
         id: "legacy".into(),
         name: "Legacy function".into(),
         instructions: "Configured function".into(),
@@ -232,14 +232,14 @@ fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() ->
             effort: Some(Preference::Fixed(Effort::ModelDefined)),
         }),
     }];
-    let mut team = ExecutionSnapshot {
-        reference: ExecutionRef { id: 1, revision: 1 },
+    let mut crew = CrewRevision {
+        reference: CrewRef { id: 1, revision: 1 },
         config,
     };
-    let context = prompt_team(&team);
+    let context = prompt_crew(&crew);
     assert_eq!(
         context["roles"].as_array().unwrap().len(),
-        team.config.roles.len()
+        crew.config.roles.len()
     );
     assert_eq!(context["roles"][0]["required"], true);
     assert!(context["roles"][0]["unavailable"].is_string());
@@ -247,18 +247,18 @@ fn prompt_team_keeps_unconfigured_roles_visible_without_inventing_execution() ->
     let action = json!({"kind":"model","request":{
         "role":"orchestrator","function":"legacy","purpose":"work","instructions":"work","reason":"test"
     }});
-    let Action::Model { request } = parse_action(action.clone(), &team)?.action else {
+    let Action::Model { request } = parse_action(action.clone(), &crew)?.action else {
         unreachable!()
     };
     assert_eq!(request.model.model, "configured");
     assert_eq!(request.effort, Effort::ModelDefined);
     let mut primary = action.clone();
     primary["request"]["function"] = serde_json::Value::Null;
-    assert!(parse_action(primary, &team).is_err());
-    team.config.roles[0].effort_requires_selection = true;
-    let blocked = prompt_team(&team);
+    assert!(parse_action(primary, &crew).is_err());
+    crew.config.roles[0].effort_requires_selection = true;
+    let blocked = prompt_crew(&crew);
     assert!(blocked["roles"][0]["functions"][0]["unavailable"].is_string());
-    assert!(parse_action(action, &team).is_err());
+    assert!(parse_action(action, &crew).is_err());
     Ok(())
 }
 
@@ -272,7 +272,7 @@ fn finish_fixture_model(
     store.claim_workflow(flow)?;
     let attempt = store.start_attempt_in_workflow(
         flow.task_id,
-        request.assignment(flow.team),
+        request.assignment(flow.crew),
         &Policy {
             account_credits: Default::default(),
             revision: "fixture".into(),
@@ -351,8 +351,8 @@ impl CompletedCheck {
             instructions: "inspect then verify current files".into(),
             reason: "storage fixture".into(),
         };
-        let team = store.default_team()?;
-        let mut config = team.config;
+        let crew = store.default_crew()?;
+        let mut config = crew.config;
         config.preferences = ExecutionPreferences {
             speed: Default::default(),
             model: Preference::Fixed(request.model.clone()),
@@ -361,8 +361,8 @@ impl CompletedCheck {
         config.roles[0].definition = None;
 
         config.roles[0].execution = ExecutionOverrides::default();
-        let configured = store.update_team(team.reference, config)?;
-        let task = store.create_task_with_team(
+        let configured = store.update_crew(crew.reference, config)?;
+        let task = store.create_task_with_saved_crew(
             &task.request,
             &task.workspace,
             Some(configured.reference.id),
@@ -1072,7 +1072,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
             unreachable!()
         };
         assert_eq!(request.purpose, Purpose::Work);
-        assert!(request.assignment(f.flow.team).writes_workspace);
+        assert!(request.assignment(f.flow.crew).writes_workspace);
         let (input_command, _) = f.store.last_workflow_command(id)?;
         let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
         assert_eq!(serde_json::to_value(f.store.task_plan(id)?)?, proof);
@@ -1220,9 +1220,9 @@ fn explicit_replan_of_a_historical_completed_followup_starts_new_work() -> Resul
     f.store
         .send_message(id, "followup", "Extend the completed result")?;
     f.store.apply_pending_messages(&mut f.flow)?;
-    let team = f.store.task_execution_snapshot(id)?;
+    let crew = f.store.task_crew_revision(id)?;
     let work = ModelRequest::configured(
-        &team,
+        &crew,
         "orchestrator",
         None,
         "extend the result",
@@ -1405,7 +1405,7 @@ mod shared_notes;
 
 #[test]
 fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
-    let mut config = ExecutionConfig::starter("All roles".into(), true)?;
+    let mut config = CrewConfig::starter("All roles".into(), true)?;
     assert_eq!(config.roles.len(), 7);
     assert!(config.roles.iter().all(|role| !role.requires_computer_use));
     // Existing saved crews can still contain a Computer Use role.
@@ -1428,11 +1428,11 @@ fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
             account: "fixture".into(),
             model: "configured".into(),
         });
-        let team = ExecutionSnapshot {
-            reference: ExecutionRef { id: 1, revision: 1 },
+        let crew = CrewRevision {
+            reference: CrewRef { id: 1, revision: 1 },
             config: config.clone(),
         };
-        let context = prompt_team(&team);
+        let context = prompt_crew(&crew);
         assert!(context["roles"][4]["unavailable"]
             .as_str()
             .unwrap()
@@ -1441,7 +1441,7 @@ fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
         for purpose in ["work", "read_only", "review"] {
             let action = json!({"kind":"model","request":{"role":"computer_use", "function":null,
                 "purpose":purpose,"instructions":"Check the running app","reason":"Needs the screen"}});
-            assert!(parse_action(action, &team)
+            assert!(parse_action(action, &crew)
                 .unwrap_err()
                 .to_string()
                 .contains("Computer Use"));
@@ -1454,26 +1454,26 @@ fn computer_use_is_visible_to_lead_but_cannot_be_dispatched() -> Result<()> {
 fn next_instruction_does_not_repair_malformed_metadata_or_accept_worker_suggestions() -> Result<()>
 {
     let f = CompletedCheck::new()?;
-    let team = f.store.task_execution_snapshot(f.flow.task_id)?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
     for value in [
         json!(false),
         json!({"execute":"anything"}),
         json!(["suggestion"]),
         json!(" \n\t"),
     ] {
-        let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":value}).to_string(), &team)?;
+        let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":value}).to_string(), &crew)?;
         assert!(decision.next_instruction.is_none());
     }
-    let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":"  제안\u{2028}한 줄\u{0000}  "}).to_string(), &team)?;
+    let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "next_instruction":"  제안\u{2028}한 줄\u{0000}  "}).to_string(), &crew)?;
     assert_eq!(decision.next_instruction.as_deref(), Some("제안 한 줄"));
     let mut flow = f.flow.clone();
-    flow.source.role = team.config.orchestrator.clone().unwrap();
+    flow.source.role = crew.config.orchestrator.clone().unwrap();
     assert_eq!(
-        conversation::suggestion(&team, &flow, &decision).as_deref(),
+        conversation::suggestion(&crew, &flow, &decision).as_deref(),
         Some("제안 한 줄")
     );
     flow.source.role = "worker".into();
-    assert!(conversation::suggestion(&team, &flow, &decision).is_none());
+    assert!(conversation::suggestion(&crew, &flow, &decision).is_none());
     Ok(())
 }
 
@@ -1549,15 +1549,15 @@ fn applied_unsent_edits_invalidate_dispatch_and_requeue_latest_text() -> Result<
 
 #[test]
 fn question_options_decode_old_decisions_and_preserve_model_recommendations() -> Result<()> {
-    let team = ExecutionSnapshot {
-        reference: ExecutionRef { id: 1, revision: 1 },
-        config: ExecutionConfig::new("Question contract")?,
+    let crew = CrewRevision {
+        reference: CrewRef { id: 1, revision: 1 },
+        config: CrewConfig::new("Question contract")?,
     };
     for action in [
         json!({"kind":"ask","question":"어떻게 진행할까요?"}),
         json!({"kind":"ask","question":"어떻게 진행할까요?","options":[]}),
     ] {
-        let decision = parse_action(action.clone(), &team)?;
+        let decision = parse_action(action.clone(), &crew)?;
         assert!(matches!(decision.action, Action::Ask { ref options, .. } if options.is_empty()));
         let saved: Action = serde_json::from_value(action)?;
         assert!(matches!(saved, Action::Ask { options, .. } if options.is_empty()));
@@ -1574,7 +1574,7 @@ fn question_options_decode_old_decisions_and_preserve_model_recommendations() ->
                 .collect();
             let decision = parse_action(
                 json!({"kind":"ask","question":"어떻게 진행할까요?","options":options}),
-                &team,
+                &crew,
             )?;
             let Action::Ask { question, options } = &decision.action else {
                 unreachable!()
@@ -1607,7 +1607,7 @@ fn question_options_decode_old_decisions_and_preserve_model_recommendations() ->
     let other = json!({"label":"Revise","description":"Update the current result."});
     let decision = parse_action(
         json!({"kind":"ask","question":"Next?","options":[option, other]}),
-        &team,
+        &crew,
     )?;
     assert!(
         matches!(decision.action, Action::Ask { options, .. } if options.iter().all(|o| !o.recommended))
@@ -1630,7 +1630,7 @@ fn question_options_decode_old_decisions_and_preserve_model_recommendations() ->
     ] {
         assert!(parse_action(
             json!({"kind":"ask","question":"Next?","options":options}),
-            &team
+            &crew
         )
         .unwrap_err()
         .is::<Rejected>());

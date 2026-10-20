@@ -10,8 +10,8 @@ fn start(p: &Project, base: &str) -> GitStart {
         .unwrap()
 }
 fn create(p: &mut Project, start: &GitStart, control: &GitCreationControl) -> Result<Task> {
-    let crew = CrewSelection::Team {
-        team: p.store.default_team()?.reference,
+    let crew = CrewSelection::Saved {
+        crew: p.store.default_crew()?.reference,
     };
     p.store
         .create_git_task_controlled("separate work", &p.source, start, &crew, control)

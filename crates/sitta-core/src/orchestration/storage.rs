@@ -46,8 +46,8 @@ fn decision_boundary(
         "model decision belongs to another workflow dispatch"
     );
     ensure!(
-        task.team == Some(flow.team),
-        "team changed during model execution"
+        task.crew == Some(flow.crew),
+        "crew changed during model execution"
     );
     let current_command: Option<i64> = db.query_row(
         "SELECT max(id) FROM commands WHERE task_id=?1",
@@ -74,25 +74,25 @@ fn decision_boundary(
 }
 
 // Older workflows did not retain their bootstrap request across role handoffs.
-// Recover only the binding actually admitted for this pinned team; historical
+// Recover only the binding actually admitted for this pinned crew; historical
 // attempts do not contain the model's alternative ordering, so never invent it.
 fn previous_orchestration_request(
     db: &rusqlite::Connection,
     task_id: i64,
-    team: &ExecutionSnapshot,
+    crew: &CrewRevision,
     role: &str,
 ) -> Result<Option<ModelRequest>> {
     let mut query = db.prepare("SELECT data FROM attempts WHERE task_id=?1 ORDER BY id DESC")?;
     for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
         let attempt: Attempt = decode(data?)?;
         let assignment = attempt.assignment;
-        let Some(binding) = assignment.team else {
+        let Some(binding) = assignment.crew else {
             continue;
         };
-        if binding.team != team.reference || assignment.role != role {
+        if binding.crew != crew.reference || assignment.role != role {
             continue;
         }
-        let (_, effort) = team
+        let (_, effort) = crew
             .config
             .configured_execution(role, binding.function.as_deref())?;
         return Ok(Some(ModelRequest {
@@ -146,16 +146,16 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
 
 fn lead_request(
     db: &rusqlite::Connection,
-    team: &ExecutionSnapshot,
+    crew: &CrewRevision,
     flow: &Workflow,
     instructions: &str,
 ) -> Result<ModelRequest> {
-    let lead = team
+    let lead = crew
         .config
         .orchestrator
         .as_deref()
         .context("a task requires a lead")?;
-    let previous = if flow.team == team.reference {
+    let previous = if flow.crew == crew.reference {
         let saved = flow
             .orchestration_request
             .as_ref()
@@ -163,13 +163,13 @@ fn lead_request(
         let source = (flow.source.role == lead).then_some(&flow.source);
         match saved.or(source) {
             Some(request) => Some(request.clone()),
-            None => previous_orchestration_request(db, flow.task_id, team, lead)?,
+            None => previous_orchestration_request(db, flow.task_id, crew, lead)?,
         }
     } else {
         None
     };
     let mut request = ModelRequest::configured(
-        team,
+        crew,
         lead,
         previous.as_ref().and_then(|r| r.function.as_deref()),
         instructions,
@@ -178,7 +178,7 @@ fn lead_request(
     if let Some(previous) = previous.filter(|r| r.purpose != Purpose::FollowUp) {
         request.purpose = previous.purpose;
     }
-    request.validate(team)?;
+    request.validate(crew)?;
     Ok(request)
 }
 
@@ -260,23 +260,23 @@ impl Store {
         read(&self.db, task_id)
     }
 
-    /// Start on the selected team's orchestration role. This stores a supported
+    /// Start on the selected crew's orchestration role. This stores a supported
     /// host bootstrap choice; it does not invent a model or call one to choose it.
     pub fn start_workflow(&mut self, task_id: i64, bootstrap: ModelRequest) -> Result<Workflow> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, task_id)?;
-        let team = crate::teams::revision(
+        let crew = crate::crews::revision(
             &tx,
-            task.team
-                .context("select a team before starting orchestration")?,
+            task.crew
+                .context("select a crew before starting orchestration")?,
         )?;
         ensure!(
-            team.config.orchestrator.as_deref() == Some(bootstrap.role.as_str()),
-            "bootstrap must use the team's configured orchestration role"
+            crew.config.orchestrator.as_deref() == Some(bootstrap.role.as_str()),
+            "bootstrap must use the crew's configured orchestration role"
         );
-        bootstrap.validate(&team)?;
+        bootstrap.validate(&crew)?;
         let saved = match latest_checkpoint(&tx, task_id)? {
             Some(saved) => saved,
             None => checkpoint(&tx, &task, None, Progress::default())?,
@@ -286,7 +286,7 @@ impl Store {
             conversation_question: None,
             task_id,
             revision: 1,
-            team: team.reference,
+            crew: crew.reference,
             checkpoint: Some(saved.id),
             action: Action::Model {
                 request: bootstrap.clone(),
@@ -308,7 +308,7 @@ impl Store {
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
             params![task_id, encode(&value)?],
         )?;
-        audit(&tx, task_id, None, "orchestration_started", &value.team)?;
+        audit(&tx, task_id, None, "orchestration_started", &value.crew)?;
         tx.commit()?;
         Ok(value)
     }
@@ -338,8 +338,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, flow.task_id)?;
         ensure!(
-            task.team == Some(flow.team),
-            "team changed; explicitly replan before continuing"
+            task.crew == Some(flow.crew),
+            "crew changed; explicitly replan before continuing"
         );
         ensure!(
             latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
@@ -364,8 +364,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, flow.task_id)?;
         ensure!(
-            task.team == Some(flow.team),
-            "team changed during orchestration"
+            task.crew == Some(flow.crew),
+            "crew changed during orchestration"
         );
         let saved = latest_checkpoint(&tx, task.id)?;
         let previous = read(&tx, task.id)?.context("workflow disappeared")?;
@@ -447,8 +447,8 @@ impl Store {
             )
         );
         let mut result_feedback = None;
-        let team = crate::limits::effective_execution(&tx, task.id)?;
-        let lead = team
+        let crew = crate::limits::effective_execution(&tx, task.id)?;
+        let lead = crew
             .config
             .orchestrator
             .as_deref()
@@ -457,7 +457,7 @@ impl Store {
         if owner.assignment.role != lead {
             let return_to_lead = lead_request(
                 &tx,
-                &team,
+                &crew,
                 flow,
                 "Inspect the delegated result against its assigned scope and acceptance criteria, actual artifacts and recorded checks. Decide whether to request a focused repair, assign remaining work, ask the user or finish. Preserve valid evidence and the existing plan unless requirements change.",
             )?;
@@ -529,7 +529,7 @@ impl Store {
             }
         }
         let mut next = flow.clone();
-        if team.config.orchestrator.as_deref() == Some(flow.source.role.as_str()) {
+        if crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str()) {
             next.orchestration_request = Some(flow.source.clone());
         }
         next.completed_followup = None;
@@ -541,7 +541,7 @@ impl Store {
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
-        next.next_instruction = super::conversation::suggestion(&team, &next, &decision);
+        next.next_instruction = super::conversation::suggestion(&crew, &next, &decision);
         next.action = decision.action.clone();
         next.consumed_user_message = flow.user_message;
         if decision.response.is_some() {
@@ -553,7 +553,7 @@ impl Store {
         next.verification = None;
         next.checkpoint = Some(saved.id);
         let response_pending =
-            super::conversation::queue(&team, &mut next, &decision, attempt_id, false)?;
+            super::conversation::queue(&crew, &mut next, &decision, attempt_id, false)?;
         update(&tx, &mut next)?;
         crate::timeline::audit(
             &tx,
@@ -600,7 +600,7 @@ impl Store {
         ensure!(
             owner
                 .assignment
-                .same_execution(&flow.source.assignment(flow.team)),
+                .same_execution(&flow.source.assignment(flow.crew)),
             "response repair changed the admitted execution"
         );
         let request = flow.source.clone();
@@ -655,7 +655,7 @@ impl Store {
         let owner = attempt(&tx, attempt_id)?;
         owns_lease(&tx, &owner)?;
         ensure!(
-            task.state == TaskState::Running && task.team == Some(flow.team),
+            task.state == TaskState::Running && task.crew == Some(flow.crew),
             "task cannot continue its native session"
         );
         let previous = read(&tx, task.id)?.context("workflow disappeared")?;
@@ -686,7 +686,7 @@ impl Store {
         ensure!(
             owner
                 .assignment
-                .same_execution(&request.assignment(flow.team)),
+                .same_execution(&request.assignment(flow.crew)),
             "native continuation changed execution settings"
         );
         crate::task_plan::continue_plan(&tx, &task, &owner, decision.plan.as_ref())?;
@@ -734,7 +734,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, flow.task_id)?;
-        ensure!(task.team == Some(flow.team), "team changed during checks");
+        ensure!(task.crew == Some(flow.crew), "crew changed during checks");
         let saved = latest_checkpoint(&tx, task.id)?.context("missing check checkpoint")?;
         check_workflow_boundary(
             &tx,
@@ -779,8 +779,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, flow.task_id)?;
         ensure!(
-            task.team == Some(flow.team),
-            "team changed during orchestration"
+            task.crew == Some(flow.crew),
+            "crew changed during orchestration"
         );
         let saved = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
         check_workflow_boundary(
@@ -846,22 +846,22 @@ impl Store {
             "answer the limit question before replanning"
         );
         let task = writable(&tx, task_id)?;
-        let team = crate::limits::effective_execution(&tx, task.id)?;
-        request.validate(&team)?;
+        let crew = crate::limits::effective_execution(&tx, task.id)?;
+        request.validate(&crew)?;
         let mut flow =
             read(&tx, task_id)?.context("task orchestration has not been initialized")?;
-        if flow.team != team.reference {
+        if flow.crew != crew.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task_id])?;
             flow.orchestration_request = None;
         }
-        if team.config.orchestrator.as_deref() == Some(request.role.as_str()) {
+        if crew.config.orchestrator.as_deref() == Some(request.role.as_str()) {
             flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
         flow.pending_conversation = None;
         flow.conversation_question = None;
         flow.decision_repair = None;
-        flow.team = team.reference;
+        flow.crew = crew.reference;
         flow.checkpoint = latest_checkpoint(&tx, task_id)?.map(|c| c.id);
         flow.source = request.clone();
         flow.action = Action::Model { request };
@@ -917,11 +917,11 @@ impl Store {
             task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
             "files changed outside the saved work; reconcile before applying messages"
         );
-        let team = crate::limits::effective_execution(&tx, task.id)?;
+        let crew = crate::limits::effective_execution(&tx, task.id)?;
         let instructions = "Incorporate the new user messages into this task. Use the saved work and actual results, decide how the new intent changes the remaining scope, and continue the appropriate responsibilities. Do not repeat completed actions on assumption.";
         let reason = "The user sent a follow-up message";
-        let mut request = lead_request(&tx, &team, flow, instructions)?;
-        let completion = if flow.team == team.reference {
+        let mut request = lead_request(&tx, &crew, flow, instructions)?;
+        let completion = if flow.crew == crew.reference {
             flow.completed_followup.or_else(|| {
                 (task.state == TaskState::Completed)
                     .then_some(flow.verification)
@@ -933,7 +933,7 @@ impl Store {
         request.purpose = Purpose::Work;
         request.instructions = instructions.into();
         request.reason = reason.into();
-        request.validate(&team)?;
+        request.validate(&crew)?;
         let last: i64 = tx.query_row(
             "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending'",
             [task.id],
@@ -943,7 +943,7 @@ impl Store {
         next.pending_conversation = None;
         next.conversation_question = None;
         next.decision_repair = None;
-        next.team = team.reference;
+        next.crew = crew.reference;
         next.checkpoint = Some(saved.id);
         next.feedback = match &flow.action {
             Action::Ask { .. } => format!("The preceding question was: {}. Interpret the user's new messages in that context; they may answer it or change the request.", serde_json::to_string(&flow.action)?),
@@ -957,7 +957,7 @@ impl Store {
         next.verification = completion;
         // Re-editing an older applied message must not hide newer unsent input.
         next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
-        if flow.team != team.reference {
+        if flow.crew != crew.reference {
             tx.execute("DELETE FROM task_plans WHERE task_id=?1", [task.id])?;
         }
         if completion.is_none() {
@@ -1016,8 +1016,8 @@ impl Store {
             "task is not awaiting an answer"
         );
         ensure!(
-            task.team == Some(flow.team),
-            "team changed; explicitly replan"
+            task.crew == Some(flow.crew),
+            "crew changed; explicitly replan"
         );
         flow.feedback = format!(
             "Question: {}\nUser answer: {answer}",

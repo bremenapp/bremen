@@ -53,10 +53,10 @@ impl TaskRuntime {
         ids.dedup();
         let belongs = |model: &ModelId| model.provider == provider && model.account == account;
         for id in ids {
-            let uses_team = self.store.task(id)?.team.is_some()
+            let uses_team = self.store.task(id)?.crew.is_some()
                 && self
                     .store
-                    .task_execution_snapshot(id)?
+                    .task_crew_revision(id)?
                     .config
                     .selected_models()?
                     .iter()

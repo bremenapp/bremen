@@ -17,12 +17,12 @@ pub(crate) fn preserves_completion(
     let Action::Model { request } = &flow.action else {
         return Ok(false);
     };
-    let team = crate::limits::effective_execution(db, task_id)?;
-    request.validate(&team)?;
+    let crew = crate::limits::effective_execution(db, task_id)?;
+    request.validate(&crew)?;
     ensure!(
         boundary.is_some_and(|b| b.revision == flow.revision && b.checkpoint == flow.checkpoint)
-            && team.config.orchestrator.as_deref() == Some(request.role.as_str())
-            && request.assignment(flow.team).same_execution(assignment),
+            && crew.config.orchestrator.as_deref() == Some(request.role.as_str())
+            && request.assignment(flow.crew).same_execution(assignment),
         "completed follow-up must use its saved lead request"
     );
     Ok(true)
@@ -107,10 +107,10 @@ pub(super) fn accept(
     next.feedback.clear();
     next.decision_repair = None;
     next.checkpoint = Some(saved.id);
-    let team = crate::limits::effective_execution(&tx, task.id)?;
-    next.next_instruction = super::conversation::suggestion(&team, &next, &decision);
+    let crew = crate::limits::effective_execution(&tx, task.id)?;
+    next.next_instruction = super::conversation::suggestion(&crew, &next, &decision);
     let response_pending = super::conversation::queue(
-        &team,
+        &crew,
         &mut next,
         &decision,
         attempt_id,

@@ -74,7 +74,7 @@ impl Fixture {
             purpose: None,
             model: model.clone(),
             role: "implementation".into(),
-            team: None,
+            crew: None,
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences::default(),
                 effort: Effort::ModelDefined,

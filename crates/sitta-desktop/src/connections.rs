@@ -488,7 +488,7 @@ fn resolve(
     let name = match provider {
         Provider::Codex => "codex",
         Provider::Claude => "claude",
-        Provider::Gemini => "agy",
+        Provider::Antigravity => "agy",
     };
     let mut candidates: Vec<PathBuf> = path
         .map(std::env::split_paths)

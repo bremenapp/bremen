@@ -2,16 +2,16 @@
 #![allow(dead_code)]
 mod support;
 use anyhow::{ensure, Context, Result};
-use sitta_core::{gemini::*, *};
+use sitta_core::{antigravity::*, *};
 use std::{
     fs,
     time::{Duration, Instant},
 };
 use support::{Project, Provider};
 
-fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
-    let client = p.fixture(Provider::Gemini)?;
-    p.mode(Provider::Gemini, mode)?;
+fn connect(p: &mut Project, mode: &str) -> Result<AntigravityAttempt> {
+    let client = p.fixture(Provider::Antigravity)?;
+    p.mode(Provider::Antigravity, mode)?;
     let discovery = client.discover(&mut p.store, &p.workspace)?;
     let mut assignment = discovery.assignment(&client);
     assignment.writes_workspace = !matches!(
@@ -33,7 +33,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         }],
     };
     if matches!(mode, "native-messages" | "native-child-messages") {
-        let support::Discovery::Gemini(d) = &discovery else {
+        let support::Discovery::Antigravity(d) = &discovery else {
             unreachable!()
         };
         for role in p.store.roles()? {
@@ -43,7 +43,7 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
             p.store
                 .update_role(role.reference, definition, &d.capabilities())?;
         }
-        let saved = p.store.default_team()?;
+        let saved = p.store.default_crew()?;
         let role = saved.config.orchestrator.clone().unwrap();
         assignment.role = role.clone();
         p.pin_fixture_team(saved.reference)?;
@@ -69,25 +69,25 @@ fn connect(p: &mut Project, mode: &str) -> Result<GeminiAttempt> {
         discovery.observations(),
         "native protocol fixture",
     )?;
-    let support::Discovery::Gemini(d) = discovery else {
+    let support::Discovery::Antigravity(d) = discovery else {
         unreachable!()
     };
-    GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)
+    AntigravityAttempt::connect_native(&mut p.store, attempt.id, &d)
 }
-fn completed(s: &mut GeminiAttempt, store: &mut Store) -> Result<()> {
+fn completed(s: &mut AntigravityAttempt, store: &mut Store) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         ensure!(Instant::now() < end, "no terminal result");
         match s.next_event(store, Duration::from_millis(20))? {
-            Some(GeminiEvent::Approval(_)) => {
+            Some(AntigravityEvent::Approval(_)) => {
                 anyhow::bail!("Sitta duplicated platform authorization")
             }
-            Some(GeminiEvent::Turn { .. }) => return Ok(()),
+            Some(AntigravityEvent::Turn { .. }) => return Ok(()),
             _ => {}
         }
     }
 }
-fn settle(s: &mut GeminiAttempt, store: &mut Store) -> Result<Vec<AgentToolRun>> {
+fn settle(s: &mut AntigravityAttempt, store: &mut Store) -> Result<Vec<AgentToolRun>> {
     let runs = s.settle_native(store)?;
     s.confirm_native_stop(
         store,
@@ -175,10 +175,10 @@ fn provider_policy_denial_does_not_write() -> Result<()> {
 fn read_only_roles_preserve_the_filesystem_boundary() -> Result<()> {
     for mode in ["native-readonly", "native-read-path"] {
         let mut p = Project::new()?;
-        p.fixture(Provider::Gemini)?;
+        p.fixture(Provider::Antigravity)?;
         if mode == "native-read-path" {
             fs::write(
-                p.root.path().join("gemini/native-tool.json"),
+                p.root.path().join("antigravity/native-tool.json"),
                 serde_json::to_vec(&serde_json::json!({
                     "name":"run_command", "args":{"CommandLine":"touch forbidden; printf inspected", "Cwd":p.workspace,"WaitMsBeforeAsync":1000}
                 }))?,
@@ -198,9 +198,9 @@ fn read_only_roles_preserve_the_filesystem_boundary() -> Result<()> {
 #[test]
 fn native_command_records_actual_output_without_an_invented_exit_code() -> Result<()> {
     let mut p = Project::new()?;
-    p.fixture(Provider::Gemini)?;
+    p.fixture(Provider::Antigravity)?;
     fs::write(
-        p.root.path().join("gemini/native-command"),
+        p.root.path().join("antigravity/native-command"),
         "printf observed",
     )?;
     let mut s = connect(&mut p, "native-command")?;
@@ -418,7 +418,7 @@ fn native_running_command_cancel_stops_delayed_writes() -> Result<()> {
     let mut p = Project::new()?;
     let mut s = connect(&mut p, "native-command")?;
     fs::write(
-        p.root.path().join("gemini/native-command"),
+        p.root.path().join("antigravity/native-command"),
         "printf started > started; sleep 2; printf late > late",
     )?;
     s.start_turn(&mut p.store, "run fixed delayed writer")?;

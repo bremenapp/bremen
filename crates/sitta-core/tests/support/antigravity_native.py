@@ -1,4 +1,4 @@
-"""Offline native protocol peer, entered by gemini.c under the real OS profile."""
+"""Offline native protocol peer, entered by antigravity.c under the real OS profile."""
 import json
 import os
 from pathlib import Path
@@ -233,7 +233,7 @@ for line in sys.stdin:
                 child.communicate()
             async_commands.clear()
     else:
-        tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': ((workspace / 'result.txt').read_text() if (workspace / 'result.txt').exists() else '') + '|gemini' if m == 'handoff' else '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
+        tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': ((workspace / 'result.txt').read_text() if (workspace / 'result.txt').exists() else '') + '|antigravity' if m == 'handoff' else '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
     if m in ('native-path', 'native-read-path'): summary = path_result

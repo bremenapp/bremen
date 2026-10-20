@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 mod file_authorship;
 
-impl ExecutionSnapshot {
+impl CrewRevision {
     /// Saved crews expose membership only. Execution values are pinned separately
     /// for task display; current settings are read from the referenced role.
     pub fn crew_display_value(&self) -> anyhow::Result<serde_json::Value> {
@@ -38,8 +38,8 @@ impl Crew {
     pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
         Ok(match self {
             Self::Role(role) => serde_json::json!({"kind":"role", "value": role}),
-            Self::Team(team) => {
-                serde_json::json!({"kind":"team", "value": team.crew_display_value()?})
+            Self::Saved(crew) => {
+                serde_json::json!({"kind":"team", "value": crew.crew_display_value()?})
             }
         })
     }

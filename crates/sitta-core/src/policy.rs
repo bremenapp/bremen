@@ -255,7 +255,7 @@ mod tests {
         let assignment = Assignment {
             purpose: None,
             role: "work".into(),
-            team: None,
+            crew: None,
             model: model.clone(),
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences {

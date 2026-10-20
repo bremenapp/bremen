@@ -36,8 +36,8 @@ pub struct Assignment {
     pub selection: Option<crate::ExecutionSelection>,
     /// Filled from the task's pinned crew execution on admission. None is retained for
     /// historical unbound tasks; callers may supply a revision to reject drift.
-    #[serde(default)]
-    pub team: Option<crate::ExecutionBinding>,
+    #[serde(default, rename = "team")]
+    pub crew: Option<crate::CrewBinding>,
     pub role: String,
     pub billing: Billing,
     pub writes_workspace: bool,
@@ -53,7 +53,7 @@ impl Assignment {
     pub(crate) fn same_execution(&self, other: &Self) -> bool {
         self.model == other.model
             && self.role == other.role
-            && self.team == other.team
+            && self.crew == other.crew
             && self.billing == other.billing
             && self.writes_workspace == other.writes_workspace
             && self.saved_purpose() == other.saved_purpose()
@@ -81,10 +81,10 @@ pub struct Task {
     pub request: String,
     pub workspace: PathBuf,
     pub state: TaskState,
-    /// Pinned execution for any crew. The legacy `team` field name is retained
-    /// in stored records and the wire protocol; historical tasks can remain unbound.
-    #[serde(default)]
-    pub team: Option<crate::ExecutionRef>,
+    /// Pinned execution for any crew. The stored and wire field name stays `team`;
+    /// historical tasks can remain unbound.
+    #[serde(default, rename = "team")]
+    pub crew: Option<crate::CrewRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,8 +243,8 @@ pub struct Checkpoint {
     pub created_ms: i64,
     pub workspace_revision: String,
     pub progress: Progress,
-    #[serde(default)]
-    pub team: Option<crate::ExecutionRef>,
+    #[serde(default, rename = "team")]
+    pub crew: Option<crate::CrewRef>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,8 +366,8 @@ pub struct Handoff {
     pub checkpoint: Option<Checkpoint>,
     pub previous_attempt: Option<Attempt>,
     /// Load shared configuration once for the handoff, not into every event.
-    #[serde(default)]
-    pub team: Option<crate::ExecutionSnapshot>,
+    #[serde(default, rename = "team")]
+    pub crew: Option<crate::CrewRevision>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

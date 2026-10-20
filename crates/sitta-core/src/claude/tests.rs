@@ -42,8 +42,8 @@ impl Project {
         let discovery =
             ClaudeDiscovery::read_with_credits(&mut store, &exe, &workspace, allow_credits)
                 .unwrap();
-        let team = store.default_team().unwrap();
-        let mut config = team.config;
+        let crew = store.default_crew().unwrap();
+        let mut config = crew.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
         }
@@ -52,8 +52,8 @@ impl Project {
             .execute(
                 "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
                 rusqlite::params![
-                    team.reference.id,
-                    team.reference.revision,
+                    crew.reference.id,
+                    crew.reference.revision,
                     serde_json::to_string(&config).unwrap()
                 ],
             )
@@ -101,7 +101,7 @@ impl Project {
                         reason: "fixture execution selection".into(),
                     }),
                     role: "implementation".into(),
-                    team: None,
+                    crew: None,
                     billing: Billing::Subscription,
                     writes_workspace,
                 },
@@ -987,7 +987,7 @@ fn live_subscription_quota_admission() {
             reason: "fixture execution selection".into(),
         }),
         role: "implementation".into(),
-        team: None,
+        crew: None,
         billing: Billing::Subscription,
         writes_workspace: true,
     };
@@ -1781,7 +1781,7 @@ fn standard_claude_credits_require_permission_and_cli_confirmation() {
                 true,
             );
             policy.set_credits(
-                crate::providers::Provider::Gemini,
+                crate::providers::Provider::Antigravity,
                 &p.attempt.assignment.model.account,
                 true,
             );

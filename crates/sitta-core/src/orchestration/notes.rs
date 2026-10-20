@@ -59,11 +59,11 @@ pub(super) fn save(
     }
     let owner = attempt(db, attempt_id)?;
     ensure!(owner.task_id == task_id, "note belongs to another task");
-    let team = crate::limits::effective_execution(db, task_id)?;
+    let crew = crate::limits::effective_execution(db, task_id)?;
     let mut accepted = Vec::new();
     for note in notes.iter().filter(|n| n.valid()).take(MAX_NOTES) {
         if let WorkNote::Question { target, .. } = note {
-            if team.config.role(target).is_err() {
+            if crew.config.role(target).is_err() {
                 continue;
             }
         }
@@ -109,8 +109,8 @@ pub(super) fn authorize(
     action: &mut Action,
 ) -> Result<()> {
     let owner = attempt(db, attempt_id)?;
-    let team = crate::limits::effective_execution(db, flow.task_id)?;
-    let lead = team.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str());
+    let crew = crate::limits::effective_execution(db, flow.task_id)?;
+    let lead = crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str());
     let mut requests = match action {
         Action::Model { request } => vec![request],
         Action::Check {

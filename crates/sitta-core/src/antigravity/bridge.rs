@@ -31,8 +31,8 @@ struct Peer {
 }
 impl Bridge {
     pub fn bind(path: &Path) -> Result<Self> {
-        let listener =
-            UnixListener::bind(path).context("Could not create the Gemini approval channel")?;
+        let listener = UnixListener::bind(path)
+            .context("Could not create the Antigravity approval channel")?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -58,13 +58,13 @@ impl Bridge {
                 Ok((socket, _)) => {
                     ensure!(
                         self.peers.len() < MAX_PENDING,
-                        "Too many Gemini approval channels"
+                        "Too many Antigravity approval channels"
                     );
                     socket.set_nonblocking(true)?;
                     self.next = self
                         .next
                         .checked_add(1)
-                        .context("The Gemini approval counter overflowed")?;
+                        .context("The Antigravity approval counter overflowed")?;
                     self.peers.insert(
                         self.next,
                         Peer {
@@ -90,7 +90,10 @@ impl Bridge {
             loop {
                 match peer.socket.read(&mut buffer) {
                     Ok(0) => {
-                        ensure!(peer.complete, "Gemini hook input closed before completion");
+                        ensure!(
+                            peer.complete,
+                            "Antigravity hook input closed before completion"
+                        );
                         // macOS nc half-closes its sending side after hook stdin
                         // reaches EOF, while still waiting for the host reply.
                         peer.input_closed = true;
@@ -102,24 +105,27 @@ impl Bridge {
                                 buffer[..count]
                                     .iter()
                                     .all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n')),
-                                "The Gemini approval request contains extra input"
+                                "The Antigravity approval request contains extra input"
                             );
                             continue;
                         }
                         ensure!(
                             peer.bytes.len() + count <= MAX_INPUT,
-                            "Gemini tool arguments are too large"
+                            "Antigravity tool arguments are too large"
                         );
                         peer.bytes.extend_from_slice(&buffer[..count]);
                         match serde_json::from_slice::<Value>(&peer.bytes) {
                             Ok(value) => {
-                                ensure!(value.is_object(), "Invalid Gemini hook request format");
+                                ensure!(
+                                    value.is_object(),
+                                    "Invalid Antigravity hook request format"
+                                );
                                 requests.push((*id, value));
                                 peer.complete = true;
                                 peer.bytes.clear();
                             }
                             Err(e) if e.is_eof() => {}
-                            Err(_) => anyhow::bail!("Could not read the Gemini hook request"),
+                            Err(_) => anyhow::bail!("Could not read the Antigravity hook request"),
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
@@ -130,7 +136,7 @@ impl Bridge {
             // This limits only incomplete transport input, never human review.
             ensure!(
                 peer.complete || peer.since.elapsed() < Duration::from_secs(20),
-                "Gemini hook input is incomplete"
+                "Antigravity hook input is incomplete"
             );
         }
         Ok(requests)
@@ -139,12 +145,12 @@ impl Bridge {
         let mut peer = self
             .peers
             .remove(&id)
-            .context("The Gemini approval channel is missing")?;
-        ensure!(peer.complete, "Gemini hook input is incomplete");
+            .context("The Antigravity approval channel is missing")?;
+        ensure!(peer.complete, "Antigravity hook input is incomplete");
         // Responses are fixed, at most 21 bytes. A stalled peer fails closed.
         peer.socket
             .write_all(response)
-            .context("Could not send the Gemini approval response")
+            .context("Could not send the Antigravity approval response")
     }
     pub fn empty(&self) -> bool {
         self.peers.is_empty()
@@ -159,10 +165,10 @@ pub(super) const OBSERVED: &[u8] = b"{}";
 pub(super) fn script(socket: &Path) -> Result<String> {
     let path = socket
         .to_str()
-        .context("The Gemini approval path must be UTF-8")?;
+        .context("The Antigravity approval path must be UTF-8")?;
     ensure!(
         !path.chars().any(char::is_control),
-        "The Gemini approval path contains control characters"
+        "The Antigravity approval path contains control characters"
     );
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
     // nc transports stdin unchanged. A disconnect, blank or malformed reply must

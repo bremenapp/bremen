@@ -38,7 +38,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
     host.settings.runtime.clients = vec![
         client(Provider::Codex),
         client(Provider::Claude),
-        client(Provider::Gemini),
+        client(Provider::Antigravity),
     ];
     host.settings.catalog = vec![
         cap(
@@ -54,7 +54,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
             None,
         ),
         cap(Provider::Claude, "claude-fable-5-1", &["high"], None),
-        cap(Provider::Gemini, "gemini-3.8-flash-medium", &[], None),
+        cap(Provider::Antigravity, "gemini-3.8-flash-medium", &[], None),
     ];
     replies.insert("recommendations_home".into(), host.home(None)?);
     host.settings.runtime.clients[1].model_catalog = Some(serde_json::from_value(json!({
@@ -67,7 +67,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
     replies.insert("recommendations_excluded".into(), host.home(None)?);
     host.settings
         .catalog
-        .push(cap(Provider::Gemini, "gemini-4-argon-high", &[], None));
+        .push(cap(Provider::Antigravity, "gemini-4-argon-high", &[], None));
     replies.insert("recommendations_argon".into(), host.home(None)?);
     Ok(replies)
 }
@@ -120,14 +120,14 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
     let before = host
         .store
         .update_role(lead.reference, definition, &host.settings.catalog)?;
-    let team = host.store.default_team()?;
-    let copy = host.store.copy_team(team.reference, "Second crew")?;
+    let crew = host.store.default_crew()?;
+    let copy = host.store.copy_crew(crew.reference, "Second crew")?;
     let workspace = root.path().join("work");
     fs::create_dir(&workspace)?;
     let task = host
         .store
         .create_task("Pinned before recommendations", &workspace)?;
-    let pinned = host.store.task_execution_snapshot(task.id)?;
+    let pinned = host.store.task_crew_revision(task.id)?;
     let others: Vec<_> = host
         .store
         .roles()?
@@ -157,10 +157,10 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
             .collect::<Vec<_>>(),
         others
     );
-    for id in [team.reference.id, copy.reference.id] {
+    for id in [crew.reference.id, copy.reference.id] {
         let current = host
             .store
-            .teams()?
+            .saved_crews()?
             .into_iter()
             .find(|t| t.reference.id == id)
             .unwrap();
@@ -187,7 +187,7 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
     })?;
     let restored_role: RoleRevision = serde_json::from_value(restored.clone())?;
     assert_eq!(restored_role.definition, before.definition);
-    assert_eq!(host.store.task_execution_snapshot(task.id)?, pinned);
+    assert_eq!(host.store.task_crew_revision(task.id)?, pinned);
     assert!(host.store.report(task.id)?.attempts.is_empty());
     let home = host.home(None)?;
     host.dispatch(Request::Shutdown {})?;
@@ -387,7 +387,7 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
 #[test]
 fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Result<()> {
     let (_root, mut host) = host()?;
-    let before = host.store.default_team()?;
+    let before = host.store.default_crew()?;
     let ids: Vec<_> = before
         .config
         .roles
@@ -396,15 +396,15 @@ fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Re
         .collect();
     let applied = host.dispatch(Request::ApplyRoleRecommendations { roles: ids.clone() })?;
     assert_eq!(applied["roles"].as_array().unwrap().len(), ids.len());
-    let current = host.store.default_team()?;
+    let current = host.store.default_crew()?;
     assert_eq!(current.reference.revision, before.reference.revision + 1);
     host.dispatch(Request::ApplyRoleRecommendations { roles: ids.clone() })?;
-    assert_eq!(host.store.default_team()?, current);
+    assert_eq!(host.store.default_crew()?, current);
     host.settings.catalog.clear();
     let roles = host.store.roles()?;
     host.dispatch(Request::ApplyRoleRecommendations { roles: ids })?;
     assert_eq!(host.store.roles()?, roles);
-    assert_eq!(host.store.default_team()?, current);
+    assert_eq!(host.store.default_crew()?, current);
     Ok(())
 }
 
@@ -418,7 +418,7 @@ fn a_missing_default_role_is_added_with_its_recommendation_and_only_once() -> Re
         .find(|r| r.definition.name == "Design")
         .unwrap();
     host.store.delete_role(design.reference)?;
-    let crews = host.store.default_team()?;
+    let crews = host.store.default_crew()?;
     let value = host.dispatch(Request::AddRecommendedRole {
         role: "design".into(),
     })?;
@@ -435,7 +435,7 @@ fn a_missing_default_role_is_added_with_its_recommendation_and_only_once() -> Re
     assert_eq!(added.definition.model, choice.model);
     assert_eq!(added.definition.effort, choice.effort);
     // It joins the role list, not a crew.
-    assert_eq!(host.store.default_team()?.reference, crews.reference);
+    assert_eq!(host.store.default_crew()?.reference, crews.reference);
     assert!(host
         .dispatch(Request::AddRecommendedRole {
             role: "design".into()

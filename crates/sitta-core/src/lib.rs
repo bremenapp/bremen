@@ -26,13 +26,13 @@ pub mod codex;
 mod current_folder;
 #[cfg(target_os = "macos")]
 pub use current_folder::*;
+#[cfg(target_os = "macos")]
+pub mod antigravity;
 mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
 pub mod content;
 mod crews;
-#[cfg(target_os = "macos")]
-pub mod gemini;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]
@@ -65,7 +65,6 @@ mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
 mod task_plan;
-mod teams;
 pub mod timeline;
 pub mod trash;
 mod workspace;
@@ -85,7 +84,6 @@ pub use task_plan::{
     NativePlan, NativePlanStatus, NativePlanStep, OmittedRole, RoleEvidence, RoleResponsibility,
     TaskPlan, TaskPlanState,
 };
-pub use teams::*;
 pub use workspace::workspace_revision;
 
 mod speed;
