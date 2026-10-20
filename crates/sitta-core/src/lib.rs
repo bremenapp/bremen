@@ -70,6 +70,10 @@ pub mod timeline;
 pub mod trash;
 mod workspace;
 #[cfg(target_os = "macos")]
+mod workspace_files;
+#[cfg(target_os = "macos")]
+pub use workspace_files::*;
+#[cfg(target_os = "macos")]
 mod workspace_observation;
 
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
