@@ -435,6 +435,9 @@ pub struct GeminiState {
     pub transcript_step: Option<u64>,
     #[serde(default)]
     pub last_tool_step: Option<u64>,
+    /// This connection resumed an earlier attempt's saved conversation.
+    #[serde(default)]
+    pub resumed: bool,
 }
 #[derive(Clone, Debug)]
 pub enum GeminiEvent {

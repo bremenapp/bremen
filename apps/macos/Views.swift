@@ -328,6 +328,9 @@ private struct UsageRow: View {
         }
         Text("\(ProviderName.text(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
         Text("Requested speed \(row.id.speed?.label ?? "not reported")")
+        if let bytes = row.sentBytes {
+          Text("Sitta sent \(bytes.formatted()) bytes in \(row.sentTurns) \(row.sentTurns == 1 ? "turn" : "turns")")
+        }
         if row.speedObservations.isEmpty { Text("Applied speed can't be confirmed") }
         ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
           Text("Applied speed \(observation.applied?.label ?? "unconfirmed")" + (observation.reason.map { ", \($0)" } ?? ""))
