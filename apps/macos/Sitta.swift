@@ -269,7 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let sidebar = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
     sidebar.target = self
     view.addItem(sidebar)
-    let pane = NSMenuItem(title: "Review Panel", action: #selector(togglePane), keyEquivalent: "0")
+    let pane = NSMenuItem(title: "Right Panel", action: #selector(togglePane), keyEquivalent: "0")
     pane.keyEquivalentModifierMask = [.command, .option]
     pane.target = self
     view.addItem(pane)

@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-// The review panel on the right: what changed and what the checks said. The
-// B at the conversation's top right opens it, and tabs across its top pick
-// what it shows.
+// The panel on the right: what changed, what the checks said and the
+// workspace's files. The B in the window's top right corner opens it, and tabs
+// across its top pick what it shows.
 
 enum PaneTab: String, CaseIterable { case changes, checks, files }
 
@@ -76,6 +76,8 @@ struct TaskPane: View {
   @ObservedObject var model: AppModel
   @Binding var tab: PaneTab
   @Binding var width: Double
+  // Whether an open file may widen the panel; the window decides.
+  let reading: Bool
   let close: () -> Void
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
@@ -126,7 +128,7 @@ struct TaskPane: View {
       }
       .frame(maxHeight: .infinity, alignment: .top)
     }
-    .frame(width: ReviewPane.shown(width, reading: tab == .files && model.preview != nil))
+    .frame(width: ReviewPane.shown(width, reading: reading))
     .animation(reduceMotion ? nil : Motion.spring, value: model.preview == nil)
     .frame(maxHeight: .infinity, alignment: .top)
     .onPaper(clip: false)

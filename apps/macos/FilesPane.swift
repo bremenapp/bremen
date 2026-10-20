@@ -131,6 +131,10 @@ private struct FileTreeView: View {
               change: changed[index.nodes[row].entry.path]
             ) { activate(index.nodes[row]) }
           }
+          if let error = model.filesError, model.files == nil {
+            Text(error).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 6).padding(.top, 8)
+          }
           if model.files?.truncated == true {
             Text("Large folder: only part of it is listed").font(Typeface.text(11.5))
               .foregroundStyle(Palette.fog).padding(.horizontal, 6).padding(.top, 8)
@@ -286,7 +290,7 @@ private struct FilePreviewView: View {
         .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
-      .keyboardShortcut(.cancelAction).accessibilityLabel("Back to files")
+      .accessibilityLabel("Back to files")
       let folder = (preview.name as NSString).deletingLastPathComponent
       (Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog)
         + Text((preview.name as NSString).lastPathComponent).foregroundColor(Palette.black))

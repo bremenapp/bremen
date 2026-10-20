@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
   // The Files tab lists the workspace only while it shows, on the same
   // revisions as the changes. A preview reads one file when it is opened.
   @Published private(set) var files: WorkspaceTree?
+  @Published private(set) var filesError: String?
   private var filesKey: String?
   var filesShown = false {
     didSet {
@@ -427,6 +428,7 @@ final class AppModel: ObservableObject {
     changes = nil
     changesKey = nil
     files = nil
+    filesError = nil
     filesKey = nil
     preview = nil
     leadRole = nil
@@ -544,8 +546,10 @@ final class AppModel: ObservableObject {
       }
       self.filesRefresh.finish(success: result.isSuccess)
       guard key == self.currentChangesKey else { self.filesRefresh.needed = true; return }
+      if case .failure(let failure) = result { self.filesError = failure.message }
       if case .success(let value) = result {
         self.filesKey = key
+        self.filesError = nil
         if self.files != value { self.files = value }
         // An open file is read again when the workspace moved on.
         if case .loaded(let content) = self.preview {
@@ -1051,6 +1055,7 @@ final class AppModel: ObservableObject {
     changes = nil
     changesKey = nil
     files = nil
+    filesError = nil
     filesKey = nil
     preview = nil
     leadRole = nil
