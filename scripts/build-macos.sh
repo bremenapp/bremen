@@ -10,6 +10,10 @@ case "${1:-}" in
   *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug]' >&2; exit 1 ;;
 esac
 # Package.swift links target/$profile/libsitta_desktop.a for the matching configuration.
+# SwiftPM does not track that library as a link input, so remove an app older
+# than it to make swift build relink without recompiling Swift.
+bin="$(swift build -c "$profile" --show-bin-path)"
+if [ "target/$profile/libsitta_desktop.a" -nt "$bin/SittaApp" ]; then rm -f "$bin/SittaApp"; fi
 swift build -c "$profile" --product SittaApp
 app="target/macos/$profile/Bremen.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -17,6 +21,6 @@ cp apps/macos/Info.plist "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
 cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-cp "$(swift build -c "$profile" --show-bin-path)/SittaApp" "$app/Contents/MacOS/Sitta"
+cp "$bin/SittaApp" "$app/Contents/MacOS/Sitta"
 codesign --force --sign - --timestamp=none "$app"
 printf '%s\n' "$PWD/$app"
