@@ -3,7 +3,10 @@ import PackageDescription
 
 // The Swift app links the Rust core as a static library. Build it first with
 // `cargo build -p sitta-desktop` (add `--release` for `swift build -c release`);
-// scripts/build-macos.sh and scripts/test-macos.sh do both steps.
+// scripts/build-macos.sh and scripts/test-macos.sh do both steps. SwiftPM does
+// not track the library as a link input, so after a Rust-only change a bare
+// `swift build` keeps the old link; the scripts first remove executables older
+// than the library.
 let rustTarget = "\(Context.packageDirectory)/target"
 
 let package = Package(
