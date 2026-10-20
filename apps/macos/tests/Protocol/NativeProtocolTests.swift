@@ -295,6 +295,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(diff.files[0].patch != nil && !diff.files[0].patch_omitted)
     precondition(diff.files[0].last_attempt_id == nil && diff.files[0].last_role == nil)
     precondition(diff.files[0].modifying_attempt_ids.isEmpty)
+    let tree = try decode(WorkspaceTree.self, "workspace_tree")
+    let listed = tree.entries.first { $0.display_path == "baseline-fixture" }
+    precondition(!tree.truncated && listed?.kind == .file)
+    try rejects(WorkspaceTree.self, changing(fixtures["workspace_tree"]!, "truncated", to: nil))
+    let read = try decode(WorkspaceFileContent.self, "workspace_file")
+    precondition(read.path == listed?.path && read.text == "changed after creation" && !read.binary)
+    precondition(read.absolute_path.hasSuffix("/baseline-fixture") && read.size == 22)
     let attributed = try decode(WorkspaceChanges.self, "attributed_diff").files[0]
     precondition(attributed.last_attempt_id == 42 && attributed.modifying_attempt_ids == [7, 42])
     precondition(attributed.last_role?.id == "implementation")

@@ -343,6 +343,19 @@ enum NativeRequests {
     let task_id: Int64
     let session: String
   }
+  struct Files: NativeRequest {
+    static let operation = "workspace_tree"
+    typealias Reply = WorkspaceTree
+    let task_id: Int64
+    let session: String
+  }
+  struct ReadFile: NativeRequest {
+    static let operation = "workspace_file"
+    typealias Reply = WorkspaceFileContent
+    let task_id: Int64
+    let session: String
+    let path: [UInt8]
+  }
   struct Detach: NativeRequest {
     static let operation = "detach"
     typealias Reply = DetachReply

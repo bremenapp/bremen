@@ -661,7 +661,7 @@ fn native_contract_matches_swift() -> Result<()> {
         .is_err());
     let diff = host.dispatch(Request::Diff {
         task_id: p.task.id,
-        session: initial.session,
+        session: initial.session.clone(),
     })?;
     assert_eq!(diff["location"]["mode"], "current");
     assert_eq!(
@@ -669,6 +669,30 @@ fn native_contract_matches_swift() -> Result<()> {
         changes["changes"][0]["display_path"]
     );
     assert_eq!(diff["files"][0]["additions"], 1);
+    let tree = host.dispatch(Request::WorkspaceTree {
+        task_id: p.task.id,
+        session: initial.session.clone(),
+    })?;
+    let listed = tree["entries"]
+        .as_array()
+        .context("tree entries")?
+        .iter()
+        .find(|e| e["display_path"] == "baseline-fixture")
+        .context("listed fixture")?
+        .clone();
+    let file = host.dispatch(Request::WorkspaceFile {
+        task_id: p.task.id,
+        session: initial.session.clone(),
+        path: serde_json::from_value(listed["path"].clone())?,
+    })?;
+    assert_eq!(file["text"], "changed after creation");
+    assert!(host
+        .dispatch(Request::WorkspaceFile {
+            task_id: p.task.id,
+            session: initial.session,
+            path: b"../outside".to_vec(),
+        })
+        .is_err());
     fs::remove_file(p.workspace.join("baseline-fixture"))?;
     // A completed turn records the task plan and evidence that the state
     // fixture shows beside the next turn's pending native approval.
@@ -998,6 +1022,8 @@ fn native_contract_matches_swift() -> Result<()> {
     attributed.files[0].modifying_attempt_ids = vec![7, 42];
     replies.insert("attributed_diff".into(), serde_json::to_value(attributed)?);
     replies.insert("diff".into(), diff);
+    replies.insert("workspace_tree".into(), tree);
+    replies.insert("workspace_file".into(), file);
     replies.insert(
         "project_renamed".into(),
         host.dispatch(Request::RenameProject {

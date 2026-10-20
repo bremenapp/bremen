@@ -1155,7 +1155,7 @@ struct DetachReply: Decodable, Sendable { let detached: Bool }
 
 
 struct WorkspaceFile: Decodable, Sendable {
-  enum Kind: String, Decodable, Sendable { case file, directory, symlink }
+  enum Kind: String, Decodable, Equatable, Sendable { case file, directory, symlink }
   let kind: Kind
   let mode: UInt32
   let size: UInt64
@@ -1498,6 +1498,24 @@ struct FileChange: Codable, Equatable, Sendable {
     last_role = try fields.decodeIfPresent(Role.self, forKey: .last_role)
     modifying_attempt_ids = try fields.decodeIfPresent([Int64].self, forKey: .modifying_attempt_ids) ?? []
   }
+}
+// The Files tab: the workspace's files, and one file read for a preview.
+struct WorkspaceTree: Decodable, Equatable, Sendable {
+  struct Entry: Decodable, Equatable, Sendable {
+    let path: [UInt8]
+    let display_path: String
+    let kind: WorkspaceFile.Kind
+  }
+  let entries: [Entry]
+  let truncated: Bool
+}
+struct WorkspaceFileContent: Decodable, Equatable, Sendable {
+  let path: [UInt8]
+  let display_path: String
+  let absolute_path: String
+  let size: UInt64
+  let text: String?
+  let binary: Bool
 }
 struct WorkspaceChanges: Codable, Equatable, Sendable {
   let location: WorkspaceLocation
