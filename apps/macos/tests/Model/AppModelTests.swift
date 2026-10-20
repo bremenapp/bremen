@@ -47,6 +47,43 @@ final class FakeNative: NativeCalling {
   func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
 }
 @main struct AppModelTests {
+  // Split view: splits on each edge, the sibling takes a closed tile's space,
+  // resizing keeps both sides at the minimum, and a split needs room.
+  static func checkPaneTiles() {
+    var layout = PaneLayout(tab: .files)
+    precondition(layout.single && layout.focused == 0 && layout.focusedTab == .files)
+    let right = layout.split(0, .right, tab: .checks)!
+    precondition(layout.root == .split(.horizontal, fraction: 0.5, .tile(PaneTile(id: 0, tab: .files)), .tile(PaneTile(id: right, tab: .checks))))
+    precondition(layout.focused == right && layout.focusedTab == .checks)
+    let above = layout.split(right, .top, tab: .changes)!
+    precondition(layout.tiles.map(\.id) == [0, above, right])
+    layout.focusedTab = .files
+    precondition(layout.tiles.first { $0.id == above }?.tab == .files)
+    layout.move(0, to: right, .bottom)
+    precondition(layout.tiles.map(\.id) == [above, right, 0] && layout.focused == 0)
+    layout.resize([], to: 0.3)
+    guard case .split(.vertical, let fraction, _, _) = layout.root else { preconditionFailure("root") }
+    precondition(fraction == 0.3)
+    layout.close(right)
+    layout.close(above)
+    precondition(layout.single && layout.tiles.map(\.id) == [0])
+    layout.close(0)
+    precondition(layout.single, "the last tile stays")
+    precondition(PaneLayout.clamp(0.05, length: 600, minimum: 140) > 0.23 && PaneLayout.clamp(0.95, length: 600, minimum: 140) < 0.77)
+    precondition(PaneLayout.clamp(0.9, length: 200, minimum: 140) == 0.5)
+    precondition(PaneLayout.edges(for: CGSize(width: 320, height: 700)) == [.top, .bottom])
+    precondition(PaneLayout.edges(for: CGSize(width: 560, height: 200)) == [.left, .right])
+    precondition(PaneLayout.edges(for: CGSize(width: 300, height: 200)).isEmpty)
+    // No room either way: the file opens in the tile itself.
+    var narrow = PaneLayout(tab: .changes)
+    precondition(narrow.place(at: 0, .right, size: CGSize(width: 300, height: 200)) == 0 && narrow.focusedTab == .files)
+    precondition(narrow.place(at: 0, .right, size: CGSize(width: 320, height: 700)) == 1, "falls back to below")
+    guard case .split(.vertical, _, _, _) = narrow.root else { preconditionFailure("split below") }
+    precondition(DropZone.at(CGPoint(x: 300, y: 350), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .middle)
+    precondition(DropZone.at(CGPoint(x: 160, y: 680), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .edge(.bottom))
+    let payload = try! JSONDecoder().decode(PaneDrag.self, from: JSONEncoder().encode(PaneDrag.file(path: [97], name: "a")))
+    precondition(payload == .file(path: [97], name: "a"))
+  }
   // The Files tab: folders before files, changed folders open, the green bar
   // on the lines a patch adds, and highlighting that keeps every character.
   static func checkFilesTab() {
@@ -156,6 +193,7 @@ final class FakeNative: NativeCalling {
     checkElicitationAnswer()
     checkTaskTitle()
     checkFilesTab()
+    checkPaneTiles()
     checkUsageRefresh()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")

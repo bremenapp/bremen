@@ -10,21 +10,21 @@ import UniformTypeIdentifiers
 // in from the left.
 struct FilesPane: View {
   @ObservedObject var model: AppModel
+  // The panel tile this tab is in; each tile keeps its own open file.
+  let tile: Int
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     ZStack(alignment: .top) {
-      if let preview = model.preview {
-        FilePreviewView(model: model, preview: preview)
+      if let preview = model.previews[tile] {
+        FilePreviewView(model: model, preview: preview, tile: tile)
           .transition(side(.trailing))
       } else {
-        FileTreeView(model: model).transition(side(.leading))
+        FileTreeView(model: model, tile: tile).transition(side(.leading))
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    .animation(reduceMotion ? nil : Motion.ease, value: model.preview == nil)
-    .onAppear { model.filesShown = true }
-    .onDisappear { model.filesShown = false }
+    .animation(reduceMotion ? nil : Motion.ease, value: model.previews[tile] == nil)
   }
 
   private func side(_ edge: Edge) -> AnyTransition {
@@ -107,6 +107,8 @@ struct FileIndex {
 
 private struct FileTreeView: View {
   @ObservedObject var model: AppModel
+  let tile: Int
+  @Environment(\.paneSplit) private var split
   @State private var index = FileIndex(nil)
   @State private var open: Set<[UInt8]> = []
   @State private var opened = false
@@ -130,6 +132,7 @@ private struct FileTreeView: View {
               node: index.nodes[row], flat: !query.isEmpty, open: open.contains(index.nodes[row].entry.path),
               change: changed[index.nodes[row].entry.path]
             ) { activate(index.nodes[row]) }
+            .modifier(FileDrag(node: index.nodes[row], split: split))
           }
           if let error = model.filesError, model.files == nil {
             Text(error).font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -170,7 +173,21 @@ private struct FileTreeView: View {
         if open.contains(node.entry.path) { open.remove(node.entry.path) } else { open.insert(node.entry.path) }
       }
     } else {
-      model.openFile(node.entry.path, name: node.entry.display_path)
+      model.openFile(node.entry.path, name: node.entry.display_path, tile: tile)
+    }
+  }
+}
+
+// A file row drags onto a tile to split it, or splits from its menu.
+private struct FileDrag: ViewModifier {
+  let node: FileIndex.Node
+  let split: (@MainActor (PaneDrag, PaneEdge) -> Void)?
+  func body(content: Content) -> some View {
+    if node.folder {
+      content
+    } else {
+      let item = PaneDrag.file(path: node.entry.path, name: node.entry.display_path)
+      content.onDrag { item.provider() }.splitMenu(item, split: split)
     }
   }
 }
@@ -253,6 +270,8 @@ struct FileKind {
 private struct FilePreviewView: View {
   @ObservedObject var model: AppModel
   let preview: FilePreview
+  let tile: Int
+  @Environment(\.tileChrome) private var chrome
   @State private var source = false
 
   private var change: FileChange? { model.changes?.files.first { $0.path == preview.path } }
@@ -282,7 +301,7 @@ private struct FilePreviewView: View {
 
   private var header: some View {
     HStack(spacing: 6) {
-      Button(action: model.closeFile) {
+      Button { model.closeFile(tile: tile) } label: {
         HStack(spacing: 3) {
           Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
           Text("Files").font(Typeface.text(12))
@@ -322,8 +341,18 @@ private struct FilePreviewView: View {
         .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
         .tip("Show in Finder").accessibilityLabel("Show in Finder")
       }
+      if let chrome {
+        Button(action: chrome.close) {
+          Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            .frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.ghost, radius: 5)).foregroundStyle(Palette.fog)
+        .tip("Close tile").accessibilityLabel("Close \((preview.name as NSString).lastPathComponent)")
+      }
     }
-    .padding(.leading, 6).padding(.trailing, 10).frame(height: 34)
+    .padding(.leading, 6).padding(.trailing, chrome?.trailing ?? 10).frame(height: chrome?.height ?? 34)
+    .contentShape(Rectangle())
+    .onDrag { PaneDrag.tile(chrome?.id ?? tile).provider() }
   }
 }
 

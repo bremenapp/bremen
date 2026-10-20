@@ -74,7 +74,9 @@ struct PaneDoor: View {
 struct TaskPane: View {
   static let tabFlight = "pane-tab"
   @ObservedObject var model: AppModel
-  @Binding var tab: PaneTab
+  @Binding var layout: PaneLayout
+  // The size each tile had when last drawn, so a menu split knows its room.
+  @Binding var tileSizes: [Int: CGSize]
   @Binding var width: Double
   // Whether an open file may widen the panel; the window decides.
   let reading: Bool
@@ -83,59 +85,161 @@ struct TaskPane: View {
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
   @State private var forward = true
+  @State private var tileFrames: [Int: CGRect] = [:]
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let facts = ReviewFacts(model)
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 2) {
-        slot(.changes, "Changes") {
-          if !facts.files.isEmpty {
-            Text("+\(facts.added)").foregroundStyle(tab == .changes ? Palette.onBrand : Palette.added)
-          }
+      // Split tiles name themselves and rise to the top, so the tab row is
+      // only for a lone tile.
+      if layout.single {
+        HStack(spacing: 2) {
+          tabs(facts)
+          door
         }
-        slot(.checks, "Checks") {
-          if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
-        }
-        slot(.files, "Files") { EmptyView() }
-        Spacer(minLength: 4)
-        if tab == .changes, !facts.files.isEmpty {
-          Button(action: model.diff) {
-            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 11))
-              .frame(width: 26, height: 26).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-          .help("Full diff").accessibilityLabel("Full diff")
-        }
-        PaneDoor(failed: false, open: true, toggle: close)
+        .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
       }
-      // The trailing inset matches the conversation's bar, so the B stays put.
-      .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
-      // A tab to the right brings its content in from the right.
-      ZStack(alignment: .top) {
-        Group {
-          switch tab {
-          case .changes: ChangesPane(changes: model.changes)
-          case .checks: ChecksPane(checks: facts.checks)
-          case .files: FilesPane(model: model).id(model.selected)
-          }
+      // One tile fills the sheet; split tiles sit on the paper as sheets of their own.
+      PaneNodeView(node: layout.root, layout: $layout) { tile in
+        PaneTileFrame(
+          title: title(tile), symbol: symbol(tile), id: tile.id, tab: tile.tab,
+          pick: { tab in pick(tab, for: tile.id) },
+          fullDiff: tile.tab == .changes && !facts.files.isEmpty ? { model.diff() } : nil,
+          chrome: !layout.single,
+          ownHeader: tile.tab == .files && model.previews[tile.id] != nil,
+          atTop: top.contains(tile.id), door: tile.id == corner,
+          focused: tile.id == layout.focused, close: { closeTile(tile.id) }, drop: { drop($0, $1, on: tile.id) }
+        ) {
+          content(tile, facts)
         }
-        .id(tab)
-        .transition(
-          reduceMotion
-            ? .identity
-            : .asymmetric(insertion: .offset(x: forward ? 16 : -16).combined(with: .opacity), removal: .opacity))
       }
-      .frame(maxHeight: .infinity, alignment: .top)
+      .onPreferenceChange(TileFrames.self) { frames in
+        tileFrames = frames
+        tileSizes = frames.mapValues(\.size)
+      }
+      .modifier(TileClickFocus(frames: layout.single ? [:] : tileFrames) { id in layout.focus(id) })
+    }
+    // Split, the B sits at the end of the top right tile's header.
+    .overlay(alignment: .topTrailing) {
+      if !layout.single { door.padding(.trailing, 12).frame(height: Toolbar.height) }
     }
     .frame(width: ReviewPane.shown(width, reading: reading))
-    .animation(reduceMotion ? nil : Motion.spring, value: model.preview == nil)
+    .animation(reduceMotion ? nil : Motion.spring, value: reading)
     .frame(maxHeight: .infinity, alignment: .top)
-    .onPaper(clip: false)
+    .background { if layout.single { Color.clear.onPaper(clip: false) } }
     // The gap belongs to the panel, so it slides in with it and holds the grip.
     .padding(.leading, Elevation.margin)
     .overlay(alignment: .leading) { grip }
-    .onAppear { settled = true }
+    .onAppear {
+      settled = true
+      showFiles()
+    }
+    .onDisappear { model.filesShown = false }
+    .onChange(of: layout) { _, _ in showFiles() }
+  }
+
+  @ViewBuilder private func tabs(_ facts: ReviewFacts) -> some View {
+    slot(.changes, "Changes") {
+      if !facts.files.isEmpty {
+        Text("+\(facts.added)").foregroundStyle(layout.focusedTab == .changes ? Palette.onBrand : Palette.added)
+      }
+    }
+    slot(.checks, "Checks") {
+      if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
+    }
+    slot(.files, "Files") { EmptyView() }
+    Spacer(minLength: 4)
+    if layout.focusedTab == .changes, !facts.files.isEmpty {
+      Button(action: model.diff) {
+        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 11))
+          .frame(width: 26, height: 26).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+      .help("Full diff").accessibilityLabel("Full diff")
+    }
+  }
+
+  private func pick(_ tab: PaneTab, for id: Int) {
+    let order = PaneTab.allCases
+    let current = layout.tiles.first { $0.id == id }?.tab ?? tab
+    forward = (order.firstIndex(of: tab) ?? 0) > (order.firstIndex(of: current) ?? 0)
+    layout.focus(id)
+    withAnimation(reduceMotion ? nil : Motion.spring) { layout.setTab(tab, for: id) }
+  }
+
+  // The trailing inset matches the conversation's bar, so the B stays put.
+  private var door: some View { PaneDoor(failed: false, open: true, toggle: close) }
+
+  // Tiles along the top of the panel, and the one in its top right corner.
+  private var top: Set<Int> {
+    guard let edge = tileFrames.values.map(\.minY).min() else { return [] }
+    return Set(tileFrames.filter { abs($0.value.minY - edge) < 1 }.keys)
+  }
+  private var corner: Int? {
+    tileFrames.filter { top.contains($0.key) }.max { $0.value.maxX < $1.value.maxX }?.key
+  }
+
+  // The workspace list is read while any tile shows Files.
+  private func showFiles() { model.filesShown = layout.tiles.contains { $0.tab == .files } }
+
+  // A tab to the right brings its content in from the right.
+  private func content(_ tile: PaneTile, _ facts: ReviewFacts) -> some View {
+    ZStack(alignment: .top) {
+      Group {
+        switch tile.tab {
+        case .changes: ChangesPane(changes: model.changes)
+        case .checks: ChecksPane(checks: facts.checks)
+        case .files: FilesPane(model: model, tile: tile.id).id(model.selected)
+        }
+      }
+      .id(tile.tab)
+      .transition(
+        reduceMotion
+          ? .identity
+          : .asymmetric(insertion: .offset(x: forward ? 16 : -16).combined(with: .opacity), removal: .opacity))
+    }
+    .frame(maxHeight: .infinity, alignment: .top)
+    .environment(\.paneSplit) { item, edge in place(item, on: tile.id, edge) }
+  }
+
+  private func title(_ tile: PaneTile) -> String {
+    switch tile.tab {
+    case .changes: return "Changes"
+    case .checks: return "Checks"
+    case .files: return model.previews[tile.id].map { ($0.name as NSString).lastPathComponent } ?? "Files"
+    }
+  }
+  private func symbol(_ tile: PaneTile) -> String {
+    switch tile.tab {
+    case .changes: return "plus.forwardslash.minus"
+    case .checks: return "checkmark.circle"
+    case .files: return model.previews[tile.id].map { FileKind(name: $0.name).symbol } ?? "folder"
+    }
+  }
+
+  private func closeTile(_ id: Int) {
+    model.closeFile(tile: id)
+    withAnimation(reduceMotion ? nil : Motion.spring) { layout.close(id) }
+  }
+
+  private func drop(_ item: PaneDrag, _ zone: DropZone, on target: Int) {
+    if case .tile(let id) = item {
+      guard case .edge(let edge) = zone else { return }
+      withAnimation(reduceMotion ? nil : Motion.spring) { layout.move(id, to: target, edge) }
+      return
+    }
+    if case .edge(let edge) = zone { place(item, on: target, edge) } else { place(item, on: target, nil) }
+  }
+
+  // A file from a row, a chip or a drop opens in a new tile on `edge` when
+  // there is room, otherwise in the tile itself.
+  private func place(_ item: PaneDrag, on target: Int, _ edge: PaneEdge?) {
+    var tile = target
+    withAnimation(reduceMotion ? nil : Motion.spring) {
+      tile = layout.place(at: target, edge, size: tileSizes[target])
+    }
+    model.open(item, tile: tile)
   }
 
   // Dragging the left edge widens the panel; the width is remembered.
@@ -159,11 +263,11 @@ struct TaskPane: View {
   private func slot<Badge: View>(
     _ value: PaneTab, _ title: String, @ViewBuilder badge: () -> Badge
   ) -> some View {
-    let on = tab == value
+    let on = layout.focusedTab == value
     return Button {
       let order = PaneTab.allCases
-      forward = (order.firstIndex(of: value) ?? 0) > (order.firstIndex(of: tab) ?? 0)
-      withAnimation(reduceMotion ? nil : Motion.spring) { tab = value }
+      forward = (order.firstIndex(of: value) ?? 0) > (order.firstIndex(of: layout.focusedTab) ?? 0)
+      withAnimation(reduceMotion ? nil : Motion.spring) { layout.focusedTab = value }
     } label: {
       HStack(spacing: 5) {
         Text(title).font(Typeface.text(12.5, on ? .medium : .regular))
