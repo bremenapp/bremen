@@ -1021,14 +1021,16 @@ final class AppModel: ObservableObject {
     creationRetryDelay = 1
     switch value.state {
     case "ready":
-      creation = nil
-      guard let result = value.result, let pending = creationDone else { return }
+      guard let result = value.result, let pending = creationDone else { creation = nil; return }
       creationDone = nil
       if let start = result.git_start, start.source == "local_fallback" {
         startNotices[result.task_id] =
           "Couldn't fetch \(start.base_branch) from the remote, so this started from the local \(start.base_branch)."
       }
       adoptCreated(result, request: pending.request, done: pending.done)
+      // Cleared once the task screen has taken over, so the new task question
+      // and its large mark do not come back for a frame.
+      creation = nil
     case "cancelled":
       creation = nil
       creationDone = nil

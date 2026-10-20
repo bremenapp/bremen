@@ -42,9 +42,9 @@ enum ReviewPane {
 // The Bremen B in the window's top right corner opens and closes the panel:
 // at the conversation's top right while the panel is closed, at the end of
 // the panel's header while it is open, so it does not move. It shows a red
-// dot while a check has failed and the panel is closed. It is the B that sat
-// in the middle of the new task screen; sending the first request carries it
-// here.
+// dot while a check has failed and the panel is closed. Sending a task's first
+// request carries the new task screen's B to this corner under its own flight
+// id, so the large mark never pairs with this one.
 struct PaneDoor: View {
   static let flight = "pane-door"
   let failed: Bool
