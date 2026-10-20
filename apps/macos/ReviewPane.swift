@@ -34,9 +34,12 @@ enum ReviewPane {
   var failed: Int { checks.filter { $0.state == .failed }.count }
 }
 
-// The Bremen B at the conversation's top right opens and closes the panel,
-// with a red dot while a check has failed and the panel is closed. It is the B that sat in the middle
-// of the new task screen; sending the first request carries it here.
+// The Bremen B in the window's top right corner opens and closes the panel:
+// at the conversation's top right while the panel is closed, at the end of
+// the panel's header while it is open, so it does not move. It shows a red
+// dot while a check has failed and the panel is closed. It is the B that sat
+// in the middle of the new task screen; sending the first request carries it
+// here.
 struct PaneDoor: View {
   static let flight = "pane-door"
   let failed: Bool
@@ -68,6 +71,7 @@ struct TaskPane: View {
   @ObservedObject var model: AppModel
   @Binding var tab: PaneTab
   @Binding var width: Double
+  let close: () -> Void
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
@@ -94,8 +98,10 @@ struct TaskPane: View {
           .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
           .help("Full diff").accessibilityLabel("Full diff")
         }
+        PaneDoor(failed: false, open: true, toggle: close)
       }
-      .padding(.horizontal, 10).frame(height: Toolbar.height)
+      // The trailing inset matches the conversation's bar, so the B stays put.
+      .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
       switch tab {
       case .changes: ChangesPane(changes: model.changes)
       case .checks: ChecksPane(checks: facts.checks)

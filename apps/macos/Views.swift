@@ -210,7 +210,9 @@ struct WorkspaceView: View {
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
         if paneBinding(id).wrappedValue {
-          TaskPane(model: model, tab: $paneTab, width: $paneWidth)
+          TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
+            withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
+          }
           .transition(.move(edge: .trailing))
         }
       }
