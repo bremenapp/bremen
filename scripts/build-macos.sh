@@ -11,7 +11,7 @@ case "${1:-}" in
 esac
 # Package.swift links target/$profile/libsitta_desktop.a for the matching configuration.
 swift build -c "$profile" --product SittaApp
-app="target/macos/$profile/Sitta.app"
+app="target/macos/$profile/Bremen.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources/Fonts"
