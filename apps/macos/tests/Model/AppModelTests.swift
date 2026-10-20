@@ -71,6 +71,11 @@ final class FakeNative: NativeCalling {
     precondition(colors.map(\.0) == ["let", "\"x // y\"", "// note"])
     precondition(lines[1].runs.count == 1 && lines[2].runs.contains { String(lines[2][$0.range].characters) == "42" })
     precondition(Highlighter.lines("plain", ext: "txt")[0].runs.allSatisfy { $0.foregroundColor == nil })
+    // Thread paths open relative to the workspace and never outside it.
+    precondition(AppModel.relative("/w/src/a.ts", in: "/w") == "src/a.ts")
+    precondition(AppModel.relative("./src/a.ts", in: "/w") == "src/a.ts")
+    precondition(AppModel.relative("/other/a.ts", in: "/w") == nil && AppModel.relative("/w", in: "/w") == nil)
+    precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
     checkReportRevisions()

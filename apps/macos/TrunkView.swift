@@ -615,27 +615,44 @@ private struct ToolChip: View {
   }
 }
 
+// A file a role touched opens in the panel's Files tab when clicked.
+struct OpenFileKey: EnvironmentKey {
+  static let defaultValue: (@MainActor (String) -> Void)? = nil
+}
+extension EnvironmentValues {
+  var openFile: (@MainActor (String) -> Void)? {
+    get { self[OpenFileKey.self] }
+    set { self[OpenFileKey.self] = newValue }
+  }
+}
+
 private struct FlowChips: View {
   let files: [FileTouch]
+  @Environment(\.openFile) private var openFile
   var body: some View {
     // Wrap with a simple flow: macOS 14 has no built-in flow layout.
     FlowLayout(spacing: 6) {
       ForEach(files, id: \.path) { file in
-        HStack(spacing: 6) {
-          Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
-          if let add = file.additions, add > 0 {
-            Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
-          }
-          if let del = file.deletions, del > 0 {
-            Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
-          }
-        }
-        .padding(.horizontal, 9).frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
-        .help(file.path)
+        Button { openFile?(file.path) } label: { chip(file) }
+          .buttonStyle(.tactile(.row, radius: 7)).disabled(openFile == nil)
+          .help(file.path)
       }
     }
+  }
+  private func chip(_ file: FileTouch) -> some View {
+    HStack(spacing: 6) {
+      Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
+      if let add = file.additions, add > 0 {
+        Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
+      }
+      if let del = file.deletions, del > 0 {
+        Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red)
+      }
+    }
+    .padding(.horizontal, 9).frame(height: 24)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.rule))
+    .contentShape(RoundedRectangle(cornerRadius: 7))
   }
 }
 
