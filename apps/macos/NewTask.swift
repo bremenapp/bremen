@@ -87,6 +87,7 @@ struct NewTaskScreen: View {
       ScreenBar()
       Spacer(minLength: 24)
       VStack(spacing: 14) {
+        AssemblingMark().padding(.bottom, 4)
         Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
           .kerning(-0.5)
         projectChip
