@@ -167,7 +167,7 @@ pub struct RoleRevision {
 
 /// Shared with execution admission; null only means no known tool blocker.
 pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'static str> {
-    requires_computer_use.then_some("Computer Use is unavailable. Sitta's current Codex, Claude and Gemini connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
+    requires_computer_use.then_some("Computer Use is unavailable. Bremen's current Codex, Claude and Gemini connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
 impl Serialize for RoleRevision {

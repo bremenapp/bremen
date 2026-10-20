@@ -235,7 +235,7 @@ impl RunningCommand {
             return Ok(None);
         }
         Ok(Some(CommandStop { scope: StopScope::OwnedProcesses, command_id: Some(self.id), external_writers_stopped: false,
-            detail: "Command output reached EOF and Sitta-owned processes stopped. Remote service and application effects are outside this receipt.".into() }))
+            detail: "Command output reached EOF and Bremen-owned processes stopped. Remote service and application effects are outside this receipt.".into() }))
     }
 
     fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {

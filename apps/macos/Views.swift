@@ -186,7 +186,7 @@ struct WorkspaceView: View {
               title: "Move the task to Trash?",
               message: model.isChat(id)
                 ? "A running chat stops. It can be restored for 30 days."
-                : "A running task stops. History and Sitta's worktrees can be restored for 30 days; your project folder stays as it is.",
+                : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
               action: "Move to Trash"
             ) { model.trashTask(task.id) }
           }

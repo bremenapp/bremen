@@ -2433,7 +2433,7 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
         s.waiting_until.is_some() && s.limit_question.is_some()
     })?;
     let question = limit.limit_question.as_ref().unwrap();
-    assert_eq!(question.reason, "The Sitta usage cap has been reached.");
+    assert_eq!(question.reason, "The Bremen usage cap has been reached.");
     assert!(question.text().contains("reached the usage limit"));
     response(
         &p,

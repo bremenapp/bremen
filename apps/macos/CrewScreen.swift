@@ -1382,10 +1382,10 @@ private struct ChipFace: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: radius)
     if picked {
-      shape.fill(Palette.brand.opacity(0.12))
-        .overlay(shape.strokeBorder(Palette.brand, lineWidth: 1.5))
-        .shadow(color: Palette.brand.opacity(0.45), radius: 9)
-        .shadow(color: Palette.brand.opacity(0.25), radius: 2)
+      shape.fill(Palette.brass.opacity(0.14))
+        .overlay(shape.strokeBorder(Palette.brass, lineWidth: 1.5))
+        .shadow(color: Palette.brass.opacity(0.55), radius: 9)
+        .shadow(color: Palette.brass.opacity(0.3), radius: 2)
     } else if inUse {
       shape.strokeBorder(Palette.fog, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
     }

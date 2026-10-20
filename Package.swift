@@ -18,7 +18,7 @@ let package = Package(
       name: "Sitta",
       dependencies: ["CSittaDesktop"],
       path: "apps/macos",
-      exclude: ["App", "Bridge", "Fonts", "Info.plist", "tests"],
+      exclude: ["App", "AppIcon.icns", "Bridge", "Fonts", "Info.plist", "tests"],
       linkerSettings: [
         .unsafeFlags(["-L", "\(rustTarget)/debug"], .when(configuration: .debug)),
         .unsafeFlags(["-L", "\(rustTarget)/release"], .when(configuration: .release)),

@@ -44,7 +44,7 @@ struct SettingsScreen: View {
             }
           } else {
             ProvidersList(model: model)
-            Text("At a cap, Sitta asks before starting new work. API billing is never used.")
+            Text("At a cap, Bremen asks before starting new work. API billing is never used.")
               .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
           }
         }
@@ -386,7 +386,7 @@ private struct AccountRow: View {
   private func confirmRemoval(_ uses: [AccountUse]) {
     let lines = AccountUseText.lines(uses)
     let login = client.profile == nil
-      ? "Your CLI stays signed in." : "Sitta deletes this account's sign-in."
+      ? "Your CLI stays signed in." : "Bremen deletes this account's sign-in."
     modal.present {
       DialogCard(
         title: "Remove \(name)?",
@@ -660,7 +660,7 @@ private struct NotificationSettings: View {
       if blocked {
         HStack(spacing: 8) {
           Image(systemName: "bell.slash").font(.system(size: 11)).foregroundStyle(Palette.fog)
-          Text("Notifications for Sitta are off in macOS").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          Text("Notifications for Bremen are off in macOS").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           Spacer()
           SoftButton(title: "Open System Settings…") {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)

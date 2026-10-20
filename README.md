@@ -1,6 +1,6 @@
 # Sitta
 
-Sitta is a local macOS ADE that connects AI coding agents by role and preserves work and verification across handoffs.
+Sitta is a local macOS ADE that connects AI coding agents by role and preserves work and verification across handoffs. The app shows the name Bremen; code, the bundle ID and the data folder keep the name Sitta.
 
 ## Build and run
 

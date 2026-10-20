@@ -1212,7 +1212,7 @@ final class AppModel: ObservableObject {
     let date = Date(timeIntervalSince1970: Double(storage?.measured_ms ?? 0) / 1000)
     let measured =
       storage?.measured_ms == nil ? "Not measured yet." : "Last measured: " + date.formatted()
-    return "Sitta data, including Trash. Checked every 5 minutes.\n" + measured
+    return "Bremen data, including Trash. Checked every 5 minutes.\n" + measured
       + (storage?.error.map { "\n" + $0 } ?? "")
   }
   func refreshTrash(before: Int64? = nil) {
