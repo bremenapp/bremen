@@ -1,5 +1,5 @@
 //! Role responsibilities and their attributed results. The model chooses scope;
-//! the store enforces team requirements, ownership and current review evidence.
+//! the store enforces crew requirements, ownership and current review evidence.
 use crate::proposal::{Issue, Rejected};
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
@@ -48,7 +48,8 @@ pub struct RoleEvidence {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskPlanState {
-    pub team: ExecutionRef,
+    #[serde(rename = "team")]
+    pub crew: CrewRef,
     pub revision: i64,
     pub plan: TaskPlan,
     pub evidence: Vec<RoleEvidence>,
@@ -103,7 +104,7 @@ pub(crate) fn native_plan(
 }
 
 impl TaskPlan {
-    pub(crate) fn validate(&self, team: &ExecutionConfig) -> Result<()> {
+    pub(crate) fn validate(&self, crew: &CrewConfig) -> Result<()> {
         ensure!(
             !self.reason.trim().is_empty(),
             "a task plan requires a reason"
@@ -114,7 +115,7 @@ impl TaskPlan {
         );
         let mut roles = HashSet::new();
         for duty in &self.responsibilities {
-            team.role(&duty.role)?;
+            crew.role(&duty.role)?;
             ensure!(roles.insert(&duty.role), "duplicate planned role");
             ensure!(
                 !duty.scope.trim().is_empty() && !duty.acceptance.trim().is_empty(),
@@ -123,8 +124,8 @@ impl TaskPlan {
         }
         for omitted in &self.omitted {
             ensure!(
-                !team.role(&omitted.role)?.required,
-                "a required team role cannot be omitted"
+                !crew.role(&omitted.role)?.required,
+                "a required crew role cannot be omitted"
             );
             ensure!(
                 roles.insert(&omitted.role),
@@ -136,8 +137,8 @@ impl TaskPlan {
             );
         }
         ensure!(
-            roles.len() == team.roles.len(),
-            "assign or explain omission of every team role"
+            roles.len() == crew.roles.len(),
+            "assign or explain omission of every crew role"
         );
         Ok(())
     }
@@ -173,10 +174,10 @@ pub(crate) fn invalidate_evidence(db: &Connection, task_id: i64) -> Result<()> {
 }
 
 pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result<()> {
-    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    let crew = crate::crews::revision(db, task.crew.context("task has no crew")?)?;
     // The orchestration role can be called to explain or amend a plan, including
     // when it has no deliverable of its own in that plan.
-    if team.config.orchestrator.as_deref() == Some(role) {
+    if crew.config.orchestrator.as_deref() == Some(role) {
         return Ok(());
     }
     let state = read(db, task.id)?.ok_or_else(|| {
@@ -186,8 +187,8 @@ pub(crate) fn authorize_role(db: &Connection, task: &Task, role: &str) -> Result
         )
     })?;
     ensure!(
-        Some(state.team) == task.team,
-        "team changed; replan responsibilities before execution"
+        Some(state.crew) == task.crew,
+        "crew changed; replan responsibilities before execution"
     );
     ensure!(
         state.plan.responsibilities.iter().any(|d| d.role == role),
@@ -202,30 +203,30 @@ fn apply_plan(
     attempt: &Attempt,
     proposal: Option<&TaskPlan>,
 ) -> Result<Option<TaskPlanState>> {
-    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    let crew = crate::crews::revision(db, task.crew.context("task has no crew")?)?;
     ensure!(
-        attempt.assignment.team.as_ref().map(|t| t.team) == Some(team.reference),
-        "role evidence belongs to another team revision"
+        attempt.assignment.crew.as_ref().map(|t| t.crew) == Some(crew.reference),
+        "role evidence belongs to another crew revision"
     );
     let mut current = read(db, task.id)?;
     if let Some(proposal) = proposal {
         ensure!(
-            team.config.orchestrator.as_deref() == Some(&attempt.assignment.role),
-            "only the team's orchestration role may change responsibilities"
+            crew.config.orchestrator.as_deref() == Some(&attempt.assignment.role),
+            "only the crew's orchestration role may change responsibilities"
         );
-        proposal.validate(&team.config)?;
+        proposal.validate(&crew.config)?;
         if crate::orchestration::storage::read(db, task.id)?.is_some() {
             ensure!(
                 proposal
                     .responsibilities
                     .iter()
-                    .any(|d| Some(d.role.as_str()) == team.config.orchestrator.as_deref()),
+                    .any(|d| Some(d.role.as_str()) == crew.config.orchestrator.as_deref()),
                 Rejected::new(Issue::Plan, "the lead responsibility cannot be omitted")
             );
         }
         if current
             .as_ref()
-            .is_some_and(|p| p.team == team.reference && p.plan == *proposal)
+            .is_some_and(|p| p.crew == crew.reference && p.plan == *proposal)
         {
             return Ok(current);
         }
@@ -235,7 +236,7 @@ fn apply_plan(
             .checked_add(1)
             .context("task plan revision overflow")?;
         current = Some(TaskPlanState {
-            team: team.reference,
+            crew: crew.reference,
             revision,
             plan: proposal.clone(),
             evidence: vec![],
@@ -299,7 +300,7 @@ pub(crate) fn accept(
             && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
         "role evidence requires a successfully completed attempt"
     );
-    let team = crate::teams::revision(db, task.team.context("task has no team")?)?;
+    let crew = crate::crews::revision(db, task.crew.context("task has no crew")?)?;
     let mut current = apply_plan(db, task, &attempt, proposal)?;
     if let Some(assessment) = contribution {
         assessment.validate()?;
@@ -310,8 +311,8 @@ pub(crate) fn accept(
             )
         })?;
         ensure!(
-            current.team == team.reference,
-            "role result belongs to an old team plan"
+            current.crew == crew.reference,
+            "role result belongs to an old crew plan"
         );
         let role = &attempt.assignment.role;
         ensure!(
@@ -377,25 +378,25 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
                 Rejected::new(Issue::MissingPlan, "the task has no responsibility plan").into(),
             );
         }
-        if let Some(team) = task.team {
+        if let Some(crew) = task.crew {
             ensure!(
-                !crate::teams::revision(db, team)?
+                !crate::crews::revision(db, crew)?
                     .config
                     .roles
                     .iter()
                     .any(|r| r.required),
-                "required team roles need a recorded responsibility plan"
+                "required crew roles need a recorded responsibility plan"
             );
         }
         return Ok(());
     };
     ensure!(
-        Some(current.team) == task.team,
-        "task plan belongs to another team revision"
+        Some(current.crew) == task.crew,
+        "task plan belongs to another crew revision"
     );
-    let team = crate::teams::revision(db, current.team)?;
+    let crew = crate::crews::revision(db, current.crew)?;
     if crate::orchestration::storage::read(db, task.id)?.is_some() {
-        let lead = team
+        let lead = crew
             .config
             .orchestrator
             .as_deref()
@@ -511,10 +512,10 @@ mod tests {
             product: "fixture".into(),
             model: "fixture".into(),
         };
-        let mut team = ExecutionConfig::new("Fixture")?;
-        team.preferences.model = Preference::Fixed(model);
-        team.preferences.effort = Preference::Fixed(Effort::ModelDefined);
-        team.roles.push(ExecutionRole {
+        let mut crew = CrewConfig::new("Fixture")?;
+        crew.preferences.model = Preference::Fixed(model);
+        crew.preferences.effort = Preference::Fixed(Effort::ModelDefined);
+        crew.roles.push(CrewRole {
             requires_computer_use: false,
             conversation: None,
             symbol: RoleSymbol::Sparkles,
@@ -535,7 +536,7 @@ mod tests {
         };
         let mut plan = TaskPlan {
             responsibilities: vec![duty("orchestrator")],
-            omitted: team
+            omitted: crew
                 .roles
                 .iter()
                 .filter(|r| r.id != "orchestrator")
@@ -546,21 +547,21 @@ mod tests {
                 .collect(),
             reason: "Task allocation".into(),
         };
-        assert!(plan.validate(&team).is_err());
+        assert!(plan.validate(&crew).is_err());
         plan.omitted.retain(|r| r.role != "compatibility");
         // A required role must not disappear from both lists either.
-        assert!(plan.validate(&team).is_err());
+        assert!(plan.validate(&crew).is_err());
         plan.responsibilities.push(duty("compatibility"));
-        plan.validate(&team)?;
+        plan.validate(&crew)?;
         // Optional roles also need an explicit omission reason.
         let omitted = plan.omitted.pop().unwrap();
-        assert!(plan.validate(&team).is_err());
+        assert!(plan.validate(&crew).is_err());
         plan.omitted.push(omitted);
         plan.omitted[0].reason.clear();
-        assert!(plan.validate(&team).is_err());
+        assert!(plan.validate(&crew).is_err());
         plan.omitted[0].reason = "Not needed".into();
         plan.responsibilities.push(duty("compatibility"));
-        assert!(plan.validate(&team).is_err());
+        assert!(plan.validate(&crew).is_err());
         Ok(())
     }
 }

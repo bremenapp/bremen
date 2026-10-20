@@ -154,7 +154,7 @@ pub(crate) fn source(db: &Connection, attempt_id: i64) -> Result<TimelineSource>
     let a = store::attempt(db, attempt_id)?;
     Ok(TimelineSource {
         attempt_id,
-        function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
+        function: a.assignment.crew.as_ref().and_then(|b| b.function.clone()),
         role: a.assignment.role,
         provider: a.assignment.model.provider,
         model: a.assignment.model.model,

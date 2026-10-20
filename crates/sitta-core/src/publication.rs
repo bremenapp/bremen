@@ -16,14 +16,14 @@ pub(crate) fn accept_observation(
         return Ok(());
     };
     let owner = attempt(db, attempt_id)?;
-    let team = crate::limits::effective_execution(db, flow.task_id)?;
+    let crew = crate::limits::effective_execution(db, flow.task_id)?;
     ensure!(
         owner.task_id == flow.task_id
-            && team.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
+            && crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
         "only the lead can attach a PR observation"
     );
     // Query this attempt's tool records, never search prose or parse shell text.
-    // Claude/Gemini may omit the exit code. A returned PR object is display
+    // Claude/Antigravity may omit the exit code. A returned PR object is display
     // evidence only; accepting it never turns unknown exit status into success.
     let row: Option<(i64, String)> = db
         .query_row(

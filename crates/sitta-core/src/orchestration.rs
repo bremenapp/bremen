@@ -207,7 +207,8 @@ pub struct Workflow {
     pub conversation_question: Option<String>,
     pub task_id: i64,
     pub revision: i64,
-    pub team: ExecutionRef,
+    #[serde(rename = "team")]
+    pub crew: CrewRef,
     pub checkpoint: Option<i64>,
     pub action: Action,
     /// Always retain the source request so interrupted decisions can be replanned.
@@ -293,7 +294,7 @@ pub trait Host {
         match request {
             NativeApproval::Codex(r) => self.codex_approval(r),
             NativeApproval::Claude(r) => self.claude_approval(r),
-            NativeApproval::Gemini(r) => self.gemini_approval(r),
+            NativeApproval::Antigravity(r) => self.antigravity_approval(r),
         }
     }
     /// Form-capable hosts return user content with the same live receipt.
@@ -309,7 +310,7 @@ pub trait Host {
         match request {
             NativeApproval::Codex(r) => self.codex_approval_resolved(r),
             NativeApproval::Claude(r) => self.claude_approval_resolved(r),
-            NativeApproval::Gemini(r) => self.gemini_approval_resolved(r),
+            NativeApproval::Antigravity(r) => self.antigravity_approval_resolved(r),
         }
     }
     /// Native permission requests retain their provider context, including
@@ -339,13 +340,16 @@ pub trait Host {
         Ok(())
     }
     /// Antigravity's immutable PreToolUse hook waits for this exact call.
-    fn gemini_approval(
+    fn antigravity_approval(
         &mut self,
-        _request: &crate::gemini::GeminiApproval,
+        _request: &crate::antigravity::AntigravityApproval,
     ) -> Result<Option<crate::providers::ApprovalDecision>> {
         Ok(Some(crate::providers::ApprovalDecision::Decline))
     }
-    fn gemini_approval_resolved(&mut self, _request: &crate::gemini::GeminiApproval) -> Result<()> {
+    fn antigravity_approval_resolved(
+        &mut self,
+        _request: &crate::antigravity::AntigravityApproval,
+    ) -> Result<()> {
         Ok(())
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal
@@ -393,19 +397,19 @@ pub fn discover(
 }
 
 impl ModelRequest {
-    /// Build the initial or next request from the pinned team's actual settings.
+    /// Build the initial or next request from the pinned crew's actual settings.
     /// Model and effort are copied, never selected by another model call.
     pub fn configured(
-        team: &ExecutionSnapshot,
+        crew: &CrewRevision,
         role: &str,
         function: Option<&str>,
         instructions: impl Into<String>,
         reason: impl Into<String>,
     ) -> Result<Self> {
-        let (model, effort) = team.config.configured_execution(role, function)?;
+        let (model, effort) = crew.config.configured_execution(role, function)?;
         let value = Self {
             note_refs: vec![],
-            speed: team.config.execution_preferences(role, function)?.speed,
+            speed: crew.config.execution_preferences(role, function)?.speed,
             role: role.into(),
             function: function.map(str::to_owned),
             model,
@@ -418,16 +422,16 @@ impl ModelRequest {
             instructions: instructions.into(),
             reason: reason.into(),
         };
-        value.validate(team)?;
+        value.validate(crew)?;
         Ok(value)
     }
 
-    fn assignment(&self, team: ExecutionRef) -> Assignment {
+    fn assignment(&self, crew: CrewRef) -> Assignment {
         Assignment {
             purpose: Some(self.purpose),
             role: self.role.clone(),
-            team: Some(ExecutionBinding {
-                team,
+            crew: Some(CrewBinding {
+                crew,
                 function: self.function.clone(),
             }),
             model: self.model.clone(),
@@ -443,7 +447,7 @@ impl ModelRequest {
             writes_workspace: self.purpose == Purpose::Work,
         }
     }
-    fn validate(&self, team: &ExecutionSnapshot) -> Result<()> {
+    fn validate(&self, crew: &CrewRevision) -> Result<()> {
         ensure!(
             self.note_refs.len() <= 32,
             "too many shared note references"
@@ -452,18 +456,18 @@ impl ModelRequest {
             !self.instructions.trim().is_empty(),
             "model instructions are required"
         );
-        let (model, effort) = team
+        let (model, effort) = crew
             .config
             .configured_execution(&self.role, self.function.as_deref())?;
         ensure!(
             self.model == model
                 && self.effort == effort
                 && self.speed
-                    == team
+                    == crew
                         .config
                         .execution_preferences(&self.role, self.function.as_deref())?
                         .speed,
-            "model request changed the configured team execution"
+            "model request changed the configured crew execution"
         );
         if self.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION) {
             ensure!(
@@ -473,11 +477,11 @@ impl ModelRequest {
         }
         if self.purpose == Purpose::FollowUp {
             ensure!(
-                team.config.orchestrator.as_deref() == Some(self.role.as_str()),
+                crew.config.orchestrator.as_deref() == Some(self.role.as_str()),
                 "only the configured orchestrator may interpret completed follow-ups"
             );
         }
-        let preferences = team
+        let preferences = crew
             .config
             .execution_preferences(&self.role, self.function.as_deref())?;
         ExecutionSelection {
@@ -499,13 +503,13 @@ enum IncomingRequest {
 }
 
 impl RoleRequest {
-    fn resolve(self, team: &ExecutionSnapshot) -> Result<ModelRequest> {
-        let (model, effort) = team
+    fn resolve(self, crew: &CrewRevision) -> Result<ModelRequest> {
+        let (model, effort) = crew
             .config
             .configured_execution(&self.role, self.function.as_deref())?;
         let request = ModelRequest {
             note_refs: self.note_refs,
-            speed: team
+            speed: crew
                 .config
                 .execution_preferences(&self.role, self.function.as_deref())?
                 .speed,
@@ -518,17 +522,17 @@ impl RoleRequest {
             instructions: self.instructions,
             reason: self.reason,
         };
-        request.validate(team)?;
+        request.validate(crew)?;
         Ok(request)
     }
 }
 
 impl IncomingRequest {
-    fn resolve(self, team: &ExecutionSnapshot) -> Result<ModelRequest> {
+    fn resolve(self, crew: &CrewRevision) -> Result<ModelRequest> {
         let mut request = match self {
-            Self::Role(request) => request.resolve(team)?,
+            Self::Role(request) => request.resolve(crew)?,
             Self::Legacy(request) => {
-                request.validate(team)?;
+                request.validate(crew)?;
                 request
             }
         };
@@ -543,10 +547,10 @@ impl IncomingRequest {
 }
 
 impl DecisionData<IncomingRequest> {
-    fn resolve(self, team: &ExecutionSnapshot) -> Result<Decision> {
+    fn resolve(self, crew: &CrewRevision) -> Result<Decision> {
         let action = match self.action {
             ActionData::Model { request } => Action::Model {
-                request: request.resolve(team)?,
+                request: request.resolve(crew)?,
             },
             ActionData::Check {
                 commands,
@@ -554,9 +558,9 @@ impl DecisionData<IncomingRequest> {
                 on_success,
             } => Action::Check {
                 commands,
-                on_failure: on_failure.resolve(team)?,
+                on_failure: on_failure.resolve(crew)?,
                 on_success: on_success
-                    .map(|r| r.resolve(team).map(Box::new))
+                    .map(|r| r.resolve(crew).map(Box::new))
                     .transpose()?,
             },
             ActionData::Complete { assessment } => Action::Complete { assessment },
@@ -577,7 +581,7 @@ impl DecisionData<IncomingRequest> {
 }
 
 impl Decision {
-    fn parse(text: &str, team: &ExecutionSnapshot) -> Result<Self> {
+    fn parse(text: &str, crew: &CrewRevision) -> Result<Self> {
         ensure!(
             text.len() <= DECISION_LIMIT,
             "model decision exceeds the transport limit"
@@ -589,7 +593,7 @@ impl Decision {
                     format!("expected one complete decision JSON object: {error}"),
                 )
             })?;
-        let decision = proposal.resolve(team)?;
+        let decision = proposal.resolve(crew)?;
         if let Some(response) = &decision.response {
             if response.len() > 32 * 1024 || response.trim().is_empty() {
                 return Err(
@@ -598,7 +602,7 @@ impl Decision {
             }
         }
         if let Some(plan) = &decision.plan {
-            plan.validate(&team.config)
+            plan.validate(&crew.config)
                 .map_err(|e| Rejected::new(Issue::Plan, e))?;
         }
         if let Some(contribution) = &decision.contribution {
@@ -734,8 +738,8 @@ fn model_step(
     policy: &Policy,
     host: &mut impl Host,
 ) -> Result<Status> {
-    let team = store.task_execution_snapshot(flow.task_id)?;
-    request.validate(&team)?;
+    let crew = store.task_crew_revision(flow.task_id)?;
+    request.validate(&crew)?;
     let candidate = request;
     let error = 'execution: {
         let mut current_policy = policy.clone();
@@ -767,9 +771,9 @@ fn model_step(
                 &store.task(flow.task_id)?.workspace,
                 current_policy.allows_credits(client.provider, &candidate.model.account),
             )?;
-            let assignment = store.resolve_team_assignment(
+            let assignment = store.resolve_crew_assignment(
                 flow.task_id,
-                candidate.assignment(flow.team),
+                candidate.assignment(flow.crew),
                 candidate.function.clone(),
                 &discovery.capabilities(),
             )?;
@@ -986,7 +990,7 @@ fn model_step(
             let decision = if terminal == Terminal::Completed
                 && store.attempt(attempt.id)?.stop_requested.is_none()
             {
-                Decision::parse(&text, &team)
+                Decision::parse(&text, &crew)
             } else {
                 Err(store
                     .quota_stop(attempt.id)?
@@ -1024,11 +1028,11 @@ fn model_step(
                         && (request.purpose != Purpose::Review
                             || request.note_refs == flow.source.note_refs
                             || (request.note_refs.is_empty()
-                                && team.config.orchestrator.as_deref()
+                                && crew.config.orchestrator.as_deref()
                                     != Some(request.role.as_str())))
                         && attempt
                             .assignment
-                            .same_execution(&request.assignment(flow.team)) =>
+                            .same_execution(&request.assignment(flow.crew)) =>
                 {
                     Some(request.clone())
                 }
@@ -1082,7 +1086,7 @@ fn model_step(
                         continuing: true,
                     },
                 )?;
-                // The active conversation already has the request, team and work.
+                // The active conversation already has the request, crew and work.
                 // Send the changed instruction and durable allocation, not a copy
                 // of the full history or a new orchestration call per tool.
                 message_ids.clear();
@@ -1345,8 +1349,8 @@ fn check_step(
 }
 
 /// The model needs role instructions and availability, not execution settings.
-fn prompt_team(team: &ExecutionSnapshot) -> serde_json::Value {
-    let config = &team.config;
+fn prompt_crew(crew: &CrewRevision) -> serde_json::Value {
+    let config = &crew.config;
     let unavailable = |role: &str, function: Option<&str>| {
         config
             .configured_execution(role, function)
@@ -1373,7 +1377,7 @@ fn prompt_team(team: &ExecutionSnapshot) -> serde_json::Value {
         .filter(|f| config.roles.iter().any(|r| r.functions.contains(&f.id)))
         .map(|f| json!({"id":f.id,"name":f.name,"instructions":f.instructions}))
         .collect();
-    json!({"reference":team.reference,"name":config.name,
+    json!({"reference":crew.reference,"name":config.name,
         "instructions":config.instructions,"orchestrator":config.orchestrator,
         "roles":roles,"functions":functions})
 }
@@ -1589,7 +1593,7 @@ fn prompt(
     request: &ModelRequest,
 ) -> Result<(PromptBuild, Option<i64>, Vec<i64>)> {
     let mut handoff = store.handoff(flow.task_id)?;
-    handoff.team = Some(store.task_execution_snapshot(flow.task_id)?);
+    handoff.crew = Some(store.task_crew_revision(flow.task_id)?);
     let (input_command, last_command) = store.last_workflow_command(flow.task_id)?;
     let responsibilities = store.task_plan(flow.task_id)?;
     let shared_notes = notes::context(&store.db, flow.task_id, request)?;
@@ -1603,7 +1607,7 @@ fn prompt(
         .verification
         .map(|id| store.verification(flow.task_id, id))
         .transpose()?;
-    let snapshot = handoff.team.as_ref().context("task team is missing")?;
+    let snapshot = handoff.crew.as_ref().context("task crew is missing")?;
     let instructions = prompt::instructions(flow, request, snapshot)?;
     let mut entries = Vec::new();
     {
@@ -1622,9 +1626,9 @@ fn prompt(
         .collect();
     // Keep task evidence intact; project execution settings instead of sending
     // the discovery catalog, policy and historical configuration to the model.
-    let team = prompt_team(snapshot);
+    let crew = prompt_crew(snapshot);
     let handoff = json!({"task":handoff.task,"checkpoint":handoff.checkpoint,
-        "previous_attempt":handoff.previous_attempt,"team":team});
+        "previous_attempt":handoff.previous_attempt,"team":crew});
     let execution = json!({"role":request.role,"function":request.function,
         "purpose":request.purpose,"instructions":request.instructions,"reason":request.reason,"note_refs":request.note_refs});
     let mut context = json!({"shared_notes":shared_notes,"handoff":handoff, "execution":execution,

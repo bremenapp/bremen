@@ -341,7 +341,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
                 model: "fixture".into(),
             },
             selection: None,
-            team: None,
+            crew: None,
             role: "orchestrator".into(),
             billing: Billing::Subscription,
             writes_workspace: true,

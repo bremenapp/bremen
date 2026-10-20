@@ -96,7 +96,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         history["attempts"][0]["attempt"]["account_label"],
         "Personal"
     );
-    let pinned = host.store.execution_snapshot(p.task.team.unwrap())?;
+    let pinned = host.store.crew_revision(p.task.crew.unwrap())?;
     let lead = configured_host_lead(&mut host)?;
     let mut definition = lead.definition.clone();
     definition.model = Some(first_model.clone());
@@ -119,7 +119,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let role = host
         .store
         .update_role(role.reference, definition, &host.settings.catalog)?;
-    let team = host.store.create_role_team(
+    let crew = host.store.create_crew_from_roles(
         "Explicit override",
         &[
             host_lead_binding(lead.reference),
@@ -133,7 +133,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     )?;
     let before_settings = serde_json::to_value(&host.settings)?;
     let before_roles = serde_json::to_value(host.store.roles()?)?;
-    let before_teams = serde_json::to_value(host.store.teams()?)?;
+    let before_teams = serde_json::to_value(host.store.saved_crews()?)?;
     let duplicate_error = rename(&mut host, &first, " Work ").unwrap_err().to_string();
     for label in ["", "\n", "Bad\nName", &"a".repeat(41)] {
         assert!(rename(&mut host, &first, label).is_err());
@@ -144,7 +144,10 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     expected_settings["runtime"]["clients"][0]["label"] = json!("Renamed");
     assert_eq!(serde_json::to_value(&host.settings)?, expected_settings);
     assert_eq!(serde_json::to_value(host.store.roles()?)?, before_roles);
-    assert_eq!(serde_json::to_value(host.store.teams()?)?, before_teams);
+    assert_eq!(
+        serde_json::to_value(host.store.saved_crews()?)?,
+        before_teams
+    );
     assert_eq!(
         serde_json::to_value(host.store.report(p.task.id)?)?,
         history
@@ -219,16 +222,16 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .store
         .account_uses("openai", &first_model.account)?
         .is_empty());
-    assert_eq!(host.store.execution_snapshot(p.task.team.unwrap())?, pinned);
+    assert_eq!(host.store.crew_revision(p.task.crew.unwrap())?, pinned);
     assert_eq!(
         serde_json::to_value(host.store.report(p.task.id)?)?,
         history
     );
     let cleared = host
         .store
-        .teams()?
+        .saved_crews()?
         .into_iter()
-        .find(|t| t.reference.id == team.reference.id)
+        .find(|t| t.reference.id == crew.reference.id)
         .unwrap();
     let member = cleared
         .config
@@ -259,7 +262,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .collect();
     let rebuilt =
         host.store
-            .update_role_team(cleared.reference, &bindings, None, &host.settings.catalog)?;
+            .update_crew_roles(cleared.reference, &bindings, None, &host.settings.catalog)?;
     assert!(rebuilt
         .config
         .selected_models()?
@@ -340,7 +343,7 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
     for (provider, fixture_provider) in [
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
-        (Provider::Gemini, FixtureProvider::Gemini),
+        (Provider::Antigravity, FixtureProvider::Antigravity),
     ] {
         let p = Project::new()?;
         let fixture = p.fixture(fixture_provider)?;
@@ -740,8 +743,8 @@ fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
             "allow_claude_credits",
         ),
         (
-            Provider::Gemini,
-            FixtureProvider::Gemini,
+            Provider::Antigravity,
+            FixtureProvider::Antigravity,
             "allow_gemini_credits",
         ),
     ] {
@@ -755,7 +758,7 @@ fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
                 73.,
                 &BTreeMap::new(),
             )?;
-            if provider != Provider::Gemini {
+            if provider != Provider::Antigravity {
                 register_second(&mut host, &fixture.executable, provider)?;
             }
             let accounts: Vec<_> = host
@@ -775,7 +778,7 @@ fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
                 .remove("account_credits");
             saved["runtime"]["policy"][field] = json!(allowed);
             // Historical unbound connections recover identity from the catalog.
-            if provider == Provider::Gemini {
+            if provider == Provider::Antigravity {
                 saved["runtime"]["clients"][0]
                     .as_object_mut()
                     .unwrap()

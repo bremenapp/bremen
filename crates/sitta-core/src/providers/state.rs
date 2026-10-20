@@ -38,7 +38,7 @@ impl State for ClaudeState {
         }
     }
 }
-impl State for GeminiState {
+impl State for AntigravityState {
     fn transition(&self) -> Transition {
         Transition {
             conversation_id: Some(self.session_id.clone()),
@@ -64,7 +64,7 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
     let provider = match key {
         "openai" => Provider::Codex,
         "anthropic" => Provider::Claude,
-        "google:antigravity-cli" => Provider::Gemini,
+        "google:antigravity-cli" => Provider::Antigravity,
         _ => return Ok(None),
     };
     let saved: Display = serde_json::from_str(raw)?;

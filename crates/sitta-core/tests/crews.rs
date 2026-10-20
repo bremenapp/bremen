@@ -18,12 +18,12 @@ impl Project {
         let store = Store::open(&db).unwrap();
         Self { root, db, store }
     }
-    fn task(&mut self, name: &str, team: Option<i64>) -> Task {
+    fn task(&mut self, name: &str, crew: Option<i64>) -> Task {
         let workspace = self.root.path().join(name);
         fs::create_dir(&workspace).unwrap();
         fs::write(workspace.join("source.txt"), "source\n").unwrap();
         self.store
-            .create_task_with_team(name, &workspace, team)
+            .create_task_with_saved_crew(name, &workspace, crew)
             .unwrap()
     }
     fn reopen(&mut self) {
@@ -63,7 +63,7 @@ fn proposal(name: &str) -> Assignment {
         purpose: None,
         model: model(name),
         role: "implementation".into(),
-        team: None,
+        crew: None,
         selection: Some(ExecutionSelection {
             preferences: ExecutionPreferences::default(),
             effort: if name == "b" {
@@ -77,10 +77,10 @@ fn proposal(name: &str) -> Assignment {
         writes_workspace: true,
     }
 }
-fn config(name: &str, chosen: &str) -> ExecutionConfig {
+fn config(name: &str, chosen: &str) -> CrewConfig {
     with_function(
         {
-            let mut config = ExecutionConfig::new(name).unwrap();
+            let mut config = CrewConfig::new(name).unwrap();
             config.preferences.model = Preference::Fixed(model(chosen));
             config.preferences.effort =
                 Preference::Fixed(proposal(chosen).selection.unwrap().effort);
@@ -89,9 +89,9 @@ fn config(name: &str, chosen: &str) -> ExecutionConfig {
         ExecutionOverrides::default(),
     )
 }
-/// The starter team has no functions; add a user-defined one to every role.
-fn with_function(mut config: ExecutionConfig, execution: ExecutionOverrides) -> ExecutionConfig {
-    config.functions.push(ExecutionFunction {
+/// The starter crew has no functions; add a user-defined one to every role.
+fn with_function(mut config: CrewConfig, execution: ExecutionOverrides) -> CrewConfig {
+    config.functions.push(CrewFunction {
         id: "clarify".into(),
         name: "Clarify".into(),
         instructions: "Clarify the request when needed.".into(),
@@ -152,13 +152,13 @@ fn stopped() -> StopEvidence {
     }
 }
 fn start(store: &mut Store, task: i64, proposal: Assignment) -> anyhow::Result<Attempt> {
-    store.start_attempt(task, proposal, &policy(), &observations(), "team test")
+    store.start_attempt(task, proposal, &policy(), &observations(), "crew test")
 }
 
 #[test]
 fn dangling_configuration_is_rejected() {
     let mut p = Project::new();
-    let original = p.store.default_team().unwrap();
+    let original = p.store.default_crew().unwrap();
     let mut duplicate = original.config.clone();
     duplicate.roles.push(duplicate.roles[0].clone());
     let mut dangling = original.config.clone();
@@ -168,88 +168,85 @@ fn dangling_configuration_is_rejected() {
     let mut empty_model = original.config.clone();
     empty_model.preferences.model = Preference::Fixed(model(""));
     for invalid in [duplicate, dangling, orchestrator, empty_model] {
-        assert!(p.store.create_team(invalid.clone()).is_err());
-        assert!(p.store.update_team(original.reference, invalid).is_err());
+        assert!(p.store.create_crew(invalid.clone()).is_err());
+        assert!(p.store.update_crew(original.reference, invalid).is_err());
     }
-    assert_eq!(p.store.teams().unwrap(), vec![original]);
+    assert_eq!(p.store.saved_crews().unwrap(), vec![original]);
 }
 
 #[test]
 fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
     let mut p = Project::new();
-    let first = p.store.default_team().unwrap();
-    assert!(p.store.delete_team(first.reference, None).is_err());
-    let second = p.store.create_team(config("Second", "b")).unwrap();
-    p.store.create_team(config("Third", "a")).unwrap();
+    let first = p.store.default_crew().unwrap();
+    assert!(p.store.delete_crew(first.reference, None).is_err());
+    let second = p.store.create_crew(config("Second", "b")).unwrap();
+    p.store.create_crew(config("Third", "a")).unwrap();
     let explicit = p.task("explicit", Some(second.reference.id));
     let implicit = p.task("implicit", None);
-    assert_eq!(explicit.team, Some(second.reference));
-    assert_eq!(implicit.team, Some(first.reference));
-    assert_eq!(p.store.default_team().unwrap(), first);
-    p.store.set_default_team(second.reference.id).unwrap();
+    assert_eq!(explicit.crew, Some(second.reference));
+    assert_eq!(implicit.crew, Some(first.reference));
+    assert_eq!(p.store.default_crew().unwrap(), first);
+    p.store.set_default_crew(second.reference.id).unwrap();
     let mut update = second.config.clone();
     update.name = "Renamed".into();
-    let current = p.store.update_team(second.reference, update).unwrap();
+    let current = p.store.update_crew(second.reference, update).unwrap();
     assert!(p
         .store
-        .update_team(second.reference, second.config.clone())
+        .update_crew(second.reference, second.config.clone())
         .is_err());
     assert!(p
         .store
-        .delete_team(second.reference, Some(first.reference.id))
+        .delete_crew(second.reference, Some(first.reference.id))
         .is_err());
-    assert!(p.store.delete_team(current.reference, None).is_err());
-    assert!(p.store.delete_team(current.reference, Some(-1)).is_err());
+    assert!(p.store.delete_crew(current.reference, None).is_err());
+    assert!(p.store.delete_crew(current.reference, Some(-1)).is_err());
     assert!(p
         .store
-        .delete_team(current.reference, Some(current.reference.id))
+        .delete_crew(current.reference, Some(current.reference.id))
         .is_err());
     p.store
-        .delete_team(current.reference, Some(first.reference.id))
+        .delete_crew(current.reference, Some(first.reference.id))
         .unwrap();
     p.reopen();
-    assert_eq!(p.store.default_team().unwrap(), first);
+    assert_eq!(p.store.default_crew().unwrap(), first);
     assert_eq!(
-        p.store.task(explicit.id).unwrap().team,
+        p.store.task(explicit.id).unwrap().crew,
         Some(second.reference)
     );
-    assert_eq!(
-        p.store.execution_snapshot(second.reference).unwrap(),
-        second
-    );
-    assert!(p.store.set_default_team(second.reference.id).is_err());
+    assert_eq!(p.store.crew_revision(second.reference).unwrap(), second);
+    assert!(p.store.set_default_crew(second.reference.id).is_err());
     assert!(p
         .store
-        .select_task_team(implicit.id, second.reference.id)
+        .select_task_crew(implicit.id, second.reference.id)
         .is_err());
-    assert_eq!(p.task("new-default", None).team, Some(first.reference));
+    assert_eq!(p.task("new-default", None).crew, Some(first.reference));
 }
 
 #[test]
 fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
     let mut p = Project::new();
-    let first = p.store.default_team().unwrap();
-    let second = p.store.copy_team(first.reference, "Second").unwrap();
-    let deleted = p.store.copy_team(first.reference, "Deleted").unwrap();
-    p.store.delete_team(deleted.reference, None).unwrap();
+    let first = p.store.default_crew().unwrap();
+    let second = p.store.copy_crew(first.reference, "Second").unwrap();
+    let deleted = p.store.copy_crew(first.reference, "Deleted").unwrap();
+    p.store.delete_crew(deleted.reference, None).unwrap();
     for invalid in [first.reference.id, deleted.reference.id, -1] {
-        assert!(p.store.delete_team(first.reference, Some(invalid)).is_err());
-        assert_eq!(p.store.default_team().unwrap(), first);
-        assert_eq!(p.store.teams().unwrap().len(), 2);
+        assert!(p.store.delete_crew(first.reference, Some(invalid)).is_err());
+        assert_eq!(p.store.default_crew().unwrap(), first);
+        assert_eq!(p.store.saved_crews().unwrap().len(), 2);
     }
-    p.store.delete_team(first.reference, None).unwrap();
+    p.store.delete_crew(first.reference, None).unwrap();
     p.reopen();
-    assert_eq!(p.store.teams().unwrap(), vec![second.clone()]);
-    assert_eq!(p.store.default_team().unwrap(), second);
-    assert!(p.store.delete_team(second.reference, None).is_err());
-    assert_eq!(p.task("new-default", None).team, Some(second.reference));
+    assert_eq!(p.store.saved_crews().unwrap(), vec![second.clone()]);
+    assert_eq!(p.store.default_crew().unwrap(), second);
+    assert!(p.store.delete_crew(second.reference, None).is_err());
+    assert_eq!(p.task("new-default", None).crew, Some(second.reference));
 }
 
 #[test]
 fn concurrent_deletions_cannot_remove_the_last_team_or_its_default() {
     let mut p = Project::new();
-    let first = p.store.default_team().unwrap();
-    let second = p.store.copy_team(first.reference, "Second").unwrap();
+    let first = p.store.default_crew().unwrap();
+    let second = p.store.copy_crew(first.reference, "Second").unwrap();
     let gate = Arc::new(Barrier::new(2));
     let workers: Vec<_> = [
         (first.reference, Some(second.reference.id)),
@@ -262,7 +259,7 @@ fn concurrent_deletions_cannot_remove_the_last_team_or_its_default() {
         std::thread::spawn(move || {
             let mut store = Store::open(&db).unwrap();
             gate.wait();
-            store.delete_team(reference, replacement).is_ok()
+            store.delete_crew(reference, replacement).is_ok()
         })
     })
     .collect();
@@ -274,23 +271,23 @@ fn concurrent_deletions_cannot_remove_the_last_team_or_its_default() {
     assert_eq!(succeeded, 1);
     p.reopen();
     assert_eq!(
-        p.store.teams().unwrap(),
-        vec![p.store.default_team().unwrap()]
+        p.store.saved_crews().unwrap(),
+        vec![p.store.default_crew().unwrap()]
     );
 }
 
 #[test]
 fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_delete() {
     let mut p = Project::new();
-    let a = p.store.create_team(config("A", "a")).unwrap();
-    let b = p.store.create_team(config("B", "b")).unwrap();
+    let a = p.store.create_crew(config("A", "a")).unwrap();
+    let b = p.store.create_crew(config("B", "b")).unwrap();
     let task_a = p.task("task-a", Some(a.reference.id));
     let task_b = p.task("task-b", Some(b.reference.id));
     assert!(start(&mut p.store, task_a.id, proposal("b")).is_err());
     assert!(start(&mut p.store, task_b.id, proposal("a")).is_err());
     let run_a = start(&mut p.store, task_a.id, proposal("a")).unwrap();
     let run_b = start(&mut p.store, task_b.id, proposal("b")).unwrap();
-    assert_eq!(run_a.assignment.team.as_ref().unwrap().team, a.reference);
+    assert_eq!(run_a.assignment.crew.as_ref().unwrap().crew, a.reference);
     assert_eq!(
         run_b.assignment.selection.as_ref().unwrap().effort,
         Effort::ModelDefined
@@ -303,14 +300,14 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
     );
     let changed = p
         .store
-        .update_team(a.reference, config("A now uses B", "b"))
+        .update_crew(a.reference, config("A now uses B", "b"))
         .unwrap();
     let roles = p.store.roles().unwrap();
-    p.store.delete_team(b.reference, None).unwrap();
+    p.store.delete_crew(b.reference, None).unwrap();
     assert_eq!(p.store.task(task_b.id).unwrap().state, TaskState::Running);
-    assert_eq!(p.store.task_execution_snapshot(task_b.id).unwrap(), b);
+    assert_eq!(p.store.task_crew_revision(task_b.id).unwrap(), b);
     assert_eq!(p.store.roles().unwrap(), roles);
-    assert!(p.store.select_task_team(task_a.id, a.reference.id).is_err());
+    assert!(p.store.select_task_crew(task_a.id, a.reference.id).is_err());
     p.store
         .finish_attempt(run_a.id, Outcome::Succeeded, stopped())
         .unwrap();
@@ -318,16 +315,16 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
         .finish_attempt(run_b.id, Outcome::Succeeded, stopped())
         .unwrap();
     p.reopen();
-    assert_eq!(p.store.handoff(task_a.id).unwrap().team.unwrap(), a);
-    assert_eq!(p.store.handoff(task_b.id).unwrap().team.unwrap(), b);
+    assert_eq!(p.store.handoff(task_a.id).unwrap().crew.unwrap(), a);
+    assert_eq!(p.store.handoff(task_b.id).unwrap().crew.unwrap(), b);
     assert_eq!(
         p.store.report(task_a.id).unwrap().attempts[0]
             .attempt
             .assignment
-            .team
+            .crew
             .as_ref()
             .unwrap()
-            .team,
+            .crew,
         a.reference
     );
     let resumed = start(&mut p.store, task_b.id, proposal("b")).unwrap();
@@ -335,7 +332,7 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
         .finish_attempt(resumed.id, Outcome::Succeeded, stopped())
         .unwrap();
     let task_new = p.task("new-a", Some(a.reference.id));
-    assert_eq!(task_new.team, Some(changed.reference));
+    assert_eq!(task_new.crew, Some(changed.reference));
     assert!(start(&mut p.store, task_new.id, proposal("a")).is_err());
     assert!(start(&mut p.store, task_new.id, proposal("b")).is_ok());
 }
@@ -344,7 +341,7 @@ fn two_teams_admit_their_own_settings_and_keep_pinned_history_after_edit_and_del
 fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed() {
     let mut p = Project::new();
     let mut cfg = config("A", "a");
-    cfg.functions.push(ExecutionFunction {
+    cfg.functions.push(CrewFunction {
         id: "local".into(),
         name: "Local".into(),
         instructions: "No model".into(),
@@ -356,22 +353,22 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
         .unwrap()
         .functions
         .push("local".into());
-    let team = p.store.create_team(cfg).unwrap();
-    let task = p.task("context", Some(team.reference.id));
+    let crew = p.store.create_crew(cfg).unwrap();
+    let task = p.task("context", Some(crew.reference.id));
     let prepared = p
         .store
-        .resolve_team_assignment(task.id, proposal("a"), None, &catalog())
+        .resolve_crew_assignment(task.id, proposal("a"), None, &catalog())
         .unwrap();
     for function in ["local", "missing"] {
         assert!(p
             .store
-            .resolve_team_assignment(task.id, proposal("a"), Some(function.into()), &catalog())
+            .resolve_crew_assignment(task.id, proposal("a"), Some(function.into()), &catalog())
             .is_err());
     }
     let mut invalid = proposal("a");
-    invalid.role = "not-in-this-team".into();
+    invalid.role = "not-in-this-crew".into();
     assert!(start(&mut p.store, task.id, invalid).is_err());
-    let reference = team
+    let reference = crew
         .config
         .roles
         .iter()
@@ -386,26 +383,26 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
         .unwrap();
     let edited = p
         .store
-        .teams()
+        .saved_crews()
         .unwrap()
         .into_iter()
-        .find(|t| t.reference.id == team.reference.id)
+        .find(|t| t.reference.id == crew.reference.id)
         .unwrap();
     let new_task = p.task("changed-functions", Some(edited.reference.id));
     assert!(start(&mut p.store, new_task.id, prepared).is_err());
     assert!(p
         .store
-        .resolve_team_assignment(
+        .resolve_crew_assignment(
             new_task.id,
             proposal("a"),
             Some("clarify".into()),
             &catalog()
         )
         .is_err());
-    let other = p.store.default_team().unwrap();
+    let other = p.store.default_crew().unwrap();
     let mut invalid = proposal("a");
-    invalid.team = Some(ExecutionBinding {
-        team: other.reference,
+    invalid.crew = Some(CrewBinding {
+        crew: other.reference,
         function: None,
     });
     assert!(start(&mut p.store, task.id, invalid).is_err());
@@ -419,7 +416,7 @@ fn changed_team_context_unknown_roles_and_disabled_functions_cannot_be_spoofed()
 fn task_configuration_remains_fixed_after_completion_and_cancellation() {
     let mut p = Project::new();
     let task = p.task("fixed", None);
-    let other = p.store.create_team(config("B", "b")).unwrap();
+    let other = p.store.create_crew(config("B", "b")).unwrap();
     let run = start(&mut p.store, task.id, proposal("a")).unwrap();
     p.store
         .save_checkpoint(
@@ -439,17 +436,17 @@ fn task_configuration_remains_fixed_after_completion_and_cancellation() {
     let before = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
     assert!(p
         .store
-        .select_task_team(task.id, other.reference.id)
+        .select_task_crew(task.id, other.reference.id)
         .is_err());
     p.reopen();
     let after = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
-    assert_eq!(before.team, after.team);
+    assert_eq!(before.crew, after.crew);
     assert_eq!(before.progress.completed, after.progress.completed);
     assert_eq!(p.store.task(task.id).unwrap().state, TaskState::Interrupted);
     p.store.resume_task(task.id).unwrap();
     assert!(p
         .store
-        .select_task_team(task.id, other.reference.id)
+        .select_task_crew(task.id, other.reference.id)
         .is_err());
     assert!(start(&mut p.store, task.id, proposal("a")).is_ok());
 }
@@ -473,10 +470,10 @@ fn team_preferences_do_not_bypass_quota_paid_billing_or_unconfirmed_cleanup() {
     p.store
         .finish_attempt(run.id, Outcome::Failed, uncertain)
         .unwrap();
-    let other = p.store.create_team(config("B", "b")).unwrap();
+    let other = p.store.create_crew(config("B", "b")).unwrap();
     assert!(p
         .store
-        .select_task_team(task.id, other.reference.id)
+        .select_task_crew(task.id, other.reference.id)
         .is_err());
     assert!(start(&mut p.store, task.id, proposal("b")).is_err());
 }
@@ -497,8 +494,8 @@ fn explicit_choices_can_narrow_automatic_team_settings_but_never_relax_fixed_cho
     p.store
         .finish_attempt(run.id, Outcome::Succeeded, stopped())
         .unwrap();
-    let team = p.store.create_team(config("Fixed B", "b")).unwrap();
-    let task = p.task("fixed-choice", Some(team.reference.id));
+    let crew = p.store.create_crew(config("Fixed B", "b")).unwrap();
+    let task = p.task("fixed-choice", Some(crew.reference.id));
     let mut wrong = proposal("a");
     wrong.selection.as_mut().unwrap().preferences = expected;
     assert!(start(&mut p.store, task.id, wrong).is_err());
@@ -507,7 +504,7 @@ fn explicit_choices_can_narrow_automatic_team_settings_but_never_relax_fixed_cho
 #[test]
 fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
     let mut p = Project::new();
-    let concrete = p.store.create_team(config("Model-defined", "b")).unwrap();
+    let concrete = p.store.create_crew(config("Model-defined", "b")).unwrap();
     assert_eq!(
         concrete
             .config
@@ -515,7 +512,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
             .unwrap(),
         (model("b"), Effort::ModelDefined)
     );
-    let levels = p.store.create_team(config("Levels", "a")).unwrap();
+    let levels = p.store.create_crew(config("Levels", "a")).unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
     db.execute("UPDATE team_revisions SET data=json_set(data,'$.preferences.effort.value','high') WHERE team_id=?1", [levels.reference.id]).unwrap();
     let before: String = db
@@ -526,7 +523,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
         )
         .unwrap();
     p.reopen();
-    let historical = p.store.execution_snapshot(levels.reference).unwrap();
+    let historical = p.store.crew_revision(levels.reference).unwrap();
     assert_eq!(
         historical
             .config
@@ -545,7 +542,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
     );
     let mut edited = historical.config;
     edited.name = "User name retained with concrete execution".into();
-    let updated = p.store.update_team(levels.reference, edited).unwrap();
+    let updated = p.store.update_crew(levels.reference, edited).unwrap();
     assert_eq!(
         updated
             .config
@@ -553,13 +550,10 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
             .unwrap(),
         (model("a"), Effort::Level("high".into()))
     );
-    assert_eq!(
-        p.store.execution_snapshot(concrete.reference).unwrap(),
-        concrete
-    );
+    assert_eq!(p.store.crew_revision(concrete.reference).unwrap(), concrete);
     assert!(p
         .store
-        .default_team()
+        .default_crew()
         .unwrap()
         .config
         .configured_execution("orchestrator", None)
@@ -569,7 +563,7 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
 #[test]
 fn starter_roles_have_no_functions_and_a_lead() {
     let p = Project::new();
-    let config = p.store.default_team().unwrap().config;
+    let config = p.store.default_crew().unwrap().config;
     assert!(config.functions.is_empty());
     assert_eq!(config.orchestrator.as_deref(), Some("orchestrator"));
 }
@@ -577,8 +571,8 @@ fn starter_roles_have_no_functions_and_a_lead() {
 #[test]
 fn read_only_calls_cannot_be_assigned_workspace_writes() {
     let mut p = Project::new();
-    let team = p.store.create_team(config("Read only", "a")).unwrap();
-    let task = p.task("read-only", Some(team.reference.id));
+    let crew = p.store.create_crew(config("Read only", "a")).unwrap();
+    let task = p.task("read-only", Some(crew.reference.id));
     let mut writing = proposal("a");
     writing.role = "architecture".into();
     writing.purpose = Some(Purpose::ReadOnly);
@@ -597,14 +591,14 @@ fn read_only_calls_cannot_be_assigned_workspace_writes() {
 #[test]
 fn initial_calls_use_work_regardless_of_role_name() {
     let mut p = Project::new();
-    let team = p.store.create_team(config("Purposes", "a")).unwrap();
+    let crew = p.store.create_crew(config("Purposes", "a")).unwrap();
     for (role, purpose) in [
         ("architecture", orchestration::Purpose::Work),
         ("verification", orchestration::Purpose::Work),
         ("implementation", orchestration::Purpose::Work),
     ] {
         let request =
-            orchestration::ModelRequest::configured(&team, role, None, "Do the work", "test")
+            orchestration::ModelRequest::configured(&crew, role, None, "Do the work", "test")
                 .unwrap();
         assert_eq!(request.purpose, purpose, "{role}");
     }
@@ -640,9 +634,9 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     ];
     let a = p
         .store
-        .create_role_team("A", &bindings, None, &catalog())
+        .create_crew_from_roles("A", &bindings, None, &catalog())
         .unwrap();
-    let b = p.store.copy_team(a.reference, "B").unwrap();
+    let b = p.store.copy_crew(a.reference, "B").unwrap();
     let a_task = p.task("role-a", Some(a.reference.id));
     let b_task = p.task("role-b", Some(b.reference.id));
     let mut definition = role.definition.clone();
@@ -660,7 +654,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     for old in [&a, &b] {
         let current = p
             .store
-            .teams()
+            .saved_crews()
             .unwrap()
             .into_iter()
             .find(|t| t.reference.id == old.reference.id)
@@ -675,10 +669,10 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
             current.config.roles[0].execution,
             old.config.roles[0].execution
         );
-        assert_eq!(p.store.execution_snapshot(old.reference).unwrap(), *old);
+        assert_eq!(p.store.crew_revision(old.reference).unwrap(), *old);
     }
-    assert_eq!(p.store.task(a_task.id).unwrap().team, Some(a.reference));
-    assert_eq!(p.store.task(b_task.id).unwrap().team, Some(b.reference));
+    assert_eq!(p.store.task(a_task.id).unwrap().crew, Some(a.reference));
+    assert_eq!(p.store.task(b_task.id).unwrap().crew, Some(b.reference));
     assert_eq!(
         p.store.role_revision(role.reference).unwrap().definition,
         role.definition
@@ -687,7 +681,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     let new_task = p.task("role-new", Some(a.reference.id));
     assert_eq!(
         p.store
-            .execution_snapshot(new_task.team.unwrap())
+            .crew_revision(new_task.crew.unwrap())
             .unwrap()
             .config
             .roles[0]
@@ -699,14 +693,14 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
 #[test]
 fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams() {
     let mut p = Project::new();
-    let initial = p.store.default_team().unwrap();
+    let initial = p.store.default_crew().unwrap();
     let mut config = initial.config;
     config.preferences = ExecutionPreferences {
         speed: Default::default(),
         model: Preference::Fixed(model("a")),
         effort: Preference::Fixed("high".into()),
     };
-    p.store.update_team(initial.reference, config).unwrap();
+    p.store.update_crew(initial.reference, config).unwrap();
     let lead = p
         .store
         .roles()
@@ -732,7 +726,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
             Some(lead.reference.id),
         )
         .unwrap();
-    let snapshot = p.store.execution_snapshot(task.team.unwrap()).unwrap();
+    let snapshot = p.store.crew_revision(task.crew.unwrap()).unwrap();
     assert_eq!(snapshot.config.composition, CompositionKind::AdHoc);
     assert_eq!(snapshot.config.roles.len(), 1);
     let role = &snapshot.config.roles[0];
@@ -748,20 +742,17 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
             .0,
         model("b")
     );
-    assert_eq!(p.store.teams().unwrap().len(), 1);
-    assert!(p.store.set_default_team(snapshot.reference.id).is_err());
+    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
+    assert!(p.store.set_default_crew(snapshot.reference.id).is_err());
     let mut definition = lead.definition;
     definition.instructions = "New instructions".into();
     p.store
         .update_role(lead.reference, definition, &catalog())
         .unwrap();
     p.reopen();
-    assert_eq!(
-        p.store.execution_snapshot(task.team.unwrap()).unwrap(),
-        snapshot
-    );
+    assert_eq!(p.store.crew_revision(task.crew.unwrap()).unwrap(), snapshot);
     assert_eq!(p.store.roles().unwrap().len(), 7);
-    assert_eq!(p.store.teams().unwrap().len(), 1);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
     assert!(p
         .store
         .create_task_with_roles("empty", &workspace, &[], None)
@@ -815,9 +806,9 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         )
         .unwrap();
     let lead = configured_lead(&mut p.store, "a");
-    let team = p
+    let crew = p
         .store
-        .create_role_team(
+        .create_crew_from_roles(
             "UX",
             &[
                 RoleBinding {
@@ -830,9 +821,9 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
             &catalog(),
         )
         .unwrap();
-    let mut tampered = team.config.clone();
-    tampered.roles[0].instructions = "Change the independent definition through a team".into();
-    assert!(p.store.update_team(team.reference, tampered).is_err());
+    let mut tampered = crew.config.clone();
+    tampered.roles[0].instructions = "Change the independent definition through a crew".into();
+    assert!(p.store.update_crew(crew.reference, tampered).is_err());
     let db = rusqlite::Connection::open(&p.db).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM processes", [], |r| r.get::<_, i64>(0))
@@ -844,7 +835,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         p.store.roles().unwrap().last().unwrap().reference,
         role.reference
     );
-    assert_eq!(p.store.execution_snapshot(team.reference).unwrap(), team);
+    assert_eq!(p.store.crew_revision(crew.reference).unwrap(), crew);
 }
 
 fn configured_lead(store: &mut Store, selected: &str) -> RoleRevision {
@@ -898,8 +889,8 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
 #[test]
 fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_team_model() {
     let mut p = Project::new();
-    let team = p.store.default_team().unwrap();
-    let mut configuration = team.config;
+    let crew = p.store.default_crew().unwrap();
+    let mut configuration = crew.config;
     configuration.preferences = ExecutionPreferences {
         speed: Default::default(),
         model: Preference::Fixed(model("b")),
@@ -910,7 +901,7 @@ fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_t
         model: Some(Preference::Fixed(model("b"))),
         effort: Some(Preference::Fixed(Effort::ModelDefined)),
     };
-    assert!(p.store.update_team(team.reference, configuration).is_err());
+    assert!(p.store.update_crew(crew.reference, configuration).is_err());
     let unset = p
         .store
         .roles()
@@ -946,7 +937,7 @@ fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_t
             Some(a.reference.id),
         )
         .unwrap();
-    let pinned = p.store.task_execution_snapshot(task.id).unwrap();
+    let pinned = p.store.task_crew_revision(task.id).unwrap();
     for (member, expected) in pinned.config.roles.iter().zip(["a", "b"]) {
         assert_eq!(
             pinned
@@ -964,13 +955,13 @@ fn ad_hoc_selection_uses_each_role_model_and_unconfigured_roles_never_borrow_a_t
         .update_role(a.reference, definition, &catalog())
         .is_err());
     assert_eq!(p.store.role_revision(a.reference).unwrap(), a);
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), pinned);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), pinned);
 }
 
 #[test]
 fn fresh_starter_team_inherits_models_selected_for_its_roles() {
     let mut p = Project::new();
-    let initial = p.store.default_team().unwrap();
+    let initial = p.store.default_crew().unwrap();
 
     let member = &initial.config.roles[0];
     let role = p.store.role_revision(member.definition.unwrap()).unwrap();
@@ -980,7 +971,7 @@ fn fresh_starter_team_inherits_models_selected_for_its_roles() {
     p.store
         .update_role(role.reference, definition, &catalog())
         .unwrap();
-    let updated = p.store.default_team().unwrap();
+    let updated = p.store.default_crew().unwrap();
     assert_eq!(
         updated
             .config
@@ -991,7 +982,7 @@ fn fresh_starter_team_inherits_models_selected_for_its_roles() {
     );
     assert!(p
         .store
-        .execution_snapshot(initial.reference)
+        .crew_revision(initial.reference)
         .unwrap()
         .config
         .configured_execution(&member.id, None)
@@ -1038,15 +1029,15 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
     let initial = p.store.crews().unwrap();
     assert_eq!(
         initial.len(),
-        p.store.roles().unwrap().len() + p.store.teams().unwrap().len()
+        p.store.roles().unwrap().len() + p.store.saved_crews().unwrap().len()
     );
     assert!(initial
         .iter()
         .any(|crew| matches!(crew, Crew::Role(role) if role.reference.id == 1)));
     assert!(initial
         .iter()
-        .any(|crew| matches!(crew, Crew::Team(team) if team.reference.id == 1)));
-    let initial = p.store.default_team().unwrap();
+        .any(|crew| matches!(crew, Crew::Saved(crew) if crew.reference.id == 1)));
+    let initial = p.store.default_crew().unwrap();
     let lead = initial
         .config
         .roles
@@ -1072,7 +1063,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
             },
         )
         .unwrap();
-    let pinned = p.store.task_execution_snapshot(task.id).unwrap();
+    let pinned = p.store.task_crew_revision(task.id).unwrap();
     assert_eq!(pinned.config.composition, CompositionKind::AdHoc);
     assert_eq!(pinned.config.roles[0].definition, Some(role.reference));
     assert_eq!(
@@ -1091,7 +1082,7 @@ fn crews_list_roles_and_teams_without_publishing_task_local_compositions() {
         .unwrap();
     p.reopen();
     assert_eq!(
-        serde_json::to_string(&p.store.task_execution_snapshot(task.id).unwrap()).unwrap(),
+        serde_json::to_string(&p.store.task_crew_revision(task.id).unwrap()).unwrap(),
         raw
     );
     assert!(p
@@ -1122,9 +1113,9 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
     let mut p = Project::new();
     let role = configured_lead(&mut p.store, "a");
     let reader = user_role(&mut p.store, "Reader crew", "b");
-    let team = p
+    let crew = p
         .store
-        .create_role_team(
+        .create_crew_from_roles(
             "Saved crew",
             &[RoleBinding {
                 role: role.reference,
@@ -1134,34 +1125,34 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
             &catalog(),
         )
         .unwrap();
-    let workspace = p.root.path().join("crew-team");
+    let workspace = p.root.path().join("crew-crew");
     fs::create_dir(&workspace).unwrap();
     let task = p
         .store
         .create_task_with_crew(
-            "Saved team",
+            "Saved crew",
             &workspace,
-            &CrewSelection::Team {
-                team: team.reference,
+            &CrewSelection::Saved {
+                crew: crew.reference,
             },
         )
         .unwrap();
-    assert_eq!(task.team, Some(team.reference));
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
-    let mut config = team.config.clone();
-    config.name = "Edited team".into();
-    p.store.update_team(team.reference, config).unwrap();
+    assert_eq!(task.crew, Some(crew.reference));
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
+    let mut config = crew.config.clone();
+    config.name = "Edited crew".into();
+    p.store.update_crew(crew.reference, config).unwrap();
     assert!(p
         .store
         .create_task_with_crew(
-            "Stale team",
+            "Stale crew",
             &workspace,
-            &CrewSelection::Team {
-                team: team.reference
+            &CrewSelection::Saved {
+                crew: crew.reference
             }
         )
         .is_err());
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
     let before = p.store.crews().unwrap();
     let adhoc = p
         .store
@@ -1174,7 +1165,7 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
             },
         )
         .unwrap();
-    let pinned = p.store.task_execution_snapshot(adhoc.id).unwrap();
+    let pinned = p.store.task_crew_revision(adhoc.id).unwrap();
     assert_eq!(pinned.config.roles.len(), 2);
     assert_eq!(
         pinned.config.orchestrator.as_deref(),
@@ -1208,18 +1199,15 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     }
     let lead = roles.iter().find(|r| r.definition.name == "Lead").unwrap();
     let task = p.task("pinned-symbol", None);
-    let snapshot = p.store.execution_snapshot(task.team.unwrap()).unwrap();
+    let snapshot = p.store.crew_revision(task.crew.unwrap()).unwrap();
     let mut edited = lead.definition.clone();
     edited.symbol = RoleSymbol::Bug;
     p.store.update_role(lead.reference, edited, &[]).unwrap();
     assert_eq!(
-        p.store.default_team().unwrap().config.roles[0].symbol,
+        p.store.default_crew().unwrap().config.roles[0].symbol,
         RoleSymbol::Bug
     );
-    assert_eq!(
-        p.store.execution_snapshot(task.team.unwrap()).unwrap(),
-        snapshot
-    );
+    assert_eq!(p.store.crew_revision(task.crew.unwrap()).unwrap(), snapshot);
     let db = rusqlite::Connection::open(&p.db).unwrap();
     let mut legacy = serde_json::to_value(&snapshot.config).unwrap();
     for role in legacy["roles"].as_array_mut().unwrap() {
@@ -1234,7 +1222,7 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     p.reopen();
     assert_eq!(
         p.store
-            .execution_snapshot(snapshot.reference)
+            .crew_revision(snapshot.reference)
             .unwrap()
             .config
             .roles[0]
@@ -1253,7 +1241,7 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     let mut explicit = legacy["roles"][0].clone();
     explicit["symbol"] = serde_json::json!("sparkles");
     assert_eq!(
-        serde_json::from_value::<ExecutionRole>(explicit.clone())
+        serde_json::from_value::<CrewRole>(explicit.clone())
             .unwrap()
             .symbol,
         RoleSymbol::Sparkles
@@ -1268,29 +1256,27 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
         let mut custom = legacy["roles"][0].clone();
         custom["name"] = serde_json::json!(name);
         assert_eq!(
-            serde_json::from_value::<ExecutionRole>(custom)
-                .unwrap()
-                .symbol,
+            serde_json::from_value::<CrewRole>(custom).unwrap().symbol,
             RoleSymbol::Sparkles
         );
     }
     explicit["symbol"] = serde_json::json!("unknown");
-    assert!(serde_json::from_value::<ExecutionRole>(explicit).is_err());
+    assert!(serde_json::from_value::<CrewRole>(explicit).is_err());
 }
 
 #[test]
 fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
     let mut p = Project::new();
-    let original = p.store.default_team().unwrap();
+    let original = p.store.default_crew().unwrap();
     let mut config = original.config.clone();
     config.orchestrator = None;
-    assert!(p.store.update_team(original.reference, config).is_err());
+    assert!(p.store.update_crew(original.reference, config).is_err());
     let mut config = original.config.clone();
     config
         .roles
         .retain(|r| Some(&r.id) != config.orchestrator.as_ref());
-    assert!(p.store.update_team(original.reference, config).is_err());
-    assert_eq!(p.store.default_team().unwrap(), original);
+    assert!(p.store.update_crew(original.reference, config).is_err());
+    assert_eq!(p.store.default_crew().unwrap(), original);
     let specialist = user_role(&mut p.store, "Designer", "a");
     let workspace = p.root.path().join("missing-lead");
     fs::create_dir(&workspace).unwrap();
@@ -1322,11 +1308,11 @@ fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
     config.orchestrator = Some("implementation".into());
     assert!(p
         .store
-        .create_team(config.clone())
+        .create_crew(config.clone())
         .unwrap_err()
         .to_string()
         .contains("Lead"));
-    assert!(p.store.update_team(original.reference, config).is_err());
+    assert!(p.store.update_crew(original.reference, config).is_err());
     let lead = configured_lead(&mut p.store, "a");
     let mut renamed = lead.definition.clone();
     renamed.name = "Designer".into();
@@ -1355,12 +1341,12 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
             required: false,
         })
         .collect();
-    let team = p
+    let crew = p
         .store
-        .create_role_team("Design", &bindings, Some(lead.reference.id), &catalog())
+        .create_crew_from_roles("Design", &bindings, Some(lead.reference.id), &catalog())
         .unwrap();
-    let copy = p.store.copy_team(team.reference, "Design copy").unwrap();
-    let task = p.task("saved-role-history", Some(team.reference.id));
+    let copy = p.store.copy_crew(crew.reference, "Design copy").unwrap();
+    let task = p.task("saved-role-history", Some(crew.reference.id));
     let workspace = p.root.path().join("ad-hoc-role-history");
     fs::create_dir(&workspace).unwrap();
     let ad_hoc = p
@@ -1372,20 +1358,20 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
             Some(lead.reference.id),
         )
         .unwrap();
-    let pinned_ad_hoc = p.store.task_execution_snapshot(ad_hoc.id).unwrap();
+    let pinned_ad_hoc = p.store.task_crew_revision(ad_hoc.id).unwrap();
     assert!(p.store.delete_role(specialist.reference).is_err());
     assert!(p.store.delete_role(lead.reference).is_err());
-    let mut invalid = team.config.clone();
+    let mut invalid = crew.config.clone();
     invalid
         .roles
         .retain(|r| r.definition != Some(lead.reference));
-    assert!(p.store.update_team(team.reference, invalid).is_err());
-    for (index, saved) in [team.clone(), copy].into_iter().enumerate() {
+    assert!(p.store.update_crew(crew.reference, invalid).is_err());
+    for (index, saved) in [crew.clone(), copy].into_iter().enumerate() {
         let mut config = saved.config;
         config
             .roles
             .retain(|r| r.definition != Some(specialist.reference));
-        p.store.update_team(saved.reference, config).unwrap();
+        p.store.update_crew(saved.reference, config).unwrap();
         if index == 0 {
             assert!(p.store.delete_role(specialist.reference).is_err());
         }
@@ -1422,9 +1408,9 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         p.store.role_revision(latest.reference).unwrap().definition,
         latest.definition
     );
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
     assert_eq!(
-        p.store.task_execution_snapshot(ad_hoc.id).unwrap(),
+        p.store.task_crew_revision(ad_hoc.id).unwrap(),
         pinned_ad_hoc
     );
     assert!(p
@@ -1443,7 +1429,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .is_err());
     assert!(p
         .store
-        .create_role_team(
+        .create_crew_from_roles(
             "Deleted",
             &[RoleBinding {
                 role: latest.reference,
@@ -1455,16 +1441,16 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .is_err());
     assert!(p
         .store
-        .copy_team(team.reference, "Revive deleted role")
+        .copy_crew(crew.reference, "Revive deleted role")
         .is_err());
     let current = p
         .store
-        .teams()
+        .saved_crews()
         .unwrap()
         .into_iter()
-        .find(|t| t.reference.id == team.reference.id)
+        .find(|t| t.reference.id == crew.reference.id)
         .unwrap();
-    assert!(p.store.update_team(current.reference, team.config).is_err());
+    assert!(p.store.update_crew(current.reference, crew.config).is_err());
     assert!(p.store.report(task.id).unwrap().attempts.is_empty());
 }
 
@@ -1477,14 +1463,14 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
         lead_binding(lead.reference),
         lead_binding(specialist.reference),
     ];
-    let team = p
+    let crew = p
         .store
-        .create_role_team("Design", &bindings, None, &catalog())
+        .create_crew_from_roles("Design", &bindings, None, &catalog())
         .unwrap();
-    let task = p.task("team-lead-history", Some(team.reference.id));
+    let task = p.task("crew-lead-history", Some(crew.reference.id));
     assert!(p
         .store
-        .create_role_team(
+        .create_crew_from_roles(
             "Invalid",
             &bindings,
             Some(specialist.reference.id),
@@ -1493,8 +1479,8 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
         .is_err());
     assert!(p
         .store
-        .update_role_team(
-            team.reference,
+        .update_crew_roles(
+            crew.reference,
             &bindings,
             Some(specialist.reference.id),
             &catalog()
@@ -1502,8 +1488,8 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
         .is_err());
     assert!(p
         .store
-        .update_role_team(
-            team.reference,
+        .update_crew_roles(
+            crew.reference,
             &[lead_binding(specialist.reference)],
             None,
             &catalog()
@@ -1511,43 +1497,43 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
         .is_err());
     let updated = p
         .store
-        .update_role_team(team.reference, &bindings, None, &catalog())
+        .update_crew_roles(crew.reference, &bindings, None, &catalog())
         .unwrap();
-    assert_eq!(updated.config.orchestrator, team.config.orchestrator);
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    assert_eq!(updated.config.orchestrator, crew.config.orchestrator);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
 }
 
 #[test]
 fn historical_non_lead_orchestrator_stays_readable_but_cannot_start_new_tasks() {
     let mut p = Project::new();
-    let team = p.store.create_team(config("Historical crew", "a")).unwrap();
-    let task = p.task("old-lead-binding", Some(team.reference.id));
-    let mut historical = team.config.clone();
+    let crew = p.store.create_crew(config("Historical crew", "a")).unwrap();
+    let task = p.task("old-lead-binding", Some(crew.reference.id));
+    let mut historical = crew.config.clone();
     historical.orchestrator = Some("implementation".into());
     let raw = serde_json::to_string(&historical).unwrap();
     let db = rusqlite::Connection::open(&p.db).unwrap();
     db.execute(
         "UPDATE team_revisions SET data=?1 WHERE team_id=?2 AND revision=?3",
-        rusqlite::params![raw, team.reference.id, team.reference.revision],
+        rusqlite::params![raw, crew.reference.id, crew.reference.revision],
     )
     .unwrap();
     p.reopen();
     assert_eq!(
-        p.store.task_execution_snapshot(task.id).unwrap().config,
+        p.store.task_crew_revision(task.id).unwrap().config,
         historical
     );
     let workspace = p.root.path().join("new-task");
     fs::create_dir(&workspace).unwrap();
     assert!(p
         .store
-        .create_task_with_team("new task", &workspace, Some(team.reference.id))
+        .create_task_with_saved_crew("new task", &workspace, Some(crew.reference.id))
         .unwrap_err()
         .to_string()
         .contains("Lead"));
     assert_eq!(
         db.query_row(
             "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
-            rusqlite::params![team.reference.id, team.reference.revision],
+            rusqlite::params![crew.reference.id, crew.reference.revision],
             |r| r.get::<_, String>(0)
         )
         .unwrap(),
@@ -1576,9 +1562,9 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
             "Diagram"
         ]
     );
-    let team = p.store.default_team().unwrap();
+    let crew = p.store.default_crew().unwrap();
     assert_eq!(
-        team.config
+        crew.config
             .roles
             .iter()
             .map(|r| r.name.as_str())
@@ -1587,7 +1573,7 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
     );
     p.reopen();
     assert_eq!(p.store.roles().unwrap().len(), 7);
-    assert_eq!(p.store.default_team().unwrap(), team);
+    assert_eq!(p.store.default_crew().unwrap(), crew);
 }
 
 #[test]
@@ -1615,11 +1601,11 @@ fn saved_explore_general_crews_and_tasks_are_not_converted() {
     let task = p.task("saved-roles", None);
     let roles = p.store.roles().unwrap();
     let crews = p.store.crews().unwrap();
-    let snapshot = p.store.task_execution_snapshot(task.id).unwrap();
+    let snapshot = p.store.task_crew_revision(task.id).unwrap();
     p.reopen();
     assert_eq!(p.store.roles().unwrap(), roles);
     assert_eq!(p.store.crews().unwrap(), crews);
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), snapshot);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), snapshot);
     assert!(p
         .store
         .roles()
@@ -1639,7 +1625,7 @@ fn conversation_settings_are_lead_only_supported_and_pinned_in_old_tasks() {
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let task = p.task("before-conversation", None);
-    let before = p.store.task_execution_snapshot(task.id).unwrap();
+    let before = p.store.task_crew_revision(task.id).unwrap();
     let mut definition = lead.definition;
     definition.conversation = Some(ConversationModel {
         model: model("a"),
@@ -1655,10 +1641,10 @@ fn conversation_settings_are_lead_only_supported_and_pinned_in_old_tasks() {
         .update_role(lead.reference, definition.clone(), &catalog())
         .unwrap();
     assert_eq!(
-        p.store.default_team().unwrap().config.roles[0].conversation,
+        p.store.default_crew().unwrap().config.roles[0].conversation,
         definition.conversation
     );
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), before);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), before);
     definition.name = "Other".into();
     definition.model = Some(model("a"));
     definition.effort = Some("high".into());
@@ -1668,7 +1654,7 @@ fn conversation_settings_are_lead_only_supported_and_pinned_in_old_tasks() {
     p.store
         .update_role(lead.reference, definition, &catalog())
         .unwrap();
-    assert!(p.store.default_team().unwrap().config.roles[0]
+    assert!(p.store.default_crew().unwrap().config.roles[0]
         .conversation
         .is_none());
 }
@@ -1721,8 +1707,8 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
             None,
         )
         .unwrap();
-    let team = p.store.task_execution_snapshot(task.id).unwrap();
-    let role = team
+    let crew = p.store.task_crew_revision(task.id).unwrap();
+    let role = crew
         .config
         .roles
         .iter()
@@ -1733,7 +1719,7 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
     assert_eq!(
         displayed["tool_unavailability"].as_str(),
         Some(
-            team.config
+            crew.config
                 .configured_execution(&role.id, None)
                 .unwrap_err()
                 .to_string()
@@ -1741,7 +1727,7 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
         )
     );
     assert!(serde_json::to_value(&lead).unwrap()["tool_unavailability"].is_null());
-    assert!(team
+    assert!(crew
         .config
         .configured_execution(&role.id, None)
         .unwrap_err()
@@ -1755,7 +1741,7 @@ fn computer_use_requirement_survives_edits_and_blocks_direct_admission() {
         .contains("Computer Use"));
     assert!(p.store.report(task.id).unwrap().attempts.is_empty());
     p.reopen();
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), team);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
 }
 
 #[test]
@@ -1763,9 +1749,9 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     let mut p = Project::new();
     let lead = configured_lead(&mut p.store, "a");
     let screen = saved_computer_use_role(&mut p.store);
-    let team = p
+    let crew = p
         .store
-        .create_role_team(
+        .create_crew_from_roles(
             "Tool availability",
             &[
                 lead_binding(lead.reference),
@@ -1778,8 +1764,8 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
             &catalog(),
         )
         .unwrap();
-    let task = p.task("tool-availability", Some(team.reference.id));
-    let before = p.store.task_execution_snapshot(task.id).unwrap();
+    let task = p.task("tool-availability", Some(crew.reference.id));
+    let before = p.store.task_crew_revision(task.id).unwrap();
     let saved = serde_json::to_value(&before).unwrap();
     let reason = before
         .config
@@ -1807,7 +1793,7 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     spoof["config"]["roles"][1]["tool_unavailability"] = serde_json::Value::Null;
     spoof["config"]["roles"][1]["name"] = serde_json::json!("Renamed screen role");
     spoof["config"]["roles"][1]["symbol"] = serde_json::json!("eye");
-    let decoded: ExecutionSnapshot = serde_json::from_value(spoof).unwrap();
+    let decoded: CrewRevision = serde_json::from_value(spoof).unwrap();
     assert_eq!(
         decoded.display_value().unwrap()["config"]["roles"][1]["tool_unavailability"],
         reason
@@ -1826,7 +1812,7 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
         .remove("requires_computer_use");
     historical["config"]["roles"][1]["execution"]["model"] =
         serde_json::to_value(Preference::<ModelId>::Sitta).unwrap();
-    let historical: ExecutionSnapshot = serde_json::from_value(historical).unwrap();
+    let historical: CrewRevision = serde_json::from_value(historical).unwrap();
     assert!(historical.display_value().unwrap()["config"]["roles"][1]
         .get("tool_unavailability")
         .unwrap()
@@ -1840,7 +1826,7 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
         let value = crew.display_value().unwrap();
         match crew {
             Crew::Role(_) => assert!(value["value"].get("tool_unavailability").is_some()),
-            Crew::Team(_) => assert!(value["value"]["config"]["roles"]
+            Crew::Saved(_) => assert!(value["value"]["config"]["roles"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -1852,14 +1838,14 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     p.reopen();
     assert_eq!(p.store.roles().unwrap(), roles);
     assert_eq!(p.store.crews().unwrap(), crews);
-    assert_eq!(p.store.task_execution_snapshot(task.id).unwrap(), before);
+    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), before);
     assert_eq!(
-        serde_json::to_value(p.store.task_execution_snapshot(task.id).unwrap()).unwrap(),
+        serde_json::to_value(p.store.task_crew_revision(task.id).unwrap()).unwrap(),
         saved
     );
     assert_eq!(
         p.store
-            .task_execution_snapshot(task.id)
+            .task_crew_revision(task.id)
             .unwrap()
             .display_value()
             .unwrap()["config"]["roles"][1]["tool_unavailability"],

@@ -41,7 +41,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-impl GeminiAttempt {
+impl AntigravityAttempt {
     pub(super) fn finish_spawn(
         &mut self,
         store: &mut Store,
@@ -51,29 +51,29 @@ impl GeminiAttempt {
         let native = &mut self.native;
         ensure!(
             !native.stop_seen,
-            "A Gemini delegation result arrived after the termination hook"
+            "A Antigravity delegation result arrived after the termination hook"
         );
         let tool = native
             .tools
             .remove(&index)
-            .context("The Gemini delegation result has no matching start")?;
+            .context("The Antigravity delegation result has no matching start")?;
         ensure!(
             tool.name == "invoke_subagent",
-            "The Gemini delegation result name changed"
+            "The Antigravity delegation result name changed"
         );
         let failed = step["state"] == "ERROR";
         ensure!(
             failed || step["state"] == "DONE",
-            "Invalid Gemini delegation result status"
+            "Invalid Antigravity delegation result status"
         );
         let children = step
             .pointer("/subagent_info/subagents")
             .and_then(Value::as_array)
-            .context("The Gemini delegation result has no child execution list")?;
+            .context("The Antigravity delegation result has no child execution list")?;
         if failed {
             ensure!(
                 children.is_empty(),
-                "Child executions remain after failed Gemini delegation"
+                "Child executions remain after failed Antigravity delegation"
             );
             if let Some(mut run) = tool.run {
                 run.status = if tool.permission == Some(true) {
@@ -81,16 +81,19 @@ impl GeminiAttempt {
                 } else {
                     AgentToolStatus::Declined
                 };
-                self.emit(GeminiEvent::Tool(store.record_agent_tool(run)?))?;
+                self.emit(AntigravityEvent::Tool(store.record_agent_tool(run)?))?;
             }
             return Ok(());
         }
         let input = tool.input.unwrap_or(tool.parameters);
         ensure!(
             tool.permission != Some(false),
-            "Gemini executed a denied delegation"
+            "Antigravity executed a denied delegation"
         );
-        ensure!(children.len() <= 64, "Too many reported Gemini children");
+        ensure!(
+            children.len() <= 64,
+            "Too many reported Antigravity children"
+        );
         let mut events = Vec::new();
         for (child_index, child) in children.iter().enumerate() {
             let requested = &input["Subagents"][child_index];
@@ -101,17 +104,21 @@ impl GeminiAttempt {
                     && !native.children.contains_key(id)
                     && child["role"] == requested["Role"]
                     && child["initial_prompt"] == requested["Prompt"],
-                "The Gemini child execution request or workspace does not match"
+                "The Antigravity child execution request or workspace does not match"
             );
             ensure!(
                 native.children.len() < 64,
-                "Too many unfinished Gemini child executions"
+                "Too many unfinished Antigravity child executions"
             );
             let mut run = tool.run.clone().unwrap_or(AgentToolRun {
                 display: None,
                 id: 0,
                 attempt_id: self.state.attempt_id,
-                turn_id: self.state.turn_id.clone().context("missing Gemini turn")?,
+                turn_id: self
+                    .state
+                    .turn_id
+                    .clone()
+                    .context("missing Antigravity turn")?,
                 item_id: index.to_string(),
                 status: AgentToolStatus::Running,
                 tool: self::tool(&self.assignment, &input),
@@ -122,7 +129,7 @@ impl GeminiAttempt {
             }
             run.tool = self::tool(&self.assignment, &json!({"Subagents":[requested]}));
             let AgentTool::Subagent { provider_id, .. } = &mut run.tool else {
-                anyhow::bail!("The Gemini delegation record type does not match")
+                anyhow::bail!("The Antigravity delegation record type does not match")
             };
             *provider_id = Some(id.into());
             let run = store.record_agent_tool(run)?;
@@ -150,8 +157,8 @@ impl GeminiAttempt {
             };
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;
-            events.push(GeminiEvent::Tool(run));
-            events.push(GeminiEvent::Usage(usage));
+            events.push(AntigravityEvent::Tool(run));
+            events.push(AntigravityEvent::Usage(usage));
         }
         for event in events {
             self.emit(event)?;
@@ -167,7 +174,7 @@ impl GeminiAttempt {
         post: bool,
     ) -> Result<bool> {
         let id = text(value, "conversationId")?;
-        ensure!(valid_id(id), "Invalid Gemini child execution number");
+        ensure!(valid_id(id), "Invalid Antigravity child execution number");
         let native = &mut self.native;
         let Some(child) = native.children.get_mut(id) else {
             // Nested and platform-internal sessions need not appear in the
@@ -195,7 +202,7 @@ impl GeminiAttempt {
             value["artifactDirectoryPath"] == json!(brain)
                 && value["transcriptPath"]
                     == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
-            "The Gemini child execution model or workspace does not match"
+            "The Antigravity child execution model or workspace does not match"
         );
         if value.get("toolCall").is_none() {
             ensure!(
@@ -204,7 +211,7 @@ impl GeminiAttempt {
                     && value["fullyIdle"] == true
                     && value["terminationReason"].is_string()
                     && child.tools.is_empty(),
-                "Could not confirm Gemini child tool termination"
+                "Could not confirm Antigravity child tool termination"
             );
             let mut child = native.children.remove(id).unwrap();
             let failed = value
@@ -232,36 +239,36 @@ impl GeminiAttempt {
             }
             let run = store.record_agent_tool(child.run)?;
             native.bridge.reply(channel, bridge::STOP)?;
-            self.emit(GeminiEvent::Tool(run))?;
+            self.emit(AntigravityEvent::Tool(run))?;
             return Ok(true);
         }
         let call = &value["toolCall"];
         let name = text(call, "name")?;
         ensure!(
             call["args"].is_object(),
-            "Gemini child tool arguments are missing"
+            "Antigravity child tool arguments are missing"
         );
         let step = value["stepIdx"]
             .as_u64()
-            .context("The Gemini child tool step number is missing")?;
+            .context("The Antigravity child tool step number is missing")?;
         if post {
             let tool = child
                 .tools
                 .remove(&step)
-                .context("The Gemini child tool result has no matching start")?;
+                .context("The Antigravity child tool result has no matching start")?;
             // Official browser tools can change includeSnapshot after the
             // pre-hook. Completion is bound to the child, step and tool name;
             // this observer does not replace the platform's approval contract.
             ensure!(
                 tool == name,
-                "The Gemini child tool result name differs from its start"
+                "The Antigravity child tool result name differs from its start"
             );
             native.bridge.reply(channel, bridge::OBSERVED)?;
             return Ok(true);
         }
         ensure!(
             child.tools.len() < 64 && child.last_step.is_none_or(|old| step > old),
-            "Duplicate Gemini child tool or tool retention limit exceeded"
+            "Duplicate Antigravity child tool or tool retention limit exceeded"
         );
         child.last_step = Some(step);
         let denied = store

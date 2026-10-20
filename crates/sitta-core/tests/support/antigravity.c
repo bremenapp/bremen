@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
         char script[PATH_MAX];
         strlcpy(script, mode_path, sizeof(script));
         char *end = strrchr(script, '/');
-        strlcpy(end + 1, "gemini_native.py", sizeof(script) - (size_t)(end + 1 - script));
+        strlcpy(end + 1, "antigravity_native.py", sizeof(script) - (size_t)(end + 1 - script));
         char **args = calloc((size_t)argc + 4, sizeof(char *));
         if (!args) return 2;
         args[0] = "/usr/bin/python3"; args[1] = "-I"; args[2] = "-u"; args[3] = script;
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
             if (field(message, "sha256", hash, sizeof(hash))) snprintf(expected, sizeof(expected), "\"%s\"", hash);
             else strlcpy(expected, "null", sizeof(expected));
             for (const char *p = content; *p; p++) if (!isalpha((unsigned char)*p) && *p != '|') return 2;
-            snprintf(actions, sizeof(actions), "[{\"name\":\"sitta_write_file\",\"path\":\"result.txt\",\"content\":\"%s|gemini\",\"expected_sha256\":%s}]", content, expected);
+            snprintf(actions, sizeof(actions), "[{\"name\":\"sitta_write_file\",\"path\":\"result.txt\",\"content\":\"%s|antigravity\",\"expected_sha256\":%s}]", content, expected);
             result("SUCCESS", actions);
         } else result("SUCCESS", "[]");
     }

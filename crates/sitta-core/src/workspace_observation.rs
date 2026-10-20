@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct WorkspaceObservation {
     task_id: i64,
     workspace: PathBuf,
-    team: Option<ExecutionRef>,
+    crew: Option<CrewRef>,
     checkpoint: i64,
     managed: Option<GitWorkspace>,
     identity: FileIdentity,
@@ -49,7 +49,7 @@ impl WorkspaceObservation {
         Ok(Self {
             task_id: task.id,
             workspace: task.workspace.clone(),
-            team: task.team,
+            crew: task.crew,
             checkpoint,
             managed,
             identity,
@@ -90,7 +90,7 @@ impl WorkspaceObservation {
         ensure!(
             task.id == self.task_id
                 && task.workspace == self.workspace
-                && task.team == self.team
+                && task.crew == self.crew
                 && Self::checkpoint(db, task.id)? == self.checkpoint
                 && crate::git_workspace::for_workspace(db, &task.workspace)? == self.managed,
             "workspace context changed during inspection"

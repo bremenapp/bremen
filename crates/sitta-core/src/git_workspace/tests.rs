@@ -56,10 +56,10 @@ fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<
         label: "Personal".into(),
     };
     p.store.set_account_labels(std::slice::from_ref(&label))?;
-    let team = p.store.default_team()?;
+    let crew = p.store.default_crew()?;
     let role = p
         .store
-        .role_revision(team.config.roles[0].definition.unwrap())?;
+        .role_revision(crew.config.roles[0].definition.unwrap())?;
     let mut definition = role.definition;
     definition.model = Some(model.clone());
     definition.effort = Some("high".into());
@@ -73,7 +73,7 @@ fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<
     }];
     p.store.update_role(role.reference, definition, &catalog)?;
     let task = p.create();
-    let snapshot = p.store.task_execution_snapshot(task.id)?;
+    let snapshot = p.store.task_crew_revision(task.id)?;
     assert_eq!(p.store.report(task.id)?.account_labels, vec![label.clone()]);
     p.store.set_account_labels(&[AccountLabel {
         label: "Renamed".into(),
@@ -83,7 +83,7 @@ fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<
     p.store
         .remove_account_models(&model.provider, &model.account, Some(&uses), || Ok(()))?;
     assert_eq!(p.store.report(task.id)?.account_labels, vec![label]);
-    assert_eq!(p.store.task_execution_snapshot(task.id)?, snapshot);
+    assert_eq!(p.store.task_crew_revision(task.id)?, snapshot);
     Ok(())
 }
 impl Project {
@@ -388,33 +388,33 @@ fn dirty_source_index_files_and_ignored_data_are_preserved() {
 #[test]
 fn git_task_creation_pins_the_selected_team_without_changing_the_default() {
     let mut p = Project::new();
-    let initial = p.store.default_team().unwrap();
+    let initial = p.store.default_crew().unwrap();
     let selected = p
         .store
-        .copy_team(initial.reference, "Project team")
+        .copy_crew(initial.reference, "Project crew")
         .unwrap();
     let before = p.git(&["worktree", "list", "--porcelain"]);
     assert!(p
         .store
-        .create_git_task_with_team("invalid team", &p.source, "HEAD", Some(-1))
+        .create_git_task_with_saved_crew("invalid crew", &p.source, "HEAD", Some(-1))
         .is_err());
     assert_eq!(p.git(&["worktree", "list", "--porcelain"]), before);
     let task = p
         .store
-        .create_git_task_with_team(
-            "selected team",
+        .create_git_task_with_saved_crew(
+            "selected crew",
             &p.source,
             "HEAD",
             Some(selected.reference.id),
         )
         .unwrap();
-    assert_eq!(task.team, Some(selected.reference));
-    assert_eq!(p.store.default_team().unwrap(), initial);
-    p.store.delete_team(selected.reference, None).unwrap();
+    assert_eq!(task.crew, Some(selected.reference));
+    assert_eq!(p.store.default_crew().unwrap(), initial);
+    p.store.delete_crew(selected.reference, None).unwrap();
     p.reopen();
     p.store.recover_git_workspace(task.id).unwrap();
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
-    assert_eq!(p.store.handoff(task.id).unwrap().team.unwrap(), selected);
+    assert_eq!(p.store.handoff(task.id).unwrap().crew.unwrap(), selected);
 }
 
 #[test]
@@ -1757,10 +1757,10 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
             Some(role.reference.id),
         )
         .unwrap();
-    let config = p.store.execution_snapshot(task.team.unwrap()).unwrap();
+    let config = p.store.crew_revision(task.crew.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
     assert_eq!(config.config.roles[0].definition, Some(role.reference));
-    assert_eq!(p.store.teams().unwrap().len(), 1);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "base\n"
@@ -1777,17 +1777,14 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     p.store
         .update_role(role.reference, definition, &[])
         .unwrap();
-    assert_eq!(
-        p.store.execution_snapshot(task.team.unwrap()).unwrap(),
-        config
-    );
+    assert_eq!(p.store.crew_revision(task.crew.unwrap()).unwrap(), config);
 }
 
 #[test]
 fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
     let mut p = Project::new();
-    let team = p.store.default_team().unwrap();
-    let mut config = team.config;
+    let crew = p.store.default_crew().unwrap();
+    let mut config = crew.config;
     config.roles[0].effort_requires_selection = true;
     // Simulate an immutable legacy snapshot that still requires effort selection.
     p.store
@@ -1795,8 +1792,8 @@ fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
         .execute(
             "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
             rusqlite::params![
-                team.reference.id,
-                team.reference.revision,
+                crew.reference.id,
+                crew.reference.revision,
                 serde_json::to_string(&config).unwrap()
             ],
         )
@@ -1804,7 +1801,12 @@ fn unresolved_effort_rejects_git_task_without_leaving_a_workspace() {
     let branches = p.git(&["branch", "--list"]);
     let error = p
         .store
-        .create_git_task_with_team("blocked effort", &p.source, "HEAD", Some(team.reference.id))
+        .create_git_task_with_saved_crew(
+            "blocked effort",
+            &p.source,
+            "HEAD",
+            Some(crew.reference.id),
+        )
         .unwrap_err();
     assert!(error.to_string().contains("supported effort"));
     assert_eq!(

@@ -19,7 +19,7 @@ fn assignment() -> Assignment {
             reason: "fixture execution selection".into(),
         }),
         role: "implementation".into(),
-        team: None,
+        crew: None,
         billing: Billing::Subscription,
         writes_workspace: true,
     }
@@ -52,9 +52,9 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     let mut a = assignment();
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
-    let discovery = GeminiDiscovery {
+    let discovery = AntigravityDiscovery {
         unverified: Vec::new(),
-        model_catalog: crate::providers::Provider::Gemini.model_catalog(),
+        model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
         cli_version: CLI_VERSION.into(),
         executable: root.path().join("must-not-launch"),
         account: a.model.account.clone(),
@@ -74,7 +74,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
             "fixture",
         )
         .unwrap();
-    assert!(GeminiAttempt::connect_native(&mut store, attempt.id, &discovery).is_err());
+    assert!(AntigravityAttempt::connect_native(&mut store, attempt.id, &discovery).is_err());
     assert!(store.process(attempt.id).unwrap().is_none());
 }
 
@@ -87,9 +87,9 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut store = Store::open(&root.path().join("state.sqlite")).unwrap();
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
-        let discovery = GeminiDiscovery {
+        let discovery = AntigravityDiscovery {
             unverified: Vec::new(),
-            model_catalog: crate::providers::Provider::Gemini.model_catalog(),
+            model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
             cli_version: CLI_VERSION.into(),
             executable: root.path().join("must-not-launch"),
             account: a.model.account.clone(),
@@ -115,9 +115,9 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let lead = store
             .update_role(lead.reference, definition.clone(), &catalog)
             .unwrap();
-        let team = store
-            .create_role_team(
-                "Gemini crew",
+        let crew = store
+            .create_crew_from_roles(
+                "Antigravity crew",
                 &[RoleBinding {
                     role: lead.reference,
                     required: false,
@@ -132,11 +132,11 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .is_err());
         definition.name = "Unsupported speed".into();
         assert!(store.create_role(definition, &catalog).is_err());
-        assert_eq!(store.execution_snapshot(team.reference).unwrap(), team);
+        assert_eq!(store.crew_revision(crew.reference).unwrap(), crew);
 
         // Simulate a stale configuration that previously admitted this speed.
         // Current adapter evidence must reject it before any process starts.
-        let stale = store.default_team().unwrap();
+        let stale = store.default_crew().unwrap();
         let mut config = stale.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
@@ -157,11 +157,11 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .unwrap();
         a.selection.as_mut().unwrap().preferences.speed = speed;
         let mut p = policy(&a);
-        p.set_credits(crate::providers::Provider::Claude, &a.model.account, true); // Claude's opt-in grants nothing to Gemini.
+        p.set_credits(crate::providers::Provider::Claude, &a.model.account, true); // Claude's opt-in grants nothing to Antigravity.
         let attempt = store
             .start_attempt(task.id, a, &p, &discovery.quota.observations, "fixture")
             .unwrap();
-        let error = GeminiAttempt::connect_native(&mut store, attempt.id, &discovery)
+        let error = AntigravityAttempt::connect_native(&mut store, attempt.id, &discovery)
             .err()
             .expect("unadvertised speed must fail");
         assert!(error.to_string().contains("speed"), "{error:#}");
@@ -348,7 +348,7 @@ struct SessionFixture {
     _root: tempfile::TempDir,
     store: Store,
     task: Task,
-    session: GeminiAttempt,
+    session: AntigravityAttempt,
     socket: PathBuf,
 }
 impl SessionFixture {
@@ -383,7 +383,7 @@ impl SessionFixture {
         )
         .unwrap();
         wire.observe_diagnostics(protocol::diagnostic);
-        let state = GeminiState {
+        let state = AntigravityState {
             attempt_id: attempt.id,
             cli_version: CLI_VERSION.into(),
             account: "fixture".into(),
@@ -411,7 +411,7 @@ impl SessionFixture {
             .activate_provider_turn(attempt.id, &state, &p, &state.quota.observations, || Ok(()))
             .unwrap();
         let socket = root.path().join("g");
-        let session = GeminiAttempt {
+        let session = AntigravityAttempt {
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
@@ -476,7 +476,7 @@ impl SessionFixture {
             if matches!(
                 self.session
                     .next_event(&mut self.store, Duration::from_millis(50))?,
-                Some(GeminiEvent::Turn { .. })
+                Some(AntigravityEvent::Turn { .. })
             ) {
                 return Ok(());
             }
@@ -653,7 +653,7 @@ fn approval_drain_waits_for_partial_frames_and_rejects_eof() {
                 .session
                 .poll_event(&mut p.store, Duration::from_secs(5), true)
                 .unwrap();
-            assert!(matches!(event, Some(GeminiEvent::Turn { .. })));
+            assert!(matches!(event, Some(AntigravityEvent::Turn { .. })));
             assert!(!idle);
             assert!(
                 p.session
@@ -744,16 +744,16 @@ fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
             p.store
                 .capture_activity(&crate::orchestration::Activity::Provider {
                     attempt: &attempt,
-                    event: crate::orchestration::ProviderEvent::Gemini(&event),
+                    event: crate::orchestration::ProviderEvent::Antigravity(&event),
                 })
                 .unwrap();
             match event {
-                GeminiEvent::Content(content) => {
+                AntigravityEvent::Content(content) => {
                     assert!(!ended);
                     assert_eq!(content.kind, crate::content::ContentKind::Thinking);
                     thinking += 1;
                 }
-                GeminiEvent::Turn { status, .. } => {
+                AntigravityEvent::Turn { status, .. } => {
                     assert_eq!(status, TurnStatus::Completed);
                     ended = true;
                 }
@@ -830,12 +830,12 @@ use crate::test_support as provider_fixture;
 fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     use provider_fixture::{Project, Provider};
     let p = Project::new()?;
-    let client = p.fixture(Provider::Gemini)?;
+    let client = p.fixture(Provider::Antigravity)?;
     let mut profile = Profile::new(&client.executable)?;
     let (account, _) = profile.metadata("config")?;
     let workspace = profile.cwd.clone();
     let _bridge = profile.enable_native(&workspace, false, None, &account)?;
-    p.mode(Provider::Gemini, "metadata-orphan")?;
+    p.mode(Provider::Antigravity, "metadata-orphan")?;
     assert!(profile.verify_stream("gemini-fixture", &account).is_err());
     let pid: i32 = fs::read_to_string(profile.root.join("tmp/metadata-child.pid"))?.parse()?;
     struct ChildCleanup(i32);
@@ -862,10 +862,10 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
 fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
     use provider_fixture::{Discovery, Project, Provider};
     let mut p = Project::new()?;
-    let client = p.fixture(Provider::Gemini)?;
-    p.mode(Provider::Gemini, "native-command-async")?;
+    let client = p.fixture(Provider::Antigravity)?;
+    p.mode(Provider::Antigravity, "native-command-async")?;
     fs::write(
-        p.root.path().join("gemini/native-command"),
+        p.root.path().join("antigravity/native-command"),
         "touch current-started; while [ ! -f finish-current ]; do sleep 0.01; done; touch current-finished",
     )?;
     let discovery = client.discover(&mut p.store, &p.workspace)?;
@@ -877,10 +877,10 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
         discovery.observations(),
         "async command boundary",
     )?;
-    let Discovery::Gemini(d) = discovery else {
+    let Discovery::Antigravity(d) = discovery else {
         unreachable!()
     };
-    let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
+    let mut s = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &d)?;
     s.start_turn(&mut p.store, "run the command before the next write")?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -889,8 +889,8 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
             "command completion did not arrive"
         );
         match s.next_event(&mut p.store, Duration::from_millis(20))? {
-            Some(GeminiEvent::Tool(run)) if run.status == AgentToolStatus::Completed => break,
-            Some(GeminiEvent::Approval(_)) => {
+            Some(AntigravityEvent::Tool(run)) if run.status == AgentToolStatus::Completed => break,
+            Some(AntigravityEvent::Approval(_)) => {
                 panic!("platform permissions must not be asked twice")
             }
             _ => {}
@@ -904,7 +904,7 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
         ensure!(Instant::now() < deadline, "terminal result did not arrive");
         if matches!(
             s.next_event(&mut p.store, Duration::from_millis(20))?,
-            Some(GeminiEvent::Turn { .. })
+            Some(AntigravityEvent::Turn { .. })
         ) {
             break;
         }
@@ -936,9 +936,9 @@ fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> R
     for child in [false, true] {
         let mut p = Project::new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
-        let client = p.fixture(Provider::Gemini)?;
+        let client = p.fixture(Provider::Antigravity)?;
         p.mode(
-            Provider::Gemini,
+            Provider::Antigravity,
             if child {
                 "native-child"
             } else {
@@ -954,10 +954,10 @@ fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> R
             discovery.observations(),
             "native quota boundary",
         )?;
-        let Discovery::Gemini(d) = discovery else {
+        let Discovery::Antigravity(d) = discovery else {
             unreachable!()
         };
-        let mut s = GeminiAttempt::connect_native(&mut p.store, attempt.id, &d)?;
+        let mut s = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &d)?;
         s.start_turn(&mut p.store, "read the fixture")?;
         let expired = now()? - 60_001;
         for observation in &mut s.state.quota.observations {
@@ -968,7 +968,7 @@ fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> R
             .merge_provider_snapshot("google:antigravity-cli", &s.state.account, |_| {
                 Ok(s.state.quota.clone())
             })?;
-        p.mode(Provider::Gemini, "high")?;
+        p.mode(Provider::Antigravity, "high")?;
         s.refresh_native_quota(&mut p.store)?;
         assert_eq!(
             p.store.attempt(attempt.id)?.stop_requested,
@@ -1014,7 +1014,7 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
 }
 
 #[test]
-fn screen_partial_gemini_observations_survive_strict_errors_without_changing_authority() {
+fn screen_partial_antigravity_observations_survive_strict_errors_without_changing_authority() {
     let assignment = assignment();
     let policy = policy(&assignment);
     for previous in [false, true] {
@@ -1037,7 +1037,7 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("usage.sqlite");
             let mut store = Store::open(&path).unwrap();
-            let mut before = GeminiQuota {
+            let mut before = AntigravityQuota {
                 display_windows: None,
                 observations: Vec::new(),
                 credits_checked_ms: -1,
@@ -1057,7 +1057,7 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
             let mut raw = quota_value(0.8);
             raw["groups"][0]["buckets"][0][field] = value;
             let strict_error = protocol::quota("fixture", &raw, 200).unwrap_err();
-            assert!(!strict_error.is::<GeminiQuotaRejection>());
+            assert!(!strict_error.is::<AntigravityQuotaRejection>());
             let error = observe_quota(&mut store, "fixture", &raw, 200).unwrap_err();
             assert_eq!(error.to_string(), strict_error.to_string());
             drop(store);
@@ -1090,7 +1090,7 @@ fn screen_partial_gemini_observations_survive_strict_errors_without_changing_aut
                 "SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='fixture'",
                 [], |r| r.get(0),
             ).unwrap();
-            let saved: GeminiQuota = serde_json::from_str(&saved).unwrap();
+            let saved: AntigravityQuota = serde_json::from_str(&saved).unwrap();
             assert_eq!(
                 saved.authorize(&assignment, &policy, 200).is_ok(),
                 before.authorize(&assignment, &policy, 200).is_ok()
@@ -1205,7 +1205,7 @@ fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() 
 }
 
 #[test]
-fn gemini_credits_require_own_permission_and_fresh_settings_evidence() {
+fn antigravity_credits_require_own_permission_and_fresh_settings_evidence() {
     let at = now().unwrap();
     let a = assignment();
     let mut p = policy(&a);
@@ -1214,9 +1214,17 @@ fn gemini_credits_require_own_permission_and_fresh_settings_evidence() {
     let mut quota = protocol::quota("fixture", &quota_value(0.9), at).unwrap();
     quota.credits_enabled = true;
     assert!(quota.authorize(&a, &p, at).is_err());
-    p.set_credits(crate::providers::Provider::Gemini, "other-account", true);
+    p.set_credits(
+        crate::providers::Provider::Antigravity,
+        "other-account",
+        true,
+    );
     assert!(quota.authorize(&a, &p, at).is_err());
-    p.set_credits(crate::providers::Provider::Gemini, &a.model.account, true);
+    p.set_credits(
+        crate::providers::Provider::Antigravity,
+        &a.model.account,
+        true,
+    );
     quota.authorize(&a, &p, at).unwrap();
     let mut api = a.clone();
     api.billing = Billing::Api;
@@ -1229,12 +1237,14 @@ fn gemini_credits_require_own_permission_and_fresh_settings_evidence() {
 }
 
 #[test]
-fn gemini_connection_applies_credits_only_in_private_profile_and_checks_effective_value() {
+fn antigravity_connection_applies_credits_only_in_private_profile_and_checks_effective_value() {
     let mut p = crate::test_support::Project::new().unwrap();
-    let client = p.fixture(crate::test_support::Provider::Gemini).unwrap();
+    let client = p
+        .fixture(crate::test_support::Provider::Antigravity)
+        .unwrap();
     for allow in [false, true] {
         let mut stages = Vec::new();
-        let discovery = GeminiDiscovery::read_with_progress(
+        let discovery = AntigravityDiscovery::read_with_progress(
             &mut p.store,
             &client.executable,
             allow,
@@ -1247,9 +1257,12 @@ fn gemini_connection_applies_credits_only_in_private_profile_and_checks_effectiv
             vec![crate::providers::ConnectionStage::LoadingModels]
         );
     }
-    p.mode(crate::test_support::Provider::Gemini, "credits-mismatch")
-        .unwrap();
-    assert!(GeminiDiscovery::read_with_progress(
+    p.mode(
+        crate::test_support::Provider::Antigravity,
+        "credits-mismatch",
+    )
+    .unwrap();
+    assert!(AntigravityDiscovery::read_with_progress(
         &mut p.store,
         &client.executable,
         true,
@@ -1273,7 +1286,7 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
         .session
         .events
         .iter()
-        .any(|e| matches!(e, GeminiEvent::Text(text) if text == "visible")));
+        .any(|e| matches!(e, AntigravityEvent::Text(text) if text == "visible")));
     let mut foreign = event;
     foreign["step_update"]["conversation_id"] = json!("another-session");
     assert!(p.session.handle(&mut p.store, foreign).is_err());
@@ -1286,7 +1299,7 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
 }
 
 #[test]
-fn model_catalog_keeps_gemini_rows_when_another_row_is_invalid() {
+fn model_catalog_keeps_antigravity_rows_when_another_row_is_invalid() {
     use crate::providers::ModelExclusionReason as Reason;
     let frames = [
         json!("Fetching available models..."),
@@ -1315,13 +1328,13 @@ fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<(
     use provider_fixture::{Project, Provider};
     for version in ["1.2.14", "1.4.2", "1.4.1", "1.4.3"] {
         let mut p = Project::new()?;
-        let client = p.fixture(Provider::Gemini)?;
-        p.mode(Provider::Gemini, &format!("version-{version}"))?;
-        let discovery = GeminiDiscovery::read(&mut p.store, &client.executable);
+        let client = p.fixture(Provider::Antigravity)?;
+        p.mode(Provider::Antigravity, &format!("version-{version}"))?;
+        let discovery = AntigravityDiscovery::read(&mut p.store, &client.executable);
         let discovery = discovery?;
         assert_eq!(discovery.cli_version, version);
         assert_eq!(
-            crate::providers::Discovery::Gemini(discovery.clone()).cli_version(),
+            crate::providers::Discovery::Antigravity(discovery.clone()).cli_version(),
             version
         );
         let mut assignment = assignment();
@@ -1339,8 +1352,8 @@ fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<(
         } else {
             "1.4.2"
         };
-        p.mode(Provider::Gemini, &format!("version-{replacement}"))?;
-        let error = GeminiAttempt::connect_native(&mut p.store, attempt.id, &discovery)
+        p.mode(Provider::Antigravity, &format!("version-{replacement}"))?;
+        let error = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &discovery)
             .err()
             .unwrap();
         assert!(

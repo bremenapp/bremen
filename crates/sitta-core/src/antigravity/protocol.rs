@@ -9,11 +9,11 @@ pub(super) fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v.get(field)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .with_context(|| format!("Missing Gemini field: {field}"))
+        .with_context(|| format!("Missing Antigravity field: {field}"))
 }
 pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
     let line = std::str::from_utf8(line)
-        .map_err(|_| anyhow::anyhow!("Invalid Gemini diagnostic encoding"))?;
+        .map_err(|_| anyhow::anyhow!("Invalid Antigravity diagnostic encoding"))?;
     let Some((prefix, rest)) = line.split_once(" server_oauth.go:") else {
         return Ok(None);
     };
@@ -24,7 +24,7 @@ pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
     };
     ensure!(
         !source_line.is_empty() && source_line.bytes().all(|b| b.is_ascii_digit()),
-        "The Gemini authentication diagnostic location is invalid"
+        "The Antigravity authentication diagnostic location is invalid"
     );
     let fields: Vec<_> = prefix.split_whitespace().collect();
     ensure!(
@@ -35,16 +35,16 @@ pub(super) fn diagnostic(line: &[u8]) -> Result<Option<Value>> {
                 .bytes()
                 .all(|c| c.is_ascii_digit() || b":.".contains(&c))
             && fields[2].parse::<u64>().is_ok(),
-        "The Gemini authentication diagnostic format changed"
+        "The Antigravity authentication diagnostic format changed"
     );
     let email = identity
         .strip_suffix(", authMethod=consumer, quotaProject=")
-        .context("Sign in with a personal Gemini subscription")?;
+        .context("Sign in with a personal Antigravity subscription")?;
     ensure!(
         email.len() <= 320
             && email.contains('@')
             && email.bytes().all(|c| c.is_ascii_graphic() && c != b','),
-        "Could not verify the Gemini account identity"
+        "Could not verify the Antigravity account identity"
     );
     let account = format!(
         "{:x}",
@@ -59,7 +59,7 @@ pub(super) fn same_account(account: &mut Option<String>, v: &Value) -> Result<()
     let next = text(v, "account")?;
     ensure!(
         account.as_deref().is_none_or(|old| old == next),
-        "The signed-in Gemini account changed"
+        "The signed-in Antigravity account changed"
     );
     *account = Some(next.into());
     Ok(())
@@ -75,7 +75,7 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
             c["useG1Credits"].as_bool() == Some(allow_credits)
                 && c["modelProvider"].as_str().is_some_and(str::is_empty)
                 && c["gcp"].is_null(),
-            "Gemini did not apply subscription billing settings"
+            "Antigravity did not apply subscription billing settings"
         );
         return Ok(());
     }
@@ -89,12 +89,12 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
             && c["title"].is_null()
             && c["allowNonWorkspaceAccess"].as_bool() == Some(false)
             && c["customModelsConfig"].is_null(),
-        "Gemini did not apply subscription or permission settings"
+        "Antigravity did not apply subscription or permission settings"
     );
     let deny = c
         .pointer("/permissions/deny")
         .and_then(Value::as_array)
-        .context("Gemini permission restrictions are missing")?;
+        .context("Antigravity permission restrictions are missing")?;
     let required = if native {
         &["mcp(*)", "execute_url(*)"][..]
     } else {
@@ -112,22 +112,22 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
             && required
                 .iter()
                 .all(|name| deny.iter().any(|v| v.as_str() == Some(name))),
-        "Gemini permission restrictions changed"
+        "Antigravity permission restrictions changed"
     );
     ensure!(
         c.pointer("/permissions/allow")
             .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty)),
-        "Additional Gemini permissions are enabled"
+        "Additional Antigravity permissions are enabled"
     );
     Ok(())
 }
 /// An unsupported topology stays rejected until every reported window expires.
 /// Missing reset evidence cannot be cleared by a later cached supported shape.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GeminiQuotaRejection {
+pub struct AntigravityQuotaRejection {
     pub expires_ms: Option<i64>,
 }
-impl GeminiQuotaRejection {
+impl AntigravityQuotaRejection {
     fn observed(v: &Value, at: i64) -> Self {
         let expires_ms = (|| -> Option<i64> {
             let mut expiry = None;
@@ -158,15 +158,15 @@ impl GeminiQuotaRejection {
         self.expires_ms.is_none_or(|end| end > at)
     }
 }
-impl std::fmt::Display for GeminiQuotaRejection {
+impl std::fmt::Display for AntigravityQuotaRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Unverified Gemini usage window")
+        f.write_str("Unverified Antigravity usage window")
     }
 }
-impl std::error::Error for GeminiQuotaRejection {}
+impl std::error::Error for AntigravityQuotaRejection {}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GeminiQuota {
+pub struct AntigravityQuota {
     /// All known meter groups, separate from execution quota mapping.
     #[serde(default)]
     pub display_windows: Option<Vec<UsageWindow>>,
@@ -177,25 +177,25 @@ pub struct GeminiQuota {
     #[serde(alias = "credits_disabled_ms")]
     pub credits_checked_ms: i64,
     #[serde(default)]
-    pub unsupported: Option<GeminiQuotaRejection>,
+    pub unsupported: Option<AntigravityQuotaRejection>,
 }
-impl GeminiQuota {
+impl AntigravityQuota {
     /// Check provider-specific subscription evidence and every configured quota cap.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, at: i64) -> Result<()> {
         ensure!(
             assignment.model.provider == "google"
                 && assignment.model.product == "antigravity-cli"
                 && assignment.model.model.starts_with("gemini-"),
-            "The Gemini account or product does not match"
+            "The Antigravity account or product does not match"
         );
         ensure!(
             self.unsupported.as_ref().is_none_or(|r| !r.active(at)) && self.observations.len() == 1,
-            "Refresh the Gemini usage limits"
+            "Refresh the Antigravity usage limits"
         );
         ensure!(
             !self.credits_enabled
                 || policy.allows_credits(
-                    crate::providers::Provider::Gemini,
+                    crate::providers::Provider::Antigravity,
                     &assignment.model.account
                 ),
             "Additional Antigravity credit use is not authorized"
@@ -205,7 +205,7 @@ impl GeminiQuota {
             .models
             .iter()
             .find(|r| r.model == assignment.model)
-            .context("The Gemini model policy is missing")?;
+            .context("The Antigravity model policy is missing")?;
         ensure!(
             rule.limits.len() == 1
                 && rule.limits[0].window == "gemini-weekly"
@@ -213,7 +213,7 @@ impl GeminiQuota {
                 && self.credits_checked_ms >= 0
                 && self.credits_checked_ms <= at
                 && at - self.credits_checked_ms <= rule.limits[0].max_age_ms,
-            "Verify the actual Gemini usage windows and additional billing settings"
+            "Verify the actual Antigravity usage windows and additional billing settings"
         );
         Ok(())
     }
@@ -274,10 +274,10 @@ pub(super) fn display_windows(value: &Value, at: i64) -> Vec<UsageWindow> {
         })
         .collect()
 }
-pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
+pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<AntigravityQuota> {
     let groups = v["groups"]
         .as_array()
-        .context("The Gemini account usage limit is missing")?;
+        .context("The Antigravity account usage limit is missing")?;
     let mut observation = None;
     let mut third_party = false;
     let display_windows = display_windows(v, at);
@@ -285,38 +285,41 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
         let (expected, relevant) = match text(group, "name")? {
             "Gemini Models" => ("gemini-weekly", true),
             "Claude and GPT models" => {
-                ensure!(!third_party, "Duplicate Gemini usage limit group");
+                ensure!(!third_party, "Duplicate Antigravity usage limit group");
                 third_party = true;
                 ("3p-weekly", false)
             }
-            _ => return Err(GeminiQuotaRejection::observed(v, at).into()),
+            _ => return Err(AntigravityQuotaRejection::observed(v, at).into()),
         };
         let buckets = group["buckets"]
             .as_array()
-            .context("The Gemini usage window is missing")?;
+            .context("The Antigravity usage window is missing")?;
         if buckets.len() != 1
             || text(&buckets[0], "id")? != expected
             || text(&buckets[0], "window")? != "weekly"
         {
-            return Err(GeminiQuotaRejection::observed(v, at).into());
+            return Err(AntigravityQuotaRejection::observed(v, at).into());
         }
         if !relevant {
             continue;
         }
-        ensure!(observation.is_none(), "Duplicate Gemini weekly usage limit");
+        ensure!(
+            observation.is_none(),
+            "Duplicate Antigravity weekly usage limit"
+        );
         let b = &buckets[0];
         let remaining = b["remaining_fraction"]
             .as_f64()
-            .context("The remaining Gemini allowance is missing")?;
+            .context("The remaining Antigravity allowance is missing")?;
         ensure!(
             remaining.is_finite() && (0.0..=1.0).contains(&remaining),
-            "Invalid remaining Gemini allowance"
+            "Invalid remaining Antigravity allowance"
         );
         let reset: i64 = (OffsetDateTime::parse(text(b, "reset_time")?, &Rfc3339)?
             .unix_timestamp_nanos()
             / 1_000_000)
             .try_into()?;
-        ensure!(reset > at, "The Gemini usage limit expired");
+        ensure!(reset > at, "The Antigravity usage limit expired");
         observation = Some(QuotaObservation {
             bucket: Bucket {
                 provider: "google".into(),
@@ -330,9 +333,9 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<GeminiQuota> {
             window_not_started: false,
         });
     }
-    Ok(GeminiQuota {
+    Ok(AntigravityQuota {
         display_windows: Some(display_windows),
-        observations: vec![observation.context("The Gemini weekly usage limit is missing")?],
+        observations: vec![observation.context("The Antigravity weekly usage limit is missing")?],
         credits_checked_ms: at,
         credits_enabled: false,
         unsupported: None,
@@ -371,8 +374,8 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
     let count = |field: &str| -> Result<i64> {
         let n = v[field]
             .as_i64()
-            .context("The Gemini token count is missing or invalid")?;
-        ensure!(n >= 0, "The Gemini token count is negative");
+            .context("The Antigravity token count is missing or invalid")?;
+        ensure!(n >= 0, "The Antigravity token count is negative");
         Ok(n)
     };
     let uncached = count("input_tokens")?;
@@ -381,7 +384,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
     let thinking = count("thinking_tokens")?;
     ensure!(
         uncached.checked_add(output) == Some(count("total_tokens")?) && thinking <= output,
-        "Gemini token totals do not match"
+        "Antigravity token totals do not match"
     );
     // agy reports net (uncached) input; Sitta's input includes cache hits.
     Ok(Some(Usage {
@@ -390,7 +393,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         input_tokens: Some(
             uncached
                 .checked_add(cached)
-                .context("The Gemini token total overflowed")?,
+                .context("The Antigravity token total overflowed")?,
         ),
         output_tokens: Some(output),
         cached_input_tokens: Some(cached),
@@ -402,7 +405,7 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
 }
 pub use crate::providers::TurnStatus;
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GeminiState {
+pub struct AntigravityState {
     pub attempt_id: i64,
     pub cli_version: String,
     pub account: String,
@@ -410,7 +413,7 @@ pub struct GeminiState {
     pub turn_status: Option<TurnStatus>,
     pub turns_started: u64,
     pub reported_turns: u64,
-    pub quota: GeminiQuota,
+    pub quota: AntigravityQuota,
     pub usage: Option<Usage>,
     pub usage_current: bool,
     pub isolation_verified: bool,
@@ -440,15 +443,15 @@ pub struct GeminiState {
     pub resumed: bool,
 }
 #[derive(Clone, Debug)]
-pub enum GeminiEvent {
-    Approval(super::GeminiApproval),
+pub enum AntigravityEvent {
+    Approval(super::AntigravityApproval),
     ApprovalResolved {
-        request: super::GeminiApproval,
+        request: super::AntigravityApproval,
         decision: Option<crate::providers::ApprovalDecision>,
     },
     Tool(crate::AgentToolRun),
     Content(crate::content::ContentEvent),
-    Quota(GeminiQuota),
+    Quota(AntigravityQuota),
     Text(String),
     Usage(Usage),
     Turn {
@@ -463,8 +466,11 @@ pub(super) fn model_catalog(
     frames: &[Value],
 ) -> Result<(Vec<String>, crate::providers::ModelCatalogDiagnostics)> {
     use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
-    ensure!(frames.len() <= 10_000, "Gemini model catalog is too large");
-    let mut report = Provider::Gemini.model_catalog();
+    ensure!(
+        frames.len() <= 10_000,
+        "Antigravity model catalog is too large"
+    );
+    let mut report = Provider::Antigravity.model_catalog();
     report.observed = true;
     let mut models = Vec::new();
     for frame in frames {

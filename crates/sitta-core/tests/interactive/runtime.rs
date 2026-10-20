@@ -113,10 +113,12 @@ fn shutdown_stops_owned_tasks_without_claiming_unrelated_processes_stopped() -> 
     let (mut p, models, first) = fixture()?;
     let other_workspace = p.root.path().join("other-workspace");
     fs::create_dir(&other_workspace)?;
-    let team = p.store.workflow(p.task.id)?.unwrap().team;
-    let other_task =
-        p.store
-            .create_task_with_team("Independent command", &other_workspace, Some(team.id))?;
+    let crew = p.store.workflow(p.task.id)?.unwrap().crew;
+    let other_task = p.store.create_task_with_saved_crew(
+        "Independent command",
+        &other_workspace,
+        Some(crew.id),
+    )?;
     p.store.start_workflow(other_task.id, first.clone())?;
     native_command_response(
         &p,
@@ -257,11 +259,11 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
         let name = match provider {
             Provider::Codex => "codex",
             Provider::Claude => "claude",
-            Provider::Gemini => "gemini",
+            Provider::Antigravity => "antigravity",
         };
-        if provider == Provider::Gemini {
+        if provider == Provider::Antigravity {
             fs::write(
-                p.root.path().join("gemini/workflow-native-command"),
+                p.root.path().join("antigravity/workflow-native-command"),
                 "touch forbidden-by-new-policy",
             )?;
         } else {
@@ -298,7 +300,7 @@ fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Resu
             !p.workspace.join("forbidden-by-new-policy").exists(),
             "{provider:?}: {stopped:?}"
         );
-        if provider == Provider::Gemini {
+        if provider == Provider::Antigravity {
             // Interrupting this CLI does not produce an idle Stop receipt.
             // Missing provider evidence must not become an automatic retry.
             assert!(!stopped.running);

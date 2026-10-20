@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 mod subagents;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct GeminiApproval {
+pub struct AntigravityApproval {
     pub attempt_id: i64,
     pub turn_id: String,
     pub params: Value,
@@ -46,7 +46,7 @@ impl NativeState {
                 && self.children.is_empty()
                 && self.waiting.is_empty()
                 && self.bridge.empty(),
-            "The previous Gemini tool has not stopped"
+            "The previous Antigravity tool has not stopped"
         );
         self.stop_seen = false;
         self.terminal_stop_seen = false;
@@ -89,7 +89,7 @@ fn recorded_tool(name: &str, input: &Value, assignment: &Assignment) -> Result<O
     })
 }
 
-impl GeminiAttempt {
+impl AntigravityAttempt {
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
         let native = &self.native;
         // CLI 1.2.14 can emit DONE after WaitMsBeforeAsync while the command
@@ -104,7 +104,7 @@ impl GeminiAttempt {
             && native.children.values().all(|child| child.tools.is_empty()))
     }
 
-    pub(crate) fn pending_approval(&self) -> Option<&GeminiApproval> {
+    pub(crate) fn pending_approval(&self) -> Option<&AntigravityApproval> {
         None
     }
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<()> {
@@ -122,13 +122,13 @@ impl GeminiAttempt {
             .models
             .iter()
             .find(|r| r.model == self.assignment.model)
-            .context("The Gemini model policy is missing")?;
+            .context("The Antigravity model policy is missing")?;
         let age = rule
             .limits
             .iter()
             .map(|l| l.max_age_ms)
             .min()
-            .context("The Gemini usage limit policy is missing")?;
+            .context("The Antigravity usage limit policy is missing")?;
         let stale = self
             .state
             .quota
@@ -139,7 +139,7 @@ impl GeminiAttempt {
         if stale {
             self.state.quota = refresh(store, &self.profile, &self.state.account)?;
             store.save_provider_state(self.state.attempt_id, &self.state)?;
-            self.emit(GeminiEvent::Quota(self.state.quota.clone()))?;
+            self.emit(AntigravityEvent::Quota(self.state.quota.clone()))?;
         }
         if let Err(error) = self
             .state
@@ -154,7 +154,7 @@ impl GeminiAttempt {
     pub(super) fn native_step(&mut self, store: &mut Store, step: &Value) -> Result<()> {
         let index = step["step_index"]
             .as_u64()
-            .context("The Gemini tool step number is missing")?;
+            .context("The Antigravity tool step number is missing")?;
         let name = if step["step_type"] == "finish" {
             "finish"
         } else {
@@ -162,10 +162,10 @@ impl GeminiAttempt {
         };
         ensure!(
             !self.turn_closed(),
-            "A Gemini tool arrived after termination confirmation"
+            "A Antigravity tool arrived after termination confirmation"
         );
         if let Some(info) = step.get("tool_info") {
-            ensure!(info["name"] == name, "The Gemini tool name changed");
+            ensure!(info["name"] == name, "The Antigravity tool name changed");
         }
         if name == "invoke_subagent" && step["state"] != "ACTIVE" {
             return self.finish_spawn(store, index, step);
@@ -173,7 +173,7 @@ impl GeminiAttempt {
         let native = &mut self.native;
         ensure!(
             !native.stop_seen,
-            "A Gemini tool arrived after the termination hook"
+            "A Antigravity tool arrived after the termination hook"
         );
         match text(step, "state")? {
             "ACTIVE" => {
@@ -181,17 +181,17 @@ impl GeminiAttempt {
                     .pointer("/tool_info/parameters")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                ensure!(parameters.is_object(), "Invalid Gemini tool arguments");
+                ensure!(parameters.is_object(), "Invalid Antigravity tool arguments");
                 if let Some(previous) = native.tools.get(&index) {
                     ensure!(
                         previous.name == name && previous.parameters == parameters,
-                        "The Gemini tool changed during execution"
+                        "The Antigravity tool changed during execution"
                     );
                     return Ok(());
                 }
                 ensure!(
                     native.tools.len() < 64 && native.last_started.is_none_or(|last| index > last),
-                    "Duplicate Gemini tool or tool retention limit exceeded"
+                    "Duplicate Antigravity tool or tool retention limit exceeded"
                 );
                 native.last_started = Some(index);
                 native.tools.insert(
@@ -209,18 +209,21 @@ impl GeminiAttempt {
                 let mut tool = native
                     .tools
                     .remove(&index)
-                    .context("The Gemini tool result has no matching start")?;
-                ensure!(tool.name == name, "The Gemini tool result name changed");
+                    .context("The Antigravity tool result has no matching start")?;
+                ensure!(
+                    tool.name == name,
+                    "The Antigravity tool result name changed"
+                );
                 if name != "finish" {
                     ensure!(
                         step.pointer("/tool_info/parameters") == Some(&tool.parameters),
-                        "The Gemini tool result arguments changed"
+                        "The Antigravity tool result arguments changed"
                     );
                 }
                 let failed = step["state"] == "ERROR";
                 ensure!(
                     tool.permission != Some(false) || failed,
-                    "A Gemini tool ran without approval"
+                    "A Antigravity tool ran without approval"
                 );
 
                 if tool.run.is_none() {
@@ -229,15 +232,21 @@ impl GeminiAttempt {
                         tool.input.as_ref().unwrap_or(&tool.parameters),
                         &self.assignment,
                     )? {
-                        tool.run = Some(store.record_agent_tool(AgentToolRun {
-                            display: None,
-                            id: 0,
-                            attempt_id: self.state.attempt_id,
-                            turn_id: self.state.turn_id.clone().context("missing Gemini turn")?,
-                            item_id: index.to_string(),
-                            status: AgentToolStatus::Running,
-                            tool: recorded,
-                        })?);
+                        tool.run = Some(
+                            store.record_agent_tool(AgentToolRun {
+                                display: None,
+                                id: 0,
+                                attempt_id: self.state.attempt_id,
+                                turn_id: self
+                                    .state
+                                    .turn_id
+                                    .clone()
+                                    .context("missing Antigravity turn")?,
+                                item_id: index.to_string(),
+                                status: AgentToolStatus::Running,
+                                tool: recorded,
+                            })?,
+                        );
                     }
                 }
                 ensure!(
@@ -247,7 +256,7 @@ impl GeminiAttempt {
                             tool.run.as_ref().map(|r| &r.tool),
                             Some(AgentTool::FileChange { .. })
                         ),
-                    "A read-only Gemini role changed files"
+                    "A read-only Antigravity role changed files"
                 );
                 if tool.run.is_none() {
                     let status = if tool.permission == Some(false) {
@@ -299,10 +308,10 @@ impl GeminiAttempt {
                         }
                     }
                     let run = store.record_agent_tool(run.clone())?;
-                    self.emit(GeminiEvent::Tool(run))?;
+                    self.emit(AntigravityEvent::Tool(run))?;
                 }
             }
-            _ => anyhow::bail!("Unverified Gemini tool status"),
+            _ => anyhow::bail!("Unverified Antigravity tool status"),
         }
         Ok(())
     }
@@ -322,7 +331,7 @@ impl GeminiAttempt {
                 (self.state.turn_status == Some(TurnStatus::Running) || late_child)
                     && !self.state.protocol_failed
                     && !self.turn_closed(),
-                "The Gemini hook does not belong to the active turn"
+                "The Antigravity hook does not belong to the active turn"
             );
             if session != self.state.session_id {
                 if !self.child_hook(store, channel, hook, post.is_some())? {
@@ -341,7 +350,7 @@ impl GeminiAttempt {
                     && hook["artifactDirectoryPath"] == json!(brain)
                     && hook["transcriptPath"]
                         == json!(brain.join(".system_generated/logs/transcript_full.jsonl")),
-                "The Gemini hook account, execution, model or workspace does not match"
+                "The Antigravity hook account, execution, model or workspace does not match"
             );
             if post.is_some() {
                 // Parent completion is already supplied by the stream. Only
@@ -356,7 +365,7 @@ impl GeminiAttempt {
                     value["executionNum"].as_u64() == Some(0)
                         && value["fullyIdle"].is_boolean()
                         && value["terminationReason"].is_string(),
-                    "Could not verify the Gemini termination hook"
+                    "Could not verify the Antigravity termination hook"
                 );
                 let native = &mut self.native;
                 // Pipe and socket delivery may be reordered. Wait until all
@@ -381,7 +390,7 @@ impl GeminiAttempt {
                 }
                 ensure!(
                     !native.stop_seen,
-                    "Duplicate Gemini termination hook or outstanding approval"
+                    "Duplicate Antigravity termination hook or outstanding approval"
                 );
                 for (_, mut child) in std::mem::take(&mut native.children) {
                     child.run.status = AgentToolStatus::Completed;
@@ -395,13 +404,13 @@ impl GeminiAttempt {
             }
             let index = value["stepIdx"]
                 .as_u64()
-                .context("The Gemini approval step number is missing")?;
+                .context("The Antigravity approval step number is missing")?;
             let name = text(&value["toolCall"], "name")?;
             let native = &mut self.native;
             let Some(tool) = native.tools.get_mut(&index) else {
                 ensure!(
                     native.last_started.is_none_or(|last| index > last),
-                    "The Gemini hook refers to a finished tool"
+                    "The Antigravity hook refers to a finished tool"
                 );
                 native.waiting.push((channel, value));
                 continue;
@@ -409,7 +418,7 @@ impl GeminiAttempt {
             let input = value
                 .pointer("/toolCall/args")
                 .filter(|v| v.is_object())
-                .context("Gemini approval arguments are missing")?;
+                .context("Antigravity approval arguments are missing")?;
             ensure!(
                 tool.name == name
                     && tool.input.is_none()
@@ -419,7 +428,7 @@ impl GeminiAttempt {
                         .unwrap()
                         .iter()
                         .all(|(k, v)| input.get(k).is_some_and(|full| parameter_matches(v, full))),
-                "Gemini tool and approval arguments differ or are duplicated"
+                "Antigravity tool and approval arguments differ or are duplicated"
             );
             tool.input = Some(input.clone());
             if name == "finish" {
@@ -470,7 +479,7 @@ impl GeminiAttempt {
                 .bridge
                 .reply(channel, if denied { bridge::DENY } else { bridge::ALLOW })?;
             if let Some(run) = run {
-                self.emit(GeminiEvent::Tool(run))?;
+                self.emit(AntigravityEvent::Tool(run))?;
             }
         }
         Ok(())
@@ -480,7 +489,7 @@ impl GeminiAttempt {
     pub fn answer_approval(
         &mut self,
         _store: &mut Store,
-        _request: &GeminiApproval,
+        _request: &AntigravityApproval,
         _decision: ApprovalDecision,
     ) -> Result<()> {
         anyhow::bail!("Antigravity headless has no pending interactive approval")
@@ -527,14 +536,14 @@ impl GeminiAttempt {
         }
         ensure!(
             self.native_terminal_ready(),
-            "Could not confirm native Gemini tool termination"
+            "Could not confirm native Antigravity tool termination"
         );
         store.agent_turn_tools(
             self.state.attempt_id,
             self.state
                 .turn_id
                 .as_deref()
-                .context("The Gemini turn number is missing")?,
+                .context("The Antigravity turn number is missing")?,
         )
     }
     /// After `settle_native`, lets the same attempt start another turn. The
@@ -549,7 +558,7 @@ impl GeminiAttempt {
             .state
             .turn_id
             .clone()
-            .context("The Gemini turn number is missing")?;
+            .context("The Antigravity turn number is missing")?;
         if !self.state.deferred_turns.contains(&turn) {
             self.state.deferred_turns.push(turn);
         }
@@ -563,7 +572,7 @@ impl GeminiAttempt {
                 && self.state.turn_id.as_deref() == Some(&receipt.turn_id)
                 && (receipt.scope == StopScope::OwnedProcesses || receipt.external_writers_stopped)
                 && !receipt.detail.trim().is_empty(),
-            "Could not confirm that Gemini external writes have stopped"
+            "Could not confirm that Antigravity external writes have stopped"
         );
         self.state.settled_turn = self.state.turn_id.clone();
         self.state.deferred_turns.clear();

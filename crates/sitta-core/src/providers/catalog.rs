@@ -54,7 +54,7 @@ impl Provider {
             source: match self {
                 Self::Codex => ModelCatalogSource::CodexModelList,
                 Self::Claude => ModelCatalogSource::ClaudeInitialize,
-                Self::Gemini => ModelCatalogSource::AntigravityModels,
+                Self::Antigravity => ModelCatalogSource::AntigravityModels,
             },
             observed: false,
             missing_model_reason: MissingModelReason::CliVersionAndAccount,

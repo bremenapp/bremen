@@ -1068,23 +1068,23 @@ impl Store {
         source: &Path,
         base: &str,
     ) -> Result<Task> {
-        self.create_git_task_with_team(request, source, base, None)
+        self.create_git_task_with_saved_crew(request, source, base, None)
     }
 
-    /// Start from a chosen commit with an explicit team, or the current default.
-    pub fn create_git_task_with_team(
+    /// Start from a chosen commit with an explicit crew, or the current default.
+    pub fn create_git_task_with_saved_crew(
         &mut self,
         request: &str,
         source: &Path,
         base: &str,
-        team: Option<i64>,
+        crew: Option<i64>,
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, |db| {
-            crate::teams::choose(db, team)
+            crate::crews::choose(db, crew)
         })
     }
 
-    /// Pin ad-hoc roles while creating the same managed Git worktree as a team task.
+    /// Pin ad-hoc roles while creating the same managed Git worktree as a crew task.
     pub fn create_git_task_with_roles(
         &mut self,
         request: &str,
@@ -1117,7 +1117,7 @@ impl Store {
         source: &Path,
         base: &str,
         control: Option<&GitCreationControl>,
-        select: impl FnOnce(&Connection) -> Result<ExecutionRef>,
+        select: impl FnOnce(&Connection) -> Result<CrewRef>,
     ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         if let Some(control) = control {
@@ -1222,8 +1222,8 @@ impl Store {
             params![request, directory.to_str(), encode(&TaskState::Blocked)?],
         )?;
         let id = tx.last_insert_rowid();
-        crate::teams::attach(&tx, id, reference)?;
-        crate::accounts::capture_labels(&tx, id, &crate::teams::revision(&tx, reference)?.config)?;
+        crate::crews::attach(&tx, id, reference)?;
+        crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;
         let mut value = GitWorkspace {
             task_id: id,
             source,

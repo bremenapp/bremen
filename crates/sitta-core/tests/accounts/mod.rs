@@ -44,7 +44,7 @@ fn account_limit_waits_for_explicit_selection_and_executes_only_that_profile() -
         models.catalog.extend(capabilities);
         models.clients.push(second.clone());
         start(&mut p, first.clone(), &[])?;
-        let original = p.store.execution_snapshot(p.task.team.unwrap())?;
+        let original = p.store.crew_revision(p.task.crew.unwrap())?;
         p.mode(
             provider_id,
             if provider_id == Provider::Codex {
@@ -89,7 +89,7 @@ fn account_limit_waits_for_explicit_selection_and_executes_only_that_profile() -
             .answer_limit(p.task.id, revision, LimitChoice::Stop)
             .is_err());
         p.reopen()?;
-        assert_eq!(p.store.execution_snapshot(p.task.team.unwrap())?, original);
+        assert_eq!(p.store.crew_revision(p.task.crew.unwrap())?, original);
         let changes = p.store.task_model_changes(p.task.id)?;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].previous, first.model);

@@ -13,7 +13,7 @@ mod state;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub(crate) use state::{saved_usage, State};
 
-use crate::{claude::*, codex::*, gemini::*, *};
+use crate::{antigravity::*, claude::*, codex::*, *};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -26,18 +26,21 @@ use std::{
 pub enum Provider {
     Codex,
     Claude,
-    Gemini,
+    /// The Antigravity CLI (identity `google` / `antigravity-cli`). Saved
+    /// settings, snapshots and the Swift app still spell this provider `gemini`.
+    #[serde(rename = "gemini")]
+    Antigravity,
 }
 impl Provider {
     pub fn identity(self) -> (&'static str, &'static str) {
         match self {
             Self::Codex => ("openai", "codex"),
             Self::Claude => ("anthropic", "claude-code"),
-            Self::Gemini => ("google", "antigravity-cli"),
+            Self::Antigravity => ("google", "antigravity-cli"),
         }
     }
     pub fn for_model(model: &ModelId) -> Option<Self> {
-        [Self::Codex, Self::Claude, Self::Gemini]
+        [Self::Codex, Self::Claude, Self::Antigravity]
             .into_iter()
             .find(|p| p.matches(model))
     }
@@ -49,7 +52,7 @@ impl Provider {
         match self {
             Self::Codex => crate::codex::tool_instructions(),
             Self::Claude => crate::claude::tool_instructions(),
-            Self::Gemini => crate::gemini::tool_instructions(),
+            Self::Antigravity => crate::antigravity::tool_instructions(),
         }
     }
 }
@@ -147,7 +150,9 @@ impl Client {
             Provider::Claude => {
                 crate::claude::login_command(&self.executable, self.profile.as_deref())
             }
-            Provider::Gemini => anyhow::bail!("This provider does not support adding accounts"),
+            Provider::Antigravity => {
+                anyhow::bail!("This provider does not support adding accounts")
+            }
         }
     }
 
@@ -157,7 +162,7 @@ impl Client {
         let supported = match self.provider {
             Provider::Codex => help.contains("--config") && help.contains("login"),
             Provider::Claude => help.contains("--claudeai"),
-            Provider::Gemini => false,
+            Provider::Antigravity => false,
         };
         check.require(
             "subscription sign-in options",
@@ -212,13 +217,13 @@ impl Client {
                 progress,
             )
             .map(Discovery::Claude),
-            Provider::Gemini => GeminiDiscovery::read_with_progress(
+            Provider::Antigravity => AntigravityDiscovery::read_with_progress(
                 store,
                 &self.executable,
                 allow_credits,
                 progress,
             )
-            .map(Discovery::Gemini),
+            .map(Discovery::Antigravity),
         }?;
         ensure!(
             self.account
@@ -232,14 +237,14 @@ impl Client {
 pub enum Discovery {
     Codex(CodexDiscovery),
     Claude(ClaudeDiscovery),
-    Gemini(GeminiDiscovery),
+    Antigravity(AntigravityDiscovery),
 }
 impl Discovery {
     pub fn account(&self) -> &str {
         match self {
             Self::Codex(d) => &d.account,
             Self::Claude(d) => &d.account,
-            Self::Gemini(d) => &d.account,
+            Self::Antigravity(d) => &d.account,
         }
     }
 
@@ -249,7 +254,7 @@ impl Discovery {
         match self {
             Self::Codex(d) => &d.cli_version,
             Self::Claude(d) => &d.cli_version,
-            Self::Gemini(d) => &d.cli_version,
+            Self::Antigravity(d) => &d.cli_version,
         }
     }
 
@@ -259,7 +264,7 @@ impl Discovery {
         let (provider, unverified) = match self {
             Self::Codex(d) => (Provider::Codex, &d.unverified),
             Self::Claude(d) => (Provider::Claude, &d.unverified),
-            Self::Gemini(d) => (Provider::Gemini, &d.unverified),
+            Self::Antigravity(d) => (Provider::Antigravity, &d.unverified),
         };
         provider.compatibility(self.cli_version(), unverified)
     }
@@ -268,7 +273,7 @@ impl Discovery {
         match self {
             Self::Codex(d) => &d.model_catalog,
             Self::Claude(d) => &d.model_catalog,
-            Self::Gemini(d) => &d.model_catalog,
+            Self::Antigravity(d) => &d.model_catalog,
         }
     }
 
@@ -276,14 +281,14 @@ impl Discovery {
         match self {
             Self::Codex(d) => d.capabilities(),
             Self::Claude(d) => d.capabilities(),
-            Self::Gemini(d) => d.capabilities(),
+            Self::Antigravity(d) => d.capabilities(),
         }
     }
     pub fn observations(&self) -> &[QuotaObservation] {
         match self {
             Self::Codex(d) => &d.quota.observations,
             Self::Claude(d) => &d.quota.observations,
-            Self::Gemini(d) => &d.quota.observations,
+            Self::Antigravity(d) => &d.quota.observations,
         }
     }
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy) -> Result<()> {
@@ -291,7 +296,7 @@ impl Discovery {
         match self {
             Self::Codex(d) => d.quota.authorize(assignment, policy, at),
             Self::Claude(d) => d.quota.authorize(assignment, policy, at),
-            Self::Gemini(d) => d.quota.authorize(assignment, policy, at),
+            Self::Antigravity(d) => d.quota.authorize(assignment, policy, at),
         }
     }
     pub(crate) fn connect(&self, store: &mut Store, id: i64) -> Result<NativeSession> {
@@ -300,14 +305,14 @@ impl Discovery {
                 .map(|s| NativeSession::Codex(Box::new(s))),
             Self::Claude(d) => ClaudeAttempt::connect_native(store, id, d)
                 .map(|s| NativeSession::Claude(Box::new(s))),
-            Self::Gemini(d) => GeminiAttempt::connect_native(store, id, d)
-                .map(|s| NativeSession::Gemini(Box::new(s))),
+            Self::Antigravity(d) => AntigravityAttempt::connect_native(store, id, d)
+                .map(|s| NativeSession::Antigravity(Box::new(s))),
         }
     }
 }
 
 /// The host's decision about the exact live request. Scope stays provider-defined:
-/// Codex may request a turn permission or file root; Claude and Gemini gate a call.
+/// Codex may request a turn permission or file root; Claude and Antigravity gate a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalDecision {
     Approve,
@@ -350,19 +355,19 @@ impl std::error::Error for ApprovalPendingInput {}
 pub enum NativeApproval {
     Codex(CodexApproval),
     Claude(ClaudeApproval),
-    Gemini(GeminiApproval),
+    Antigravity(AntigravityApproval),
 }
 
 pub(crate) enum NativeSession {
     Codex(Box<CodexAttempt>),
     Claude(Box<ClaudeAttempt>),
-    Gemini(Box<GeminiAttempt>),
+    Antigravity(Box<AntigravityAttempt>),
 }
 
 pub(crate) enum Event {
     Codex(CodexEvent),
     Claude(ClaudeEvent),
-    Gemini(GeminiEvent),
+    Antigravity(AntigravityEvent),
 }
 
 /// Borrowed provider observations, never execution authority or verified results.
@@ -370,7 +375,7 @@ pub(crate) enum Event {
 pub enum ProviderEvent<'a> {
     Codex(&'a CodexEvent),
     Claude(&'a ClaudeEvent),
-    Gemini(&'a GeminiEvent),
+    Antigravity(&'a AntigravityEvent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,7 +389,7 @@ impl Event {
         match self {
             Self::Codex(e) => ProviderEvent::Codex(e),
             Self::Claude(e) => ProviderEvent::Claude(e),
-            Self::Gemini(e) => ProviderEvent::Gemini(e),
+            Self::Antigravity(e) => ProviderEvent::Antigravity(e),
         }
     }
     // Retire host prompts when a provider resolves the matching request.
@@ -397,8 +402,8 @@ impl Event {
             Self::Claude(ClaudeEvent::ApprovalResolved { request, .. }) => {
                 Some(NativeApproval::Claude(request.clone()))
             }
-            Self::Gemini(GeminiEvent::ApprovalResolved { request, .. }) => {
-                Some(NativeApproval::Gemini(request.clone()))
+            Self::Antigravity(AntigravityEvent::ApprovalResolved { request, .. }) => {
+                Some(NativeApproval::Antigravity(request.clone()))
             }
             _ => None,
         }
@@ -422,7 +427,7 @@ impl Event {
             | Self::Claude(ClaudeEvent::FinalAnswer { text }) => (Some(text), None),
             Self::Codex(CodexEvent::Turn { status, .. }) => (None, terminal(status)),
             Self::Claude(ClaudeEvent::Turn { status, .. }) => (None, terminal(status)),
-            Self::Gemini(GeminiEvent::Turn {
+            Self::Antigravity(AntigravityEvent::Turn {
                 status, summary, ..
             }) => (Some(summary), terminal(status)),
             _ => (None, None),
@@ -435,21 +440,21 @@ impl NativeSession {
         match self {
             Self::Codex(s) => s.state().resumed,
             Self::Claude(s) => s.state().resumed,
-            Self::Gemini(s) => s.state().resumed,
+            Self::Antigravity(s) => s.state().resumed,
         }
     }
     pub fn turns_started(&self) -> u64 {
         match self {
             Self::Codex(s) => s.state().turns_started,
             Self::Claude(s) => s.state().turns_started,
-            Self::Gemini(s) => s.state().turns_started,
+            Self::Antigravity(s) => s.state().turns_started,
         }
     }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         match self {
             Self::Codex(s) => s.start_turn(store, prompt).map(drop),
             Self::Claude(s) => s.start_turn(store, prompt).map(drop),
-            Self::Gemini(s) => s.start_turn(store, prompt).map(drop),
+            Self::Antigravity(s) => s.start_turn(store, prompt).map(drop),
         }
     }
     pub fn poll(
@@ -465,36 +470,39 @@ impl NativeSession {
             Self::Claude(s) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Claude), idle)),
-            Self::Gemini(s) => s
+            Self::Antigravity(s) => s
                 .poll_event(store, wait, draining)
-                .map(|(event, idle)| (event.map(Event::Gemini), idle)),
+                .map(|(event, idle)| (event.map(Event::Antigravity), idle)),
         }
     }
     pub fn running(&self) -> bool {
         match self {
             Self::Codex(s) => s.state().turn_status == Some(codex::TurnStatus::Running),
             Self::Claude(s) => s.state().turn_status == Some(claude::TurnStatus::Running),
-            Self::Gemini(s) => s.state().turn_status == Some(gemini::TurnStatus::Running),
+            Self::Antigravity(s) => s.state().turn_status == Some(antigravity::TurnStatus::Running),
         }
     }
     pub fn pending_approval(&self) -> Option<NativeApproval> {
         match self {
             Self::Codex(s) => s.pending_approval().cloned().map(NativeApproval::Codex),
             Self::Claude(s) => s.pending_approval().cloned().map(NativeApproval::Claude),
-            Self::Gemini(s) => s.pending_approval().cloned().map(NativeApproval::Gemini),
+            Self::Antigravity(s) => s
+                .pending_approval()
+                .cloned()
+                .map(NativeApproval::Antigravity),
         }
     }
     pub fn message_background_running(&mut self, store: &mut Store) -> Result<bool> {
         match self {
             Self::Codex(s) => s.message_background_running(store),
-            Self::Claude(_) | Self::Gemini(_) => Ok(false),
+            Self::Claude(_) | Self::Antigravity(_) => Ok(false),
         }
     }
     pub fn message_boundary_ready(&self, store: &Store) -> Result<bool> {
         match self {
             Self::Codex(s) => s.message_boundary_ready(store),
             Self::Claude(s) => s.message_boundary_ready(store),
-            Self::Gemini(s) => s.message_boundary_ready(store),
+            Self::Antigravity(s) => s.message_boundary_ready(store),
         }
     }
     pub fn answer_approval(
@@ -506,7 +514,9 @@ impl NativeSession {
         match (self, request) {
             (Self::Codex(s), NativeApproval::Codex(r)) => s.answer_approval(store, r, decision),
             (Self::Claude(s), NativeApproval::Claude(r)) => s.answer_approval(store, r, decision),
-            (Self::Gemini(s), NativeApproval::Gemini(r)) => s.answer_approval(store, r, decision),
+            (Self::Antigravity(s), NativeApproval::Antigravity(r)) => {
+                s.answer_approval(store, r, decision)
+            }
             _ => anyhow::bail!("approval belongs to another provider"),
         }
     }
@@ -542,7 +552,7 @@ impl NativeSession {
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
             }
-            Self::Gemini(s) => {
+            Self::Antigravity(s) => {
                 !s.state().protocol_failed
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
@@ -553,56 +563,56 @@ impl NativeSession {
         match self {
             Self::Codex(s) => s.state().turn_id.as_deref(),
             Self::Claude(s) => s.state().turn_id.as_deref(),
-            Self::Gemini(s) => s.state().turn_id.as_deref(),
+            Self::Antigravity(s) => s.state().turn_id.as_deref(),
         }
     }
     pub fn deferred_turns(&self) -> &[String] {
         match self {
             Self::Codex(s) => &s.state().deferred_turns,
             Self::Claude(s) => &s.state().deferred_turns,
-            Self::Gemini(s) => &s.state().deferred_turns,
+            Self::Antigravity(s) => &s.state().deferred_turns,
         }
     }
     pub fn protocol_failed(&self) -> bool {
         match self {
             Self::Codex(s) => s.state().protocol_failed,
             Self::Claude(s) => s.state().protocol_failed,
-            Self::Gemini(s) => s.state().protocol_failed,
+            Self::Antigravity(s) => s.state().protocol_failed,
         }
     }
     pub fn attempt_id(&self) -> i64 {
         match self {
             Self::Codex(s) => s.state().attempt_id,
             Self::Claude(s) => s.state().attempt_id,
-            Self::Gemini(s) => s.state().attempt_id,
+            Self::Antigravity(s) => s.state().attempt_id,
         }
     }
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         match self {
             Self::Codex(s) => s.settle_native(store),
             Self::Claude(s) => s.settle_native(store),
-            Self::Gemini(s) => s.settle_native(store),
+            Self::Antigravity(s) => s.settle_native(store),
         }
     }
     pub fn defer(&mut self, store: &mut Store) -> Result<()> {
         match self {
             Self::Codex(s) => s.defer_native_stop(store),
             Self::Claude(s) => s.defer_native_stop(store),
-            Self::Gemini(s) => s.defer_native_stop(store),
+            Self::Antigravity(s) => s.defer_native_stop(store),
         }
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         match self {
             Self::Codex(s) => s.interrupt(store, outcome),
             Self::Claude(s) => s.interrupt(store, outcome),
-            Self::Gemini(s) => s.interrupt(store, outcome),
+            Self::Antigravity(s) => s.interrupt(store, outcome),
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex(s) => s.close(store),
             Self::Claude(s) => s.close(store),
-            Self::Gemini(s) => s.close(store),
+            Self::Antigravity(s) => s.close(store),
         }
     }
     pub(crate) fn close_observed(
@@ -613,14 +623,14 @@ impl NativeSession {
         match self {
             Self::Codex(s) => s.close_with_cleanup(store, Some(cleanup)),
             Self::Claude(s) => s.close_with_cleanup(store, Some(cleanup)),
-            Self::Gemini(s) => s.close_with_cleanup(store, Some(cleanup)),
+            Self::Antigravity(s) => s.close_with_cleanup(store, Some(cleanup)),
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex(s) => s.abort(store, Outcome::Failed),
             Self::Claude(s) => s.abort(store, Outcome::Failed),
-            Self::Gemini(s) => s.abort(store, Outcome::Failed),
+            Self::Antigravity(s) => s.abort(store, Outcome::Failed),
         }
     }
 }

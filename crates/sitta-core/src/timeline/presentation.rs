@@ -171,9 +171,9 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
     let id = a.id;
     let role = a
         .assignment
-        .team
+        .crew
         .as_ref()
-        .map(|b| crate::teams::revision(db, b.team))
+        .map(|b| crate::crews::revision(db, b.crew))
         .transpose()?
         .and_then(|s| {
             s.config

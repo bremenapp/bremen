@@ -123,7 +123,8 @@ pub(super) enum Request {
     },
     Crews {},
     Roles {},
-    Teams {},
+    #[serde(rename = "teams")]
+    SavedCrews {},
     CreateRole {
         definition: RoleDefinition,
     },
@@ -134,16 +135,19 @@ pub(super) enum Request {
     DeleteRole {
         expected: RoleRef,
     },
-    DeleteTeam {
-        expected: ExecutionRef,
+    #[serde(rename = "delete_team")]
+    DeleteCrew {
+        expected: CrewRef,
         replacement_default: Option<i64>,
     },
-    UpdateRoleTeam {
-        expected: ExecutionRef,
+    #[serde(rename = "update_role_team")]
+    UpdateCrewRoles {
+        expected: CrewRef,
         bindings: Vec<RoleBinding>,
         planner: Option<i64>,
     },
-    CreateRoleTeam {
+    #[serde(rename = "create_role_team")]
+    CreateCrewFromRoles {
         name: String,
         bindings: Vec<RoleBinding>,
         planner: Option<i64>,
@@ -158,11 +162,13 @@ pub(super) enum Request {
         task_id: i64,
         session: String,
     },
-    CopyTeam {
-        source: ExecutionRef,
+    #[serde(rename = "copy_team")]
+    CopyCrew {
+        source: CrewRef,
         name: String,
     },
-    DefaultTeam {
+    #[serde(rename = "default_team")]
+    SetDefaultCrew {
         id: i64,
     },
     CreateTask {
@@ -171,7 +177,8 @@ pub(super) enum Request {
         mode: WorkspaceMode,
         #[serde(default)]
         base: String,
-        team: ExecutionRef,
+        #[serde(rename = "team")]
+        crew: CrewRef,
         request: String,
     },
     CreateCrewTask {
@@ -373,7 +380,7 @@ impl AppHost {
             for (provider, field) in [
                 (Provider::Codex, "allow_codex_credits"),
                 (Provider::Claude, "allow_claude_credits"),
-                (Provider::Gemini, "allow_gemini_credits"),
+                (Provider::Antigravity, "allow_gemini_credits"),
             ] {
                 if let Some(value) = policy.remove(field) {
                     removed_legacy = true;
@@ -543,15 +550,15 @@ impl AppHost {
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.teams()?.iter().map(ExecutionSnapshot::crew_display_value).collect::<Result<Vec<_>>>()?,
-            "default_team": self.store.default_team()?.reference,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            "default_team": self.store.default_crew()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "connections": ([Provider::Codex, Provider::Claude, Provider::Gemini].map(|provider| json!({
+            "connections": ([Provider::Codex, Provider::Claude, Provider::Antigravity].map(|provider| json!({
                 "provider": provider,
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
@@ -617,7 +624,7 @@ impl AppHost {
         Ok(json!({
             "crews": self.store.crews()?.iter().map(Crew::display_value).collect::<Result<Vec<_>>>()?,
             "models": self.catalog_value()?,
-            "default_team": self.store.default_team()?.reference,
+            "default_team": self.store.default_crew()?.reference,
         }))
     }
 
@@ -800,7 +807,7 @@ impl AppHost {
                     "This account is already registered. Sign in with a different account."
                 );
                 ensure!(
-                    client.provider != Provider::Gemini,
+                    client.provider != Provider::Antigravity,
                     "This provider does not support multiple registered accounts"
                 );
             }
@@ -1323,18 +1330,18 @@ impl AppHost {
                 .is_none_or(|c| c.response.is_some() && !c.control.snapshot().termination_uncertain),
             "Workspace creation is in progress"
         );
-        if let CrewSelection::Team { team } = &selection {
+        if let CrewSelection::Saved { crew } = &selection {
             let selected = self
                 .store
-                .teams()?
+                .saved_crews()?
                 .into_iter()
-                .find(|t| t.reference == *team)
-                .context("The team configuration changed. Select it again.")?;
+                .find(|t| t.reference == *crew)
+                .context("The crew configuration changed. Select it again.")?;
             let role = selected
                 .config
                 .orchestrator
                 .as_deref()
-                .context("Select the team's orchestration role")?;
+                .context("Select the crew's orchestration role")?;
             flow::ModelRequest::configured(&selected, role, None, &request, "New user task")?;
         }
         let project = if let Some(project) = project {
@@ -1533,20 +1540,20 @@ impl AppHost {
             self.store.workflow(task_id)?.is_none(),
             "This task is already prepared for execution"
         );
-        let team = self
+        let crew = self
             .store
-            .execution_snapshot(task.team.context("The task has no team")?)?;
-        let role = team
+            .crew_revision(task.crew.context("The task has no crew")?)?;
+        let role = crew
             .config
             .orchestrator
             .as_deref()
-            .context("Select the team's orchestration role")?;
+            .context("Select the crew's orchestration role")?;
         let bootstrap = flow::ModelRequest::configured(
-            &team,
+            &crew,
             role,
             None,
             task.request,
-            "Prepared the task with the user's selected team",
+            "Prepared the task with the user's selected crew",
         )?;
         self.store.start_workflow(task_id, bootstrap)?;
         Ok(())
@@ -1843,11 +1850,11 @@ impl AppHost {
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.catalog_value()? }))
             }
-            Request::Teams {} => Ok(serde_json::to_value(
+            Request::SavedCrews {} => Ok(serde_json::to_value(
                 self.store
-                    .teams()?
+                    .saved_crews()?
                     .iter()
-                    .map(ExecutionSnapshot::crew_display_value)
+                    .map(CrewRevision::crew_display_value)
                     .collect::<Result<Vec<_>>>()?,
             )?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
@@ -1865,29 +1872,29 @@ impl AppHost {
                 self.store.delete_role(expected)?;
                 self.crews()
             }
-            Request::DeleteTeam {
+            Request::DeleteCrew {
                 expected,
                 replacement_default,
             } => {
-                self.store.delete_team(expected, replacement_default)?;
+                self.store.delete_crew(expected, replacement_default)?;
                 self.crews()
             }
-            Request::UpdateRoleTeam {
+            Request::UpdateCrewRoles {
                 expected,
                 bindings,
                 planner,
             } => self
                 .store
-                .update_role_team(expected, &bindings, planner, &self.settings.catalog)?
+                .update_crew_roles(expected, &bindings, planner, &self.settings.catalog)?
                 .crew_display_value(),
-            Request::CreateRoleTeam {
+            Request::CreateCrewFromRoles {
                 name,
                 bindings,
                 planner,
             } => {
-                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
+                ensure!(name.len() <= 256, "Enter a crew name within 256 bytes");
                 self.store
-                    .create_role_team(name, &bindings, planner, &self.settings.catalog)?
+                    .create_crew_from_roles(name, &bindings, planner, &self.settings.catalog)?
                     .crew_display_value()
             }
             Request::ApplyRoleRecommendations { roles } => {
@@ -1929,24 +1936,24 @@ impl AppHost {
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                self.store.task_execution_snapshot(task_id)?.display_value()
+                self.store.task_crew_revision(task_id)?.display_value()
             }
-            Request::CopyTeam { source, name } => {
-                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
-                self.store.copy_team(source, name)?;
+            Request::CopyCrew { source, name } => {
+                ensure!(name.len() <= 256, "Enter a crew name within 256 bytes");
+                self.store.copy_crew(source, name)?;
                 self.home(None)
             }
-            Request::DefaultTeam { id } => {
-                self.store.set_default_team(id)?;
+            Request::SetDefaultCrew { id } => {
+                self.store.set_default_crew(id)?;
                 self.home(None)
             }
             Request::CreateTask {
                 project,
                 mode,
                 base,
-                team,
+                crew,
                 request,
-            } => self.create_task(project, mode, base, request, CrewSelection::Team { team }),
+            } => self.create_task(project, mode, base, request, CrewSelection::Saved { crew }),
             Request::CreateCrewTask {
                 project,
                 mode,

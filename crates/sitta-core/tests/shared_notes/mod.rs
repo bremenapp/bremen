@@ -29,7 +29,7 @@ fn shared_notes_survive_role_handoff_reopen_and_user_model_switch_without_extra_
         let mut p = Project::new()?;
         let models = setup(
             &mut p,
-            &[Provider::Codex, Provider::Claude, Provider::Gemini],
+            &[Provider::Codex, Provider::Claude, Provider::Antigravity],
         )?;
         let lead = request(
             &models.catalog,
@@ -93,7 +93,7 @@ fn shared_notes_survive_role_handoff_reopen_and_user_model_switch_without_extra_
         let revision = p.store.workflow(p.task.id)?.unwrap().revision;
         let replacement = request(
             &models.catalog,
-            Provider::Gemini,
+            Provider::Antigravity,
             "orchestrator",
             flow::Purpose::Work,
         )
@@ -111,7 +111,7 @@ fn shared_notes_survive_role_handoff_reopen_and_user_model_switch_without_extra_
         assert_eq!(p.store.task_model_changes(p.task.id)?[0].model, replacement);
         response(
             &p,
-            Provider::Gemini,
+            Provider::Antigravity,
             &with_notes(
                 decision(&p, lead_supervision::complete()),
                 enabled,

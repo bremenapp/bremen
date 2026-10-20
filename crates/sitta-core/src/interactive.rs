@@ -1031,7 +1031,7 @@ impl InteractiveHost {
                 "claude_approval",
                 json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
             ),
-            NativeApproval::Gemini(r) => (
+            NativeApproval::Antigravity(r) => (
                 "gemini_approval",
                 json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
             ),

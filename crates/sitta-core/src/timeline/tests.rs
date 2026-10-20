@@ -792,7 +792,7 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
             })
             .unwrap();
     }
-    let event = crate::gemini::GeminiEvent::Content(ContentEvent::new(
+    let event = crate::antigravity::AntigravityEvent::Content(ContentEvent::new(
         "gemini-turn",
         "snapshot",
         ContentKind::Thinking,
@@ -802,7 +802,7 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
     store
         .capture_activity(&Activity::Provider {
             attempt: &a,
-            event: ProviderEvent::Gemini(&event),
+            event: ProviderEvent::Antigravity(&event),
         })
         .unwrap();
     for (name, input, kind) in [

@@ -294,8 +294,8 @@ impl Project {
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
-        let team = store.default_team().unwrap();
-        let mut config = team.config;
+        let crew = store.default_crew().unwrap();
+        let mut config = crew.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
         }
@@ -304,8 +304,8 @@ impl Project {
             .execute(
                 "UPDATE team_revisions SET data=?3 WHERE team_id=?1 AND revision=?2",
                 rusqlite::params![
-                    team.reference.id,
-                    team.reference.revision,
+                    crew.reference.id,
+                    crew.reference.revision,
                     serde_json::to_string(&config).unwrap()
                 ],
             )
@@ -356,7 +356,7 @@ impl Project {
                         reason: "fixture execution selection".into(),
                     }),
                     role: "implementation".into(),
-                    team: None,
+                    crew: None,
                     billing: Billing::Subscription,
                     writes_workspace: true,
                 },
@@ -797,7 +797,7 @@ fn live_edit_reuse_and_cancel() {
                 reason: "fixture execution selection".into(),
             }),
             role: "implementation".into(),
-            team: None,
+            crew: None,
             billing: Billing::Subscription,
             writes_workspace: true,
         };
@@ -2318,7 +2318,7 @@ fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits()
         true,
     );
     policy.set_credits(
-        crate::providers::Provider::Gemini,
+        crate::providers::Provider::Antigravity,
         &p.attempt.assignment.model.account,
         true,
     );

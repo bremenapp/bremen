@@ -88,7 +88,7 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
         let task = store.create_task("Signal shutdown fixture", &workspace)?;
         let source = json!({"role":"orchestrator","function":null,"model":{"provider":"openai","product":"codex","account":"fixture","model":"fixture"},"effort":"low","purpose":"work","instructions":"Fixture","reason":"Fixture"});
         // Begin at an already accepted host check, with no provider generation.
-        let workflow = json!({"contract":3,"task_id":task.id,"revision":1,"team":task.team,"checkpoint":1,
+        let workflow = json!({"contract":3,"task_id":task.id,"revision":1,"team":task.crew,"checkpoint":1,
             "source":source,"active":null,"feedback":"","verification":null,
             "action":{"kind":"check","commands":[{"program":"/usr/bin/python3","directory":".","args":["-B","-c","import pathlib,time; pathlib.Path('started').touch(); time.sleep(2); pathlib.Path('late-write').touch(); time.sleep(30)"]}],"on_failure":source,"on_success":null}});
         let db = rusqlite::Connection::open(&database)?;
@@ -100,7 +100,7 @@ fn interrupt_and_terminate_stop_owned_writers_before_exiting() -> Result<()> {
             created_ms: 0,
             workspace_revision: sitta_core::workspace_revision(&workspace)?,
             progress: sitta_core::Progress::default(),
-            team: task.team,
+            crew: task.crew,
         };
         db.execute(
             "INSERT INTO checkpoints VALUES(1,?1,?2)",

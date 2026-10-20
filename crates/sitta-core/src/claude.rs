@@ -1617,5 +1617,5 @@ mod tests;
 
 /// Instructions for the native tools enabled by this adapter.
 pub(crate) fn tool_instructions() -> &'static str {
-    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another team role's contribution."
+    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another crew role's contribution."
 }

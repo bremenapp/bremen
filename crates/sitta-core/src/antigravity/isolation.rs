@@ -24,10 +24,12 @@ pub(super) struct Profile {
     pub(super) allow_credits: bool,
 }
 pub(super) fn quoted(path: &Path) -> Result<String> {
-    let value = path.to_str().context("The Gemini path must be UTF-8")?;
+    let value = path
+        .to_str()
+        .context("The Antigravity path must be UTF-8")?;
     ensure!(
         !value.chars().any(char::is_control),
-        "The Gemini path contains control characters"
+        "The Antigravity path contains control characters"
     );
     Ok(serde_json::to_string(value)?)
 }
@@ -153,7 +155,7 @@ impl Profile {
         self.native = true;
         let (account, data) = self
             .metadata("hooks")
-            .context("Failed to query Gemini approval hooks")?;
+            .context("Failed to query Antigravity approval hooks")?;
         // /hooks is metadata-only, and reports the resolved actions, source and
         // enabled state rather than merely echoing a settings file.
         let mut expected = json!({"hooks":[{
@@ -169,7 +171,7 @@ impl Profile {
             .and_then(Value::as_array)
             .and_then(|hooks| hooks.iter().find(|hook| hook["name"] == "sitta-gate"))
             .cloned()
-            .context("Gemini lifecycle observer is unavailable")?;
+            .context("Antigravity lifecycle observer is unavailable")?;
         for value in [&mut observed, &mut expected["hooks"][0]] {
             if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
                 actions.sort_by_cached_key(Value::to_string);
@@ -177,11 +179,11 @@ impl Profile {
         }
         ensure!(
             observed == expected["hooks"][0],
-            "Gemini did not apply the lifecycle observer configuration"
+            "Antigravity did not apply the lifecycle observer configuration"
         );
         ensure!(
             account == expected_account,
-            "The Gemini account changed while querying hooks"
+            "The Antigravity account changed while querying hooks"
         );
         Ok(bridge)
     }
@@ -192,7 +194,7 @@ impl Profile {
     pub fn with_credits(executable: &Path, allow_credits: bool) -> Result<Self> {
         ensure!(
             executable.is_absolute(),
-            "The Gemini executable path must be absolute"
+            "The Antigravity executable path must be absolute"
         );
         let executable = executable.canonicalize()?;
         let directory = tempfile::Builder::new().prefix("sitta-gemini-").tempdir()?;
@@ -352,17 +354,17 @@ impl Profile {
         )?;
         ensure!(
             frames.len() == 1,
-            "The Gemini query response count does not match"
+            "The Antigravity query response count does not match"
         );
         let value = frames.remove(0);
         ensure!(
             value["status"] == "SUCCESS"
                 && value.pointer("/command/name").and_then(Value::as_str) == Some(name)
                 && value["num_turns"] == 0,
-            "The Gemini metadata query failed"
+            "The Antigravity metadata query failed"
         );
         Ok((
-            account.context("Could not verify the Gemini query account")?,
+            account.context("Could not verify the Antigravity query account")?,
             value["command"]["data"].clone(),
         ))
     }
@@ -374,7 +376,7 @@ impl Profile {
         crate::providers::ModelCatalogDiagnostics,
     )> {
         let (account, frames) = self.read(&["models".into()], true, true)?;
-        let account = account.context("Could not verify the Gemini model query account")?;
+        let account = account.context("Could not verify the Antigravity model query account")?;
         let (models, report) = protocol::model_catalog(&frames)?;
         Ok((account, models, report))
     }
@@ -399,19 +401,22 @@ impl Profile {
         }
         let child = command
             .spawn()
-            .context("Could not start the Gemini query")?;
+            .context("Could not start the Antigravity query")?;
         let mut guard = MetadataProcess(Some(child));
         let child = guard.0.as_mut().unwrap();
         let mut wire = JsonLines::new(
-            child.stdin.take().context("Gemini input is unavailable")?,
+            child
+                .stdin
+                .take()
+                .context("Antigravity input is unavailable")?,
             child
                 .stdout
                 .take()
-                .context("Gemini output is unavailable")?,
+                .context("Antigravity output is unavailable")?,
             child
                 .stderr
                 .take()
-                .context("Gemini error output is unavailable")?,
+                .context("Antigravity error output is unavailable")?,
         )?;
         wire.observe_diagnostics(protocol::diagnostic);
         if text {
@@ -427,7 +432,10 @@ impl Profile {
                     protocol::same_account(&mut account, &v)?;
                 }
                 Ok(Some(v)) => {
-                    ensure!(frames.len() < 256, "The Gemini query response is too large");
+                    ensure!(
+                        frames.len() < 256,
+                        "The Antigravity query response is too large"
+                    );
                     frames.push(v);
                 }
                 Ok(None) => {}
@@ -435,19 +443,19 @@ impl Profile {
                 Err(e) => return Err(e),
             }
             if Instant::now() >= deadline {
-                return Err(protocol_failure("The Gemini query timed out"));
+                return Err(protocol_failure("The Antigravity query timed out"));
             }
         }
         // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
         // before accepting an account snapshot (the shared transport handles it).
         ensure!(
             !account_required || account.is_some(),
-            "The Gemini query account is missing"
+            "The Antigravity query account is missing"
         );
         let child = guard.0.as_mut().unwrap();
         loop {
             if let Some(status) = crate::supervisor::peek_exit(child)? {
-                ensure!(status.success(), "The Gemini query process failed");
+                ensure!(status.success(), "The Antigravity query process failed");
                 if crate::supervisor::utility_group_stopped(child)? {
                     child.wait()?;
                     break;
@@ -455,7 +463,7 @@ impl Profile {
             }
             if Instant::now() >= deadline {
                 return Err(protocol_failure(
-                    "Timed out waiting for the Gemini query to exit",
+                    "Timed out waiting for the Antigravity query to exit",
                 ));
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

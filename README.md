@@ -31,7 +31,7 @@ The adapters validate CLI versions at connection and execution time. Before supp
 
 ## Code and documents
 
-- [`crates/sitta-core/src`](crates/sitta-core/src): task storage, roles and crews, orchestration, verification, process ownership, and provider adapters.
+- [`crates/sitta-core/src`](crates/sitta-core/src): task storage, roles (`roles.rs`) and crews (`crews.rs`: saved crews, ad-hoc compositions and the pinned crew revision a task runs with), orchestration, verification, process ownership, and the provider adapters `codex`, `claude` and `antigravity` (the Antigravity CLI; its stored provider key stays `gemini`).
 - [`crates/sitta-desktop/src`](crates/sitta-desktop/src): app host, settings, and Swift bridge.
 - [`apps/macos`](apps/macos): native screens and app lifecycle, built as the `Sitta` library target. `NativeRequests.swift` defines requests; `NativeTypes.swift` documents response-field semantics. `App/` holds the entry point, `Bridge/` the C module for the Rust bridge, and `tests/` the native checks. `Fonts/` bundles Geist, Geist Mono and Pretendard under the SIL Open Font License; the build copies them into the app.
 - [`crates/sitta-core/tests`](crates/sitta-core/tests): local protocol peers and opt-in subscription tests of maintained product contracts.

@@ -15,9 +15,11 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use isolation::Profile;
-pub use native::GeminiApproval;
+pub use native::AntigravityApproval;
 use protocol::text;
-pub use protocol::{GeminiEvent, GeminiQuota, GeminiQuotaRejection, GeminiState, TurnStatus};
+pub use protocol::{
+    AntigravityEvent, AntigravityQuota, AntigravityQuotaRejection, AntigravityState, TurnStatus,
+};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -33,13 +35,13 @@ fn now() -> Result<i64> {
         .as_millis()
         .try_into()?)
 }
-fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<GeminiQuota> {
+fn refresh(store: &mut Store, profile: &Profile, account: &str) -> Result<AntigravityQuota> {
     let (observed, settings) = profile
         .metadata("config")
-        .context("Failed to read Gemini subscription settings")?;
+        .context("Failed to read Antigravity subscription settings")?;
     ensure!(
         observed == account,
-        "The Gemini account changed while reading settings"
+        "The Antigravity account changed while reading settings"
     );
     protocol::settings_with_credits(&settings, profile.native, profile.allow_credits)?;
     read_usage(store, profile, account, now()?)
@@ -49,13 +51,13 @@ fn read_usage(
     profile: &Profile,
     account: &str,
     settings_at: i64,
-) -> Result<GeminiQuota> {
+) -> Result<AntigravityQuota> {
     let (observed, value) = profile
         .metadata("usage")
-        .context("Failed to read Gemini usage limits")?;
+        .context("Failed to read Antigravity usage limits")?;
     ensure!(
         observed == account,
-        "The Gemini account changed while reading usage limits"
+        "The Antigravity account changed while reading usage limits"
     );
     observe_quota_with_credits(
         store,
@@ -68,7 +70,12 @@ fn read_usage(
 }
 
 #[cfg(test)]
-fn observe_quota(store: &mut Store, account: &str, value: &Value, at: i64) -> Result<GeminiQuota> {
+fn observe_quota(
+    store: &mut Store,
+    account: &str,
+    value: &Value,
+    at: i64,
+) -> Result<AntigravityQuota> {
     observe_quota_with_credits(store, account, value, at, false, at)
 }
 fn observe_quota_with_credits(
@@ -78,7 +85,7 @@ fn observe_quota_with_credits(
     at: i64,
     allow_credits: bool,
     settings_at: i64,
-) -> Result<GeminiQuota> {
+) -> Result<AntigravityQuota> {
     let quota = match protocol::quota(account, value, at) {
         Ok(mut quota) => {
             quota.credits_enabled = allow_credits;
@@ -86,8 +93,8 @@ fn observe_quota_with_credits(
             quota
         }
         Err(error) => {
-            if let Some(rejection) = error.downcast_ref::<GeminiQuotaRejection>() {
-                let rejected = GeminiQuota {
+            if let Some(rejection) = error.downcast_ref::<AntigravityQuotaRejection>() {
+                let rejected = AntigravityQuota {
                     display_windows: Some(protocol::display_windows(value, at)),
                     observations: Vec::new(),
                     credits_checked_ms: at,
@@ -103,8 +110,8 @@ fn observe_quota_with_credits(
                     store.merge_provider_snapshot(
                         "google:antigravity-cli",
                         account,
-                        |old: Option<GeminiQuota>| {
-                            let mut snapshot = old.unwrap_or(GeminiQuota {
+                        |old: Option<AntigravityQuota>| {
+                            let mut snapshot = old.unwrap_or(AntigravityQuota {
                                 display_windows: None,
                                 observations: Vec::new(),
                                 credits_checked_ms: -1,
@@ -134,7 +141,7 @@ fn user_message(input: &str) -> Value {
     json!({"event":"user","message":{"content":input}})
 }
 #[derive(Clone, Debug)]
-pub struct GeminiDiscovery {
+pub struct AntigravityDiscovery {
     executable: PathBuf,
     pub cli_version: String,
     /// Every Antigravity check guards billing, approval, termination or the
@@ -144,9 +151,9 @@ pub struct GeminiDiscovery {
     pub account: String,
     pub models: Vec<String>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
-    pub quota: GeminiQuota,
+    pub quota: AntigravityQuota,
 }
-impl GeminiDiscovery {
+impl AntigravityDiscovery {
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
             ModelCapabilities {
@@ -179,9 +186,9 @@ impl GeminiDiscovery {
     ) -> Result<Self> {
         use crate::providers::{compatibility::Check, Provider};
         let mut profile = Profile::with_credits(executable, allow_credits)?;
-        let cli_version = Check::new(Provider::Gemini, "unknown")
+        let cli_version = Check::new(Provider::Antigravity, "unknown")
             .require("CLI version metadata", profile.version())?;
-        let mut check = Check::new(Provider::Gemini, &cli_version);
+        let mut check = Check::new(Provider::Antigravity, &cli_version);
         let (account, settings) = check.require(
             "subscription account identity and configuration metadata",
             profile.metadata("config"),
@@ -198,7 +205,7 @@ impl GeminiDiscovery {
         check.require(
             "usable model catalog",
             if models.is_empty() {
-                Err(anyhow::anyhow!("No usable Gemini models"))
+                Err(anyhow::anyhow!("No usable Antigravity models"))
             } else {
                 Ok(())
             },
@@ -251,26 +258,30 @@ impl GeminiDiscovery {
         })
     }
 }
-pub struct GeminiAttempt {
+pub struct AntigravityAttempt {
     running: Option<RunningProcess>,
     wire: JsonLines,
     profile: Profile,
     assignment: Assignment,
     policy: Policy,
-    state: GeminiState,
-    events: VecDeque<GeminiEvent>,
+    state: AntigravityState,
+    events: VecDeque<AntigravityEvent>,
     transcript: transcript::Transcript,
     native: native::NativeState,
     usage_baseline: Option<Usage>,
 }
-impl GeminiAttempt {
-    pub fn state(&self) -> &GeminiState {
+impl AntigravityAttempt {
+    pub fn state(&self) -> &AntigravityState {
         &self.state
     }
-    pub fn saved(store: &Store, id: i64) -> Result<Option<GeminiState>> {
+    pub fn saved(store: &Store, id: i64) -> Result<Option<AntigravityState>> {
         store.provider_state(id)
     }
-    pub fn connect_native(store: &mut Store, id: i64, discovery: &GeminiDiscovery) -> Result<Self> {
+    pub fn connect_native(
+        store: &mut Store,
+        id: i64,
+        discovery: &AntigravityDiscovery,
+    ) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = session::previous(store, &attempt, &discovery.cli_version)?;
         let assignment = attempt.assignment;
@@ -278,14 +289,14 @@ impl GeminiAttempt {
         ensure!(
             assignment.model.account == discovery.account
                 && discovery.models.contains(&assignment.model.model),
-            "The assigned Gemini account or model differs from discovery"
+            "The assigned Antigravity account or model differs from discovery"
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
         let mut profile = Profile::with_credits(
             &discovery.executable,
             policy.allows_credits(
-                crate::providers::Provider::Gemini,
+                crate::providers::Provider::Antigravity,
                 &assignment.model.account,
             ),
         )?;
@@ -338,13 +349,13 @@ impl GeminiAttempt {
         let mut wire = JsonLines::new(
             running
                 .take_stdin()
-                .context("Gemini input is unavailable")?,
+                .context("Antigravity input is unavailable")?,
             running
                 .take_stdout()
-                .context("Gemini output is unavailable")?,
+                .context("Antigravity output is unavailable")?,
             running
                 .take_stderr()
-                .context("Gemini error output is unavailable")?,
+                .context("Antigravity error output is unavailable")?,
         )?;
         wire.observe_diagnostics(protocol::diagnostic);
         let mut this = Self {
@@ -353,7 +364,7 @@ impl GeminiAttempt {
             profile,
             assignment,
             policy,
-            state: GeminiState {
+            state: AntigravityState {
                 attempt_id: id,
                 cli_version: discovery.cli_version.clone(),
                 account: discovery.account.clone(),
@@ -393,13 +404,15 @@ impl GeminiAttempt {
             let v = this
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| protocol_failure("Timed out waiting for Gemini initialization"))?;
+                .ok_or_else(|| {
+                    protocol_failure("Timed out waiting for Antigravity initialization")
+                })?;
             match text(&v, "event")? {
                 "sitta_account" => {
                     protocol::same_account(&mut account, &v)?;
                     ensure!(
                         account.as_deref() == Some(this.state.account.as_str()),
-                        "The running Gemini account differs from the assignment"
+                        "The running Antigravity account differs from the assignment"
                     );
                 }
                 "init" => {
@@ -410,22 +423,22 @@ impl GeminiAttempt {
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
                             && v.pointer("/init/json_schema") == Some(&protocol::schema()),
-                        "Gemini did not apply the execution settings"
+                        "Antigravity did not apply the execution settings"
                     );
                     this.state.session_id = text(&v, "conversation_id")?.into();
                     ensure!(
                         previous
                             .as_ref()
                             .is_none_or(|s| s.session_id == this.state.session_id),
-                        "Gemini did not resume the requested conversation"
+                        "Antigravity did not resume the requested conversation"
                     );
                 }
                 _ => {
-                    anyhow::bail!("Model execution was detected before Gemini initialization")
+                    anyhow::bail!("Model execution was detected before Antigravity initialization")
                 }
             }
             if Instant::now() >= deadline {
-                return Err(protocol_failure("Gemini initialization timed out"));
+                return Err(protocol_failure("Antigravity initialization timed out"));
             }
         }
         this.state.isolation_verified = true;
@@ -449,7 +462,7 @@ impl GeminiAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     pub fn start_turn(&mut self, store: &mut Store, input: &str) -> Result<u64> {
-        ensure!(!input.trim().is_empty(), "The Gemini request is empty");
+        ensure!(!input.trim().is_empty(), "The Antigravity request is empty");
         let prompt = format!(
             "Task workspace: {}\nTask: {input}",
             store
@@ -467,7 +480,7 @@ impl GeminiAttempt {
                 && !self.state.protocol_failed
                 && self.state.turn_status != Some(TurnStatus::Running)
                 && self.events.is_empty(),
-            "Could not start the Gemini turn"
+            "Could not start the Antigravity turn"
         );
         let message = user_message(input);
         JsonLines::validate_request(&message)?;
@@ -483,7 +496,7 @@ impl GeminiAttempt {
             self.state.turns_started == 0
                 || (self.state.fully_idle && self.state.settled_turn == self.state.turn_id)
                 || deferred,
-            "Confirm that the previous Gemini turn has stopped writing"
+            "Confirm that the previous Antigravity turn has stopped writing"
         );
         self.native.clear_turn()?;
         if let Err(error) = self.refresh(store) {
@@ -495,7 +508,7 @@ impl GeminiAttempt {
             .state
             .turns_started
             .checked_add(1)
-            .context("The Gemini turn counter overflowed")?;
+            .context("The Antigravity turn counter overflowed")?;
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_current = false;
         self.state.turn_id = Some(format!(
@@ -526,15 +539,19 @@ impl GeminiAttempt {
         result?;
         Ok(self.state.turns_started)
     }
-    fn emit(&mut self, event: GeminiEvent) -> Result<()> {
+    fn emit(&mut self, event: AntigravityEvent) -> Result<()> {
         ensure!(
             self.events.len() < 64,
-            "Consume the pending Gemini event first"
+            "Consume the pending Antigravity event first"
         );
         self.events.push_back(event);
         Ok(())
     }
-    pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<GeminiEvent>> {
+    pub fn next_event(
+        &mut self,
+        store: &mut Store,
+        wait: Duration,
+    ) -> Result<Option<AntigravityEvent>> {
         self.poll_event(store, wait, false).map(|(event, _)| event)
     }
     pub(crate) fn poll_event(
@@ -542,7 +559,7 @@ impl GeminiAttempt {
         store: &mut Store,
         wait: Duration,
         drain: bool,
-    ) -> Result<(Option<GeminiEvent>, bool)> {
+    ) -> Result<(Option<AntigravityEvent>, bool)> {
         // An accepted approval must not overtake a partially received terminal
         // or account event. Wait only for unfinished transport input.
         let wait = if drain && !self.wire.has_partial_frame() {
@@ -596,7 +613,7 @@ impl GeminiAttempt {
                 ensure!(
                     self.state.turn_status == Some(TurnStatus::Running)
                         && text(step, "conversation_id")? == self.state.session_id,
-                    "The Gemini event belongs to another turn"
+                    "The Antigravity event belongs to another turn"
                 );
                 if matches!(text(step, "step_type")?, "tool" | "finish" | "subagent") {
                     self.native_step(store, step)?;
@@ -610,7 +627,7 @@ impl GeminiAttempt {
                         step.get("tool_name").is_none()
                             && step.get("tool_info").is_none()
                             && matches!(text(step, "state")?, "ACTIVE" | "DONE"),
-                        "Invalid internal Gemini state event"
+                        "Invalid internal Antigravity state event"
                     );
                     return Ok(());
                 }
@@ -625,7 +642,7 @@ impl GeminiAttempt {
                             && step
                                 .pointer("/tool_info/name")
                                 .is_none_or(|v| v.as_str() == Some("finish")))),
-                    "Gemini sent an unauthorized step: {} / {}",
+                    "Antigravity sent an unauthorized step: {} / {}",
                     text(step, "step_type")?
                         .chars()
                         .take(64)
@@ -642,13 +659,13 @@ impl GeminiAttempt {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    self.emit(GeminiEvent::Text(delta.into()))?;
+                    self.emit(AntigravityEvent::Text(delta.into()))?;
                 }
                 // Text and informational steps do not change durable state.
                 return Ok(());
             }
             "result" => self.result(store, &v["result"])?,
-            _ => anyhow::bail!("Unverified Gemini event"),
+            _ => anyhow::bail!("Unverified Antigravity event"),
         }
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
@@ -656,7 +673,7 @@ impl GeminiAttempt {
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running)
                 && text(v, "conversation_id")? == self.state.session_id,
-            "The Gemini termination response belongs to another turn"
+            "The Antigravity termination response belongs to another turn"
         );
         let status = text(v, "status")?;
         ensure!(
@@ -664,15 +681,15 @@ impl GeminiAttempt {
                 status,
                 "SUCCESS" | "ERROR" | "CANCELED" | "INTERRUPTED" | "INVALID"
             ),
-            "Could not confirm Gemini termination"
+            "Could not confirm Antigravity termination"
         );
         let turns = v["num_turns"]
             .as_u64()
-            .context("The cumulative Gemini turn count is missing")?;
+            .context("The cumulative Antigravity turn count is missing")?;
         ensure!(
             turns >= self.state.reported_turns
                 && (status != "SUCCESS" || turns > self.state.reported_turns),
-            "The Gemini termination response was duplicated or regressed"
+            "The Antigravity termination response was duplicated or regressed"
         );
         self.state.reported_turns = turns;
         for mut content in self.transcript.read(
@@ -681,7 +698,7 @@ impl GeminiAttempt {
             self.state.turns_started,
         ) {
             content.turn_id = self.state.turn_id.clone().unwrap();
-            self.emit(GeminiEvent::Content(content))?;
+            self.emit(AntigravityEvent::Content(content))?;
         }
         self.state.transcript_step = self.transcript.last_step();
         self.state.last_tool_step = self.native.last_started;
@@ -698,7 +715,7 @@ impl GeminiAttempt {
                 self.state.conversation_usage = Some(total);
                 let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
                 store.record_usage(self.state.attempt_id, seq, usage.clone())?;
-                self.emit(GeminiEvent::Usage(usage.clone()))?;
+                self.emit(AntigravityEvent::Usage(usage.clone()))?;
                 self.state.usage = Some(usage);
                 self.state.usage_current = status == "SUCCESS";
             }
@@ -720,22 +737,22 @@ impl GeminiAttempt {
         if status == "SUCCESS" && !stopping {
             ensure!(
                 v.get("json_schema") == Some(&protocol::schema()),
-                "The Gemini response schema changed"
+                "The Antigravity response schema changed"
             );
             let proposal: protocol::Proposal = serde_json::from_value(
                 v.get("structured_output")
-                    .context("The Gemini file request is missing")?
+                    .context("The Antigravity file request is missing")?
                     .clone(),
             )?;
             // The structured response keeps the verified schema; a native run
             // never proposes proxied file actions.
             ensure!(
                 proposal.actions.is_empty(),
-                "A native Gemini response contains a proxied file request"
+                "A native Antigravity response contains a proxied file request"
             );
             summary = proposal.summary;
         }
-        self.emit(GeminiEvent::Turn {
+        self.emit(AntigravityEvent::Turn {
             number: self.state.turns_started,
             status: self.state.turn_status.unwrap(),
             summary,
@@ -745,7 +762,7 @@ impl GeminiAttempt {
         if self.state.turn_status == Some(TurnStatus::Running) {
             self.running
                 .as_mut()
-                .context("The Gemini process is missing")?
+                .context("The Antigravity process is missing")?
                 .interrupt(store, outcome)?;
         } else {
             store.request_stop(self.state.attempt_id, outcome)?;
@@ -763,7 +780,7 @@ impl GeminiAttempt {
     ) -> Result<StopEvidence> {
         ensure!(
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
-            "Wait for the Gemini turn to finish before closing the connection"
+            "Wait for the Antigravity turn to finish before closing the connection"
         );
         if self.state.turn_status != Some(TurnStatus::Completed)
             && store
@@ -865,7 +882,7 @@ impl GeminiAttempt {
         let evidence = self
             .running
             .as_mut()
-            .context("The Gemini process is missing")?
+            .context("The Antigravity process is missing")?
             .stop(store, outcome, ProviderStop::default())?;
         Ok(evidence)
     }
@@ -875,5 +892,5 @@ mod tests;
 
 /// Instructions for the native tools enabled by this adapter.
 pub(crate) fn tool_instructions() -> &'static str {
-    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another team role's contribution."
+    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another crew role's contribution."
 }

@@ -135,7 +135,7 @@ impl Store {
                 e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
                     attempt_id: a.id,
-                    function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
+                    function: a.assignment.crew.as_ref().and_then(|b| b.function.clone()),
                     role: a.assignment.role.clone(),
                     provider: a.assignment.model.provider.clone(),
                     model: a.assignment.model.model.clone(),
@@ -198,7 +198,7 @@ impl Store {
         e.truncated = content.truncated;
         e.source = Some(TimelineSource {
             attempt_id: a.id,
-            function: a.assignment.team.as_ref().and_then(|b| b.function.clone()),
+            function: a.assignment.crew.as_ref().and_then(|b| b.function.clone()),
             role: a.assignment.role.clone(),
             provider: a.assignment.model.provider.clone(),
             model: a.assignment.model.model.clone(),
@@ -344,7 +344,9 @@ impl Store {
                 match event {
                     ProviderEvent::Codex(C::Content(content))
                     | ProviderEvent::Claude(crate::claude::ClaudeEvent::Content(content))
-                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Content(content)) => {
+                    | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Content(
+                        content,
+                    )) => {
                         self.capture_content(a, content)?;
                     }
                     ProviderEvent::Codex(C::Plan(plan)) => {
@@ -395,17 +397,18 @@ impl Store {
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
-                    ProviderEvent::Gemini(crate::gemini::GeminiEvent::Approval(request)) => {
+                    ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Approval(
+                        request,
+                    )) => {
                         let mut e =
                             entry(TimelineKind::Approval, "Awaiting Antigravity tool approval");
                         e.detail = request.params.to_string();
                         e.source = Some(source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
-                    ProviderEvent::Gemini(crate::gemini::GeminiEvent::ApprovalResolved {
-                        decision,
-                        ..
-                    }) => {
+                    ProviderEvent::Antigravity(
+                        crate::antigravity::AntigravityEvent::ApprovalResolved { decision, .. },
+                    ) => {
                         let mut e = entry(
                             TimelineKind::Approval,
                             match decision {
@@ -487,7 +490,8 @@ impl Store {
                         crate::claude::ClaudeEvent::Message { .. }
                         | crate::claude::ClaudeEvent::FinalAnswer { .. },
                     )
-                    | ProviderEvent::Gemini(crate::gemini::GeminiEvent::Text(_)) => {}
+                    | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Text(_)) => {
+                    }
                     _ => self.flush_timeline_due()?,
                 }
             }

@@ -187,9 +187,9 @@ fn delegated_native_command(p: &Project, provider: Provider) -> Result<()> {
         ),
         None,
     )?;
-    if provider == Provider::Gemini {
+    if provider == Provider::Antigravity {
         fs::write(
-            p.root.path().join("gemini/workflow-native-command"),
+            p.root.path().join("antigravity/workflow-native-command"),
             "touch delegated-marker",
         )?;
     } else {
@@ -241,7 +241,7 @@ fn delegated_native_tools_use_platform_permissions_and_scoped_cleanup() -> Resul
         delegated_native_command(&p, provider)?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        if provider != Provider::Gemini {
+        if provider != Provider::Antigravity {
             let prompt = wait(&c, &p, |s| s.pending.is_some())?;
             assert!(!p.workspace.join("delegated-marker").exists());
             respond(&mut c, &mut p, &prompt, true)?;
@@ -274,7 +274,7 @@ fn delegated_native_approval_cannot_authorize_read_only_writes() -> Result<()> {
         delegated_native_command(&p, provider)?;
         let mut c = controller_with_saved_contract(&p, &models)?;
         run(&mut c, &mut p)?;
-        if provider != Provider::Gemini {
+        if provider != Provider::Antigravity {
             let prompt = wait(&c, &p, |s| s.pending.is_some())?;
             respond(&mut c, &mut p, &prompt, true)?;
         }
@@ -288,7 +288,7 @@ fn delegated_native_approval_cannot_authorize_read_only_writes() -> Result<()> {
             .expect("missing native command");
         assert_eq!(
             command.status,
-            if provider == Provider::Gemini {
+            if provider == Provider::Antigravity {
                 // AGY reports tool return separately from process exit status.
                 AgentToolStatus::Completed
             } else {
@@ -1056,9 +1056,9 @@ fn claude_native_permissions_follow_controller_input() -> Result<()> {
                 ),
                 None,
             )?;
-            if provider == Provider::Gemini {
+            if provider == Provider::Antigravity {
                 fs::write(
-                    p.root.path().join("gemini/workflow-native-command"),
+                    p.root.path().join("antigravity/workflow-native-command"),
                     "touch approved-marker",
                 )?;
             } else {
@@ -1124,20 +1124,20 @@ fn claude_native_permissions_follow_controller_input() -> Result<()> {
 }
 
 #[test]
-fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cancellation(
+fn antigravity_controller_restart_resumes_context_with_platform_permissions_and_cancellation(
 ) -> Result<()> {
     let mut p = Project::new()?;
-    let models = setup(&mut p, &[Provider::Gemini])?;
+    let models = setup(&mut p, &[Provider::Antigravity])?;
     let first = request(
         &models.catalog,
-        Provider::Gemini,
+        Provider::Antigravity,
         "orchestrator",
         flow::Purpose::Work,
     );
     start(&mut p, first, &[])?;
     response(
         &p,
-        Provider::Gemini,
+        Provider::Antigravity,
         &decision(
             &p,
             flow::Action::Ask {
@@ -1147,14 +1147,14 @@ fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cance
         ),
         None,
     )?;
-    let command = p.root.path().join("gemini/workflow-native-command");
+    let command = p.root.path().join("antigravity/workflow-native-command");
     fs::write(&command, "touch first-marker")?;
     let mut c = controller(&p, &models)?;
     run(&mut c, &mut p)?;
     wait(&c, &p, |s| !s.running)?;
     assert!(p.workspace.join("first-marker").exists());
     let before = p.store.report(p.task.id)?.attempts[0].attempt.id;
-    let saved = gemini::GeminiAttempt::saved(&p.store, before)?.unwrap();
+    let saved = antigravity::AntigravityAttempt::saved(&p.store, before)?.unwrap();
     assert!(saved.session_digest.is_some());
     drop(c);
     p.reopen()?;
@@ -1170,7 +1170,7 @@ fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cance
     assert_eq!(report.attempts.len(), 2);
     let after = report.attempts[1].attempt.id;
     assert_eq!(
-        gemini::GeminiAttempt::saved(&p.store, after)?
+        antigravity::AntigravityAttempt::saved(&p.store, after)?
             .unwrap()
             .session_id,
         saved.session_id
@@ -1183,7 +1183,7 @@ fn gemini_controller_restart_resumes_context_with_platform_permissions_and_cance
     wait(&c, &p, |s| !s.running)?;
     assert!(!p.workspace.join("second-marker").exists());
     assert_eq!(p.store.attempt(after)?.outcome, Some(Outcome::Cancelled));
-    assert!(gemini::GeminiAttempt::saved(&p.store, after)?
+    assert!(antigravity::AntigravityAttempt::saved(&p.store, after)?
         .unwrap()
         .session_digest
         .is_none());

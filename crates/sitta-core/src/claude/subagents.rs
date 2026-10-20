@@ -1,5 +1,5 @@
 //! Platform-managed native helpers. A helper is part of the admitted role,
-//! not a new team assignment or an independent completion assessment.
+//! not a new crew assignment or an independent completion assessment.
 use super::*;
 
 pub(super) fn is_tool(name: &str) -> bool {

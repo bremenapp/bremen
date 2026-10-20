@@ -63,7 +63,7 @@ pub struct RecommendationCandidate {
     pub account: Option<String>,
     pub cli_version: Option<String>,
     pub requested_effort: Effort,
-    /// Concrete identity/effort to save. Gemini's effort is encoded in model.model.
+    /// Concrete identity/effort to save. Antigravity's effort is encoded in model.model.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
     pub used_default_effort: bool,
@@ -177,7 +177,7 @@ fn candidate(
             "Connect this provider to use this model.".into(),
         );
     };
-    let ids = if data.provider == Provider::Gemini && spec.effort != "default" {
+    let ids = if data.provider == Provider::Antigravity && spec.effort != "default" {
         vec![format!("{}-{}", data.model, spec.effort)]
     } else if !data.default_ids.is_empty() {
         data.default_ids.clone()
@@ -223,7 +223,7 @@ fn candidate(
     };
     result.model = Some(cap.model.clone());
     let mut used_default_effort = false;
-    let effort = if data.provider == Provider::Gemini {
+    let effort = if data.provider == Provider::Antigravity {
         Some(Effort::ModelDefined)
     } else if supported(cap, &requested) {
         Some(requested)
@@ -437,10 +437,10 @@ mod tests {
     }
 
     #[test]
-    fn gemini_requires_exact_effort_variant_and_keeps_model_defined_execution() {
-        let clients = [client(Provider::Gemini, "g")];
+    fn antigravity_requires_exact_effort_variant_and_keeps_model_defined_execution() {
+        let clients = [client(Provider::Antigravity, "g")];
         let catalog = [cap(
-            Provider::Gemini,
+            Provider::Antigravity,
             "g",
             "gemini-3.8-flash-medium",
             &[],
@@ -457,7 +457,13 @@ mod tests {
         assert!(r.for_role("Verification").is_none());
         let r = calculate(
             &clients,
-            &[cap(Provider::Gemini, "g", "gemini-4-argon-high", &[], None)],
+            &[cap(
+                Provider::Antigravity,
+                "g",
+                "gemini-4-argon-high",
+                &[],
+                None,
+            )],
         );
         assert_eq!(
             r.for_role("Architecture").unwrap().effort,

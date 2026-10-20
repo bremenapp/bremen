@@ -19,7 +19,7 @@ fn private_directory(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(
                 fs::symlink_metadata(path)?.file_type().is_dir(),
-                "The Gemini storage path is not a directory"
+                "The Antigravity storage path is not a directory"
             );
             Ok(())
         }
@@ -34,7 +34,7 @@ fn filename(session: &str) -> Result<String> {
             && session
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-        "Invalid Gemini conversation ID"
+        "Invalid Antigravity conversation ID"
     );
     Ok(format!("{session}.db"))
 }
@@ -45,7 +45,7 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
     ensure!(
         source.canonicalize()? == source
             && destination.parent().unwrap().canonicalize()? == destination.parent().unwrap(),
-        "The Gemini conversation path contains a symbolic link"
+        "The Antigravity conversation path contains a symbolic link"
     );
     let mut input = fs::OpenOptions::new()
         .read(true)
@@ -53,7 +53,7 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
         .open(source)?;
     ensure!(
         input.metadata()?.is_file(),
-        "The Gemini conversation file is not a regular file"
+        "The Antigravity conversation file is not a regular file"
     );
     let mut output = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
     let mut hash = Sha256::new();
@@ -69,14 +69,14 @@ fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<Str
     let digest = format!("{:x}", hash.finalize());
     ensure!(
         expected.is_none_or(|v| v == digest),
-        "The Gemini conversation file changed"
+        "The Antigravity conversation file changed"
     );
     output.as_file().sync_all()?;
     output.persist(destination)?;
     Ok(digest)
 }
 
-pub(super) fn restore(store: &Store, profile: &Profile, state: &GeminiState) -> Result<()> {
+pub(super) fn restore(store: &Store, profile: &Profile, state: &AntigravityState) -> Result<()> {
     let name = filename(&state.session_id)?;
     let target = profile.root.join("antigravity-cli/conversations");
     fs::create_dir(&target)?;
@@ -88,7 +88,7 @@ pub(super) fn restore(store: &Store, profile: &Profile, state: &GeminiState) -> 
     Ok(())
 }
 
-pub(super) fn save(store: &Store, profile: &Profile, state: &GeminiState) -> Result<String> {
+pub(super) fn save(store: &Store, profile: &Profile, state: &AntigravityState) -> Result<String> {
     let name = filename(&state.session_id)?;
     private_directory(&directory(store))?;
     let source = profile
@@ -98,7 +98,7 @@ pub(super) fn save(store: &Store, profile: &Profile, state: &GeminiState) -> Res
     let wal = source.with_file_name(format!("{name}-wal"));
     ensure!(
         !wal.try_exists()? || fs::symlink_metadata(&wal)?.len() == 0,
-        "Gemini conversation data is not yet final"
+        "Antigravity conversation data is not yet final"
     );
     copy(&source, &directory(store).join(name), None)
 }
@@ -107,7 +107,7 @@ pub(super) fn previous(
     store: &Store,
     owner: &Attempt,
     cli_version: &str,
-) -> Result<Option<GeminiState>> {
+) -> Result<Option<AntigravityState>> {
     if !owner.assignment.writes_workspace {
         return Ok(None);
     }
@@ -128,7 +128,7 @@ pub(super) fn previous(
         {
             return Ok(None);
         }
-        let state: Option<GeminiState> = store.provider_state(previous.id)?;
+        let state: Option<AntigravityState> = store.provider_state(previous.id)?;
         return Ok(state.filter(|s| {
             s.session_digest.is_some()
                 && s.session_workspace.as_ref() == Some(&workspace)
@@ -153,14 +153,14 @@ pub(super) fn usage_since(total: &Usage, before: Option<&Usage>) -> Result<Usage
     };
     ensure!(
         total.model == before.model && total.meter == before.meter,
-        "The resumed Gemini usage belongs to a different conversation or model"
+        "The resumed Antigravity usage belongs to a different conversation or model"
     );
     let delta = |value: Option<i64>, old: Option<i64>| -> Result<Option<i64>> {
         match (value, old) {
             (Some(value), Some(old)) => {
                 ensure!(
                     value >= old,
-                    "Resumed Gemini usage is lower than the saved cumulative usage"
+                    "Resumed Antigravity usage is lower than the saved cumulative usage"
                 );
                 Ok(Some(value - old))
             }
@@ -179,14 +179,14 @@ pub(super) fn usage_since(total: &Usage, before: Option<&Usage>) -> Result<Usage
 }
 
 impl Store {
-    pub(crate) fn remove_trashed_gemini_sessions(&mut self, task_id: i64) -> Result<()> {
+    pub(crate) fn remove_trashed_antigravity_sessions(&mut self, task_id: i64) -> Result<()> {
         let directory = directory(self);
         if !directory.try_exists()? {
             return Ok(());
         }
         ensure!(
             directory.canonicalize()? == directory,
-            "The Gemini conversation storage path changed"
+            "The Antigravity conversation storage path changed"
         );
         let tx = self
             .db
@@ -212,7 +212,7 @@ impl Store {
                 Ok(metadata) => {
                     ensure!(
                         metadata.is_file() && !metadata.file_type().is_symlink(),
-                        "The Gemini conversation file changed"
+                        "The Antigravity conversation file changed"
                     );
                     fs::remove_file(path)?;
                 }

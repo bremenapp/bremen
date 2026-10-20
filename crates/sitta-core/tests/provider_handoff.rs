@@ -23,7 +23,7 @@ fn capabilities(d: &Discovery) -> Vec<ModelCapabilities> {
     match d {
         Discovery::Codex(d) => d.capabilities(),
         Discovery::Claude(d) => d.capabilities(),
-        Discovery::Gemini(d) => d.capabilities(),
+        Discovery::Antigravity(d) => d.capabilities(),
     }
 }
 
@@ -61,7 +61,7 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
         let client = p.fixture(provider)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let proposal = d.assignment(&client);
-        let mut config = ExecutionConfig::new(format!("{} team", provider.name()))?;
+        let mut config = CrewConfig::new(format!("{} crew", provider.name()))?;
         let role = config
             .roles
             .iter_mut()
@@ -71,12 +71,12 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
         role.execution.effort = Some(Preference::Fixed(
             proposal.selection.as_ref().unwrap().effort.clone(),
         ));
-        let team = p.store.create_team(config)?;
-        p.pin_fixture_team(team.reference)?;
+        let crew = p.store.create_crew(config)?;
+        p.pin_fixture_team(crew.reference)?;
         let admitted = d.admit(&mut p.store, p.task.id, &client)?;
         assert_eq!(
-            admitted.assignment.team.as_ref().unwrap().team,
-            team.reference
+            admitted.assignment.crew.as_ref().unwrap().crew,
+            crew.reference
         );
         assert_eq!(
             admitted
@@ -89,21 +89,21 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
             Preference::Fixed(proposal.model)
         );
         let mut session = d.connect(&mut p.store, admitted.id)?;
-        session.start(&mut p.store, "Use the selected team configuration")?;
+        session.start(&mut p.store, "Use the selected crew configuration")?;
         assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
         assert!(session.close(&mut p.store)?.confirmed());
         assert_closed(&p, admitted.id)?;
         p.reopen()?;
-        assert_eq!(p.store.handoff(p.task.id)?.team.unwrap(), team);
+        assert_eq!(p.store.handoff(p.task.id)?.crew.unwrap(), crew);
         assert_eq!(
             p.store.report(p.task.id)?.attempts[0]
                 .attempt
                 .assignment
-                .team
+                .crew
                 .as_ref()
                 .unwrap()
-                .team,
-            team.reference
+                .crew,
+            crew.reference
         );
     }
     Ok(())
@@ -131,8 +131,8 @@ fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()>
         .is_err());
     }
     let mut p = Project::new()?;
-    let client = p.fixture(Provider::Gemini)?;
-    p.mode(Provider::Gemini, "invalid-models")?;
+    let client = p.fixture(Provider::Antigravity)?;
+    p.mode(Provider::Antigravity, "invalid-models")?;
     let d = client.discover(&mut p.store, &p.workspace)?;
     assert_eq!(capabilities(&d).len(), 1);
     Ok(())
@@ -379,7 +379,7 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
         .all(|r| r.usage.len() == 1 && r.usage[0].is_final));
     assert_eq!(
         fs::read_to_string(p.workspace.join("result.txt"))?,
-        "|codex|gemini|claude|codex|claude|gemini|codex"
+        "|codex|antigravity|claude|codex|claude|antigravity|codex"
     );
     // Provider completion still requires an independent verifier to complete the task.
     assert_eq!(report.task.state, TaskState::Waiting);
@@ -406,8 +406,8 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
             &mut p.store,
             "The provider reaches the fixture quota boundary",
         )?;
-        // Gemini discovers the changed quota when idle polling refreshes expired evidence.
-        let quota_wait = if source == Provider::Gemini {
+        // Antigravity discovers the changed quota when idle polling refreshes expired evidence.
+        let quota_wait = if source == Provider::Antigravity {
             QUOTA_MAX_AGE + LOCAL_WAIT
         } else {
             LOCAL_WAIT
@@ -780,9 +780,9 @@ fn preflight_rejects_provider_specific_blocks_before_admission() -> Result<()> {
         match &mut discovery {
             Discovery::Codex(d) => d.quota.blocked_products.push("codex".into()),
             Discovery::Claude(d) => d.quota.overage.as_mut().unwrap().disabled = false,
-            Discovery::Gemini(d) => {
+            Discovery::Antigravity(d) => {
                 d.quota.unsupported =
-                    Some(sitta_core::gemini::GeminiQuotaRejection { expires_ms: None })
+                    Some(sitta_core::antigravity::AntigravityQuotaRejection { expires_ms: None })
             }
         }
         assert!(discovery.check_quota(&client).is_err(), "{provider:?}");

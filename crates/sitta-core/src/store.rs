@@ -136,15 +136,15 @@ pub(crate) fn task(db: &Connection, id: i64) -> Result<Task> {
     task_including_trash(db, id)
 }
 pub(crate) fn task_including_trash(db: &Connection, id: i64) -> Result<Task> {
-    let (request, workspace, state, team): (String, String, String, Option<ExecutionRef>) = db.query_row(
+    let (request, workspace, state, crew): (String, String, String, Option<CrewRef>) = db.query_row(
         "SELECT t.request,t.workspace,t.state,s.team_id,s.revision FROM tasks t LEFT JOIN task_teams s ON s.task_id=t.id WHERE t.id=?1",
         [id],
         |r| {
-            let team = match r.get::<_, Option<i64>>(3)? {
-                Some(id) => Some(ExecutionRef { id, revision: r.get(4)? }),
+            let crew = match r.get::<_, Option<i64>>(3)? {
+                Some(id) => Some(CrewRef { id, revision: r.get(4)? }),
                 None => None,
             };
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, team))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, crew))
         },
     )?;
     Ok(Task {
@@ -152,7 +152,7 @@ pub(crate) fn task_including_trash(db: &Connection, id: i64) -> Result<Task> {
         request,
         workspace: workspace.into(),
         state: decode(state)?,
-        team,
+        crew,
     })
 }
 pub(crate) fn attempt(db: &Connection, id: i64) -> Result<Attempt> {
@@ -265,7 +265,7 @@ pub(crate) fn save_checkpoint_record(
         created_ms: now()?,
         workspace_revision: revision,
         progress,
-        team: task.team,
+        crew: task.crew,
     };
     db.execute(
         "UPDATE checkpoints SET data=?2 WHERE id=?1",
@@ -303,7 +303,7 @@ pub(crate) struct WorkspaceRead {
     task_id: i64,
     workspace: PathBuf,
     state: TaskState,
-    team: Option<ExecutionRef>,
+    crew: Option<CrewRef>,
     identity: FileIdentity,
     checkpoint: Option<i64>,
     activity: Vec<(i64, Option<i64>)>,
@@ -336,7 +336,7 @@ impl WorkspaceRead {
             task_id: id,
             workspace: task.workspace,
             state: task.state,
-            team: task.team,
+            crew: task.crew,
             identity: FileIdentity {
                 device: metadata.dev(),
                 inode: metadata.ino(),
@@ -608,21 +608,21 @@ impl Store {
     }
 
     pub fn create_task(&mut self, request: &str, workspace: &Path) -> Result<Task> {
-        self.create_task_with_team(request, workspace, None)
+        self.create_task_with_saved_crew(request, workspace, None)
     }
 
-    /// Select a team at creation; None uses the current default in the same
-    /// transaction. The task pins that revision even if the team is later edited.
-    pub fn create_task_with_team(
+    /// Select a crew at creation; None uses the current default in the same
+    /// transaction. The task pins that revision even if the crew is later edited.
+    pub fn create_task_with_saved_crew(
         &mut self,
         request: &str,
         workspace: &Path,
-        team: Option<i64>,
+        crew: Option<i64>,
     ) -> Result<Task> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let reference = crate::teams::choose(&tx, team)?;
+        let reference = crate::crews::choose(&tx, crew)?;
         let value = create_task_in(&tx, &self.path, request, workspace, reference)?;
         tx.commit()?;
         Ok(value)
@@ -996,15 +996,15 @@ impl Store {
     pub fn handoff(&self, id: i64) -> Result<Handoff> {
         let tx = self.db.unchecked_transaction()?;
         let task = task(&tx, id)?;
-        let team = task
-            .team
-            .map(|reference| crate::teams::revision(&tx, reference))
+        let crew = task
+            .crew
+            .map(|reference| crate::crews::revision(&tx, reference))
             .transpose()?;
         Ok(Handoff {
             task,
             checkpoint: latest_checkpoint(&tx, id)?,
             previous_attempt: last_attempt(&tx, id)?,
-            team,
+            crew,
         })
     }
     pub fn checkpoint(&self, id: i64) -> Result<Checkpoint> {
@@ -1072,7 +1072,7 @@ impl Store {
         #[cfg(not(target_os = "macos"))]
         authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
-        crate::teams::bind_assignment(&tx, &task, &mut assignment)?;
+        crate::crews::bind_assignment(&tx, &task, &mut assignment)?;
         ensure!(
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "task cannot be assigned in this state"
@@ -1620,9 +1620,9 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
     );
     crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
     if let Some(flow) = crate::orchestration::storage::read(db, task.id)? {
-        let team = crate::teams::revision(db, flow.team)?;
+        let crew = crate::crews::revision(db, flow.crew)?;
         ensure!(
-            team.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
+            crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
                 && flow.checkpoint == Some(saved.id)
                 && matches!(
                     flow.action,
@@ -1645,7 +1645,7 @@ pub(crate) fn create_task_in(
     database: &Path,
     request: &str,
     workspace: &Path,
-    reference: ExecutionRef,
+    reference: CrewRef,
 ) -> Result<Task> {
     ensure!(!request.trim().is_empty(), "request is required");
     let workspace = workspace.canonicalize()?;
@@ -1658,8 +1658,8 @@ pub(crate) fn create_task_in(
     crate::trash::ensure_workspace_available(db, &workspace)?;
     db.execute("INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')", params![request,path,encode(&TaskState::Ready)?])?;
     let id = db.last_insert_rowid();
-    crate::teams::attach(db, id, reference)?;
-    crate::accounts::capture_labels(db, id, &crate::teams::revision(db, reference)?.config)?;
+    crate::crews::attach(db, id, reference)?;
+    crate::accounts::capture_labels(db, id, &crate::crews::revision(db, reference)?.config)?;
     #[cfg(target_os = "macos")]
     crate::current_folder::save(db, id, &workspace, database)?;
     let value = task(db, id)?;

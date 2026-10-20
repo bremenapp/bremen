@@ -222,11 +222,11 @@ impl Store {
         tx.commit()?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
-        self.remove_trashed_gemini_sessions(id)?;
+        self.remove_trashed_antigravity_sessions(id)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let composition = task.team;
+        let composition = task.crew;
         for table in [
             "usage",
             "speed_observations",
@@ -249,7 +249,7 @@ impl Store {
             tx.execute("DELETE FROM workspace_texts WHERE hash=?1 AND NOT EXISTS(SELECT 1 FROM workspace_files WHERE text_hash=?1)", [hash])?;
         }
         tx.execute("DELETE FROM workspace_baselines WHERE task_id=?1", [id])?;
-        // Order follows foreign keys; shared teams and provider observations stay.
+        // Order follows foreign keys; shared crews and provider observations stay.
         for table in [
             "agent_tools",
             "events",
@@ -315,8 +315,8 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     fn chat(store: &mut Store) -> Task {
-        let crew = CrewSelection::Team {
-            team: store.default_team().unwrap().reference,
+        let crew = CrewSelection::Saved {
+            crew: store.default_crew().unwrap().reference,
         };
         store
             .create_chat_task_notified("chat", &crew, |_| {})
@@ -604,7 +604,7 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     #[test]
-    fn gemini_cleanup_keeps_sessions_referenced_by_another_task() {
+    fn antigravity_cleanup_keeps_sessions_referenced_by_another_task() {
         let (_root, mut store, first) = fixture();
         let second = store.create_task("second", &first.workspace).unwrap();
         let sessions = std::path::PathBuf::from(format!("{}.gemini", store.path.display()));
@@ -917,13 +917,13 @@ mod tests {
         let ad_hoc = store
             .create_task_with_roles("ad hoc", &task.workspace, &[role], Some(role.id))
             .unwrap();
-        let snapshot = ad_hoc.team.unwrap();
+        let snapshot = ad_hoc.crew.unwrap();
         store.trash_task(ad_hoc.id).unwrap();
         expire(&store, ad_hoc.id);
         store.purge_task(ad_hoc.id).unwrap();
-        assert!(store.execution_snapshot(snapshot).is_err());
+        assert!(store.crew_revision(snapshot).is_err());
         assert!(store.role_revision(role).is_ok());
-        assert_eq!(store.teams().unwrap().len(), 1);
+        assert_eq!(store.saved_crews().unwrap().len(), 1);
         assert!(task.workspace.join("user.txt").exists());
     }
 }

@@ -543,7 +543,7 @@ pub(super) fn live_native_fixture_with_sample(
             reason: "explicit native fixture".into(),
         }),
         role: "implementation".into(),
-        team: None,
+        crew: None,
         billing: Billing::Subscription,
         writes_workspace: true,
     };

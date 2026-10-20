@@ -212,6 +212,8 @@ SQLite는 WAL 모드에서 여러 연결의 읽기·쓰기와 체크포인트를
 
 저장소 스키마는 `user_version` 2 하나다(2026-10-19 `prompt_inputs` 추가로 1에서 올림). 릴리즈 전이라 마이그레이션 사슬을 두지 않고 모든 테이블·인덱스·트리거와 기본 역할·크루를 첫 열기에서 한 번에 만든다. 이전 개발 빌드가 만든 `tasks.sqlite`(v1, v3~v36)는 열지 않고 삭제 뒤 다시 시작하라는 오류를 낸다. 저장 데이터 호환용 코드도 함께 제거했다: 역할에 고정 권한을 두던 `legacy_roles` 계약과 역할 종류, 워크플로 계약 1·2를 3으로 올리던 Lead 재채택 경로, 퇴역한 `publish` 액션과 고정 게시 실행 기록, 과거 작업에만 남아 있던 호스트의 검사 명령 승인 프롬프트, 앱 설정의 `project_modes`. 첫 번째 릴리즈 뒤의 스키마 변경은 새 마이그레이션을 추가해야 한다.
 
+2026-10-19에 코어의 식별자를 제품 용어에 맞췄다. 저장 팀은 코드에서 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)이고, Gemini 모듈·타입은 실제 대상인 Antigravity CLI(`antigravity.rs`, `Provider::Antigravity`)로 바꿨다. 저장 데이터와 Swift 계약은 그대로다: 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 요청 이름 `teams`·`delete_team`·`copy_team`·`default_team`·`create_role_team`·`update_role_team`, 제공사 키 `gemini`와 설정 `allow_gemini_credits`, 세션 폴더 `tasks.sqlite.gemini`, 사용량 구간 `gemini-weekly`, 승인 종류 `gemini_approval`은 이전 이름을 유지하며 마이그레이션을 추가하지 않았다. 화면 문구는 이미 Antigravity였고 모델 ID(`gemini-*`)는 Google의 실제 이름이다.
+
 Claude·Antigravity의 텍스트 조각과 상태 변경이 없는 알림은 세션·이벤트 검증 뒤 제공사 상태를 다시 저장하지 않는다. 도구·사용량·종료·프로토콜 오류처럼 실행 근거를 바꾸는 경계의 저장은 유지한다. 같은 값의 SQL 갱신이 실제 WAL 쓰기를 늘린다고 단정하지 않으며, 이 변경의 효과는 중복 직렬화와 쓰기 트랜잭션 감소다.
 
 작업 화면은 최근 200개 표시 행과 진행 중 실행에 필요한 장·검사·메시지의 전체 기록을 남긴다. 창 밖의 큰 계획·평가·출력은 저장 기록에서 다시 읽고, 이미 읽은 장의 역할 이름·처음과 마지막 실행·반복 횟수·전달한 노트의 작은 요약은 보존한다. 요약은 실행 이력과 함께 늘어나므로 화면의 전체 메모리가 고정 크기인 것은 아니다. 장 요약이 바뀔 때만 색인을 다시 만들고 텍스트 조각을 받을 때는 재사용한다.

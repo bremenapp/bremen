@@ -43,7 +43,8 @@ pub struct TaskListItem {
     pub workspace: std::path::PathBuf,
     pub project: std::path::PathBuf,
     pub state: TaskState,
-    pub team: Option<ExecutionRef>,
+    #[serde(rename = "team")]
+    pub crew: Option<CrewRef>,
     pub prepared: bool,
     pub status: Option<TaskStatus>,
     pub last_activity_ms: Option<i64>,
@@ -285,7 +286,7 @@ impl TaskRuntime {
                 workspace: task.workspace,
                 project: location.project,
                 state: task.state,
-                team: task.team,
+                crew: task.crew,
                 prepared: saved.prepared,
                 status,
                 last_activity_ms: journal
