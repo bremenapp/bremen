@@ -79,7 +79,7 @@ private struct ModalHost: ViewModifier {
   }
 }
 
-// The canvas dialog: the nuthatch badge, a question, what happens, and buttons.
+// The canvas dialog: the Bremen badge, a question, what happens, and buttons.
 struct DialogCard<Buttons: View, Extra: View>: View {
   let title: String
   let message: String
@@ -98,8 +98,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      RoundedRectangle(cornerRadius: 8).fill(Palette.brand).frame(width: 32, height: 32)
-        .overlay(Mascot(size: 22)).accessibilityHidden(true)
+      BremenBadge(size: 32)
       Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         .fixedSize(horizontal: false, vertical: true)
       Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)
@@ -211,7 +210,7 @@ struct CapSlider: View {
       let knob: CGFloat = free ? 92 : 54
       ZStack(alignment: .leading) {
         Capsule().fill(Palette.rule).frame(height: 4)
-        Chevrons(phase: free ? 0 : CGFloat(value * 2), flowing: free && !reduceMotion)
+        Chevrons(phase: free ? 0 : CGFloat(value * 2), free: free, flowing: free && !reduceMotion)
           .frame(width: max(0, x), height: free ? 8 : 6)
         if let now {
           Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
@@ -297,10 +296,12 @@ struct CapSlider: View {
   }
 }
 
-// The filled track: a brand bar with light chevrons, faint at the start. The
-// chevrons slide with the value while capped and run at 46pt/s once free.
+// The filled track: an ink bar with light chevrons, faint at the start, brass
+// once free. The chevrons slide with the value while capped and run at 46pt/s
+// once free.
 private struct Chevrons: NSViewRepresentable {
   let phase: CGFloat
+  let free: Bool
   let flowing: Bool
   func makeNSView(context: Context) -> TrackView { TrackView() }
   func updateNSView(_ view: TrackView, context: Context) { view.show(self) }
@@ -329,6 +330,7 @@ private struct Chevrons: NSViewRepresentable {
       let old = spec
       spec = next
       if old?.phase != next.phase { needsLayout = true }
+      if old?.free != next.free { paint() }
       if old?.flowing != next.flowing { animate() }
     }
     override func layout() {
@@ -357,8 +359,9 @@ private struct Chevrons: NSViewRepresentable {
     }
     override func paint() {
       still {
-        bar.backgroundColor = resolved(Palette.brand)
-        marks.strokeColor = resolved(Palette.onBrand.opacity(0.7))
+        let free = spec?.free == true
+        bar.backgroundColor = resolved(free ? Palette.brass : Palette.brand)
+        marks.strokeColor = resolved(free ? Palette.onBrass.opacity(0.55) : Palette.onBrand.opacity(0.7))
       }
     }
     override func animate() {
@@ -376,7 +379,7 @@ private struct Chevrons: NSViewRepresentable {
   }
 }
 
-// The knob carries the value; with no cap it takes the brand color, burns and glows.
+// The knob carries the value; with no cap it turns brass, burns and glows.
 private struct Knob: View {
   let text: String
   let free: Bool
@@ -386,12 +389,12 @@ private struct Knob: View {
     HStack(spacing: 5) {
       if free { Flame(moving: !reduceMotion).frame(width: 12, height: 14) }
       Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
-        .foregroundStyle(free ? Palette.onBrand : Palette.black).lineLimit(1).fixedSize()
+        .foregroundStyle(free ? Palette.onBrass : Palette.black).lineLimit(1).fixedSize()
         .contentTransition(.numericText())
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Capsule().fill(free ? Palette.brand : Palette.sheet))
-    .overlay(Capsule().strokeBorder(Palette.brand, lineWidth: 1.5))
+    .background(Capsule().fill(free ? Palette.brassFill : Palette.sheet))
+    .overlay(Capsule().strokeBorder(free ? Palette.brass : Palette.brand, lineWidth: 1.5))
     .background { if free { Glow(moving: !reduceMotion) } }
     .shadow(color: free ? .clear : .black.opacity(focused ? 0.3 : 0.12), radius: free ? 0 : 3, y: free ? 0 : 1)
     .overlay(alignment: .top) {
@@ -410,7 +413,7 @@ private struct Flame: NSViewRepresentable {
   final class FlameView: MotionView {
     // Color, scale and flicker speed of each layer, back to front.
     private static let layers: [(color: Color, scale: Double, speed: Double)] = [
-      (Palette.onBrand, 1, 18), (Palette.brand, 0.66, 23), (Palette.onBrand, 0.42, 29),
+      (Palette.onBrass, 1, 18), (Palette.brass, 0.66, 23), (Palette.onBrass, 0.42, 29),
     ]
     private let shapes = layers.map { _ in CAShapeLayer() }
     private var moving: Bool?
@@ -511,7 +514,7 @@ private struct Glow: NSViewRepresentable {
       }
     }
     override func paint() {
-      still { halo.shadowColor = resolved(Palette.brand) }
+      still { halo.shadowColor = resolved(Palette.brass) }
     }
     override func animate() {
       halo.removeAllAnimations()
@@ -544,8 +547,8 @@ private struct Embers: NSViewRepresentable {
     override func paint() {
       still {
         for spark in sparks {
-          spark.fillColor = resolved(Palette.brand)
-          spark.shadowColor = resolved(Palette.brand)
+          spark.fillColor = resolved(Palette.brass)
+          spark.shadowColor = resolved(Palette.brass)
         }
       }
     }

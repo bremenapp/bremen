@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false
     )
-    window.title = "Sitta"
+    window.title = "Bremen"
     // The sidebar runs under the traffic lights, as in the canvas.
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     modal.present {
       DialogCard(
         title: "Tasks keep running after the window closes",
-        message: "Running tasks continue without a window. Click Sitta in the Dock to reopen it, or choose Quit Sitta (⌘Q) to end them."
+        message: "Running tasks continue without a window. Click Bremen in the Dock to reopen it, or choose Quit Bremen (⌘Q) to end them."
       ) {
         Button("Close Window") {
           self.closeNoticeShown = true
@@ -209,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         self.quitConfirmed = false
         sender.reply(toApplicationShouldTerminate: false)
         self.showQuitError("Couldn't save the full stop state",
-          (self.model.error ?? "") + "\nSitta didn't quit. Fix the cause, then choose Quit Sitta again.")
+          (self.model.error ?? "") + "\nBremen didn't quit. Fix the cause, then choose Quit Bremen again.")
       }
     }
   }
@@ -226,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // The standard macOS app menu: About, Settings, Services, Hide and Quit.
     let appMenu = NSMenu()
     appMenu.addItem(
-      withTitle: "About Sitta", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+      withTitle: "About Bremen", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     appMenu.addItem(.separator())
     let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
     settings.target = self
@@ -237,14 +237,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     NSApp.servicesMenu = services.submenu
     appMenu.addItem(services)
     appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "Hide Sitta", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    appMenu.addItem(withTitle: "Hide Bremen", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     let others = appMenu.addItem(
       withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
     others.keyEquivalentModifierMask = [.command, .option]
     appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: "Quit Sitta", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: "Quit Bremen", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let appItem = NSMenuItem()
     appItem.submenu = appMenu
     bar.addItem(appItem)

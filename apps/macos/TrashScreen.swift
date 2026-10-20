@@ -9,7 +9,7 @@ struct TrashScreen: View {
 
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
   static let policy =
-    "After 30 days, Sitta removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
+    "After 30 days, Bremen removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {

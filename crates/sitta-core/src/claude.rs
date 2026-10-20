@@ -1569,7 +1569,7 @@ impl ClaudeAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        // Sitta-owned processes are cleaned by the supervisor; external service
+        // Bremen-owned processes are cleaned by the supervisor; external service
         // and application effects are outside this receipt.
         let writers_settled = self.state.isolation_verified
             && !self.state.external_writers_possible
@@ -1583,7 +1583,7 @@ impl ClaudeAttempt {
                 && !self.state.protocol_failed
                 && writers_settled,
             external_writers_stopped: false,
-            detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+            detail: "Provider terminal state, pending tools and queues checked; Bremen-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
         };
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)

@@ -261,7 +261,7 @@ impl ClaudeQuota {
         );
         ensure!(
             self.unsupported.is_empty(),
-            "Claude reported usage limits Sitta cannot interpret: {}",
+            "Claude reported usage limits Bremen cannot interpret: {}",
             self.unsupported.join(", ")
         );
         ensure!(

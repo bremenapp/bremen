@@ -18,9 +18,9 @@ struct OnboardingScreen: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 26) {
           HStack(spacing: 14) {
-            Mascot(size: 48)
+            BremenBadge(size: 48)
             VStack(alignment: .leading, spacing: 2) {
-              Text("Set up Sitta").font(Typeface.text(26, .semibold)).kerning(-0.5).foregroundStyle(Palette.black)
+              Text("Set up Bremen").font(Typeface.text(26, .semibold)).kerning(-0.5).foregroundStyle(Palette.black)
               Text("Uses the CLIs and logins already on this Mac.").font(Typeface.text(13)).foregroundStyle(Palette.fog)
             }
           }

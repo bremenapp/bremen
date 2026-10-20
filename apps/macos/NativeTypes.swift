@@ -125,7 +125,7 @@ enum EffortUnavailableReason: String, Codable, Sendable {
   var message: String {
     switch self {
     case .uncontrolledDelegation:
-      return "Unavailable because Sitta can't control subagent delegation."
+      return "Unavailable because Bremen can't control subagent delegation."
     }
   }
 }
