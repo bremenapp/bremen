@@ -3,7 +3,7 @@ import SwiftUI
 // Bremen's mark (canvas board 38): a B cut into four different parts, two
 // bars, a half circle and a rounded block, drawn in a 64-point box. The app
 // shows it where an app shows its mark: first run, the new task screen and
-// dialogs.
+// dialogs, and small at a task's top right, where it opens the panel.
 struct BremenMark: Shape {
   // One part in reading order, or the whole B.
   var part: Int?

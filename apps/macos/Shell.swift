@@ -1040,12 +1040,8 @@ struct TaskHeader: View {
         }
         .help("Open PR on GitHub")
       }
-      if !paneOpen {
-        ReviewLauncher(facts: ReviewFacts(model)) {
-          withAnimation(Motion.ease) { paneOpen = true }
-        }
-        // Its capsule flies on as the panel's selected tab; only the content fades.
-        .transition(.opacity)
+      PaneDoor(failed: !paneOpen && ReviewFacts(model).failed > 0, open: paneOpen) {
+        withAnimation(Motion.ease) { paneOpen.toggle() }
       }
     }
   }
