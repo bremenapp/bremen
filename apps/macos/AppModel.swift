@@ -572,6 +572,23 @@ final class AppModel: ObservableObject {
     }
   }
   func closeFile() { preview = nil }
+  // A path from the thread, absolute or relative to the workspace.
+  func openFile(atPath path: String) {
+    guard let relative = Self.relative(path, in: workspace?.path) else {
+      preview = .failed(path: Array(path.utf8), name: path, message: "The file is outside the task's folder")
+      return
+    }
+    openFile(Array(relative.utf8), name: relative)
+  }
+  nonisolated static func relative(_ path: String, in root: String?) -> String? {
+    var path = path
+    if path.hasPrefix("/") {
+      guard let root, path.hasPrefix(root + "/") else { return nil }
+      path = String(path.dropFirst(root.count + 1))
+    }
+    while path.hasPrefix("./") { path = String(path.dropFirst(2)) }
+    return path.isEmpty ? nil : path
+  }
   private func loadExecution(_ id: Int64, session: String) {
     guard executionLoaded != id else { executionRefresh.needed = false; return }
     executionRefresh.needed = true

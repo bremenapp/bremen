@@ -195,6 +195,13 @@ struct WorkspaceView: View {
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id))
             .id(id)
+            .environment(\.openFile) { path in
+              withAnimation(reduceMotion ? nil : Motion.ease) {
+                paneTab = .files
+                paneBinding(id).wrappedValue = true
+              }
+              model.openFile(atPath: path)
+            }
           VStack(alignment: .leading, spacing: 10) {
             if let error = model.error { ErrorLine(text: error) { model.error = nil } }
             if let notice = model.startNotices[id] {
