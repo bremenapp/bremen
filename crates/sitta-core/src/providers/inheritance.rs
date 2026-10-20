@@ -25,7 +25,7 @@ impl Provider {
                 item: item.into(),
                 state: InheritanceState::Inherited,
                 reason: match (self, item) {
-                    (_, "mcp" | "plugins") => Some("Uses configured platform integrations. External service charges are outside Sitta's model usage caps and are unreported unless the service provides them."),
+                    (_, "mcp" | "plugins") => Some("Uses configured platform integrations. External service charges are outside Bremen's model usage caps and are unreported unless the service provides them."),
                     (Self::Antigravity, "hooks") => Some("Preserves user hooks and adds a lifecycle observer. The current headless connection uses saved platform permissions; interactive permission prompts are not yet relayed."),
                     _ => None,
                 }.map(str::to_owned),
@@ -51,7 +51,7 @@ mod tests {
                 assert!(item
                     .reason
                     .as_deref()
-                    .is_some_and(|r| r.contains("outside Sitta's model usage caps")));
+                    .is_some_and(|r| r.contains("outside Bremen's model usage caps")));
             }
         }
     }

@@ -684,16 +684,17 @@ impl ClaudeAttempt {
             let value = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Claude task termination")?;
+                .ok_or_else(|| protocol_failure("Timed out waiting for Claude task termination"))?;
             if let Err(error) = self.handle(store, value) {
                 self.state.protocol_failed = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return Err(error);
             }
-            ensure!(
-                Instant::now() < deadline,
-                "Timed out waiting for Claude task termination"
-            );
+            if Instant::now() >= deadline {
+                return Err(protocol_failure(
+                    "Timed out waiting for Claude task termination",
+                ));
+            }
         }
         ensure!(
             !self.state.protocol_failed

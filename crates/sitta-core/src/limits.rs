@@ -364,7 +364,7 @@ impl Store {
             effort: Some(request.effort.clone()),
             resets_ms: limit.resets_ms,
             reason: if limit.can_continue {
-                "The Sitta usage cap has been reached."
+                "The Bremen usage cap has been reached."
             } else {
                 "The provider's usage limit has been reached."
             }

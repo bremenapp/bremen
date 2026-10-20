@@ -15,6 +15,17 @@ pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
 
 type DiagnosticParser = fn(&[u8]) -> Result<Option<Value>>;
 
+/// Record a frame that did not parse or a wait that expired, then fail with
+/// the message the caller already shows. Never the frame itself.
+pub(crate) fn protocol_failure(message: &'static str) -> anyhow::Error {
+    crate::diagnostic!("protocol", "{message}");
+    anyhow!(message)
+}
+fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
+    crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
+    anyhow!(message)
+}
+
 pub(crate) struct JsonLines {
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
@@ -107,32 +118,49 @@ impl JsonLines {
                 match stdout.read(&mut buffer) {
                     Ok(0) => {
                         self.stdout.take();
-                        ensure!(self.bytes.is_empty(), "truncated provider frame");
+                        if !self.bytes.is_empty() {
+                            return Err(frame_failure(
+                                "truncated provider frame",
+                                self.bytes.len(),
+                            ));
+                        }
                     }
                     Ok(n) => {
                         for byte in &buffer[..n] {
                             if *byte == b'\n' {
-                                ensure!(
-                                    self.frames.len() < MAX_QUEUED,
-                                    "provider event queue overflow"
-                                );
+                                if self.frames.len() >= MAX_QUEUED {
+                                    return Err(frame_failure(
+                                        "provider event queue overflow",
+                                        self.queued_bytes,
+                                    ));
+                                }
                                 let value = if self.text_output {
-                                    Value::String(
-                                        String::from_utf8(self.bytes.clone())
-                                            .map_err(|_| anyhow!("invalid provider text frame"))?,
-                                    )
+                                    Value::String(String::from_utf8(self.bytes.clone()).map_err(
+                                        |_| {
+                                            frame_failure(
+                                                "invalid provider text frame",
+                                                self.bytes.len(),
+                                            )
+                                        },
+                                    )?)
                                 } else {
-                                    serde_json::from_slice(&self.bytes)
-                                        .map_err(|_| anyhow!("invalid provider JSON frame"))?
+                                    serde_json::from_slice(&self.bytes).map_err(|_| {
+                                        frame_failure(
+                                            "invalid provider JSON frame",
+                                            self.bytes.len(),
+                                        )
+                                    })?
                                 };
                                 self.queued_bytes += self.bytes.len();
                                 self.frames.push_back((value, self.bytes.len()));
                                 self.bytes.clear();
                             } else {
-                                ensure!(
-                                    self.queued_bytes + self.bytes.len() < MAX_FRAME,
-                                    "provider output exceeds buffer limit"
-                                );
+                                if self.queued_bytes + self.bytes.len() >= MAX_FRAME {
+                                    return Err(frame_failure(
+                                        "provider output exceeds buffer limit",
+                                        self.queued_bytes + self.bytes.len(),
+                                    ));
+                                }
                                 self.bytes.push(*byte);
                             }
                         }
@@ -151,10 +179,12 @@ impl JsonLines {
                 match stderr.read(&mut buffer) {
                     Ok(0) => {
                         self.stderr.take();
-                        ensure!(
-                            self.diagnostic_bytes.is_empty(),
-                            "truncated provider diagnostic line"
-                        );
+                        if !self.diagnostic_bytes.is_empty() {
+                            return Err(frame_failure(
+                                "truncated provider diagnostic line",
+                                self.diagnostic_bytes.len(),
+                            ));
+                        }
                     }
                     Ok(n) => {
                         // Only a provider-specific parser may retain a sanitized event.
@@ -166,19 +196,24 @@ impl JsonLines {
                                     self.diagnostic_bytes.clear();
                                     if let Some(value) = event? {
                                         let len = serde_json::to_vec(&value)?.len();
-                                        ensure!(
-                                            self.frames.len() < MAX_QUEUED
-                                                && self.queued_bytes + len < MAX_FRAME,
-                                            "provider diagnostic queue overflow"
-                                        );
+                                        if self.frames.len() >= MAX_QUEUED
+                                            || self.queued_bytes + len >= MAX_FRAME
+                                        {
+                                            return Err(frame_failure(
+                                                "provider diagnostic queue overflow",
+                                                self.queued_bytes + len,
+                                            ));
+                                        }
                                         self.queued_bytes += len;
                                         self.frames.push_back((value, len));
                                     }
                                 } else {
-                                    ensure!(
-                                        self.diagnostic_bytes.len() < 64 * 1024,
-                                        "provider diagnostic line exceeds buffer limit"
-                                    );
+                                    if self.diagnostic_bytes.len() >= 64 * 1024 {
+                                        return Err(frame_failure(
+                                            "provider diagnostic line exceeds buffer limit",
+                                            self.diagnostic_bytes.len(),
+                                        ));
+                                    }
                                     self.diagnostic_bytes.push(*byte);
                                 }
                             }
@@ -213,10 +248,9 @@ impl JsonLines {
         let deadline = Instant::now() + RPC_WAIT;
         let mut offset = 0;
         while offset < bytes.len() {
-            ensure!(
-                Instant::now() < deadline,
-                "provider request write timed out"
-            );
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("provider request write timed out"));
+            }
             match self
                 .stdin
                 .as_mut()

@@ -116,11 +116,11 @@ fn exclusion(reason: ModelExclusionReason) -> (&'static str, &'static str) {
         ),
         UnsupportedProvider => (
             "unsupported_provider",
-            "Sitta does not support this model through this provider.",
+            "Bremen does not support this model through this provider.",
         ),
         NoSupportedEffort => (
             "no_supported_effort",
-            "This model has no effort supported by Sitta.",
+            "This model has no effort supported by Bremen.",
         ),
         ConflictingMetadata => (
             "conflicting_metadata",
@@ -128,7 +128,7 @@ fn exclusion(reason: ModelExclusionReason) -> (&'static str, &'static str) {
         ),
         NotEnabledInSitta => (
             "not_enabled_in_sitta",
-            "This model is not enabled in this account's saved Sitta limits.",
+            "This model is not enabled in this account's saved Bremen limits.",
         ),
     }
 }

@@ -10,6 +10,7 @@ pub use native::ClaudeApproval;
 mod protocol;
 mod scoped_quota;
 mod wire;
+use crate::provider_io::protocol_failure;
 use crate::{
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
     *,
@@ -950,12 +951,14 @@ impl ClaudeAttempt {
             let v = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Claude")?;
+                .ok_or_else(|| protocol_failure("Timed out waiting for Claude"))?;
             if wire::response_id(&v) == Some(id.as_str()) {
                 return wire::response(v);
             }
             self.handle(store, v)?;
-            ensure!(Instant::now() < deadline, "Timed out waiting for Claude");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Timed out waiting for Claude"));
+            }
         }
     }
     fn refresh(&mut self, store: &mut Store) -> Result<()> {
@@ -1566,7 +1569,7 @@ impl ClaudeAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        // Sitta-owned processes are cleaned by the supervisor; external service
+        // Bremen-owned processes are cleaned by the supervisor; external service
         // and application effects are outside this receipt.
         let writers_settled = self.state.isolation_verified
             && !self.state.external_writers_possible
@@ -1580,7 +1583,7 @@ impl ClaudeAttempt {
                 && !self.state.protocol_failed
                 && writers_settled,
             external_writers_stopped: false,
-            detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+            detail: "Provider terminal state, pending tools and queues checked; Bremen-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
         };
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)

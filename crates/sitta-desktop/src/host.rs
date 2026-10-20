@@ -353,8 +353,10 @@ impl AppHost {
         // protect individual writers from other tools opening the same database.
         ensure!(
             unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "Another Sitta instance is already using this store"
+            "Another Bremen instance is already using this store"
         );
+        sitta_core::diagnostics::install(&directory);
+        sitta_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
         let mut legacy_credits = Vec::new();
         let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {
@@ -397,7 +399,7 @@ impl AppHost {
         };
         ensure!(
             settings.version == 1,
-            "These app settings require a newer Sitta version"
+            "These app settings require a newer Bremen version"
         );
         // Bind historical provider-only clients from their saved catalog without
         // touching logins, model selections or task snapshots.
@@ -1909,7 +1911,7 @@ impl AppHost {
             }
             Request::AddRecommendedRole { role } => {
                 let mut definition = sitta_core::RoleDefinition::starter(&role)?
-                    .context("Sitta has no default role for this recommendation")?;
+                    .context("Bremen has no default role for this recommendation")?;
                 ensure!(
                     !self
                         .store

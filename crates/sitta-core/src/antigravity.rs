@@ -9,7 +9,7 @@ mod protocol;
 mod session;
 mod transcript;
 use crate::{
-    provider_io::{JsonLines, RPC_WAIT},
+    provider_io::{protocol_failure, JsonLines, RPC_WAIT},
     supervisor::{ProviderStop, RunningProcess},
     *,
 };
@@ -403,7 +403,9 @@ impl AntigravityAttempt {
             let v = this
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Timed out waiting for Antigravity initialization")?;
+                .ok_or_else(|| {
+                    protocol_failure("Timed out waiting for Antigravity initialization")
+                })?;
             match text(&v, "event")? {
                 "sitta_account" => {
                     protocol::same_account(&mut account, &v)?;
@@ -434,10 +436,9 @@ impl AntigravityAttempt {
                     anyhow::bail!("Model execution was detected before Antigravity initialization")
                 }
             }
-            ensure!(
-                Instant::now() < deadline,
-                "Antigravity initialization timed out"
-            );
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Antigravity initialization timed out"));
+            }
         }
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
@@ -825,7 +826,7 @@ impl AntigravityAttempt {
             )?;
             self.confirm_native_stop(store, &receipt)?;
         }
-        // Sitta-owned processes are cleaned by the supervisor; external service
+        // Bremen-owned processes are cleaned by the supervisor; external service
         // and application effects are outside this receipt.
         let writers_settled = self.state.isolation_verified
             && !self.state.protocol_failed
@@ -839,7 +840,7 @@ impl AntigravityAttempt {
                 && !self.state.protocol_failed
                 && writers_settled,
             external_writers_stopped: false,
-            detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+            detail: "Provider terminal state, pending tools and queues checked; Bremen-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
         };
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)

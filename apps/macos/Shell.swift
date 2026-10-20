@@ -1211,8 +1211,8 @@ private struct OptionRow: View {
     Button(action: choose) {
       HStack(alignment: .top, spacing: 10) {
         Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
-          .foregroundStyle(option.recommended ? Palette.onBrand : Palette.fog)
-          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.brand : Palette.soft))
+          .foregroundStyle(option.recommended ? Palette.onBrass : Palette.fog)
+          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.brassFill : Palette.soft))
         VStack(alignment: .leading, spacing: 2) {
           Text(option.label).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
           if !option.description.isEmpty {
@@ -1222,16 +1222,16 @@ private struct OptionRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         if option.recommended {
-          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onBrand)
+          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onBrass)
             .padding(.horizontal, 6).frame(height: 17)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brand))
+            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brassFill))
         }
       }
       .padding(.horizontal, 10).padding(.vertical, 9)
       .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Palette.selection : Palette.sheet))
       .overlay(
         RoundedRectangle(cornerRadius: 10)
-          .strokeBorder(option.recommended ? Palette.brand : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
+          .strokeBorder(option.recommended ? Palette.brass : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
       .contentShape(RoundedRectangle(cornerRadius: 10))
     }
     .buttonStyle(.plain)
@@ -1406,7 +1406,7 @@ private struct StopCard: View {
         Text("Stop check").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
         Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
       }
-      Text("Sitta couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
+      Text("Bremen couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {

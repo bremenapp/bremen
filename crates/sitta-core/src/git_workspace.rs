@@ -1607,7 +1607,7 @@ impl Store {
         ensure!(
             manager.canonicalize()? == manager
                 && value.directory.parent() == Some(manager.as_path()),
-            "This is not a Sitta-managed workspace"
+            "This is not a Bremen-managed workspace"
         );
         let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
         ensure!(!shared, "Another task is using this folder");

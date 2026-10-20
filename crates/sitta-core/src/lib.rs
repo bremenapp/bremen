@@ -33,6 +33,7 @@ mod command_store;
 pub mod commands;
 pub mod content;
 mod crews;
+pub mod diagnostics;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]

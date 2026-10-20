@@ -567,7 +567,7 @@ impl Store {
             )?;
             ensure!(
                 tables == 0 && app_id == 0,
-                "database is not a Sitta task store"
+                "database is not a Bremen task store"
             );
             // Pointer maps must be enabled before the first write transaction.
             db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -581,7 +581,7 @@ impl Store {
         } else {
             ensure!(
                 app_id == APPLICATION_ID,
-                "database is not a Sitta task store"
+                "database is not a Bremen task store"
             );
             ensure!(
                 version == SCHEMA_VERSION,

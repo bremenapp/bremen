@@ -9,6 +9,7 @@ mod protocol;
 mod runtime;
 mod wire;
 
+use crate::provider_io::protocol_failure;
 pub use crate::providers::ApprovalDecision;
 use crate::{
     supervisor::{self, ProcessCommand, ProviderStop, RunningProcess},
@@ -435,7 +436,7 @@ impl CodexDiscovery {
         let guard = MetadataProcess(Some(child));
         let mut wire = check.require("app-server metadata stream", wire)?;
         let initialized = check.require(
-            "app-server initialization with Sitta isolation settings",
+            "app-server initialization with Bremen isolation settings",
             initialize(&mut wire),
         )?;
         let cli_version = check.require(
@@ -803,13 +804,15 @@ impl CodexAttempt {
             let value = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .context("Codex RPC response timed out")?;
+                .ok_or_else(|| protocol_failure("Codex RPC response timed out"))?;
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return wire::response(value, method);
             }
             self.handle(store, value)?;
-            ensure!(Instant::now() < deadline, "Codex RPC response timed out");
+            if Instant::now() >= deadline {
+                return Err(protocol_failure("Codex RPC response timed out"));
+            }
         }
     }
 
@@ -1624,7 +1627,7 @@ impl CodexAttempt {
                     )?;
                     self.confirm_native_stop(store, &receipt)?;
                 }
-                // Sitta-owned processes are cleaned by the supervisor; external
+                // Bremen-owned processes are cleaned by the supervisor; external
                 // service and application effects are outside this receipt.
                 let writers_settled = self.state.isolation_verified
                     && self.state.background_cleaned
@@ -1641,7 +1644,7 @@ impl CodexAttempt {
                         && self.state.turn_status != Some(TurnStatus::Running)
                         && writers_settled,
                     external_writers_stopped: false,
-                    detail: "Provider terminal state, pending tools and queues checked; Sitta-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+                    detail: "Provider terminal state, pending tools and queues checked; Bremen-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
                 };
                 if self.state.turn_status == Some(TurnStatus::Completed)
                     && self.state.usage_turn_id == self.state.turn_id

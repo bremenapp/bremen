@@ -3935,7 +3935,7 @@ fn usage_refusal_waits_for_the_reset_before_any_model_change() -> Result<()> {
     ));
     let question = p.store.limit_question(p.task.id)?.unwrap();
     assert!(question.resets_ms > now);
-    assert_eq!(question.reason, "The Sitta usage cap has been reached.");
+    assert_eq!(question.reason, "The Bremen usage cap has been reached.");
     assert!(question.waiting);
     assert!(!question.models.is_empty());
     let page = p.store.timeline(p.task.id, None, 100)?;

@@ -179,7 +179,7 @@ struct TimelineModel {
         rows.append(
           EventRow(
             id: key,
-            source: source.map { "\($0.role) · \($0.model)" } ?? "Sitta",
+            source: source.map { "\($0.role) · \($0.model)" } ?? "Bremen",
             kind: entry.kind, text: "", detail: entry.detail,
             reference: entry.reference, attemptID: source?.attempt_id,
             model: source?.model, provider: source?.provider, payload: entry.payload,

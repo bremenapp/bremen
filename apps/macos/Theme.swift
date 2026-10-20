@@ -1,47 +1,54 @@
 import AppKit
 import SwiftUI
 
-// Design tokens from the canvas (direction A, "signal"). The dark appearance is
-// Slate (canvas board 28): blue-gray from the nuthatch on Sitta's mark. Colors resolve per
+// Design tokens from the canvas (direction A, "signal"; Bremen ink and brass,
+// board 64). The dark appearance is neutral graphite. Colors resolve per
 // appearance. Status marks differ by shape first: an arc turns while work moves,
 // an amber dot waits for the user, a red triangle marks a problem, and nothing
-// shows when there is nothing to look at. The brand blue marks actions, never a status. Provider colors appear only beside model names
+// shows when there is nothing to look at. Ink marks actions, never a status. Provider colors appear only beside model names
 // and usage meters.
 enum Palette {
   // The window's frame under the sheets, the sidebar on it, and quiet fills.
-  static let paper = dynamic(light: 0xF6F6F7, dark: 0x12161D)
-  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x1B2029)
-  static let black = dynamic(light: 0x000000, dark: 0xE9EEF5)
-  static let ink = dynamic(light: 0x22252A, dark: 0xC6CDD8)
-  static let fog = dynamic(light: 0x6B7079, dark: 0x8D97A6)
-  static let rule = dynamic(light: 0xECEDEF, dark: 0x2A313D)
-  static let soft = dynamic(light: 0xF1F2F4, dark: 0x222833)
-  static let selection = dynamic(light: 0xE7E8EB, dark: 0x2B3340)
+  static let paper = dynamic(light: 0xF6F6F7, dark: 0x141517)
+  static let sheet = dynamic(light: 0xFFFFFF, dark: 0x1D1E21)
+  static let black = dynamic(light: 0x000000, dark: 0xEDEDEE)
+  static let ink = dynamic(light: 0x22252A, dark: 0xC9CBCF)
+  static let fog = dynamic(light: 0x6B7079, dark: 0x93969C)
+  static let rule = dynamic(light: 0xECEDEF, dark: 0x2D2F33)
+  static let soft = dynamic(light: 0xF1F2F4, dark: 0x252629)
+  static let selection = dynamic(light: 0xE7E8EB, dark: 0x303236)
   static let red = dynamic(light: 0xC8321A, dark: 0xE8503A)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x52C985)
   static let meter = rgb(0x5C5C5C)
 
-  // The nuthatch's blue, deepened so it reads as a color and not a gray: the
-  // mark, primary actions, recommendations and the cap booster. Its text is
-  // white, or the paper tone in the dark appearance.
-  static let brand = dynamic(light: 0x2B4082, dark: 0x9DB4F0)
-  static let onBrand = dynamic(light: 0xFFFFFF, dark: 0x12161D)
+  // Ink for primary actions, recommendations and the cap booster, so color is
+  // left to status. Its text is white, or the paper tone in the dark appearance.
+  static let brand = dynamic(light: 0x22252A, dark: 0xEDEDEE)
+  static let onBrand = dynamic(light: 0xFFFFFF, dark: 0x141517)
 
-  // The user's turn. Amber stays apart from red, the brand blue and the
-  // provider colors for every kind of color blindness (canvas board 50); on a
-  // white sheet it needs its darker edge.
+  // Bremen's brass, from the statue's donkey legs rubbed gold by visitors. Only
+  // the mark, what Bremen recommends, and No cap use it, so it stays an accent.
+  // Text on brass is ink in both appearances.
+  static let brass = dynamic(light: 0xB8842F, dark: 0xD9B26A)
+  static let brassFill = dynamic(light: 0xE2BC6E, dark: 0xD9B26A)
+  static let onBrass = rgb(0x1B1E23)
+
+  // The user's turn. Amber stays apart from red and the provider colors for
+  // every kind of color blindness (canvas board 50); on a white sheet it needs
+  // its darker edge. It is always a dot, and brass never is, so the two stay
+  // apart by shape where their hues meet.
   enum Turn {
     static let fill = Palette.dynamic(light: 0xFFC400, dark: 0xFFCC00)
     static let edge = Palette.dynamic(light: 0xA87F00, dark: 0xFFCC00)
   }
 
   // The lead trunk and role branches.
-  static let trunk = dynamic(light: 0x22252A, dark: 0xC2CBD8)
-  static let branch = dynamic(light: 0xC9CDD3, dark: 0x3D4757)
+  static let trunk = dynamic(light: 0x22252A, dark: 0xC6C8CC)
+  static let branch = dynamic(light: 0xC9CDD3, dark: 0x45474C)
 
   // Check output: a quiet gray panel in the light appearance, a terminal block in the dark.
-  static let checkBackground = dynamic(light: 0xF4F5F7, dark: 0x10131A)
-  static let checkEdge = dynamic(light: 0xE6E8EB, dark: 0x2E3644)
+  static let checkBackground = dynamic(light: 0xF4F5F7, dark: 0x111214)
+  static let checkEdge = dynamic(light: 0xE6E8EB, dark: 0x303236)
   static let checkText = dynamic(light: 0x22252A, dark: 0xC8CCD2)
   static let checkCommand = dynamic(light: 0x000000, dark: 0xF2F3F5)
   static let checkMuted = dynamic(light: 0x6B7079, dark: 0x8C929C)
@@ -153,7 +160,7 @@ extension Font.Weight {
 
 // Depth: the window is paper, each screen is a sheet laid on it, cards sit on
 // the sheet and floating controls rise above it. Every level pairs a tight
-// contact shadow with a soft ambient one, both falling downward. Slate swallows
+// contact shadow with a soft ambient one, both falling downward. The dark sheet swallows
 // shadows, so in the dark appearance they deepen and the sheet's hairline
 // carries the edge.
 enum Elevation {

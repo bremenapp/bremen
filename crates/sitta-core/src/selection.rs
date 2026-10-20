@@ -223,7 +223,7 @@ impl ExecutionSelection {
                     .unavailable_efforts
                     .iter()
                     .any(|v| &v.value == level),
-                "This effort is unavailable because Sitta cannot control subagent delegation at this level"
+                "This effort is unavailable because Bremen cannot control subagent delegation at this level"
             );
         }
         match (&capability.effort, &self.effort) {

@@ -236,9 +236,9 @@ impl Session {
                 ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != AgentToolStatus::Running),
                     "A provider tool is still active");
             }
-            ensure!(process.cleanup_owned(store)?, "Sitta-owned processes are still active");
+            ensure!(process.cleanup_owned(store)?, "Bremen-owned processes are still active");
             Ok(AgentStop { scope: StopScope::OwnedProcesses, attempt_id: id, turn_id: turn.clone(), external_writers_stopped: false,
-                detail: "Provider execution is terminal and Sitta-owned processes stopped. External service and application effects are not covered by this receipt.".into() })
+                detail: "Provider execution is terminal and Bremen-owned processes stopped. External service and application effects are not covered by this receipt.".into() })
         })
     }
 

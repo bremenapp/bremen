@@ -1405,7 +1405,7 @@ private func checkNativeBridge() async throws {
       client: .init(provider: "codex", executable: peer.path), workspace: directory.path,
       max_percent: 90))
   if case .failure(let failure) = closedInput {
-    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with Sitta isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
+    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with Bremen isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
   } else {
     preconditionFailure("Closed provider input did not return an error")
   }

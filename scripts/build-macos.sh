@@ -11,11 +11,12 @@ case "${1:-}" in
 esac
 # Package.swift links target/$profile/libsitta_desktop.a for the matching configuration.
 swift build -c "$profile" --product SittaApp
-app="target/macos/$profile/Sitta.app"
+app="target/macos/$profile/Bremen.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
+cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp "$(swift build -c "$profile" --show-bin-path)/SittaApp" "$app/Contents/MacOS/Sitta"
 codesign --force --sign - --timestamp=none "$app"
 printf '%s\n' "$PWD/$app"
