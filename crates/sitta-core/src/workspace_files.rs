@@ -259,7 +259,10 @@ mod tests {
         fs::write(dir.path().join("README.md"), "r")?;
         symlink("/etc", dir.path().join("out"))?;
         fs::create_dir(dir.path().join("src/locked"))?;
-        fs::set_permissions(dir.path().join("src/locked"), fs::Permissions::from_mode(0o000))?;
+        fs::set_permissions(
+            dir.path().join("src/locked"),
+            fs::Permissions::from_mode(0o000),
+        )?;
         let tree = walk(dir.path());
         fs::set_permissions(
             dir.path().join("src/locked"),
