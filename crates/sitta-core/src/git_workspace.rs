@@ -1270,7 +1270,7 @@ impl Store {
             "worktree",
             "add",
             "-b",
-            &format!("sitta/{}", value.owner_token),
+            &format!("bremen/{}", value.owner_token),
             "--no-checkout",
             "--lock",
             "--reason",
@@ -1301,7 +1301,7 @@ impl Store {
         value.worktree = Some(GitWorktree {
             common_identity: identity(&common_directory)?,
             git_file_identity: regular_identity(&value.directory.join(".git"))?,
-            branch: format!("sitta/{}", value.owner_token),
+            branch: format!("bremen/{}", value.owner_token),
             git_directory: git_directory.clone(),
             common_directory,
         });
