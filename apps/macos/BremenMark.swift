@@ -75,6 +75,8 @@ struct BremenBadge: View {
 // amounts and they regroup in four beats. Nothing else moves it, and Reduce
 // Motion keeps it still.
 struct AssemblingMark: View {
+  // Sending carries the mark to the corner of the conversation being made.
+  static let flight = "new-task-mark"
   var size: CGFloat = 52
 
   private struct Place: Equatable {
