@@ -299,7 +299,15 @@ pub struct PromptInput {
     /// Outer turn within the attempt, counted from 1.
     pub turn: u64,
     pub shape: PromptShape,
+    /// Bytes of the message this turn sent.
     pub total_bytes: u64,
+    /// Bytes of the rules Sitta handed to the CLI's session-level instructions
+    /// when this attempt opened or resumed its conversation (the Claude system
+    /// prompt, the Codex developer instructions, the Antigravity rule file).
+    /// Recorded on the attempt's first turn only; later turns of the same
+    /// process hand over nothing more.
+    #[serde(default)]
+    pub session_bytes: u64,
     /// JSON-encoded bytes of each sent piece; the remainder is the envelope.
     pub pieces: BTreeMap<String, u64>,
     /// Pieces the resumed conversation already held, so this turn left them out.

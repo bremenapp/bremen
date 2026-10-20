@@ -32,7 +32,17 @@ pub(super) struct Tool {
     pub(super) parent: Option<String>,
 }
 
-pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
+/// The text appended to Claude's default system prompt: Sitta's lead-in and
+/// the task rules that hold for every call of this execution. The system
+/// prompt is the layer Claude Code caches ahead of the project context and
+/// the conversation, and a resumed conversation keeps the prompt it started
+/// with until compaction.
+pub(super) fn system_prompt_addition(rules: &str) -> String {
+    format!("Sitta coordinates this task's crew, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
+}
+
+/// `addition` is the whole text appended to the system prompt.
+pub(super) fn configure(spec: &mut ProcessCommand, addition: &str) -> Result<()> {
     for flag in [
         "--tools",
         "--permission-mode",
@@ -54,10 +64,8 @@ pub(super) fn configure(spec: &mut ProcessCommand) -> Result<()> {
         .iter()
         .any(|flag| v == flag)
     });
-    spec.args.extend([
-        "--append-system-prompt".into(),
-        "Sitta coordinates this task's crew, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.".into(),
-    ]);
+    spec.args
+        .extend(["--append-system-prompt".into(), addition.into()]);
     let index = spec
         .args
         .iter()

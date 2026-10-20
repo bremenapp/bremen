@@ -225,7 +225,7 @@ impl AntigravityDiscovery {
         let workspace = profile.cwd.clone();
         let _bridge = check.require(
             "per-tool approval, completion and Stop hooks",
-            profile.enable_native(&workspace, false, None, &account),
+            profile.enable_native(&workspace, false, None, &account, None),
         )?;
         let (native_account, settings) = check.require(
             "native settings and account identity",
@@ -269,10 +269,14 @@ pub struct AntigravityAttempt {
     transcript: transcript::Transcript,
     native: native::NativeState,
     usage_baseline: Option<Usage>,
+    session_instruction_bytes: u64,
 }
 impl AntigravityAttempt {
     pub fn state(&self) -> &AntigravityState {
         &self.state
+    }
+    pub fn session_instruction_bytes(&self) -> u64 {
+        self.session_instruction_bytes
     }
     pub fn saved(store: &Store, id: i64) -> Result<Option<AntigravityState>> {
         store.provider_state(id)
@@ -284,6 +288,9 @@ impl AntigravityAttempt {
     ) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = session::previous(store, &attempt, &discovery.cli_version)?;
+        let rules = isolation::rule_file(&crate::orchestration::session_instructions(
+            store, &attempt,
+        )?);
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
         ensure!(
@@ -320,6 +327,7 @@ impl AntigravityAttempt {
             assignment.writes_workspace,
             git_metadata.as_deref(),
             &discovery.account,
+            Some(&rules),
         )?;
         if assignment.writes_workspace {
             profile.protect(&session::directory(store))?;
@@ -396,6 +404,7 @@ impl AntigravityAttempt {
                 }),
             usage_baseline: previous.as_ref().and_then(|s| s.conversation_usage.clone()),
             native,
+            session_instruction_bytes: rules.len() as u64,
         };
         store.save_provider_state(id, &this.state)?;
         let deadline = Instant::now() + RPC_WAIT;

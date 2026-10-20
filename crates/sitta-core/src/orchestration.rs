@@ -1208,6 +1208,11 @@ fn run_model(
     let mut input = prompt.input.clone();
     input.turn = session.turns_started();
     input.resumed = session.resumed();
+    input.session_bytes = if input.turn == 1 {
+        session.session_instruction_bytes()
+    } else {
+        0
+    };
     store.record_prompt_input(attempt.id, &input)?;
     let mut final_text = String::new();
     let mut stopping = false;
@@ -1418,12 +1423,18 @@ impl Prompt {
                 }
             }
         }
-        let text = format!("{rules}\n{heading}\n{}", serde_json::to_string(context)?);
+        let data = serde_json::to_string(context)?;
+        let text = if rules.is_empty() {
+            format!("{heading}\n{data}")
+        } else {
+            format!("{rules}\n{heading}\n{data}")
+        };
         Ok(Self {
             input: PromptInput {
                 turn: 0,
                 shape,
                 total_bytes: text.len() as u64,
+                session_bytes: 0,
                 pieces,
                 omitted: vec![],
                 held: Default::default(),
@@ -1437,10 +1448,13 @@ impl Prompt {
     }
 }
 
-/// Pieces a resumed conversation keeps from its earlier turns. Everything else
-/// (the assignment, messages, plan, checks, tools, responses) is sent each time.
-const STABLE_PIECES: [&str; 6] = [
-    "rules",
+/// Task-data pieces a resumed conversation keeps from its earlier turns.
+/// Everything else (the assignment, messages, plan, checks, tools, responses)
+/// is sent each time. The fixed rules are not a message piece: the adapter
+/// hands them to the CLI's session-level instructions, and `held` records
+/// their digest under `rules` so a resumed conversation whose session holds
+/// other rules receives the current ones in the message.
+const STABLE_PIECES: [&str; 5] = [
     "handoff.task",
     "handoff.team",
     "workspace_root_entries",
@@ -1451,6 +1465,21 @@ const STABLE_PIECES: [&str; 6] = [
 fn digest(bytes: &[u8]) -> String {
     use sha2::Digest;
     format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// The rules the adapter hands to the CLI's session-level instructions when
+/// it opens or resumes the conversation of this attempt. They depend only on
+/// the provider, the role and the task's pinned crew, so every attempt of one
+/// execution hands over the same text.
+pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+    let provider = Provider::for_model(&attempt.assignment.model)
+        .context("selected provider product is unsupported")?;
+    let crew = store.task_crew_revision(attempt.task_id)?;
+    Ok(prompt::session_rules(
+        provider,
+        &attempt.assignment.role,
+        &crew.config,
+    ))
 }
 
 /// Task data gathered before admission; the text is rendered once the
@@ -1468,7 +1497,7 @@ impl PromptBuild {
     fn digests(&self) -> Result<std::collections::BTreeMap<String, String>> {
         let mut digests = std::collections::BTreeMap::new();
         digests.insert("rules".into(), digest(self.rules.fixed.as_bytes()));
-        for piece in &STABLE_PIECES[1..] {
+        for piece in &STABLE_PIECES {
             let value = match piece.split_once('.') {
                 Some((outer, inner)) => self.context[outer].get(inner),
                 None => self.context.get(*piece),
@@ -1483,9 +1512,13 @@ impl PromptBuild {
         Ok(digests)
     }
 
-    /// A resumed conversation already holds its earlier turns, so pieces whose
-    /// digest matches what it holds are left out with a line saying so. A
-    /// decision repair and a review always receive the full context: the
+    /// A new conversation carries the fixed rules in its session-level
+    /// instructions, so the message holds only the conditional rules and the
+    /// task data. A resumed conversation already holds its earlier turns, so
+    /// pieces whose digest matches what it holds are left out with a line
+    /// saying so; when the rules its session holds differ from the current
+    /// text, or are unknown, the message repeats the current rules. A
+    /// decision repair and a review always receive the full task data: the
     /// first corrects a proposal that may have lost context, the second never
     /// resumes. A conversation without recorded digests gets the full context.
     fn render(
@@ -1494,6 +1527,7 @@ impl PromptBuild {
         held: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<Prompt> {
         let digests = self.digests()?;
+        let repeat_rules = resumed && held.is_none_or(|h| h.get("rules") != digests.get("rules"));
         let held =
             held.filter(|_| resumed && !self.decision_repair && self.purpose != Purpose::Review);
         let mut context = self.context.clone();
@@ -1516,22 +1550,21 @@ impl PromptBuild {
                 }
             }
         }
-        let rules = if omitted.is_empty() {
-            self.rules.joined()
-        } else {
-            let mut parts = Vec::new();
-            if !omitted.iter().any(|p| p == "rules") {
-                parts.push(self.rules.fixed.clone());
-            }
+        let mut parts = Vec::new();
+        if repeat_rules {
+            parts.push("The session instructions this conversation started with no longer apply; these rules replace them.".to_owned());
+            parts.push(self.rules.fixed.clone());
+        }
+        if !omitted.is_empty() {
             parts.push(format!(
                 "Earlier turns of this conversation already hold {} and they still apply; this turn sends only what changed.",
                 omitted.join(", ")
             ));
-            if !self.rules.conditional.is_empty() {
-                parts.push(self.rules.conditional.clone());
-            }
-            parts.join("\n")
-        };
+        }
+        if !self.rules.conditional.is_empty() {
+            parts.push(self.rules.conditional.clone());
+        }
+        let rules = parts.join("\n");
         let mut prompt = Prompt::measured(
             if omitted.is_empty() {
                 PromptShape::Full

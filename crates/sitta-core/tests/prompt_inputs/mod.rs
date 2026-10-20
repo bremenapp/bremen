@@ -91,7 +91,11 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         .map(|(attempt, turn)| {
             assert_eq!(attempt.inputs.len(), 1);
             let text = turn["params"]["input"][0]["text"].as_str().unwrap();
-            let (rules, data) = text.split_once("\nTask data:\n").unwrap();
+            // A message without rules starts with the task data.
+            let (rules, data) = match text.split_once("\nTask data:\n") {
+                Some(parts) => parts,
+                None => ("", text.strip_prefix("Task data:\n").unwrap()),
+            };
             assert_eq!(text.len() as u64, attempt.inputs[0].total_bytes);
             Ok(Call {
                 role: &attempt.attempt.assignment.role,
@@ -108,7 +112,6 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
     assert_eq!(starts.len(), 9);
     // The first call of each role opens a thread; every later one resumes it.
     let fixed = [
-        "rules",
         "handoff.task",
         "handoff.team",
         "workspace_root_entries",
@@ -116,11 +119,12 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         "native_tool_context_is_partial",
     ];
     let mut lines = vec![
-        "| call | role | conversation | shape | bytes sent | bytes held by the conversation |"
+        "| call | role | conversation | shape | message bytes | session instruction bytes | bytes held by the conversation |"
             .to_owned(),
-        "|---|---|---|---|---|---|".to_owned(),
+        "|---|---|---|---|---|---|---|".to_owned(),
     ];
-    let (mut total, mut resumed_total, mut resumed_held, mut lead_calls) = (0, 0, 0, 0);
+    let (mut total, mut session_total, mut resumed_total, mut resumed_held, mut lead_calls) =
+        (0, 0, 0, 0, 0);
     for (index, call) in calls.iter().enumerate() {
         let first = calls[..index].iter().find(|c| c.role == call.role);
         assert_eq!(call.input.resumed, first.is_some(), "call {index}");
@@ -137,7 +141,15 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         assert_eq!(call.input.purpose, Some(Purpose::Work));
         assert!(!call.input.decision_repair);
         assert!(call.input.pieces["execution"] > 0);
-        assert_eq!(call.input.held.len(), fixed.len());
+        assert_eq!(call.input.held.len(), fixed.len() + 1);
+        // The fixed rules go to the thread's developer instructions, once per
+        // connection, and never into the message; the record keeps their size
+        // apart from the message bytes.
+        let developer = starts[index]["developerInstructions"].as_str().unwrap();
+        assert!(developer.starts_with("Execute the Sitta task"));
+        assert_eq!(call.input.session_bytes, developer.len() as u64);
+        assert!(!call.rules.contains("Execute the Sitta task"));
+        assert_eq!(call.input.pieces["rules"], call.rules.len() as u64);
         let mut held = 0;
         if let Some(first) = first {
             // The resumed conversation keeps the pieces its first turn sent and
@@ -168,26 +180,29 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         } else {
             assert_eq!(call.input.shape, PromptShape::Full);
             assert!(call.input.omitted.is_empty());
+            assert!(call.rules.is_empty(), "{}", call.rules);
             for piece in fixed {
                 assert!(call.input.pieces[piece] > 0, "{piece}");
             }
         }
         total += call.input.total_bytes;
+        session_total += call.input.session_bytes;
         lead_calls += usize::from(call.input.lead);
         lines.push(format!(
-            "| {} | {} | {} | {:?} | {} | {} |",
+            "| {} | {} | {} | {:?} | {} | {} | {} |",
             index + 1,
             call.role,
             if call.input.resumed { "resumed" } else { "new" },
             call.input.shape,
             call.input.total_bytes,
+            call.input.session_bytes,
             held,
         ));
     }
     assert_eq!(lead_calls, 5);
     eprintln!("{}", lines.join("\n"));
     eprintln!(
-        "calls {} (lead {lead_calls}, workers {}) · total {total} bytes · mean {} bytes/call · resumed calls sent {} bytes and kept {} bytes in the conversation",
+        "calls {} (lead {lead_calls}, workers {}) · messages {total} bytes · mean {} bytes/call · session instructions {session_total} bytes handed to the CLI · resumed calls sent {} bytes and kept {} bytes in the conversation",
         calls.len(),
         calls.len() - lead_calls,
         total / calls.len() as u64,

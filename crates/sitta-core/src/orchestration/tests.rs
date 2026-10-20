@@ -1715,10 +1715,32 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     let (build, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
     let full = build.render(false, None)?;
     assert_eq!(full.input.shape, PromptShape::Full);
-    assert_eq!(full.input.held.len(), STABLE_PIECES.len());
+    assert_eq!(full.input.held.len(), STABLE_PIECES.len() + 1);
     assert!(full.input.omitted.is_empty());
-    // A new conversation, or one without recorded digests, gets everything.
-    assert_eq!(build.render(true, None)?.input.shape, PromptShape::Full);
+    // A new conversation carries the fixed rules in its session-level
+    // instructions, so its message starts with the task data.
+    assert!(full.text.starts_with("Task data:\n"));
+    assert_eq!(full.input.pieces["rules"], 0);
+    let crew = fixture.store.task_crew_revision(fixture.flow.task_id)?;
+    assert_eq!(
+        full.input.held["rules"],
+        digest(
+            prompt::session_rules(
+                Provider::for_model(&request.model).unwrap(),
+                &request.role,
+                &crew.config
+            )
+            .as_bytes()
+        )
+    );
+    // A resumed conversation without recorded digests gets everything,
+    // including the rules, since what its session holds is unknown.
+    let unknown = build.render(true, None)?;
+    assert_eq!(unknown.input.shape, PromptShape::Full);
+    assert!(unknown
+        .text
+        .starts_with("The session instructions this conversation started with no longer apply"));
+    assert!(unknown.text.contains("\nExecute the Sitta task"));
     assert_eq!(
         build.render(false, Some(&full.input.held))?.input.shape,
         PromptShape::Full
@@ -1727,10 +1749,10 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     assert_eq!(delta.input.shape, PromptShape::Delta);
     assert_eq!(delta.input.omitted, STABLE_PIECES);
     assert_eq!(delta.input.held, full.input.held);
-    assert!(delta.input.total_bytes < full.input.total_bytes / 2);
+    assert!(delta.input.total_bytes < full.input.total_bytes);
     assert!(delta
         .text
-        .starts_with("Earlier turns of this conversation already hold rules"));
+        .starts_with("Earlier turns of this conversation already hold handoff.task"));
     let data: serde_json::Value =
         serde_json::from_str(delta.text.split_once("Task data:\n").unwrap().1)?;
     assert!(data.get("workspace_root_entries").is_none());
@@ -1751,11 +1773,16 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     assert!(!partial.input.omitted.iter().any(|p| p == "handoff.team"));
     assert!(partial.input.pieces.contains_key("handoff.team"));
     assert_eq!(partial.input.held, full.input.held);
-    // The rules are re-sent in full when the conversation holds other rules.
+    // The rules are re-sent in full when the conversation's session holds
+    // other rules, ahead of the line about the pieces it already holds.
     stale.insert("rules".into(), "changed".into());
     let rules = build.render(true, Some(&stale))?;
-    assert!(rules.text.starts_with("Execute the Sitta task"));
+    assert!(rules
+        .text
+        .starts_with("The session instructions this conversation started with no longer apply"));
+    assert!(rules.text.contains("\nExecute the Sitta task"));
     assert!(rules.text.contains("still apply"));
+    assert_eq!(rules.input.held, full.input.held);
     // Task state alone does not count as a change.
     let mut later = fixture.flow.clone();
     crate::store::state(&fixture.store.db, later.task_id, TaskState::Waiting)?;
