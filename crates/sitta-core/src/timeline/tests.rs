@@ -129,7 +129,10 @@ fn readers_cannot_modify_tasks_and_reject_other_schemas() {
     assert!(TimelineReader::open(&root.path().join("absent.sqlite")).is_err());
     assert!(!root.path().join("absent.sqlite").exists());
     drop(reader);
-    store.db.pragma_update(None, "user_version", 2).unwrap();
+    store
+        .db
+        .pragma_update(None, "user_version", crate::store::SCHEMA_VERSION + 1)
+        .unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
     assert!(Store::open(&path).is_err());

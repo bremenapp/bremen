@@ -20,6 +20,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         ("attempts", "row.task_id", "old.task_id IS NOT new.task_id OR old.data IS NOT new.data"),
         ("usage", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
         ("speed_observations", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
+        ("prompt_inputs", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "old.data IS NOT new.data"),
         ("provider_states", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "CASE WHEN json_valid(old.data) AND json_valid(new.data) THEN json_extract(old.data,'$.turns_started','$.protocol_failed') IS NOT json_extract(new.data,'$.turns_started','$.protocol_failed') ELSE old.data IS NOT new.data END"),
         ("processes", "(SELECT task_id FROM attempts WHERE id=row.attempt_id)", "CASE WHEN json_valid(old.data) AND json_valid(new.data) THEN json_extract(old.data,'$.phase') IS NOT json_extract(new.data,'$.phase') ELSE old.data IS NOT new.data END"),
     ] {
@@ -101,6 +102,8 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
         "SELECT s.attempt_id,s.data FROM speed_observations s JOIN attempts a ON a.id=s.attempt_id WHERE a.task_id=?1 ORDER BY s.attempt_id,s.rowid", id)?;
     let mut meters = records::<Usage>(tx,
         "SELECT u.attempt_id,u.data FROM usage u JOIN attempts a ON a.id=u.attempt_id WHERE a.task_id=?1 ORDER BY u.attempt_id,u.meter", id)?;
+    let mut inputs = records::<PromptInput>(tx,
+        "SELECT i.attempt_id,i.data FROM prompt_inputs i JOIN attempts a ON a.id=i.attempt_id WHERE a.task_id=?1 ORDER BY i.attempt_id,i.turn", id)?;
     let mut attempts = Vec::with_capacity(raw.len());
     let mut providers = std::collections::BTreeMap::new();
     for (data, provider_state, process) in raw {
@@ -164,6 +167,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
         }
         attempts.push(AttemptReport {
             speed_observations,
+            inputs: inputs.remove(&attempt.id).unwrap_or_default(),
             attempt,
             usage,
             submitted_turns,
@@ -277,7 +281,15 @@ mod tests {
         let (next, updated) = store.report_update(task.id, Some(revision))?;
         assert_eq!(updated.unwrap().attempts[0].speed_observations.len(), 1);
         revision = next;
-        writer.execute_batch("DELETE FROM speed_observations; DELETE FROM usage; DELETE FROM provider_states; DELETE FROM processes; DELETE FROM attempts;")?;
+        let input = json!({"turn":1,"shape":"full","total_bytes":12,"pieces":{"rules":5},"resumed":false,"lead":true,"purpose":"work","decision_repair":false});
+        writer.execute(
+            "INSERT INTO prompt_inputs VALUES(1,1,?1)",
+            [input.to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(updated.unwrap().attempts[0].inputs[0].total_bytes, 12);
+        revision = next;
+        writer.execute_batch("DELETE FROM speed_observations; DELETE FROM usage; DELETE FROM prompt_inputs; DELETE FROM provider_states; DELETE FROM processes; DELETE FROM attempts;")?;
         let (_, updated) = store.report_update(task.id, Some(revision))?;
         assert!(updated.unwrap().attempts.is_empty());
         // Revision rows cannot keep purged tasks alive or survive ID deletion.

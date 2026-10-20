@@ -1605,11 +1605,25 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     let reason: String?
     let estimated_cost: Cost?
   }
+  // Sitta's share of one outer turn's input, measured in bytes as sent. The CLI
+  // adds its own context on top, so this is neither the provider's input nor tokens.
+  struct PromptInput: Codable, Equatable, Sendable {
+    let turn: UInt64
+    let shape: String
+    let total_bytes: UInt64
+    let pieces: [String: UInt64]
+    let resumed: Bool
+    let lead: Bool
+    let purpose: String?
+    let decision_repair: Bool
+  }
   struct AttemptUsage: Codable, Equatable, Sendable {
     var speed_observations: [SpeedObservation]? = nil
     let attempt: Attempt
     let usage: [Meter]
     @RequiredNullable var submitted_turns: UInt64?
+    // Absent for attempts recorded before inputs were measured.
+    var inputs: [PromptInput]? = nil
   }
   // False excludes external MCP/plugin service charges; missing historical
   // metadata does not imply those services were free or subscription-included.
@@ -1641,6 +1655,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     var incomplete = false
     var meters: [Meter] = []
     var speedObservations: [SpeedObservation] = []
+    // Bytes Sitta sent across the row's recorded turns; nil until one is recorded.
+    var sentBytes: UInt64?
+    var sentTurns = 0
     init(id: Key) { self.id = id }
     mutating func addCalls(_ count: UInt64?) {
       guard let count else { callsIncomplete = true; return }
@@ -1687,6 +1704,12 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
         }
         let meters = item.usage.filter { $0.model == model }
         rows[index].addCalls(model == nil || model == assignment.model.model ? item.submitted_turns : nil)
+        if model == nil || model == assignment.model.model {
+          for input in item.inputs ?? [] {
+            rows[index].sentBytes = (rows[index].sentBytes ?? 0) + input.total_bytes
+            rows[index].sentTurns += 1
+          }
+        }
         rows[index].incomplete = rows[index].incomplete || item.attempt.incomplete || meters.isEmpty
         for meter in meters {
           // Nonnegative row subtotals are bounded by the core's checked provider totals.

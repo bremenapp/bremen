@@ -39,6 +39,7 @@ pub(crate) fn audit(
             | "quota_stop"
             | "limit_answered"
             | "task_model_changed"
+            | "prompt_input"
     ) {
         return Ok(());
     }
@@ -68,6 +69,56 @@ pub(crate) fn audit(
                     crate::LimitChoice::Retry => "Checked the usage limit again",
                 },
             )
+        }
+        "prompt_input" => {
+            let input: PromptInput = serde_json::from_value(raw.clone())?;
+            let mut e = entry(
+                TimelineKind::Handoff,
+                format!(
+                    "Model input · {} bytes · {}",
+                    input.total_bytes,
+                    match input.shape {
+                        PromptShape::Full => "full context",
+                        PromptShape::Delta => "changes only",
+                        PromptShape::Continuation => "continuation",
+                        PromptShape::Conversation => "conversation",
+                    }
+                ),
+            );
+            let mut facts = vec![if input.lead { "Lead" } else { "worker" }];
+            facts.push(match input.purpose {
+                Some(Purpose::Work) => "work",
+                Some(Purpose::Review) => "review",
+                Some(Purpose::ReadOnly) => "read-only",
+                Some(Purpose::FollowUp) => "follow-up",
+                None => "prose",
+            });
+            facts.push(if input.resumed {
+                "resumed conversation"
+            } else {
+                "new conversation"
+            });
+            if input.decision_repair {
+                facts.push("decision repair");
+            }
+            let pieces: Vec<_> = input
+                .pieces
+                .iter()
+                .map(|(name, bytes)| format!("{name} {bytes}"))
+                .collect();
+            e.detail = format!(
+                "{} · turn {}\n{}",
+                facts.join(" · "),
+                input.turn,
+                pieces.join(" · ")
+            );
+            if !input.omitted.is_empty() {
+                e.detail.push_str(&format!(
+                    "\nheld by the conversation: {}",
+                    input.omitted.join(" · ")
+                ));
+            }
+            e
         }
         "task_model_changed" => {
             let change: crate::TaskModelChange = serde_json::from_value(raw.clone())?;

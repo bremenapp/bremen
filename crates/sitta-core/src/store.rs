@@ -13,7 +13,7 @@ use crate::workspace_observation::{FreeWorkspaceObservation, WorkspaceObservatio
 pub(crate) const APPLICATION_ID: i64 = 0x53495454;
 /// Pre-release baseline: every table, index and trigger is created at once.
 /// A store written by an earlier development build is refused, not upgraded.
-pub(crate) const SCHEMA_VERSION: i64 = 1;
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL,initial_delivery TEXT);
@@ -29,6 +29,7 @@ CREATE TABLE checkpoints(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFEREN
 CREATE INDEX checkpoints_task ON checkpoints(task_id,id);
 CREATE TABLE usage(attempt_id INTEGER NOT NULL REFERENCES attempts(id),meter TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,meter));
 CREATE TABLE speed_observations(attempt_id INTEGER NOT NULL REFERENCES attempts(id),source_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,source_id));
+CREATE TABLE prompt_inputs(attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(attempt_id,turn));
 CREATE TABLE verifications(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL,valid INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE events(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER REFERENCES attempts(id),at_ms INTEGER NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
 CREATE INDEX events_task ON events(task_id,id);
@@ -1335,6 +1336,26 @@ impl Store {
         save_attempt(&tx, &value)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Save what one outer turn sent, after the provider accepted it. Only the
+    /// live attempt that owns the workspace can add a turn; bytes are facts
+    /// about Sitta's input, never usage or evidence.
+    pub(crate) fn record_prompt_input(&mut self, id: i64, input: &PromptInput) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = attempt(&tx, id)?;
+        ensure!(value.ended_ms.is_none(), "attempt already ended");
+        owns_lease(&tx, &value)?;
+        ensure!(input.turn >= 1, "turn numbers start at 1");
+        tx.execute(
+            "INSERT INTO prompt_inputs(attempt_id,turn,data) VALUES(?1,?2,?3)",
+            params![id, input.turn as i64, encode(input)?],
+        )?;
+        audit(&tx, value.task_id, Some(id), "prompt_input", input)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Persist the reason before requesting external process cancellation.

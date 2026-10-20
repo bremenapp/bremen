@@ -238,17 +238,28 @@ pub(super) fn context(
 
 /// Same-session calls also use bounded notes and the ordinary context ceiling.
 /// A review keeps only the lead's selection, including on a continuation.
-pub(super) fn continuation_prompt(store: &Store, flow: &Workflow) -> Result<String> {
+pub(super) fn continuation_prompt(store: &Store, flow: &Workflow) -> Result<Prompt> {
     let mut responsibilities = serde_json::to_value(store.task_plan(flow.task_id)?)?;
     if flow.source.purpose == Purpose::Review {
         if let Some(plan) = responsibilities.as_object_mut() {
             plan.remove("evidence");
         }
     }
-    let context = json!({"instructions":flow.source.instructions,"reason":flow.source.reason,
+    let serde_json::Value::Object(context) = json!({"instructions":flow.source.instructions,"reason":flow.source.reason,
         "note_refs":flow.source.note_refs,"responsibilities":responsibilities,
-        "shared_notes":context(&store.db, flow.task_id, &flow.source)?});
-    let context = serde_json::to_string(&context)?;
-    super::check_context_size(&context)?;
-    Ok(format!("Continue your assigned work in this same conversation. Your previous contribution, if any, was superseded by this continuation. Report contribution when your responsibility is finished; use the same Decision JSON contract. Shared notes remain model claims, not verification evidence. Task data:\n{context}"))
+        "shared_notes":context(&store.db, flow.task_id, &flow.source)?})
+    else {
+        unreachable!()
+    };
+    super::check_context_size(&serde_json::to_string(&context)?)?;
+    let team = crate::limits::effective_execution(&store.db, flow.task_id)?;
+    Prompt::measured(
+        PromptShape::Continuation,
+        "Continue your assigned work in this same conversation. Your previous contribution, if any, was superseded by this continuation. Report contribution when your responsibility is finished; use the same Decision JSON contract. Shared notes remain model claims, not verification evidence.",
+        "Task data:",
+        &context,
+        team.config.orchestrator.as_deref() == Some(flow.source.role.as_str()),
+        Some(flow.source.purpose),
+        flow.decision_repair.is_some(),
+    )
 }

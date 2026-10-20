@@ -22,6 +22,8 @@ mod decision_repair;
 mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
+#[path = "prompt_inputs/mod.rs"]
+mod prompt_inputs;
 #[path = "shared_notes/mod.rs"]
 mod shared_notes;
 fn check() -> CommandRequest {
@@ -2408,6 +2410,8 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
         flow::Status::Paused(_)
     ));
     assert!(!host.activity.iter().any(|e| e.starts_with("decision:")));
+    // The turn's input record is written when the turn starts; no accepted
+    // decision or answer may follow it.
     assert!(!p
         .store
         .timeline(p.task.id, None, 200)?
@@ -2416,7 +2420,7 @@ fn native_continuation_plan_rolls_back_when_workflow_save_fails() -> Result<()> 
         .any(|e| matches!(
             e.kind,
             timeline::TimelineKind::Handoff | timeline::TimelineKind::Answer
-        )));
+        ) && !e.text.starts_with("Model input · ")));
     p.reopen()?;
     assert!(p.store.task_plan(p.task.id)?.is_none());
     assert_ne!(
