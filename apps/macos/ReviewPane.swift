@@ -1,17 +1,22 @@
 import AppKit
 import SwiftUI
 
-// The review panel on the right: what changed and what the checks said. The
-// B at the conversation's top right opens it, and tabs across its top pick
-// what it shows.
+// The panel on the right: what changed, what the checks said and the
+// workspace's files. The B in the window's top right corner opens it, and tabs
+// across its top pick what it shows.
 
-enum PaneTab: String, CaseIterable { case changes, checks }
+enum PaneTab: String, CaseIterable { case changes, checks, files }
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
   static let maxWidth: CGFloat = 640
   static let defaultWidth: CGFloat = 320
+  // An open file widens the panel to a reading width without changing the saved one.
+  static let readingWidth: CGFloat = 560
   static func clamp(_ width: Double) -> CGFloat { min(max(CGFloat(width), minWidth), maxWidth) }
+  static func shown(_ width: Double, reading: Bool) -> CGFloat {
+    reading ? max(clamp(width), readingWidth) : clamp(width)
+  }
 }
 
 // Facts the B and the panel read from the task.
@@ -71,6 +76,8 @@ struct TaskPane: View {
   @ObservedObject var model: AppModel
   @Binding var tab: PaneTab
   @Binding var width: Double
+  // Whether an open file may widen the panel; the window decides.
+  let reading: Bool
   let close: () -> Void
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
@@ -90,6 +97,7 @@ struct TaskPane: View {
         slot(.checks, "Checks") {
           if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
         }
+        slot(.files, "Files") { EmptyView() }
         Spacer(minLength: 4)
         if tab == .changes, !facts.files.isEmpty {
           Button(action: model.diff) {
@@ -109,6 +117,7 @@ struct TaskPane: View {
           switch tab {
           case .changes: ChangesPane(changes: model.changes)
           case .checks: ChecksPane(checks: facts.checks)
+          case .files: FilesPane(model: model).id(model.selected)
           }
         }
         .id(tab)
@@ -119,7 +128,8 @@ struct TaskPane: View {
       }
       .frame(maxHeight: .infinity, alignment: .top)
     }
-    .frame(width: ReviewPane.clamp(width))
+    .frame(width: ReviewPane.shown(width, reading: reading))
+    .animation(reduceMotion ? nil : Motion.spring, value: model.preview == nil)
     .frame(maxHeight: .infinity, alignment: .top)
     .onPaper(clip: false)
     // The gap belongs to the panel, so it slides in with it and holds the grip.

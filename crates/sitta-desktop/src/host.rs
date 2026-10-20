@@ -240,6 +240,15 @@ pub(super) enum Request {
         task_id: i64,
         session: String,
     },
+    WorkspaceTree {
+        task_id: i64,
+        session: String,
+    },
+    WorkspaceFile {
+        task_id: i64,
+        session: String,
+        path: Vec<u8>,
+    },
     ShutdownStatus {},
     Shutdown {},
 }
@@ -2035,6 +2044,20 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
                     self.store.workspace_changes(task_id)?,
+                )?)
+            }
+            Request::WorkspaceTree { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(self.store.workspace_tree(task_id)?)?)
+            }
+            Request::WorkspaceFile {
+                task_id,
+                session,
+                path,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.workspace_file(task_id, &path)?,
                 )?)
             }
         }

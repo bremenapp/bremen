@@ -210,7 +210,7 @@ struct WorkspaceView: View {
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
         if paneBinding(id).wrappedValue {
-          TaskPane(model: model, tab: $paneTab, width: $paneWidth) {
+          TaskPane(model: model, tab: $paneTab, width: $paneWidth, reading: reading(id)) {
             withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
           }
           .transition(.move(edge: .trailing))
@@ -222,8 +222,15 @@ struct WorkspaceView: View {
   // The centre's width decides the column: the window less the sidebar, pane and margins.
   private func column(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
-    let pane: CGFloat = paneBinding(id).wrappedValue ? ReviewPane.clamp(paneWidth) + Elevation.margin : 0
+    let pane: CGFloat =
+      paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading(id)) + Elevation.margin : 0
     return TrunkView.column(for: width - side - pane - Elevation.margin - 48)
+  }
+  // An open file widens the pane only while the conversation keeps its minimum column.
+  private func reading(_ id: Int64) -> Bool {
+    guard paneTab == .files, model.preview != nil else { return false }
+    let side = sidebarShown ? 256 : Sidebar.railWidth
+    return width - side - ReviewPane.readingWidth - 3 * Elevation.margin >= Self.column
   }
   private func project(_ id: Int64) -> String {
     if model.isChat(id) { return "" }
