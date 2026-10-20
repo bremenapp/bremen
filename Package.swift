@@ -28,6 +28,7 @@ let package = Package(
         .linkedLibrary("iconv"),
         .linkedFramework("AppKit"),
         .linkedFramework("SwiftUI"),
+        .linkedFramework("Quartz"),
         .unsafeFlags(["-Xlinker", "-dead_strip"]),
       ]),
     .executableTarget(name: "SittaApp", dependencies: ["Sitta"], path: "apps/macos/App"),

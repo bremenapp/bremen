@@ -47,6 +47,31 @@ final class FakeNative: NativeCalling {
   func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
 }
 @main struct AppModelTests {
+  // The Files tab: folders before files, changed folders open, the green bar
+  // on the lines a patch adds, and highlighting that keeps every character.
+  static func checkFilesTab() {
+    let entries = ["README.md", "src", "src/b.ts", "src/a", "src/a/z.ts", "Docs"].map { name in
+      WorkspaceTree.Entry(
+        path: Array(name.utf8), display_path: name,
+        kind: ["src", "src/a", "Docs"].contains(name) ? .directory : .file)
+    }
+    let index = FileIndex(WorkspaceTree(entries: entries, truncated: false))
+    let names = { (rows: [Int]) in rows.map { index.nodes[$0].entry.display_path } }
+    precondition(names(index.visible(open: [])) == ["Docs", "src", "README.md"])
+    let open = Set(FileIndex.ancestors(Array("src/a/z.ts".utf8)))
+    precondition(open == [Array("src".utf8), Array("src/a".utf8)])
+    precondition(names(index.visible(open: open)) == ["Docs", "src", "src/a", "src/a/z.ts", "src/b.ts", "README.md"])
+    precondition(names(index.matching("Z.TS", limit: 10)) == ["src/a/z.ts"])
+    let patch = "--- a/x\n+++ b/x\n@@ -1,3 +1,4 @@\n a\n-b\n+c\n+d\n e\n@@ -10,1 +11,2 @@\n f\n+g\n"
+    precondition(addedLines(patch) == [2, 3, 12])
+    let code = "let a = \"x // y\" // note\n/* one\ntwo */ return 42"
+    let lines = Highlighter.lines(code, ext: "ts")
+    precondition(lines.map { String($0.characters) } == code.components(separatedBy: "\n"))
+    let colors = lines[0].runs.compactMap { run in run.foregroundColor.map { (String(lines[0][run.range].characters), $0) } }
+    precondition(colors.map(\.0) == ["let", "\"x // y\"", "// note"])
+    precondition(lines[1].runs.count == 1 && lines[2].runs.contains { String(lines[2][$0.range].characters) == "42" })
+    precondition(Highlighter.lines("plain", ext: "txt")[0].runs.allSatisfy { $0.foregroundColor == nil })
+  }
   @MainActor static func main() async throws {
     checkReportRevisions()
     let native = FakeNative()
@@ -125,6 +150,7 @@ final class FakeNative: NativeCalling {
     checkRecommendationUndo()
     checkElicitationAnswer()
     checkTaskTitle()
+    checkFilesTab()
     checkUsageRefresh()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")

@@ -222,7 +222,9 @@ struct WorkspaceView: View {
   // The centre's width decides the column: the window less the sidebar, pane and margins.
   private func column(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
-    let pane: CGFloat = paneBinding(id).wrappedValue ? ReviewPane.clamp(paneWidth) + Elevation.margin : 0
+    let reading = paneTab == .files && model.preview != nil
+    let pane: CGFloat =
+      paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading) + Elevation.margin : 0
     return TrunkView.column(for: width - side - pane - Elevation.margin - 48)
   }
   private func project(_ id: Int64) -> String {

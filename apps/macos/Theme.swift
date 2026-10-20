@@ -46,6 +46,12 @@ enum Palette {
   static let trunk = dynamic(light: 0x22252A, dark: 0xC6C8CC)
   static let branch = dynamic(light: 0xC9CDD3, dark: 0x45474C)
 
+  // Code highlighting, clear of the status, provider and brass hues.
+  static let codeKeyword = dynamic(light: 0x3F5378, dark: 0xA9B8D8)
+  static let codeString = dynamic(light: 0x4F7A73, dark: 0x8FBDB4)
+  static let codeNumber = dynamic(light: 0x7A4F7E, dark: 0xC9A2CC)
+  static let codeComment = dynamic(light: 0x9AA0A8, dark: 0x6E7178)
+
   // Check output: a quiet gray panel in the light appearance, a terminal block in the dark.
   static let checkBackground = dynamic(light: 0xF4F5F7, dark: 0x111214)
   static let checkEdge = dynamic(light: 0xE6E8EB, dark: 0x303236)

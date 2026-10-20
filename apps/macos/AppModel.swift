@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
   private var homeRefresh = RefreshRead()
   private var storageRefresh = RefreshRead()
   private var changesRefresh = RefreshRead()
+  private var filesRefresh = RefreshRead()
   private var executionRefresh = RefreshRead()
   private var refreshTimer: Task<Void, Never>?
   private var refreshDeadline: ContinuousClock.Instant?
@@ -46,6 +47,17 @@ final class AppModel: ObservableObject {
   @Published private(set) var workspace: WorkspaceLocation?
   @Published private(set) var changes: WorkspaceChanges?
   private var changesKey: String?
+  // The Files tab lists the workspace only while it shows, on the same
+  // revisions as the changes. A preview reads one file when it is opened.
+  @Published private(set) var files: WorkspaceTree?
+  private var filesKey: String?
+  var filesShown = false {
+    didSet {
+      guard filesShown, !oldValue, let control else { return }
+      loadFiles(session: control.session)
+    }
+  }
+  @Published private(set) var preview: FilePreview?
   // The Lead's member ID from the task's pinned execution; nil until loaded.
   private var leadRole: String?
   @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
@@ -281,7 +293,7 @@ final class AppModel: ObservableObject {
     guard opened && !closing && !busy else { return }
     let reads = [homeRefresh, storageRefresh]
       + (visible && selected != nil ? [taskRefresh] : [])
-      + (visible && connected && control != nil ? [changesRefresh, executionRefresh] : [])
+      + (visible && connected && control != nil ? [changesRefresh, executionRefresh, filesRefresh] : [])
     guard let due = reads.filter({ $0.needed && !$0.inFlight }).map(\.readyAt).min() else { return }
     let deadline = max(due, .now + .milliseconds(100))
     if let scheduled = refreshDeadline, scheduled <= deadline { return }
@@ -300,6 +312,7 @@ final class AppModel: ObservableObject {
       if self.taskRefresh.ready && self.visible { self.poll() }
       if self.visible && self.connected, let selected = self.selected, let control = self.control {
         if self.changesRefresh.ready { self.loadChanges(session: control.session) }
+        if self.filesRefresh.ready { self.loadFiles(session: control.session) }
         if self.executionRefresh.ready { self.loadExecution(selected, session: control.session) }
       }
       self.scheduleRefresh()
@@ -413,6 +426,9 @@ final class AppModel: ObservableObject {
     workspace = nil
     changes = nil
     changesKey = nil
+    files = nil
+    filesKey = nil
+    preview = nil
     leadRole = nil
     executionMembers = [:]
     taskCrew = nil
@@ -509,6 +525,49 @@ final class AppModel: ObservableObject {
       }
     }
   }
+  private func loadFiles(session: String) {
+    guard filesShown, let selected, let key = currentChangesKey, filesKey != key else {
+      filesRefresh.needed = false
+      return
+    }
+    filesRefresh.needed = true
+    guard filesRefresh.ready && !closing else { scheduleRefresh(); return }
+    filesRefresh.begin()
+    let epoch = generation
+    native.call(NativeRequests.Files(task_id: selected, session: session)) { [weak self] result in
+      guard let self else { return }
+      self.filesRefresh.inFlight = false
+      defer { self.scheduleRefresh() }
+      guard self.generation == epoch && !self.closing else {
+        self.filesRefresh.needed = true
+        return
+      }
+      self.filesRefresh.finish(success: result.isSuccess)
+      guard key == self.currentChangesKey else { self.filesRefresh.needed = true; return }
+      if case .success(let value) = result {
+        self.filesKey = key
+        if self.files != value { self.files = value }
+        // An open file is read again when the workspace moved on.
+        if case .loaded(let content) = self.preview {
+          self.openFile(content.path, name: content.display_path, quietly: true)
+        }
+      }
+    }
+  }
+  func openFile(_ path: [UInt8], name: String, quietly: Bool = false) {
+    guard let selected, let control else { return }
+    if !quietly { preview = .loading(path: path, name: name) }
+    let epoch = generation
+    native.call(NativeRequests.ReadFile(task_id: selected, session: control.session, path: path)) {
+      [weak self] result in
+      guard let self, self.generation == epoch, self.preview?.path == path else { return }
+      switch result {
+      case .success(let content): if self.preview != .loaded(content) { self.preview = .loaded(content) }
+      case .failure(let failure): self.preview = .failed(path: path, name: name, message: failure.message)
+      }
+    }
+  }
+  func closeFile() { preview = nil }
   private func loadExecution(_ id: Int64, session: String) {
     guard executionLoaded != id else { executionRefresh.needed = false; return }
     executionRefresh.needed = true
@@ -572,6 +631,7 @@ final class AppModel: ObservableObject {
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
     loadChanges(session: value.control.session)
+    loadFiles(session: value.control.session)
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
       historyNotice = "Showing the latest 200 events. Earlier history loads on request."
@@ -990,6 +1050,9 @@ final class AppModel: ObservableObject {
     workspace = nil
     changes = nil
     changesKey = nil
+    files = nil
+    filesKey = nil
+    preview = nil
     leadRole = nil
     executionMembers = [:]
     taskCrew = nil
@@ -1344,6 +1407,7 @@ final class AppModel: ObservableObject {
     homeRefresh.needed = false
     storageRefresh.needed = false
     changesRefresh.needed = false
+    filesRefresh.needed = false
     executionRefresh.needed = false
     native.call(NativeRequests.Shutdown()) { [weak self] result in
       switch result {
@@ -1443,4 +1507,23 @@ private struct RefreshRead {
 }
 private extension Result {
   var isSuccess: Bool { if case .success = self { return true }; return false }
+}
+
+// What the Files tab shows for one file.
+enum FilePreview: Equatable {
+  case loading(path: [UInt8], name: String)
+  case loaded(WorkspaceFileContent)
+  case failed(path: [UInt8], name: String, message: String)
+  var path: [UInt8] {
+    switch self {
+    case .loading(let path, _), .failed(let path, _, _): return path
+    case .loaded(let content): return content.path
+    }
+  }
+  var name: String {
+    switch self {
+    case .loading(_, let name), .failed(_, let name, _): return name
+    case .loaded(let content): return content.display_path
+    }
+  }
 }
