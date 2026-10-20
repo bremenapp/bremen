@@ -75,6 +75,7 @@ struct TaskPane: View {
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
+  @State private var forward = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -102,10 +103,21 @@ struct TaskPane: View {
       }
       // The trailing inset matches the conversation's bar, so the B stays put.
       .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
-      switch tab {
-      case .changes: ChangesPane(changes: model.changes)
-      case .checks: ChecksPane(checks: facts.checks)
+      // A tab to the right brings its content in from the right.
+      ZStack(alignment: .top) {
+        Group {
+          switch tab {
+          case .changes: ChangesPane(changes: model.changes)
+          case .checks: ChecksPane(checks: facts.checks)
+          }
+        }
+        .id(tab)
+        .transition(
+          reduceMotion
+            ? .identity
+            : .asymmetric(insertion: .offset(x: forward ? 16 : -16).combined(with: .opacity), removal: .opacity))
       }
+      .frame(maxHeight: .infinity, alignment: .top)
     }
     .frame(width: ReviewPane.clamp(width))
     .frame(maxHeight: .infinity, alignment: .top)
@@ -139,6 +151,8 @@ struct TaskPane: View {
   ) -> some View {
     let on = tab == value
     return Button {
+      let order = PaneTab.allCases
+      forward = (order.firstIndex(of: value) ?? 0) > (order.firstIndex(of: tab) ?? 0)
       withAnimation(reduceMotion ? nil : Motion.spring) { tab = value }
     } label: {
       HStack(spacing: 5) {
