@@ -1040,12 +1040,11 @@ struct TaskHeader: View {
         }
         .help("Open PR on GitHub")
       }
+      // Open, the panel's header holds the B in the same window corner.
       if !paneOpen {
-        ReviewLauncher(facts: ReviewFacts(model)) {
+        PaneDoor(failed: ReviewFacts(model).failed > 0, open: false) {
           withAnimation(Motion.ease) { paneOpen = true }
         }
-        // Its capsule flies on as the panel's selected tab; only the content fades.
-        .transition(.opacity)
       }
     }
   }

@@ -87,7 +87,7 @@ struct NewTaskScreen: View {
       ScreenBar()
       Spacer(minLength: 24)
       VStack(spacing: 14) {
-        AssemblingMark().padding(.bottom, 4)
+        AssemblingMark().flight(PaneDoor.flight).padding(.bottom, 4)
         Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
           .kerning(-0.5)
         projectChip
@@ -345,6 +345,10 @@ private struct CreationThread: View {
             Text(model.projectName(model.project)).font(Typeface.text(12.5))
               .foregroundStyle(Palette.fog).lineLimit(1)
           }
+          Spacer(minLength: 8)
+          // The B lands where the task's panel button will be.
+          BremenMark().fill(BremenMark.brass).frame(width: 20, height: 20).flight(PaneDoor.flight)
+            .frame(width: 28, height: 28).accessibilityHidden(true)
         }
         VStack(alignment: .leading, spacing: 16) {
           Spacer(minLength: 0)

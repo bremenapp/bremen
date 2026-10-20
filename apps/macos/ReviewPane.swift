@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-// The review panel on the right: what changed and what the checks said. A black pill on the toolbar opens it; once open, the same
-// slots are the panel's tabs, so there is one control for both.
+// The review panel on the right: what changed and what the checks said. The
+// B at the conversation's top right opens it, and tabs across its top pick
+// what it shows.
 
 enum PaneTab: String, CaseIterable { case changes, checks }
 
@@ -13,7 +14,7 @@ enum ReviewPane {
   static func clamp(_ width: Double) -> CGFloat { min(max(CGFloat(width), minWidth), maxWidth) }
 }
 
-// Facts the pill and the panel both read from the task.
+// Facts the B and the panel read from the task.
 @MainActor struct ReviewFacts {
   let files: [FileChange]
   let checks: [TimelineCheck]
@@ -33,43 +34,40 @@ enum ReviewPane {
   var failed: Int { checks.filter { $0.state == .failed }.count }
 }
 
-// The toolbar's way into the panel while it is closed: the diff total and a
-// red dot for a failed check, on the same black as Sitta's send button.
-struct ReviewLauncher: View {
-  static let flight = "review-tab"
-  let facts: ReviewFacts
-  let open: () -> Void
+// The Bremen B in the window's top right corner opens and closes the panel:
+// at the conversation's top right while the panel is closed, at the end of
+// the panel's header while it is open, so it does not move. It shows a red
+// dot while a check has failed and the panel is closed. It is the B that sat
+// in the middle of the new task screen; sending the first request carries it
+// here.
+struct PaneDoor: View {
+  static let flight = "pane-door"
+  let failed: Bool
+  let open: Bool
+  let toggle: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    Button(action: open) {
-      HStack(spacing: 6) {
-        if facts.failed > 0 {
-          Circle().fill(Palette.red).frame(width: 6, height: 6)
-            .transition(.scale(scale: 0.2).combined(with: .opacity))
+    Button(action: toggle) {
+      BremenMark().fill(BremenMark.brass).frame(width: 20, height: 20).flight(Self.flight)
+        .overlay(alignment: .topTrailing) {
+          if failed {
+            Circle().fill(Palette.red).frame(width: 6, height: 6)
+              .overlay(Circle().strokeBorder(Palette.sheet, lineWidth: 1.5).padding(-1.5))
+              .offset(x: 1, y: 1)
+              .transition(.scale(scale: 0.2).combined(with: .opacity))
+          }
         }
-        if !facts.files.isEmpty {
-          Text("+\(facts.added)")
-          Text("−\(facts.deleted)")
-        }
-        Image(systemName: "sidebar.right").font(.system(size: 12))
-      }
-      .font(Typeface.text(11.5, .medium)).monospacedDigit().lineLimit(1).fixedSize()
-      .foregroundStyle(Palette.onBrand)
-      .padding(.horizontal, 10).frame(height: 28)
-      .background(Capsule().fill(Palette.brand).flight(ReviewLauncher.flight))
-      .animation(reduceMotion ? nil : Motion.spring, value: facts.failed > 0)
-      .contentShape(Capsule())
+        .frame(width: 28, height: 28).contentShape(Rectangle())
     }
-    .buttonStyle(.tactile(.solid, radius: 14))
-    .help("Review panel, ⌥⌘0")
-    .accessibilityLabel(
-      facts.files.isEmpty
-        ? "Open review panel"
-        : "Open review panel, \(facts.files.count) changed files, \(facts.added) lines added, \(facts.deleted) removed")
+    .buttonStyle(.tactile(.ghost, radius: 7))
+    .animation(reduceMotion ? nil : Motion.spring, value: failed)
+    .tip(open ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0")
+    .accessibilityLabel(open ? "Hide Panel" : failed ? "Show Panel, a check failed" : "Show Panel")
   }
 }
 
 struct TaskPane: View {
+  static let tabFlight = "pane-tab"
   @ObservedObject var model: AppModel
   @Binding var tab: PaneTab
   @Binding var width: Double
@@ -77,6 +75,7 @@ struct TaskPane: View {
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
+  @State private var forward = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -100,12 +99,25 @@ struct TaskPane: View {
           .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
           .help("Full diff").accessibilityLabel("Full diff")
         }
+        PaneDoor(failed: false, open: true, toggle: close)
       }
-      .padding(.horizontal, 10).frame(height: Toolbar.height)
-      switch tab {
-      case .changes: ChangesPane(changes: model.changes)
-      case .checks: ChecksPane(checks: facts.checks)
+      // The trailing inset matches the conversation's bar, so the B stays put.
+      .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
+      // A tab to the right brings its content in from the right.
+      ZStack(alignment: .top) {
+        Group {
+          switch tab {
+          case .changes: ChangesPane(changes: model.changes)
+          case .checks: ChecksPane(checks: facts.checks)
+          }
+        }
+        .id(tab)
+        .transition(
+          reduceMotion
+            ? .identity
+            : .asymmetric(insertion: .offset(x: forward ? 16 : -16).combined(with: .opacity), removal: .opacity))
       }
+      .frame(maxHeight: .infinity, alignment: .top)
     }
     .frame(width: ReviewPane.clamp(width))
     .frame(maxHeight: .infinity, alignment: .top)
@@ -133,13 +145,15 @@ struct TaskPane: View {
       .accessibilityHidden(true)
   }
 
-  // The tab that is showing closes the panel when pressed again.
+  // The selected tab's capsule slides to the tab that is picked.
   private func slot<Badge: View>(
     _ value: PaneTab, _ title: String, @ViewBuilder badge: () -> Badge
   ) -> some View {
     let on = tab == value
     return Button {
-      if on { close() } else { tab = value }
+      let order = PaneTab.allCases
+      forward = (order.firstIndex(of: value) ?? 0) > (order.firstIndex(of: tab) ?? 0)
+      withAnimation(reduceMotion ? nil : Motion.spring) { tab = value }
     } label: {
       HStack(spacing: 5) {
         Text(title).font(Typeface.text(12.5, on ? .medium : .regular))
@@ -147,7 +161,7 @@ struct TaskPane: View {
       }
       .foregroundStyle(on ? Palette.onBrand : Palette.fog)
       .padding(.horizontal, 10).frame(height: 28)
-      .background { if on { Capsule().fill(Palette.brand).flight(ReviewLauncher.flight) } }
+      .background { if on { Capsule().fill(Palette.brand).flight(TaskPane.tabFlight) } }
       .contentShape(Capsule())
       .opacity(on || settled ? 1 : 0)
       .animation(
