@@ -198,3 +198,63 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod persistent_tests {
+    use super::*;
+    use crate::antigravity::isolation::Profile;
+
+    #[test]
+    fn reopening_refreshes_inheritance_without_touching_provider_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path().canonicalize()?;
+        let root = dir.join("profile");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join("config/rules"))?;
+        fs::create_dir_all(home.join("antigravity-cli"))?;
+        fs::write(home.join("config/rules/removed.md"), "old rule")?;
+        fs::write(home.join("AGENTS.md"), "old instructions")?;
+        fs::write(home.join("config/hooks.json"), r#"{"old-hook":{}}"#)?;
+        let first = Profile::persistent(Path::new("/bin/sh"), false, root.clone(), false)?;
+        inherit_from(&root, &home, false, Some("first role"))?;
+        // Any future CLI layout survives, including unknown companions/artifacts.
+        fs::create_dir_all(root.join("future-cli-format/child"))?;
+        let data = root.join("future-cli-format/child/data");
+        fs::write(&data, "opaque state")?;
+        drop(first);
+        fs::remove_file(home.join("config/rules/removed.md"))?;
+        fs::remove_file(home.join("AGENTS.md"))?;
+        fs::write(home.join("config/rules/added.md"), "new rule")?;
+        fs::write(home.join("config/hooks.json"), r#"{"new-hook":{}}"#)?;
+        let settings = json!({"permissions":{"allow":["read_file(*)"]},"useG1Credits":false});
+        fs::write(
+            home.join("antigravity-cli/settings.json"),
+            settings.to_string(),
+        )?;
+        let _second = Profile::persistent(Path::new("/bin/sh"), true, root.clone(), true)?;
+        let hooks = inherit_from(&root, &home, true, Some("second role"))?;
+        assert!(hooks.get("new-hook").is_some() && hooks.get("old-hook").is_none());
+        assert!(!root.join("AGENTS.md").try_exists()?);
+        assert!(fs::symlink_metadata(root.join("config/rules/removed.md")).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("config/rules/added.md"))?,
+            "new rule"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("config/rules").join(RULE_FILE))?,
+            "second role"
+        );
+        let inherited: Value =
+            serde_json::from_slice(&fs::read(root.join("antigravity-cli/settings.json"))?)?;
+        assert_eq!(inherited["useG1Credits"], true);
+        assert_eq!(inherited["permissions"], settings["permissions"]);
+        assert_eq!(fs::read_to_string(data)?, "opaque state");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(
+                home.join("antigravity-cli/settings.json")
+            )?)?,
+            settings
+        );
+        Ok(())
+    }
+}

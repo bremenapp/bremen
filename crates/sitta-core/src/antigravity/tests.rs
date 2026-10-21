@@ -400,10 +400,10 @@ impl SessionFixture {
             fully_idle: false,
             settled_turn: None,
             deferred_turns: Vec::new(),
-            session_digest: None,
+            profile_id: None,
+            session_ready: false,
             session_workspace: None,
             conversation_usage: None,
-            transcript_step: None,
             last_tool_step: None,
             resumed: false,
         };
@@ -420,7 +420,6 @@ impl SessionFixture {
             state,
             session_instruction_bytes: 0,
             events: VecDeque::new(),
-            transcript: transcript::Transcript::default(),
             native: native::NativeState::new(bridge::Bridge::bind(&socket).unwrap()),
             usage_baseline: None,
         };
@@ -716,76 +715,6 @@ fn an_unsupported_window_without_reset_blocks_only_its_read() {
     q.authorize(&assignment(), &policy(&assignment()), 2000)
         .unwrap();
 }
-#[test]
-fn transcript_thinking_is_saved_before_turn_end_without_affecting_execution() {
-    for valid in [true, false] {
-        let mut p = SessionFixture::new();
-        let path = p.session.profile.root.join(
-            "antigravity-cli/brain/fixture-session/.system_generated/logs/transcript_full.jsonl",
-        );
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let data = if valid {
-            concat!(
-                "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\"}\n",
-                "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"thinking\":\"검증할 조건을 정리합니다.\",\"content\":\"hidden control\"}\n"
-            )
-        } else {
-            "invalid display log\n"
-        };
-        fs::write(path, data).unwrap();
-        p.store.begin_timeline_turn(p.task.id).unwrap();
-        p.stop_hook();
-        p.session
-            .handle(&mut p.store, SessionFixture::result(1, true))
-            .unwrap();
-        let attempt = p.store.attempt(p.session.state.attempt_id).unwrap();
-        let mut thinking = 0;
-        let mut ended = false;
-        while let Some(event) = p.session.events.pop_front() {
-            p.store
-                .capture_activity(&crate::orchestration::Activity::Provider {
-                    attempt: &attempt,
-                    event: crate::orchestration::ProviderEvent::Antigravity(&event),
-                })
-                .unwrap();
-            match event {
-                AntigravityEvent::Content(content) => {
-                    assert!(!ended);
-                    assert_eq!(content.kind, crate::content::ContentKind::Thinking);
-                    thinking += 1;
-                }
-                AntigravityEvent::Turn { status, .. } => {
-                    assert_eq!(status, TurnStatus::Completed);
-                    ended = true;
-                }
-                _ => {}
-            }
-        }
-        assert!(ended);
-        assert_eq!(thinking, usize::from(valid));
-        p.store.end_timeline_turn(p.task.id).unwrap();
-        let page = p.store.timeline(p.task.id, None, 100).unwrap();
-        assert_eq!(
-            page.entries
-                .iter()
-                .filter(|e| e.text == "검증할 조건을 정리합니다.")
-                .count(),
-            usize::from(valid)
-        );
-        assert!(!serde_json::to_string(&page)
-            .unwrap()
-            .contains("hidden control"));
-        assert!(!p.session.state.protocol_failed);
-        p.confirm();
-        assert!(p.session.close(&mut p.store).unwrap().confirmed());
-        assert!(
-            !p.store.report(p.task.id).unwrap().tokens[0]
-                .tokens
-                .incomplete
-        );
-    }
-}
-
 #[test]
 fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable() {
     for writes in [false, true] {

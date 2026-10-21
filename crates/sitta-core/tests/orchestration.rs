@@ -1,4 +1,6 @@
 #![cfg(target_os = "macos")]
+#[path = "support/antigravity_profile.rs"]
+mod antigravity_profile;
 #[allow(dead_code)]
 mod support;
 #[path = "support/unclassified_process.rs"]
@@ -4092,7 +4094,7 @@ fn antigravity_native_continues_and_resumes_after_host_check_and_database_reopen
     let before =
         antigravity::AntigravityAttempt::saved(&p.store, report.attempts[0].attempt.id)?.unwrap();
     assert_eq!(before.turns_started, 2);
-    assert!(before.session_digest.is_some());
+    assert!(before.session_ready);
     assert_eq!(report.tokens[0].tokens.input_tokens, Some(200));
     assert!(host
         .activity
@@ -4129,8 +4131,9 @@ fn antigravity_native_continues_and_resumes_after_host_check_and_database_reopen
     assert_eq!(fs::read_to_string(p.workspace.join("api.py"))?, GOOD);
     assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?.len(), 2);
     let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(
-        p.db.with_file_name("tasks.sqlite.gemini")
-            .join(format!("{}.db", after.session_id)),
+        p.antigravity_profile(&after)
+            .join("peer-storage")
+            .join(format!("{}.json", after.session_id)),
     )?)?;
     assert_eq!(snapshot["history"][0]["pid"], snapshot["history"][1]["pid"]);
     assert_ne!(snapshot["history"][1]["pid"], snapshot["history"][2]["pid"]);

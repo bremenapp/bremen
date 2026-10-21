@@ -1156,7 +1156,7 @@ fn antigravity_controller_restart_resumes_context_with_platform_permissions_and_
     assert!(p.workspace.join("first-marker").exists());
     let before = p.store.report(p.task.id)?.attempts[0].attempt.id;
     let saved = antigravity::AntigravityAttempt::saved(&p.store, before)?.unwrap();
-    assert!(saved.session_digest.is_some());
+    assert!(saved.session_ready);
     drop(c);
     p.reopen()?;
     fs::write(
@@ -1184,10 +1184,11 @@ fn antigravity_controller_restart_resumes_context_with_platform_permissions_and_
     wait(&c, &p, |s| !s.running)?;
     assert!(!p.workspace.join("second-marker").exists());
     assert_eq!(p.store.attempt(after)?.outcome, Some(Outcome::Cancelled));
-    assert!(antigravity::AntigravityAttempt::saved(&p.store, after)?
-        .unwrap()
-        .session_digest
-        .is_none());
+    assert!(
+        !antigravity::AntigravityAttempt::saved(&p.store, after)?
+            .unwrap()
+            .session_ready
+    );
     assert_eq!(
         p.store.user_messages(p.task.id, 0, 10)?[0].status,
         "cancelled"

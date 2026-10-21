@@ -604,7 +604,7 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     #[test]
-    fn antigravity_cleanup_keeps_sessions_referenced_by_another_task() {
+    fn antigravity_legacy_snapshot_cleanup_keeps_shared_sessions() {
         let (_root, mut store, first) = fixture();
         let second = store.create_task("second", &first.workspace).unwrap();
         let sessions = std::path::PathBuf::from(format!("{}.gemini", store.path.display()));
@@ -618,7 +618,10 @@ mod tests {
                 .db
                 .execute(
                     "INSERT INTO attempts(task_id,data) VALUES(?1,?2)",
-                    params![id, r#"{"assignment":{"model":{"provider":"google"}}}"#],
+                    params![
+                        id,
+                        r#"{"assignment":{"model":{"provider":"google","account":"fixture"}}}"#
+                    ],
                 )
                 .unwrap();
             let attempt = store.db.last_insert_rowid();
@@ -643,6 +646,47 @@ mod tests {
         expire(&store, second.id);
         assert!(store.purge_expired_tasks().unwrap().is_empty());
         assert!(!sessions.join("shared.db").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn antigravity_cleanup_removes_only_the_expired_tasks_profiles() {
+        use sha2::{Digest, Sha256};
+        let (_root, mut store, first) = fixture();
+        let second = store.create_task("second", &first.workspace).unwrap();
+        let storage = std::path::PathBuf::from(format!("{}.gemini", store.path.display()));
+        let account = storage.join(format!("{:x}", Sha256::digest(b"fixture")));
+        for task in [&first, &second] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO attempts(task_id,data) VALUES(?1,?2)",
+                    params![
+                        task.id,
+                        r#"{"assignment":{"model":{"provider":"google","account":"fixture"}}}"#
+                    ],
+                )
+                .unwrap();
+            let profile = account.join(task.id.to_string()).join("profile");
+            fs::create_dir_all(profile.join("arbitrary-provider-layout/child")).unwrap();
+            fs::write(
+                profile.join("arbitrary-provider-layout/child/data"),
+                "conversation",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&first.workspace, profile.join("user-config")).unwrap();
+        }
+        // An interrupted setup may have no provider state; its data still expires.
+        store.trash_task(first.id).unwrap();
+        expire(&store, first.id);
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
+        assert!(!account.join(first.id.to_string()).exists());
+        assert!(account.join(second.id.to_string()).exists());
+        assert!(first.workspace.join("user.txt").exists());
+        store.trash_task(second.id).unwrap();
+        expire(&store, second.id);
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
+        assert!(!account.join(second.id.to_string()).exists());
     }
 
     #[cfg(target_os = "macos")]
