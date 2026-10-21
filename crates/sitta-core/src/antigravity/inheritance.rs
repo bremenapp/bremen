@@ -48,7 +48,7 @@ fn inherit_from(
                     let rule = rule?;
                     ensure!(
                         rule.file_name() != RULE_FILE,
-                        "A user rule file conflicts with Sitta's task rule name"
+                        "A user rule file conflicts with Bremen's task rule name"
                     );
                     std::os::unix::fs::symlink(rule.path(), target.join(rule.file_name()))?;
                 }
@@ -194,7 +194,7 @@ mod tests {
         assert!(inherit_from(&root, &home, false, Some("task rules"))
             .unwrap_err()
             .to_string()
-            .contains("conflicts with Sitta's task rule name"));
+            .contains("conflicts with Bremen's task rule name"));
         Ok(())
     }
 }

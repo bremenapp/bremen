@@ -31,12 +31,12 @@ fn managed_profile(directory: &Path, profile: Option<&Path>) -> Result<()> {
     let root = directory.join("accounts");
     ensure!(
         profile.parent() == Some(root.as_path()),
-        "The account profile is outside Sitta's account directory."
+        "The account profile is outside Bremen's account directory."
     );
     match fs::symlink_metadata(&root) {
         Ok(metadata) => ensure!(
             metadata.file_type().is_dir() && root.canonicalize()? == root,
-            "Sitta's account directory has moved or is a symbolic link."
+            "Bremen's account directory has moved or is a symbolic link."
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),

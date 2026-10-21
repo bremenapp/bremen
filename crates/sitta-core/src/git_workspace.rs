@@ -1274,7 +1274,7 @@ impl Store {
             "--no-checkout",
             "--lock",
             "--reason",
-            "Sitta task",
+            "Bremen task",
         ]);
         add.push(value.directory.as_os_str().to_owned());
         add.push(value.source_head.clone().into());
