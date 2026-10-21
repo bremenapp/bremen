@@ -86,6 +86,44 @@ pub(crate) fn normalize_next_instruction(value: Option<&str>) -> Option<String> 
     (!line.is_empty()).then(|| line.to_owned())
 }
 
+/// A task name: one short line; anything else is dropped, never repaired.
+fn deserialize_title<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let line: String = value
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let line = line.trim();
+    Ok((!line.is_empty()).then(|| line.to_owned()))
+}
+
+/// Lead names the task once; later or worker titles are ignored.
+pub(crate) fn accept_title(
+    db: &rusqlite::Connection,
+    flow: &mut Workflow,
+    attempt_id: i64,
+    title: Option<&str>,
+) -> Result<()> {
+    let Some(title) = title else { return Ok(()) };
+    if flow.title.is_some() {
+        return Ok(());
+    }
+    let owner = crate::store::attempt(db, attempt_id)?;
+    let crew = crate::limits::effective_execution(db, flow.task_id)?;
+    if crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()) {
+        flow.title = Some(title.to_owned());
+    }
+    Ok(())
+}
+
 fn deserialize_next_instruction<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -162,6 +200,9 @@ pub struct DecisionData<R> {
     /// URL backed by a completed native command returning PR JSON, never prose alone.
     #[serde(default, deserialize_with = "deserialize_pull_request")]
     pub pull_request: Option<String>,
+    /// Lead's short name for the task, taken from its first decision that has one.
+    #[serde(default, deserialize_with = "deserialize_title")]
+    pub title: Option<String>,
     #[serde(default)]
     pub plan: Option<TaskPlan>,
     #[serde(default)]
@@ -236,6 +277,9 @@ pub struct Workflow {
     pub last_response: Option<String>,
     #[serde(default)]
     pub next_instruction: Option<String>,
+    /// The task's name from Lead; listings show the request until it is set.
+    #[serde(default)]
+    pub title: Option<String>,
     /// Highest message retained in an accepted decision's saved progress.
     /// Missing on older workflows means consumption is not yet confirmed.
     #[serde(default)]
@@ -585,6 +629,7 @@ impl DecisionData<IncomingRequest> {
             response: self.response,
             next_instruction: self.next_instruction,
             pull_request: self.pull_request,
+            title: self.title,
             plan: self.plan,
             contribution: self.contribution,
             progress: self.progress,
@@ -1684,7 +1729,7 @@ fn prompt(
         "purpose":request.purpose,"instructions":request.instructions,"reason":request.reason,"note_refs":request.note_refs});
     let mut context = json!({"shared_notes":shared_notes,"handoff":handoff, "execution":execution,
         "user_messages":user_messages, "previous_response":flow.last_response,
-        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"pull_request":flow.pull_request,"feedback":flow.feedback, "last_command":last_command,
+        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"task_title":flow.title,"pull_request":flow.pull_request,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
     // Only a start that missed the remote needs context: the model decides

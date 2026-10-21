@@ -146,6 +146,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
         next_instruction: None,
         notes: vec![],
         pull_request: None,
+        title: None,
         response: Some("로컬 앱 실행 확인".into()),
         plan,
         contribution: Some(Assessment {

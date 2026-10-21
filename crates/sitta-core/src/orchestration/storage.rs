@@ -303,6 +303,7 @@ impl Store {
             decision_repair: None,
             completed_followup: None,
             pull_request: None,
+            title: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -540,6 +541,7 @@ impl Store {
             decision.pull_request.as_deref(),
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
+        super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.next_instruction = super::conversation::suggestion(&crew, &next, &decision);
         next.action = decision.action.clone();
@@ -701,6 +703,7 @@ impl Store {
             decision.pull_request.as_deref(),
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
+        super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;

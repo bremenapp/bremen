@@ -40,6 +40,8 @@ pub struct TaskStatus {
 pub struct TaskListItem {
     pub id: i64,
     pub request: String,
+    /// Lead's name for the task; None until Lead's first decision sets it.
+    pub title: Option<String>,
     pub workspace: std::path::PathBuf,
     pub project: std::path::PathBuf,
     pub state: TaskState,
@@ -62,6 +64,7 @@ pub struct TaskOverview {
 pub struct TaskNotificationState {
     pub id: i64,
     pub request: String,
+    pub title: Option<String>,
     /// Only actionable/terminal alert states; other states are null baselines.
     pub status: Option<TaskStatus>,
 }
@@ -226,7 +229,8 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180),
-            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request),?1)>0 END
+            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
+            json_extract(o.data,'$.title')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
         let rows = scan.query_map([query], |r| {
@@ -248,13 +252,14 @@ impl TaskRuntime {
                 },
                 r.get::<_, String>(12)?,
                 r.get::<_, bool>(13)?,
+                r.get::<_, Option<String>>(14)?,
             ))
         })?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved, request, matches) = row?;
+            let (id, state, mut saved, request, matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
             response_needed += usize::from(
@@ -267,6 +272,7 @@ impl TaskRuntime {
             notification_tasks.push(TaskNotificationState {
                 id,
                 request,
+                title: title.clone(),
                 status: status
                     .as_ref()
                     .filter(|status| {
@@ -300,6 +306,7 @@ impl TaskRuntime {
             tasks.push(TaskListItem {
                 id,
                 request: task.request.chars().take(180).collect(),
+                title,
                 workspace: task.workspace,
                 project: location.project,
                 state: task.state,
