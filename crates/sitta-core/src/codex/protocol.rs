@@ -71,11 +71,7 @@ impl CodexQuota {
             }) else {
                 return false;
             };
-            let ceiling = if limit.continue_until_reset == Some(observation.resets_ms) {
-                100.0
-            } else {
-                limit.max_percent
-            };
+            let ceiling = limit.ceiling(observation.resets_ms);
             if observation.used_percent >= ceiling {
                 return false;
             }
