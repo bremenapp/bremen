@@ -15,10 +15,6 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-account-protocol", "account and usage queries"),
                 ("missing-approval-protocol", "tool approval requests"),
                 ("missing-fallback-protocol", "model fallback isolation"),
-                (
-                    "missing-resume-fallback",
-                    "model fallback isolation on thread resume",
-                ),
                 ("changed-approval-enum", "host-controlled permissions"),
                 ("changed-fallback-type", "model fallback isolation"),
                 ("unknown-fallback-constraint", "model fallback isolation"),

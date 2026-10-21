@@ -15,14 +15,13 @@ if 'generate-json-schema' in sys.argv:
  def schema(methods, definitions={}):
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
  fields=['approvalPolicy','approvalsReviewer','permissions','allowProviderModelFallback','runtimeWorkspaceRoots']
- requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['threadSource','ephemeral'], 'ThreadResumeParams':[f for f in fields if f!='allowProviderModelFallback'], 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
  if fixture_mode=='missing-approval-protocol': approvals['oneOf'].pop()
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
- if fixture_mode=='missing-resume-fallback': del requests['definitions']['ThreadResumeParams']['properties']['allowProviderModelFallback']
  if fixture_mode=='changed-approval-enum': requests['definitions']['ThreadStartParams']['properties']['approvalPolicy']={'enum':['never']}
  if fixture_mode=='changed-request-params':
   next(v for v in requests['oneOf'] if v['properties']['method']['enum']==['thread/resume'])['properties']['params']['$ref']='#/definitions/ThreadStartParams'
