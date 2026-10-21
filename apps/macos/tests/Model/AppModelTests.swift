@@ -899,12 +899,6 @@ private func checkChangeRefresh() async throws {
   precondition(!native.pending.contains { $0.request["op"].text == "poll" })
   native.reply("action", view("one"))
   native.reply("poll", view("one"))
-  model.browsingHistory = true
-  native.changeHandler?(.task)
-  try await Task.sleep(nanoseconds: 200_000_000)
-  precondition(native.request("poll")["state_only"].flag)
-  native.reply("poll", view("one", report: fixtureUsage(20)))
-  precondition(model.report?.tokens.first?.tokens.input_tokens == 20)
   model.poll()
   model.detached()
   precondition(native.changeHandler != nil)
@@ -1111,11 +1105,10 @@ private func checkAuxiliaryReadRecovery() async throws {
   try await Task.sleep(for: .milliseconds(200))
   precondition(native.count("task_execution") == 0 && native.count("diff") == 0)
 
-  // Historical browsing only polls State, so it cannot recreate lost auxiliary
-  // reads through applyView after a cancelled quit check.
+  // A cancelled quit check reads the view again, which recreates the lost
+  // auxiliary reads.
   model.openTask(2)
   native.reply("open_task", view("history-auxiliary"))
-  model.browsingHistory = true
   precondition(native.count("task_execution") == 1 && native.count("diff") == 1)
   model.checkShutdown { result in
     guard case .success(let state) = result else { preconditionFailure() }
@@ -1127,7 +1120,6 @@ private func checkAuxiliaryReadRecovery() async throws {
   native.reply("shutdown_status", fixtureShutdownStatus(running: 1))
   model.cancelShutdownCheck()
   try await waitForRequest(native, "poll")
-  precondition(native.request("poll")["state_only"].flag)
   native.reply("poll", view("history-auxiliary"))
   try await waitForRequest(native, "task_execution")
   try await waitForRequest(native, "diff")
@@ -1135,7 +1127,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   precondition(native.request("diff")["task_id"] == .integer(2))
   native.reply("task_execution", execution)
   native.reply("diff", diff)
-  precondition(model.browsingHistory && model.taskCrew?.name == "Recovered crew")
+  precondition(model.taskCrew?.name == "Recovered crew")
   precondition(model.changes?.files.first?.display_path == "a")
   precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 2)
   stopFixture(model, native)
@@ -1293,18 +1285,19 @@ private func checkHistoryBoundary() {
   native.reply("open", fixtureHome())
   model.openTask(1)
   native.reply("open_task", view("one"))
+  // Earlier pages join above what is shown; the latest rows stay.
   let entries = (501...600).map { fixtureEntry($0) }
   model.history(before: 601)
   native.reply("history", fixturePage(entries, seq: 600, hasMore: true))
-  precondition(model.events.count == 100 && model.historyHasPrevious && model.historyHasMore)
+  precondition(model.events.count == 100 && model.historyHasPrevious && model.firstSequence == 501)
   model.history(before: 501)
-  native.reply("history", fixturePage(seq: 500, omitted: 500))
-  // An old retention gap must not erase the current page or its forward boundary.
-  precondition(model.events.count == 100 && model.firstSequence == 501 && model.lastSequence == 600)
-  precondition(!model.historyHasPrevious && model.historyHasMore)
-  model.history(before: 701)
-  native.reply("history", fixturePage([fixtureEntry(700, text: "latest")], seq: 700))
-  precondition(model.lastSequence == 700 && !model.historyHasMore && model.historyHasPrevious)
+  native.reply("history", fixturePage((401...500).map { fixtureEntry($0) }, seq: 500, hasMore: true))
+  precondition(model.events.count == 200 && model.firstSequence == 401)
+  precondition(model.events.first?.lastSequence == 401 && model.events.last?.lastSequence == 600)
+  // The start of the history ends the scroll.
+  model.history(before: 401)
+  native.reply("history", fixturePage(seq: 400, omitted: 400))
+  precondition(model.events.count == 200 && !model.historyHasPrevious)
   model.detached()
   native.reply("detach", .object(["detached": .bool(true)]))
 }
@@ -1574,14 +1567,6 @@ private func checkReportRevisions() {
   initial["report"] = .null
   native.reply("poll", .object(initial))
   precondition(model.report?.tokens.first?.tokens.input_tokens == 10)
-  model.browsingHistory = true
-  model.poll()
-  precondition(native.request("poll")["report_revision"].int == 7)
-  precondition(native.request("poll")["state_only"].flag)
-  initial["report"] = fixtureUsage(20)
-  initial["report_revision"] = .integer(8)
-  native.reply("poll", .object(initial))
-  precondition(model.report?.tokens.first?.tokens.input_tokens == 20)
   model.openTask(2)
   precondition(model.report == nil)
   native.reply("open_task", view("two"))

@@ -1046,10 +1046,6 @@ struct TaskHeader: View {
         titleText.truncationMode(.tail)
       }
       Menu {
-        if model.browsingHistory, let id = model.selected {
-          Button("Jump to latest") { model.openTask(id) }
-        }
-        Divider()
         Button("Move to Trash…", role: .destructive, action: moveToTrash)
       } label: {
         Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)

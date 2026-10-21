@@ -23,8 +23,12 @@ struct TrunkView: View {
   var column: CGFloat = 720
   // Loads the page before the first one shown; nil once the start is shown.
   var earlier: (() -> Void)? = nil
+  // The first sequence shown; it moves when an earlier page joins.
+  var earliest: Int64 = 0
   static func column(for width: CGFloat) -> CGFloat { min(1100, max(480, width - 64)) }
   @State private var toggled: Set<String> = []
+  // The top of the thread is in or near view, so earlier history should load.
+  @State private var nearTop = false
   // Items already shown when the task opened, including history pages that
   // arrive just after it. Only items added later animate in.
   @State private var known: Set<String> = []
@@ -43,12 +47,14 @@ struct TrunkView: View {
     let lastUser = items.last { if case .user = $0 { true } else { false } }?.id
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        // Long tasks open on their latest page; the start is a click away.
+        // Long tasks open on their latest page; scrolling near the top loads
+        // the page before it, which joins above what is shown.
         if let earlier {
-          Button(action: earlier) {
-            Label("Show earlier", systemImage: "arrow.up").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
-          }.buttonStyle(.tactile(.ghost, radius: 7))
+          ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
+            .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY > -240 } action: { near in
+              nearTop = near
+              if near { earlier() }
+            }
         }
         ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
         if !rest.isEmpty {
@@ -67,6 +73,8 @@ struct TrunkView: View {
     }
     .defaultScrollAnchor(.bottom)
     .background(Palette.sheet)
+    // A page that arrives while the top is still in view asks for the next.
+    .onChange(of: earliest) { _, _ in if nearTop { earlier?() } }
     .onChange(of: items.map(\.id), initial: true) { _, ids in
       guard !ids.isEmpty else { return }
       let now = Date()
