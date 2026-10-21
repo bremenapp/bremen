@@ -245,7 +245,8 @@ private struct AccountRow: View {
     if let recovery = model.cliRecoveries[client.provider], recovery.account == client.account { return recovery }
     if let health, health.status != .tested { return health.recovery }
     if let progress = model.home?.cli_update, progress.recovery.provider == client.provider,
-      progress.recovery.account == client.account, progress.recovery.profile == client.profile { return progress.recovery }
+      progress.recovery.account == client.account, progress.recovery.profile == client.profile,
+      progress.recovery.executable == client.executable { return progress.recovery }
     return nil
   }
 

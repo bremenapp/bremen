@@ -430,7 +430,10 @@ impl TaskController {
         );
         if matches!(
             action,
-            Action::Run { .. } | Action::Message { .. } | Action::Answer { .. }
+            Action::Run { .. }
+                | Action::Message { .. }
+                | Action::Answer { .. }
+                | Action::AnswerLimit { .. }
         ) {
             if let Some(provider) = *self
                 .config
@@ -438,6 +441,15 @@ impl TaskController {
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
             {
+                let limit_choice = match &action {
+                    Action::AnswerLimit { choice, .. } => Some(choice.clone()),
+                    Action::Answer { answer, .. } => self
+                        .store
+                        .limit_question(self.task_id)?
+                        .map(|question| question.parse(answer))
+                        .transpose()?,
+                    _ => None,
+                };
                 let uses = |model: &ModelId| model.provider == provider.identity().0;
                 let crew_uses = self.store.task(self.task_id)?.crew.is_some()
                     && self
@@ -450,8 +462,13 @@ impl TaskController {
                 let workflow_uses = self.store.workflow(self.task_id)?.is_some_and(|flow|
                     uses(&flow.source.model)
                     || matches!(&flow.action, flow::Action::Model { request } if uses(&request.model)));
+                let switches_to_updating = matches!(
+                    &limit_choice,
+                    Some(LimitChoice::Switch { model, .. }) if uses(model)
+                );
                 ensure!(
-                    !crew_uses && !workflow_uses,
+                    matches!(limit_choice, Some(LimitChoice::Stop))
+                        || (!crew_uses && !workflow_uses && !switches_to_updating),
                     "Wait for the CLI update and reconnection to finish."
                 );
             }

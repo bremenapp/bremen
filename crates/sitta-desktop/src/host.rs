@@ -1196,6 +1196,7 @@ impl AppHost {
         let Some(result) = self.connection.take_finished() else {
             return;
         };
+        let required_error = result.as_ref().err().map(ToString::to_string);
         let mut connected_account = None;
         let mut version = None;
         let mut compatibility = None;
@@ -1234,7 +1235,7 @@ impl AppHost {
         }
         self.connection
             .finish(&result, version, compatibility, model_catalog);
-        self.record_cli_connection(&result);
+        self.record_cli_connection(required_error);
         self.cli_update.reconnected(&result);
         if !self.cli_update.busy() {
             let _ = self.runtime.set_cli_updating(None);

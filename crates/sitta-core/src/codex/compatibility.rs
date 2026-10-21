@@ -298,9 +298,8 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
             json!(false),
         ),
     )?;
-    // Resume uses StartThreadOptions::new, whose provider-model fallback is
-    // false; it has no allowProviderModelFallback request member. Require the
-    // explicit overrides and verify the returned model/provider before a turn.
+    // Require explicit resume overrides; the returned model/provider is also
+    // checked before starting a turn.
     require(
         check,
         "explicit model selection on thread resume",

@@ -3,7 +3,7 @@
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use sitta_core::{
-    providers::{Client, CompatibilityError, Provider},
+    providers::{Client, Provider},
     supervisor::{peek_exit, stop_utility_child},
     Store,
 };
@@ -251,16 +251,22 @@ impl Checks {
                             || previous.iter().any(|row| {
                                 row.same_target(&recovery) && row.required_error.is_some()
                             })) {
-                        Store::open(&directory.join("tasks.sqlite"))
-                            .and_then(|mut store| {
-                                client.discover_with_credits(&mut store, &workspace, credits)
-                            })
+                        let mut store = match Store::open(&directory.join("tasks.sqlite")) {
+                            Ok(store) => store,
+                            Err(error) => {
+                                // No connection check ran. Keep the previous
+                                // observation rather than publishing new evidence.
+                                sitta_core::diagnostic!(
+                                    "connection",
+                                    "Could not open local data for the CLI check: {error:#}"
+                                );
+                                continue;
+                            }
+                        };
+                        client
+                            .discover_with_credits(&mut store, &workspace, credits)
                             .err()
-                            .and_then(|error| {
-                                error
-                                    .downcast_ref::<CompatibilityError>()
-                                    .map(ToString::to_string)
-                            })
+                            .map(|error| error.to_string())
                     } else {
                         None
                     };

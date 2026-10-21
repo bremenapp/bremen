@@ -731,7 +731,7 @@ impl CodexAttempt {
             None => rules,
         };
         let mut params = json!({"model":this.assignment.model.model,
-            "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
+            "modelProvider":"openai", "cwd":workspace,
             "developerInstructions":developer_instructions,
             "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
@@ -740,12 +740,9 @@ impl CodexAttempt {
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);
             params["excludeTurns"] = json!(true);
-            // Neither is a resume parameter; Codex resumes without model fallback.
-            let params = params.as_object_mut().unwrap();
-            params.remove("ephemeral");
-            params.remove("allowProviderModelFallback");
             "thread/resume"
         } else {
+            params["ephemeral"] = json!(false);
             params["allowProviderModelFallback"] = json!(false);
             params["environments"] = json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
             if this.state.hidden_thread {

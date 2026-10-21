@@ -39,11 +39,7 @@ impl AppHost {
         {
             return Some("Wait for the CLI check to finish.".into());
         }
-        if self
-            .creation
-            .as_ref()
-            .is_some_and(|c| c.response.is_none() || c.control.snapshot().termination_uncertain)
-        {
+        if self.creation.as_ref().is_some_and(|c| c.response.is_none()) {
             return Some("Wait for workspace creation and stop confirmation.".into());
         }
         self.runtime
@@ -162,7 +158,7 @@ impl AppHost {
         )
     }
 
-    pub(super) fn record_cli_connection(&mut self, result: &Result<()>) {
+    pub(super) fn record_cli_connection(&mut self, required_error: Option<String>) {
         let Some(snapshot) = self.connection.snapshot() else {
             return;
         };
@@ -175,11 +171,6 @@ impl AppHost {
             snapshot.profile,
             snapshot.executable,
         );
-        let required_error = result
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<sitta_core::providers::CompatibilityError>())
-            .map(ToString::to_string);
         self.cli_checks
             .record(Health::new(recovery, snapshot.cli_version, required_error));
     }

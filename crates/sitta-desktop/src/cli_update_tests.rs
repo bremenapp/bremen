@@ -190,6 +190,103 @@ fn cli_health_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<
 }
 
 #[test]
+fn cli_health_preserves_account_mismatch_from_checks_and_reconnection() -> Result<()> {
+    let (p, mut host, executable) = provider_fixture(FixtureProvider::Codex)?;
+    let client = host.settings.runtime.clients[0].clone();
+    p.mode(FixtureProvider::Codex, "version-0.159.0")?;
+    fs::write(
+        executable.parent().unwrap().join("fixture-account"),
+        "different-account",
+    )?;
+    let failed = checked(&mut host)?;
+    let health = &failed["cli_health"][0];
+    assert_eq!(health["cli_version"], "0.159.0");
+    assert_eq!(health["status"], "required_check_failed");
+    assert!(health["required_error"]
+        .as_str()
+        .unwrap()
+        .contains("signed-in account differs"));
+    assert_eq!(health["recovery"]["account"], json!(client.account));
+    assert_eq!(health["recovery"]["command"], "codex update");
+
+    // The explicit connection path records the same plain account-check error.
+    host.cli_checks.rows.clear();
+    host.dispatch(Request::BeginConnection {
+        provider: Provider::Codex,
+        account: client.account.clone(),
+        executable: None,
+        workspace: None,
+        max_percent: 73.,
+        limits: BTreeMap::new(),
+    })?;
+    let rechecked = until(&mut host, |home| home["connection"]["stage"] == "failed")?;
+    assert_eq!(
+        rechecked["cli_health"][0]["status"],
+        "required_check_failed"
+    );
+    assert_eq!(
+        rechecked["cli_health"][0]["required_error"],
+        rechecked["connection"]["error"]
+    );
+    assert_eq!(
+        rechecked["cli_health"][0]["recovery"]["account"],
+        json!(client.account)
+    );
+    assert_eq!(host.settings.runtime.clients[0].account, client.account);
+    assert_eq!(
+        host.settings.runtime.clients[0].cli_version,
+        client.cli_version
+    );
+    assert!(!executable.parent().unwrap().join("account-turns").exists());
+    Ok(())
+}
+
+#[test]
+fn cli_health_preserves_missing_profile_failure() -> Result<()> {
+    let (p, mut host, _executable) = provider_fixture(FixtureProvider::Codex)?;
+    let profile = p.root.path().join("missing-profile");
+    host.settings.runtime.clients[0].profile = Some(profile.clone());
+    host.settings.runtime.clients[0].compatibility = None;
+    let failed = checked(&mut host)?;
+    assert_eq!(failed["cli_health"][0]["status"], "required_check_failed");
+    assert_eq!(
+        failed["cli_health"][0]["required_error"],
+        "The account profile folder was not found"
+    );
+    assert_eq!(
+        failed["cli_health"][0]["recovery"]["profile"],
+        profile.to_str().unwrap()
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_health_keeps_previous_observation_when_local_data_cannot_open() -> Result<()> {
+    let (p, mut host, _executable) = provider_fixture(FixtureProvider::Codex)?;
+    checked(&mut host)?;
+    let previous = host.cli_checks.rows[0].clone();
+    let client = host.settings.runtime.clients[0].clone();
+    p.mode(FixtureProvider::Codex, "version-0.159.0")?;
+    let unavailable = tempfile::tempdir()?;
+    fs::create_dir(unavailable.path().join("tasks.sqlite"))?;
+    let mut checks = crate::cli_updates::Checks::default();
+    checks.record(previous.clone());
+    checks.start(vec![(client, false)], unavailable.path().to_path_buf());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while checks.busy() {
+        checks.finish();
+        ensure!(Instant::now() < deadline, "CLI check did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(checks.rows.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&checks.rows[0])?,
+        serde_json::to_value(previous)?
+    );
+    Ok(())
+}
+
+#[test]
 fn cli_update_failure_rechecks_and_exposes_output_without_replacing_policy() -> Result<()> {
     let (p, mut host, executable) = provider_fixture(FixtureProvider::Codex)?;
     checked(&mut host)?;

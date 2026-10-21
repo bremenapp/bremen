@@ -12,7 +12,7 @@ struct CLIUpdateRow: View {
   private var progress: CLIUpdateProgress? {
     model.home?.cli_update.flatMap {
       $0.recovery.provider == recovery.provider && $0.recovery.account == recovery.account
-        && $0.recovery.profile == recovery.profile ? $0 : nil
+        && $0.recovery.profile == recovery.profile && $0.recovery.executable == recovery.executable ? $0 : nil
     }
   }
   private var blocked: String? { model.home?.cli_updates_blocked?[recovery.provider] }
@@ -21,7 +21,7 @@ struct CLIUpdateRow: View {
     switch health.status {
     case .tested: return nil
     case .updateAvailable: return "An update is available."
-    case .requiredCheckFailed: return "This version failed a required check."
+    case .requiredCheckFailed: return "A required connection check failed."
     case .unverifiedVersion: return "This version has not been tested."
     case .missing: return "The CLI was not found."
     case .versionUnavailable: return "The CLI version could not be read."
@@ -75,7 +75,8 @@ struct CLIUpdateRow: View {
             Text("Showing the last 64 KiB.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
           if progress.stage == .connected || (!progress.running && model.home?.connection?.stage == .connected
-            && model.home?.connection?.provider == recovery.provider && model.home?.connection?.account == recovery.account) {
+            && model.home?.connection?.provider == recovery.provider && model.home?.connection?.account == recovery.account
+            && model.home?.connection?.profile == recovery.profile && model.home?.connection?.executable == recovery.executable) {
             Text("Reconnected.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         }
