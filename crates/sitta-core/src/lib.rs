@@ -34,6 +34,7 @@ pub mod commands;
 pub mod content;
 mod crews;
 pub mod diagnostics;
+pub mod folder_access;
 #[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]

@@ -262,7 +262,9 @@ struct WorkspaceView: View {
               model.open(item, tile: tile)
             }
           VStack(alignment: .leading, spacing: 10) {
-            if let error = model.error { ErrorLine(text: error) { model.error = nil } }
+            if let error = model.error {
+              ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
+            }
             if let notice = model.startNotices[id] {
               ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
             }
@@ -382,12 +384,14 @@ struct WorkspaceView: View {
 private struct ErrorLine: View {
   let text: String
   var tone = Palette.red
+  var opensSettings = false
   let close: () -> Void
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
       Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
       Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+      if opensSettings { FolderAccessButton() }
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
         .buttonStyle(.tactile(.ghost)).help("Close")
     }

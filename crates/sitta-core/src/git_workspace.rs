@@ -273,6 +273,17 @@ fn git_in(
     files: Option<GitFiles<'_>>,
     limit: usize,
 ) -> Result<Capture> {
+    // The user's folders may wait on macOS consent. A Bremen worktree's Git
+    // data lives in the user's repository, so its link target is checked.
+    if matches!(context, GitContext::Managed) {
+        if let Ok(link) = fs::read_to_string(directory.join(".git")) {
+            if let Some(data) = link.strip_prefix("gitdir: ") {
+                crate::folder_access::ensure(Path::new(data.trim()))?;
+            }
+        }
+    } else {
+        crate::folder_access::ensure(directory)?;
+    }
     let mut command = Command::new("/usr/bin/git");
     command
         .env_clear()
@@ -894,6 +905,7 @@ impl Store {
     /// None for a folder that is not a repository root, which can only be used
     /// as the current folder. Nothing in the project is changed.
     pub fn git_source_summary(&self, source: &Path) -> Result<Option<GitSourceSummary>> {
+        crate::folder_access::ensure(source)?;
         let source = source.canonicalize()?;
         ensure!(source.is_dir(), "project folder is missing");
         if !source.join(".git").try_exists()? {

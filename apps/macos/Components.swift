@@ -1097,3 +1097,15 @@ struct MarkdownText: View {
     }
   }
 }
+
+// Privacy & Security › Files & Folders, where macOS grants folder access.
+struct FolderAccessButton: View {
+  var body: some View {
+    Button("Open Settings") {
+      if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+        NSWorkspace.shared.open(url)
+      }
+    }
+    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+  }
+}
