@@ -409,12 +409,17 @@ private struct UsageStrip: View {
       Button { open.toggle() } label: {
         HStack(spacing: 12) {
           ForEach(report.tokens, id: \.provider) { entry in
+            let meters = report.meters(provider: entry.provider)
             HStack(spacing: 5) {
               ProviderMark(provider: entry.provider, size: 6)
-              Text("\(Self.short(entry.tokens.input_tokens)) in ·")
+              Text("\(Self.short(entry.tokens.input_tokens)) in")
                 .rolling(entry.tokens.input_tokens.map(Double.init))
-              Text("\(Self.short(entry.tokens.output_tokens)) out")
+              if let rate = TaskUsageReport.cacheRate(meters) {
+                Text("· \(Int((rate * 100).rounded()))% cached").foregroundStyle(Palette.ink)
+              }
+              Text("· \(Self.short(entry.tokens.output_tokens)) out")
                 .rolling(entry.tokens.output_tokens.map(Double.init))
+              if let cost = TaskUsageReport.cost(meters) { Text("· \(cost.short)") }
               if entry.tokens.incomplete { Text("· partly unreported") }
             }
           }
@@ -462,6 +467,24 @@ private struct UsageRow: View {
         pair("Input", TaskUsageReport.count(row.input))
         pair("Output", TaskUsageReport.count(row.output))
       }
+      // Cache, cost and context at a glance; the lines below keep the detail.
+      HStack(spacing: 14) {
+        if let rate = row.cacheRate { pair("Cached", "\(Int((rate * 100).rounded()))%") }
+        if let cost = row.cost { pair("Cost", cost.short) }
+        if let context = row.context {
+          HStack(spacing: 6) {
+            Text("Context").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            UsageGauge(
+              strands: [.init(value: context * 100, cap: nil, over: context >= 0.9)],
+              tint: Palette.provider(row.id.assigned.provider), cells: 12, height: 5
+            )
+            .frame(width: 60)
+            Text("\(Int((context * 100).rounded()))%").font(Typeface.text(11.5)).monospacedDigit()
+              .foregroundStyle(Palette.black)
+          }
+        }
+      }
+      .padding(.leading, 14)
       Group {
         if let reported = row.id.reportedModel, reported != row.id.assigned.model {
           Text("Assigned \(row.id.assigned.model)")

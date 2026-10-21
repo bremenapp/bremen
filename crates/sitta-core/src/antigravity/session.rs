@@ -241,6 +241,8 @@ mod tests {
             reasoning_output_tokens: Some(20),
             cost: None,
             is_final: false,
+            context_tokens: None,
+            context_window: None,
         };
         let total = Usage {
             input_tokens: Some(350),

@@ -949,6 +949,11 @@ pub(super) fn usage(session: &str, v: &Value) -> Result<Vec<Usage>> {
                     .filter(|n| *n >= 0),
                 cost,
                 is_final: false,
+                context_tokens: None,
+                context_window: m
+                    .get("contextWindow")
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n > 0),
             })
         })
         .collect()

@@ -389,6 +389,8 @@ fn usage(meter: &str, model: &str, input: i64, output: i64) -> Usage {
         reasoning_output_tokens: Some(0),
         cost: None,
         is_final: false,
+        context_tokens: None,
+        context_window: None,
     }
 }
 struct Project {

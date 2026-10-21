@@ -279,6 +279,12 @@ pub struct Usage {
     pub cost: Option<Cost>,
     /// True only when the provider closes this meter with a final report.
     pub is_final: bool,
+    /// The latest request's prompt, cache included, and the model's context
+    /// window, when the provider reports them. Not cumulative.
+    #[serde(default)]
+    pub context_tokens: Option<i64>,
+    #[serde(default)]
+    pub context_window: Option<i64>,
 }
 
 /// How one outer turn's input was composed.

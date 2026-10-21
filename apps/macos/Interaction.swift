@@ -173,3 +173,28 @@ struct DrawnCheck: View {
     }
   }
 }
+
+// A card that opens beside its content while the pointer rests there, and
+// stays while the pointer moves onto it. A click still toggles it.
+private struct HoverCard<Card: View>: ViewModifier {
+  @Binding var shown: Bool
+  @ViewBuilder let card: () -> Card
+  @State private var overAnchor = false
+  @State private var overCard = false
+  func body(content: Content) -> some View {
+    content
+      .onHover { overAnchor = $0 }
+      .task(id: overAnchor || overCard) {
+        let over = overAnchor || overCard
+        try? await Task.sleep(for: .milliseconds(over ? 350 : 250))
+        if !Task.isCancelled { shown = over }
+      }
+      .popover(isPresented: $shown, arrowEdge: .trailing) { card().onHover { overCard = $0 } }
+  }
+}
+
+extension View {
+  func hoverCard<Card: View>(isPresented: Binding<Bool>, @ViewBuilder card: @escaping () -> Card) -> some View {
+    modifier(HoverCard(shown: isPresented, card: card))
+  }
+}

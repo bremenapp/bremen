@@ -655,6 +655,14 @@ pub(super) fn usage(thread: &str, model: &str, value: &Value) -> Result<Usage> {
         reasoning_output_tokens: number("reasoningOutputTokens")?,
         cost: None,
         is_final: false,
+        context_tokens: value
+            .pointer("/last/inputTokens")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0),
+        context_window: value
+            .get("modelContextWindow")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0),
     })
 }
 
@@ -757,4 +765,27 @@ pub(crate) fn native_plan_step(step: &str, status: &str) -> Result<NativePlanSte
         step: step.into(),
         status,
     })
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use serde_json::json;
+
+    #[test]
+    fn usage_keeps_the_latest_prompt_and_the_context_window() {
+        let total = json!({"inputTokens":4130111,"cachedInputTokens":4039296,"outputTokens":12908,"reasoningOutputTokens":4857});
+        let usage = super::usage(
+            "t",
+            "m",
+            &json!({"total":total,"last":{"inputTokens":94505},"modelContextWindow":475000}),
+        )
+        .unwrap();
+        assert_eq!(
+            (usage.context_tokens, usage.context_window),
+            (Some(94505), Some(475000))
+        );
+        assert_eq!(usage.input_tokens, Some(4130111));
+        let bare = super::usage("t", "m", &json!({"total":total,"last":{}})).unwrap();
+        assert_eq!((bare.context_tokens, bare.context_window), (None, None));
+    }
 }

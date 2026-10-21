@@ -401,6 +401,8 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         reasoning_output_tokens: Some(thinking),
         cost: None,
         is_final: false,
+        context_tokens: None,
+        context_window: None,
     }))
 }
 pub use crate::providers::TurnStatus;
