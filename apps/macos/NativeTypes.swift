@@ -1436,6 +1436,12 @@ struct ProviderUsage: Codable, Equatable, Sendable {
     let used_percent: Double?
     let resets_ms: Int64?
     let observed_ms: Int64
+    // The model family the window limits (Claude's Fable weekly allowance);
+    // nil when every model of the account shares it.
+    var scope: String? = nil
+    func applies(to model: String) -> Bool {
+      scope.map { model.localizedCaseInsensitiveContains($0) } ?? true
+    }
   }
   let provider: String
   let account: String

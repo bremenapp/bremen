@@ -883,6 +883,7 @@ fn native_contract_matches_swift() -> Result<()> {
                 used_percent: Some(25.),
                 resets_ms: None,
                 observed_ms: 100,
+                scope: None,
             }],
         }])?,
     );

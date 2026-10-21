@@ -276,7 +276,7 @@ final class AppModel: ObservableObject {
     }) else { return nil }
     return ProviderUsage(
       provider: saved.provider, account: saved.account, plan: saved.plan,
-      windows: saved.windows.filter { $0.product == identity.product })
+      windows: saved.windows.filter { $0.product == identity.product && $0.applies(to: identity.model) })
   }
 
   func open() {

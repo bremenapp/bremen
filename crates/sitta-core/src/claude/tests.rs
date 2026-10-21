@@ -1919,6 +1919,16 @@ fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() 
     assert!(q.unsupported.is_empty());
     q.authorize(&assignment, &policy, at).unwrap();
     let q = parse(&fable_quota_reply(100.));
+    // The screen names the Fable window so it never reads as the shared week.
+    let windows = q.display_windows.as_ref().unwrap();
+    let fable: Vec<_> = windows.iter().filter(|w| w.scope.is_some()).collect();
+    assert_eq!(fable.len(), 1);
+    assert_eq!(fable[0].scope.as_deref(), Some("Fable"));
+    assert_eq!(fable[0].used_percent, Some(100.));
+    assert!(windows
+        .iter()
+        .filter(|w| w.scope.is_none())
+        .all(|w| w.used_percent != Some(100.)));
     assert!(q
         .authorize(&assignment, &policy, at)
         .unwrap_err()

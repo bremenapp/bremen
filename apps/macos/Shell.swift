@@ -710,9 +710,10 @@ struct StatusIcon: View {
 // MARK: Usage
 
 enum UsageWindowLabel {
-  // Short labels everywhere: 5h, 7d.
+  // Short labels everywhere: 5h, 7d, and the model for a model's own window (Fable 7d).
   static func text(_ window: ProviderUsage.Window) -> String {
-    text(minutes: window.duration_minutes, fallback: window.window)
+    let span = text(minutes: window.duration_minutes, fallback: window.window)
+    return window.scope.map { "\($0) \(span)" } ?? span
   }
   static func text(minutes: Int64?, fallback: String) -> String {
     // Claude reports its usage credits as a window without a duration.
@@ -789,9 +790,11 @@ extension AppModel {
     accounts(of: usage.provider).count > 1
       ? accountLabel(provider: usage.provider, account: usage.account) : ProviderName.text(usage.provider)
   }
-  // The window closest to its limit, shown where there is room for one per provider.
+  // The shared window closest to its limit, shown where there is room for one per provider.
   func busiest(_ usage: ProviderUsage) -> (window: ProviderUsage.Window, over: Bool)? {
-    guard let top = usage.windows.max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) })
+    guard
+      let top = usage.windows.filter({ $0.scope == nil })
+        .max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) })
     else { return nil }
     let over = top.used_percent.flatMap { used in
       cap(provider: usage.provider, account: usage.account, window: top.window).map { used >= $0 }
@@ -823,6 +826,23 @@ private struct UsageMeters: View {
           // An old read fades instead of passing for the current value.
           .opacity(UsageAge.stale(top.observed_ms) ? 0.45 : 1)
           .help(UsageAge.text(top.observed_ms))
+        }
+        // A model's own window, such as Fable's weekly allowance, under its provider.
+        ForEach(usage.windows.filter { $0.scope != nil && $0.used_percent != nil }, id: \.window) { window in
+          HStack(spacing: 8) {
+            Color.clear.frame(width: 7, height: 7)
+            Text(window.scope ?? "").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .frame(width: 70, alignment: .leading).lineLimit(1)
+            Meter(value: window.used_percent, cap: nil, over: false).frame(height: 4)
+            HStack(spacing: 3) {
+              Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window))
+              Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(window.used_percent)
+            }
+            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
+            .frame(width: 54, alignment: .trailing)
+          }
+          .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
+          .help(UsageAge.text(window.observed_ms))
         }
       }
     }
