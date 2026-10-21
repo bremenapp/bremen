@@ -257,7 +257,7 @@ private struct BranchView: View {
   private var now: Bool { branch.state == .now }
   // Output is arriving right now: the only time the "now" ring loops.
   private var streaming: Bool {
-    now && branch.blocks.contains { block in
+    now && branch.blocks.steps.contains { block in
       switch block {
       case .prose(_, _, let streaming, _, _), .thinking(_, _, _, let streaming), .output(_, _, let streaming):
         streaming
@@ -485,7 +485,66 @@ private struct BlockList: View {
       CheckBlock(check: check)
     case .notes(_, let lines):
       NoteBlock(lines: lines, onSpine: spine != .none)
+    case .work(let id, let steps):
+      let open = opened.contains(id)
+      VStack(alignment: .leading, spacing: 8) {
+        Button {
+          if open { opened.remove(id) } else { opened.insert(id) }
+        } label: {
+          WorkLine(steps: steps, open: open, live: live && block.id == blocks.last?.id)
+        }.buttonStyle(.tactile)
+        if open {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(steps) { step in AnyView(view(step)) }
+          }
+          .padding(.leading, 14)
+        }
+      }
     }
+  }
+}
+
+// A work stretch folded to one line: what it did in total, and while it is the
+// latest block of a running role, that it is still going.
+private struct WorkLine: View {
+  let steps: [TrunkBlock]
+  let open: Bool
+  let live: Bool
+  private var tally: ToolTally {
+    steps.reduce(into: ToolTally()) { sum, step in
+      guard case .tools(_, let t) = step else { return }
+      sum.records += t.records
+      sum.read += t.read
+      sum.modified += t.modified
+      sum.commands += t.commands
+      sum.failed += t.failed
+      sum.declined += t.declined
+    }
+  }
+  private var seconds: Int {
+    steps.reduce(0) { sum, step in
+      if case .thinking(_, let s, _, _) = step { return sum + (s ?? 0) }
+      return sum
+    }
+  }
+  var body: some View {
+    let tally = tally
+    HStack(spacing: 12) {
+      HStack(spacing: 6) {
+        Chevron(open: open)
+        Text(live ? "Working" : "Worked")
+        if seconds > 0 { Text(Self.duration(seconds)).font(Typeface.text(11.5)).monospacedDigit() }
+      }
+      if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
+      if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
+      if tally.commands > 0 { ToolChip(count: tally.commands, label: "run") }
+      if tally.failed > 0 { ToolChip(count: tally.failed, label: "failed", tone: Palette.red) }
+      if tally.declined > 0 { ToolChip(count: tally.declined, label: "denied", tone: Palette.fog) }
+    }
+    .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
+  }
+  static func duration(_ seconds: Int) -> String {
+    seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
   }
 }
 

@@ -85,15 +85,47 @@ enum TrunkBlock: Equatable, Identifiable {
   case files(id: String, files: [FileTouch])
   case check(TimelineCheck)
   case notes(id: String, lines: [NoteLine])
+  // A stretch of thinking, commands and output with no prose between, as one line.
+  indirect case work(id: String, steps: [TrunkBlock])
 
   var id: String {
     switch self {
     case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
       .modelChange(let id, _), .status(let id, _), .output(let id, _, _), .error(let id, _),
-      .files(let id, _), .notes(let id, _):
+      .files(let id, _), .notes(let id, _), .work(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
     }
+  }
+}
+
+extension [TrunkBlock] {
+  // Every block with work stretches opened up, in order.
+  var steps: [TrunkBlock] {
+    flatMap { block -> [TrunkBlock] in
+      if case .work(_, let steps) = block { return steps }
+      return [block]
+    }
+  }
+  // Two or more steps in a row with no prose between fold into one work line;
+  // a single step stays as it is.
+  var grouped: [TrunkBlock] {
+    var out: [TrunkBlock] = []
+    var run: [TrunkBlock] = []
+    func close() {
+      if run.count > 1 { out.append(.work(id: "work-\(run[0].id)", steps: run)) } else { out += run }
+      run = []
+    }
+    for block in steps {
+      switch block {
+      case .thinking, .tools, .output: run.append(block)
+      default:
+        close()
+        out.append(block)
+      }
+    }
+    close()
+    return out
   }
 }
 
@@ -480,6 +512,7 @@ enum TrunkBuilder {
       }
     }
     flushTools()
+    out = out.grouped
     if ended && !files.isEmpty { out.append(.files(id: "files", files: files)) }
     out += checks.map(TrunkBlock.check)
     return out
