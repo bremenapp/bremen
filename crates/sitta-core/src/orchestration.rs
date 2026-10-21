@@ -93,6 +93,19 @@ fn deserialize_next_instruction<'de, D: serde::Deserializer<'de>>(
     Ok(normalize_next_instruction(value.as_str()))
 }
 
+/// Models often copy the observed PR object; its url is the same link.
+fn deserialize_pull_request<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let url = value.get("url").unwrap_or(&value);
+    match url {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(url) => Ok(Some(url.clone())),
+        _ => Err(serde::de::Error::custom("pull_request must be a PR URL")),
+    }
+}
+
 const POLL: Duration = Duration::from_millis(50);
 
 pub use crate::Purpose;
@@ -147,7 +160,7 @@ pub struct DecisionData<R> {
     #[serde(default, deserialize_with = "deserialize_next_instruction")]
     pub next_instruction: Option<String>,
     /// URL backed by a completed native command returning PR JSON, never prose alone.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_pull_request")]
     pub pull_request: Option<String>,
     #[serde(default)]
     pub plan: Option<TaskPlan>,
