@@ -31,6 +31,18 @@ final class AppModel: ObservableObject {
     var loading = false
   }
   @Published private(set) var older = OlderTasks()
+  // Sidebar search reads every task in the store, not only the loaded pages.
+  struct TaskSearch {
+    var query: String
+    var rows: [TaskRow] = []
+    var chats: Set<Int64> = []
+    var cursor: Int64?
+    var more = false
+    var loading = true
+    // False until the first reply; the loaded tasks stay on screen until then.
+    var answered = false
+  }
+  @Published private(set) var search: TaskSearch?
   @Published var home: HomeReply?
   @Published var cliConnectionErrors: [String: String] = [:]
   @Published var control: ControlSnapshot?
@@ -136,6 +148,43 @@ final class AppModel: ObservableObject {
   func isChat(_ id: Int64?) -> Bool {
     guard let id else { return false }
     return home?.chats.contains { $0.id == id } == true || older.chats.contains(id)
+      || search?.chats.contains(id) == true
+  }
+  // Matches keep their order; rows the Home pages also hold show their fresher status.
+  var searchRows: [TaskRow] {
+    let fresh = Dictionary(taskRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    return (search?.rows ?? []).map { fresh[$0.id] ?? $0 }
+  }
+  func searchTasks(_ query: String) {
+    let query = query.trimmingCharacters(in: .whitespaces)
+    guard !query.isEmpty else {
+      search = nil
+      return
+    }
+    // The previous matches stay on screen until the new ones arrive.
+    if search == nil { search = TaskSearch(query: query) } else { search?.query = query; search?.loading = true }
+    readMatches(query, before: nil)
+  }
+  func loadMoreMatches() {
+    guard let search, search.more, !search.loading else { return }
+    self.search?.loading = true
+    readMatches(search.query, before: search.cursor)
+  }
+  private func readMatches(_ query: String, before: Int64?) {
+    native.call(NativeRequests.SearchTasks(query: query, before: before)) { [weak self] result in
+      // A reply for an earlier query or a closed search is dropped.
+      guard let self, self.search?.query == query else { return }
+      self.search?.loading = false
+      switch result {
+      case .success(let page):
+        if before == nil { self.search = TaskSearch(query: query, loading: false, answered: true) }
+        self.search?.rows += page.tasks + page.chats
+        self.search?.chats.formUnion(page.chats.map(\.id))
+        self.search?.cursor = page.next_before
+        self.search?.more = page.tasks.count + page.chats.count >= Self.homePage
+      case .failure(let failure): self.failed(failure)
+      }
+    }
   }
   // A full page may have more behind it; Home pages hold 50 tasks and chats together.
   var hasOlderTasks: Bool {
@@ -149,6 +198,7 @@ final class AppModel: ObservableObject {
   }
   // Trash and restore change which tasks the loaded pages hold; read them again.
   private func reloadOlderTasks() {
+    if let query = search?.query { searchTasks(query) }
     let pages = older.pages
     guard pages > 0 else { return }
     older = OlderTasks()

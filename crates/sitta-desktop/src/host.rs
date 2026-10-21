@@ -2,7 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sitta_core::{
-    interactive::{self, RuntimeConfig, TaskController, TaskRuntime},
+    interactive::{self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime},
     orchestration::{self as flow, Client, Provider},
     timeline::{TimelineCursor, TimelineReader, TimelineReference},
     *,
@@ -30,6 +30,10 @@ pub(super) enum Request {
         directory: PathBuf,
     },
     Home {
+        before: Option<i64>,
+    },
+    SearchTasks {
+        query: String,
         before: Option<i64>,
     },
     SetNotifications {
@@ -536,13 +540,18 @@ impl AppHost {
             .any(|name| path.starts_with(self.directory.join(name)))
     }
 
-    fn home(&self, before: Option<i64>) -> Result<Value> {
-        let overview = self.runtime.overview(before, 50)?;
-        let next_before = overview.tasks.last().map(|task| task.id);
-        let (chats, tasks): (Vec<_>, Vec<_>) = overview
-            .tasks
+    // Splits a task page into project tasks and chats; the cursor covers both.
+    fn page(&self, page: Vec<TaskListItem>) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
+        let next_before = page.last().map(|task| task.id);
+        let (chats, tasks) = page
             .into_iter()
             .partition(|task| self.internal_workspace(&task.project));
+        (tasks, chats, next_before)
+    }
+
+    fn home(&self, before: Option<i64>) -> Result<Value> {
+        let mut overview = self.runtime.overview(before, 50)?;
+        let (tasks, chats, next_before) = self.page(std::mem::take(&mut overview.tasks));
         let projects: Vec<_> = self
             .settings
             .projects
@@ -1693,6 +1702,11 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::SearchTasks { query, before } => {
+                let found = self.runtime.search(&query, before, 50)?;
+                let (tasks, chats, next_before) = self.page(found.tasks);
+                Ok(json!({ "tasks": tasks, "chats": chats, "next_before": next_before }))
+            }
             Request::SetNotifications { notifications } => {
                 if notifications != self.settings.notifications {
                     let mut next = self.settings.clone();

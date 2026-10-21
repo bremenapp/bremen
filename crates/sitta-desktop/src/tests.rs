@@ -1216,6 +1216,13 @@ fn native_contract_matches_swift() -> Result<()> {
         .iter()
         .any(|t| t["id"] == chat.id));
     replies.insert("home_chat".into(), chat_home);
+    let found = host.dispatch(Request::SearchTasks {
+        query: "CONTRACT".into(),
+        before: None,
+    })?;
+    assert_eq!(found["chats"][0]["id"], chat.id);
+    assert!(!found["tasks"].as_array().unwrap().is_empty());
+    replies.insert("search_tasks".into(), found);
     replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
     replies.insert(
         "shutdown_status".into(),

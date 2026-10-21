@@ -1,7 +1,6 @@
 import SwiftUI
 
-// The trash (canvas board 17), opened from the storage row at the bottom of
-// the sidebar. Rows carry only what the host reports: the request, when it was
+// The trash, the last entry of the settings list. Rows carry only what the host reports: the request, when it was
 // deleted, when it expires and whether cleanup is running.
 struct TrashScreen: View {
   @ObservedObject var model: AppModel

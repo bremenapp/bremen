@@ -974,6 +974,13 @@ struct RecommendationUnavailable: Decodable, Sendable {
   let message: String
 }
 
+// Tasks whose request matches a search, across every page; chats split as in Home.
+struct TaskSearchReply: Decodable, Sendable {
+  let tasks: [TaskRow]
+  let chats: [TaskRow]
+  @RequiredNullable var next_before: Int64?
+}
+
 struct HomeReply: Decodable, Sendable {
   var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?

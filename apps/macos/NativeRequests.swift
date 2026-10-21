@@ -66,6 +66,12 @@ enum NativeRequests {
     typealias Reply = HomeReply
     var before: Int64? = nil
   }
+  struct SearchTasks: NativeRequest {
+    static let operation = "search_tasks"
+    typealias Reply = TaskSearchReply
+    let query: String
+    var before: Int64? = nil
+  }
   struct SetNotifications: NativeRequest {
     static let operation = "set_notifications"
     typealias Reply = HomeReply
