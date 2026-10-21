@@ -549,96 +549,15 @@ enum Highlighter {
 
 // MARK: Markdown
 
-// Headings, lists, quotes, code fences and paragraphs with inline styling;
-// enough to read a README or a design note.
+// Enough to read a README or a design note.
 private struct MarkdownPreview: View {
   let text: String
 
-  private enum Block: Hashable {
-    case heading(Int, String), item(String), quote(String), code(String), paragraph(String)
-  }
-
-  private var blocks: [Block] {
-    var out: [Block] = []
-    var paragraph: [String] = []
-    var code: [String]?
-    func endParagraph() {
-      if !paragraph.isEmpty { out.append(.paragraph(paragraph.joined(separator: " "))) }
-      paragraph = []
-    }
-    for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      let line = String(raw)
-      if line.hasPrefix("```") {
-        if let lines = code {
-          out.append(.code(lines.joined(separator: "\n")))
-          code = nil
-        } else {
-          endParagraph()
-          code = []
-        }
-        continue
-      }
-      if code != nil { code!.append(line); continue }
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      if trimmed.isEmpty { endParagraph(); continue }
-      if let level = trimmed.firstIndex(where: { $0 != "#" }).map({ trimmed.distance(from: trimmed.startIndex, to: $0) }),
-        (1...6).contains(level), trimmed.dropFirst(level).hasPrefix(" ")
-      {
-        endParagraph()
-        out.append(.heading(level, String(trimmed.dropFirst(level + 1))))
-      } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-        endParagraph()
-        out.append(.item(String(trimmed.dropFirst(2))))
-      } else if trimmed.hasPrefix("> ") {
-        endParagraph()
-        out.append(.quote(String(trimmed.dropFirst(2))))
-      } else {
-        paragraph.append(trimmed)
-      }
-    }
-    if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
-    endParagraph()
-    return out
-  }
-
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 10) {
-        ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in view(block) }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(16)
+      MarkdownText(text: text).padding(16)
     }
     .textSelection(.enabled)
-  }
-
-  private func inline(_ text: String) -> Text {
-    let styled = try? AttributedString(
-      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-    return Text(styled ?? AttributedString(text))
-  }
-
-  @ViewBuilder private func view(_ block: Block) -> some View {
-    switch block {
-    case .heading(let level, let text):
-      inline(text).font(Typeface.text(level == 1 ? 18 : level == 2 ? 15 : 13.5, .semibold))
-        .foregroundStyle(Palette.black).padding(.top, level == 1 ? 0 : 4)
-    case .item(let text):
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("•").foregroundStyle(Palette.fog)
-        inline(text)
-      }
-      .font(Typeface.text(13)).foregroundStyle(Palette.ink)
-    case .quote(let text):
-      inline(text).font(Typeface.text(13)).foregroundStyle(Palette.fog)
-        .padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 3) }
-    case .code(let text):
-      Text(text).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
-        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
-    case .paragraph(let text):
-      inline(text).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineSpacing(3)
-    }
   }
 }
 
