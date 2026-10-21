@@ -150,7 +150,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
 
     // A tool item counts once at its latest status; failures stay separate. An ended
     // chapter's file chips replace its edit count.
-    let tally = branch.blocks.compactMap { if case .tools(_, let t) = $0 { t } else { nil } }.first
+    let tally = branch.blocks.steps.compactMap { if case .tools(_, let t) = $0 { t } else { nil } }.first
     precondition(tally?.modified == 0 && tally?.failed == 1)
 
     // Cleanup previews show eight targets; the timeline must keep every command
@@ -162,7 +162,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
         reference: "{\"kind\":\"tool\",\"id\":\(id)}")
     }
     commandTimeline.apply(page(commandRows, seq: 17))
-    let records = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false)
+    let records = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false).steps
       .flatMap { block -> [CommandRecord] in
         if case .tools(_, let tally) = block { return tally.records }
         return []
@@ -174,7 +174,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
       .replacingOccurrences(of: "\"command\":null", with: "\"command\":\"cat README.md\"")
     commandTimeline.apply(page([row(18, attempt: 2, kind: "tool", payload: readCommand,
       reference: #"{"kind":"tool","id":18}"#)], seq: 18))
-    let readRecords = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false)
+    let readRecords = TrunkBuilder.blocks(commandTimeline.rows, checks: [], ended: false).steps
       .flatMap { block -> [CommandRecord] in
         if case .tools(_, let tally) = block { return tally.records }
         return []
@@ -188,9 +188,9 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     precondition(files?.first { $0.path == "src/Button.tsx" }?.additions == nil)
 
     // No observed start: thinking time is unknown, not zero.
-    let thinking = branch.blocks.compactMap { if case .thinking(_, let s, _, _) = $0 { s } else { nil } }
+    let thinking = branch.blocks.steps.compactMap { if case .thinking(_, let s, _, _) = $0 { s } else { nil } }
     precondition(thinking.isEmpty)
-    precondition(branch.blocks.contains { if case .thinking(_, nil, _, _) = $0 { true } else { false } })
+    precondition(branch.blocks.steps.contains { if case .thinking(_, nil, _, _) = $0 { true } else { false } })
 
     // Checks join the attempt they follow; a failed one keeps the branch open.
     precondition(branch.blocks.contains { if case .check(let c) = $0 { c.state == .failed } else { false } })

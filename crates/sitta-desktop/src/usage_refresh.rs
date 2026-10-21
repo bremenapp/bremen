@@ -45,12 +45,20 @@ impl UsageRefresh {
         crate::bridge::changed();
         let running = self.running.clone();
         thread::spawn(move || {
-            // A failed read keeps the last value; the screen shows its age.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // A failed read keeps the last value; the screen shows its age, and
+            // the reason goes to the diagnostics log.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Store::open(&database).and_then(|mut store| {
                     client.discover_with_credits(&mut store, &workspace, allow_credits)
                 })
             }));
+            match read {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    sitta_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0)
+                }
+                Err(_) => sitta_core::diagnostic!("usage", "{} usage read panicked", key.0),
+            }
             running
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

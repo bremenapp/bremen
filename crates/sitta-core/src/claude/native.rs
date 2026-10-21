@@ -497,16 +497,28 @@ impl ClaudeAttempt {
 
     pub(super) fn native_progress(&self, value: &Value) -> Result<()> {
         self.check_session(value)?;
-        ensure!(
-            !self.turn_closed()
-                && self
-                    .native
-                    .tools
-                    .get(text(value, "tool_use_id")?)
-                    .is_some_and(|tool| tool.parent.as_deref()
-                        == value.get("parent_tool_use_id").and_then(Value::as_str)),
-            "The Claude progress event has no matching active tool"
-        );
+        let id = text(value, "tool_use_id")?;
+        let parent = value.get("parent_tool_use_id").and_then(Value::as_str);
+        let tool = self.native.tools.get(id);
+        if self.turn_closed() || tool.is_none_or(|tool| tool.parent.as_deref() != parent) {
+            // Which condition failed, without the event's content, so a rejected
+            // progress event can be traced to the CLI behaviour behind it.
+            crate::diagnostic!(
+                "protocol",
+                "Claude tool_progress rejected: turn closed {}, tool known {}, background {}, \
+                 parent sent {}, parent known {:?}, tool name {:?}, keys {:?}",
+                self.turn_closed(),
+                tool.is_some(),
+                self.native.background.contains(id),
+                parent.is_some(),
+                tool.map(|tool| tool.parent.is_some()),
+                value.get("tool_name").and_then(Value::as_str),
+                value
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            );
+            anyhow::bail!("The Claude progress event has no matching active tool");
+        }
         Ok(())
     }
 
