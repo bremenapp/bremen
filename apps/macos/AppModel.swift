@@ -250,11 +250,19 @@ final class AppModel: ObservableObject {
   /// background and never mark the model busy.
   func refreshUsage(_ usages: [ProviderUsage], force: Bool = false) {
     guard opened && !closing else { return }
-    for usage in usages where force || UsageAge.stale(usage.observedMS) {
-      let key = UsageAccount(provider: usage.provider, account: usage.account)
-      guard !refreshingUsage.contains(key) else { continue }
+    var keys = usages.filter { force || UsageAge.stale($0.observedMS) }
+      .map { UsageAccount(provider: $0.provider, account: $0.account) }
+    // A connected account the core has not read yet, as after a new store or
+    // a new connection, has no usage to show until it is read.
+    let read = Set((home?.usage ?? []).map { UsageAccount(provider: $0.provider, account: $0.account) })
+    for model in catalog {
+      let key = UsageAccount(provider: model["model"]["provider"].text, account: model["model"]["account"].text)
+      guard !key.provider.isEmpty && !key.account.isEmpty else { continue }
+      if !read.contains(key) && !keys.contains(key) { keys.append(key) }
+    }
+    for key in keys where !refreshingUsage.contains(key) {
       usageAsked.insert(key)
-      native.call(NativeRequests.RefreshUsage(provider: usage.provider, account: usage.account)) { [weak self] result in
+      native.call(NativeRequests.RefreshUsage(provider: key.provider, account: key.account)) { [weak self] result in
         guard let self else { return }
         self.usageAsked.remove(key)
         if case .success(let value) = result, !self.closing { self.updateHome(value) }

@@ -30,6 +30,21 @@ pub struct QuotaLimit {
     pub max_percent: f64,
     pub max_age_ms: i64,
 }
+
+/// Providers report a window's reset to the millisecond and move it slightly
+/// between reads of the same window; the next window resets hours later.
+const RESET_JITTER_MS: i64 = 60_000;
+
+impl QuotaLimit {
+    /// The ceiling for a window that resets at `resets_ms`: 100% when the task
+    /// was granted to continue in this window, the configured cap otherwise.
+    pub fn ceiling(&self, resets_ms: i64) -> f64 {
+        match self.continue_until_reset {
+            Some(granted) if (granted - resets_ms).abs() <= RESET_JITTER_MS => 100.0,
+            _ => self.max_percent,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelPolicy {
     pub model: ModelId,
@@ -198,11 +213,7 @@ pub fn authorize(
             "{}: refresh required",
             limit.window
         );
-        let ceiling = if limit.continue_until_reset == Some(value.resets_ms) {
-            100.0
-        } else {
-            limit.max_percent
-        };
+        let ceiling = limit.ceiling(value.resets_ms);
         if value.used_percent >= ceiling {
             let limit = QuotaLimitReached {
                 can_continue: ceiling < 100.0 && value.used_percent < 100.0,
@@ -343,8 +354,13 @@ mod tests {
                 .unwrap()
                 .can_continue
         );
+        // A read that moves the same reset by under a second keeps the grant;
+        // the next window does not inherit it.
+        let mut jitter = observation.clone();
+        jitter.resets_ms = 9_000 + 582;
+        assert!(authorize(&granted, &assignment, &[jitter], 2_000).is_ok());
         let mut reset = observation.clone();
-        reset.resets_ms = 10_000;
+        reset.resets_ms = 9_000 + 18_000_000;
         assert!(authorize(&granted, &assignment, &[reset], 2_000).is_err());
         let mut weekly = observation.clone();
         weekly.bucket.window = "weekly".into();
