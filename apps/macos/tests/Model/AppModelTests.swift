@@ -52,9 +52,9 @@ final class FakeNative: NativeCalling {
   static func checkPaneTiles() {
     var layout = PaneLayout(tab: .files)
     precondition(layout.single && layout.focused == 0 && layout.focusedTab == .files)
-    let right = layout.split(0, .right, tab: .checks)!
-    precondition(layout.root == .split(.horizontal, fraction: 0.5, .tile(PaneTile(id: 0, tab: .files)), .tile(PaneTile(id: right, tab: .checks))))
-    precondition(layout.focused == right && layout.focusedTab == .checks)
+    let right = layout.split(0, .right, tab: .changes)!
+    precondition(layout.root == .split(.horizontal, fraction: 0.5, .tile(PaneTile(id: 0, tab: .files)), .tile(PaneTile(id: right, tab: .changes))))
+    precondition(layout.focused == right && layout.focusedTab == .changes)
     let above = layout.split(right, .top, tab: .changes)!
     precondition(layout.tiles.map(\.id) == [0, above, right])
     layout.focusedTab = .files
