@@ -1108,32 +1108,20 @@ struct Composer: View {
             suggestion.map { acceptable ? "Suggestion: \($0). Press Tab to fill it in" : "Suggestion: \($0)" } ?? "")
       }
       .padding(.vertical, 5)
-      // A saved task that is not running starts again only on an explicit run.
-      if model.control?.can_run == true && model.control?.running != true && model.draft.isEmpty {
-        Button("Run") { model.action(.run) }
-          .buttonStyle(.tactile(.ghost, radius: 9)).font(Typeface.text(12.5, .semibold))
-          .foregroundStyle(Palette.black)
-          .padding(.horizontal, 12).frame(height: 30)
-          .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.rule))
-          .disabled(!model.canAct).help("Run the saved task now")
-      }
-      // While work runs and nothing is typed, the send button stops it.
+      // One button: it sends what is typed, stops running work when nothing
+      // is typed, and runs a saved task that is not running.
       if stoppable && !sendable {
-        Button { model.action(.cancel) } label: {
-          Image(systemName: "stop.fill").font(.system(size: 10))
-            .foregroundStyle(Palette.onBrand).frame(width: 30, height: 30)
-            .background(Circle().fill(Palette.brand))
-        }
-        .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
-        .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
+        Button { model.action(.cancel) } label: { round("stop.fill", size: 10, on: true) }
+          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
+          .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
+      } else if runnable && !sendable {
+        Button { model.action(.run) } label: { round("play.fill", size: 11, on: model.canAct) }
+          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
+          .disabled(!model.canAct).help("Run the saved task, ⌘↩").accessibilityLabel("Run")
       } else {
-        Button(action: model.sendMessage) {
-          Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-            .foregroundStyle(sendable ? Palette.onBrand : Palette.fog).frame(width: 30, height: 30)
-            .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
-        }
-        .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
+        Button(action: model.sendMessage) { round("arrow.up", size: 13, on: sendable) }
+          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
+          .disabled(!sendable).help("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
       }
     }
     .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 9)
@@ -1149,6 +1137,13 @@ struct Composer: View {
   }
   private var sendable: Bool {
     model.canAct && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  // A saved task that is not running starts again only on an explicit run.
+  private var runnable: Bool { model.control?.can_run == true && model.control?.running != true }
+  private func round(_ symbol: String, size: CGFloat, on: Bool) -> some View {
+    Image(systemName: symbol).font(.system(size: size, weight: .bold))
+      .foregroundStyle(on ? Palette.onBrand : Palette.fog).frame(width: 30, height: 30)
+      .background(Circle().fill(on ? Palette.brand : Palette.soft))
   }
   private var stoppable: Bool { model.control?.can_cancel == true }
   // The Lead's suggested next instruction, from the open task's latest control.
