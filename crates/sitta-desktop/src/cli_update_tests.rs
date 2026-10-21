@@ -162,7 +162,7 @@ fn cli_health_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
     let unknown = checked(&mut host)?;
     assert_eq!(unknown["cli_health"][0]["status"], "unverified_version");
-    p.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
+    p.mode(FixtureProvider::Codex, "missing-resume-model")?;
     // Clearing accepted evidence makes the check run instead of using a saved
     // successful check of the same version.
     host.settings.runtime.clients[0].compatibility = None;
@@ -171,7 +171,7 @@ fn cli_health_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<
     assert!(failed["cli_health"][0]["required_error"]
         .as_str()
         .unwrap()
-        .contains("model fallback isolation on thread resume"));
+        .contains("explicit model selection on thread resume"));
     fs::remove_file(&executable)?;
     let missing = checked(&mut host)?;
     assert_eq!(missing["cli_health"][0]["status"], "missing");
@@ -207,7 +207,7 @@ fn cli_update_failure_rechecks_and_exposes_output_without_replacing_policy() -> 
         .unwrap()
         .contains("cannot update itself"));
     assert!(done["cli_update"]["recovery"]["manual_install_command"].is_string());
-    p.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
+    p.mode(FixtureProvider::Codex, "missing-resume-model")?;
     let failure = host
         .dispatch(Request::VerifyCliConnection {
             provider: Provider::Codex,

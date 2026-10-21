@@ -1112,7 +1112,7 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_model_excluded".into(),
         connection_result(&mut connection_host)?,
     );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-fallback-protocol")?;
+    connection_fixture.mode(FixtureProvider::Codex, "missing-resume-model")?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
         provider: Provider::Codex,

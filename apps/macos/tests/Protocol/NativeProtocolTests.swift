@@ -397,7 +397,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(incompatibleHome.clients == excludedHome.clients)
     precondition(incompatibleHome.connection?.model_catalog?.observed == false)
     precondition(incompatibleHome.connection?.model_catalog?.missing_model_reason == "cli_version_and_account")
-    precondition(incompatibleHome.connection?.error?.contains("model fallback isolation on thread creation") == true)
+    precondition(incompatibleHome.connection?.error?.contains("explicit model selection on thread resume") == true)
     precondition(incompatibleHome.connection?.error?.contains("tested versions: 0.159.0, 0.159.2") == true)
     let legacyConnection = try JSONDecoder().decode(CLIConnectionProgress.self, from:
       JSONEncoder().encode(changing(fixtures["home_connected"]!["connection"], "compatibility", to: nil)))
