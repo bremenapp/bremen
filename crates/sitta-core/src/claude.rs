@@ -1412,7 +1412,10 @@ impl ClaudeAttempt {
     /// The meter for the current turn's per-request sum, one per model.
     fn request_meter(&self, model: &str) -> Option<String> {
         let turn = self.state.turn_id.as_deref()?;
-        Some(format!("claude:{}:{model}:turn:{turn}", self.state.session_id))
+        Some(format!(
+            "claude:{}:{model}:turn:{turn}",
+            self.state.session_id
+        ))
     }
     /// Each API request reports its usage on its assistant message. Until the
     /// turn's result gives the total, their sum stands in, so a turn that
@@ -1427,7 +1430,13 @@ impl ClaudeAttempt {
         ) else {
             return Ok(());
         };
-        let n = |key| usage.get(key).and_then(Value::as_i64).filter(|n| *n >= 0).unwrap_or(0);
+        let n = |key| {
+            usage
+                .get(key)
+                .and_then(Value::as_i64)
+                .filter(|n| *n >= 0)
+                .unwrap_or(0)
+        };
         let seen = [
             n("input_tokens"),
             n("cache_read_input_tokens"),
@@ -1519,8 +1528,11 @@ impl ClaudeAttempt {
             .context("The Claude exit status is missing")?;
         let totals = protocol::usage(&self.state.session_id, v)?;
         // The result's totals replace the turn's per-request sum.
-        let models: std::collections::BTreeSet<String> =
-            self.requests.values().map(|(model, _)| model.clone()).collect();
+        let models: std::collections::BTreeSet<String> = self
+            .requests
+            .values()
+            .map(|(model, _)| model.clone())
+            .collect();
         for model in models {
             if let Some(meter) = self.request_meter(&model) {
                 store.discard_usage(self.state.attempt_id, &meter)?;
