@@ -717,7 +717,7 @@ fn credit_refresh_saves_connection_evidence_only_for_the_verified_account() -> R
     let settings: Value = serde_json::from_slice(&saved)?;
     assert_eq!(settings["runtime"]["clients"], refreshed["clients"]);
 
-    p.mode(FixtureProvider::Codex, "missing-resume-fallback")?;
+    p.mode(FixtureProvider::Codex, "missing-fallback-protocol")?;
     assert!(host
         .set_account_credits(first.provider, account, true)
         .is_err());

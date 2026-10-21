@@ -740,7 +740,10 @@ impl CodexAttempt {
         let method = if let Some(previous) = &previous_thread {
             params["threadId"] = json!(previous.thread_id);
             params["excludeTurns"] = json!(true);
-            params.as_object_mut().unwrap().remove("ephemeral");
+            // Neither is a resume parameter; Codex resumes without model fallback.
+            let params = params.as_object_mut().unwrap();
+            params.remove("ephemeral");
+            params.remove("allowProviderModelFallback");
             "thread/resume"
         } else {
             if this.state.hidden_thread {

@@ -285,22 +285,15 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
                 ),
         )?;
     }
+    // Fallback is an opt-in chosen when a thread picks its model. Codex
+    // resumes every thread with it off and exposes no resume field for it, so
+    // only thread creation has anything to check.
     require(
         check,
         "model fallback isolation on thread creation",
         field(
             requests,
             "ThreadStartParams",
-            "allowProviderModelFallback",
-            json!(false),
-        ),
-    )?;
-    require(
-        check,
-        "model fallback isolation on thread resume",
-        field(
-            requests,
-            "ThreadResumeParams",
             "allowProviderModelFallback",
             json!(false),
         ),
