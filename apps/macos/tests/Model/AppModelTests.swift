@@ -81,6 +81,12 @@ final class FakeNative: NativeCalling {
     guard case .split(.vertical, _, _, _) = narrow.root else { preconditionFailure("split below") }
     precondition(DropZone.at(CGPoint(x: 300, y: 350), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .middle)
     precondition(DropZone.at(CGPoint(x: 160, y: 680), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .edge(.bottom))
+    // A task's panel comes back as it was saved, tiles, focus and open files.
+    var saved = PaneMemory(task: 7, stamp: PaneMemory.stamp(request: "Fix retry", workspace: "/w"), open: true, layout: narrow)
+    precondition(saved.stamp != PaneMemory.stamp(request: "Fix retry", workspace: "/v"))
+    saved.files = [1: PaneMemory.File(path: Array("src/a.ts".utf8), name: "src/a.ts")]
+    let restored = try! JSONDecoder().decode(PaneMemory.self, from: JSONEncoder().encode(saved))
+    precondition(restored == saved && restored.layout.tiles.map(\.id) == [0, 1] && restored.layout.focused == 1)
     let payload = try! JSONDecoder().decode(PaneDrag.self, from: JSONEncoder().encode(PaneDrag.file(path: [97], name: "a")))
     precondition(payload == .file(path: [97], name: "a"))
   }

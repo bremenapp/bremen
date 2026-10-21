@@ -12,11 +12,14 @@ struct WorkspaceView: View {
   // ⌘N and ⌘K come from the menu bar, so they work on every screen and with
   // the sidebar hidden.
   var commands = WorkspaceCommands()
-  // The changes pane opens by itself once a task has changed files; a user's
-  // own toggle for a task wins.
-  @State private var paneChoice: [Int64: Bool] = [:]
-  // The panel's tiles, back to one when the task changes; never saved.
+  // The panel per task, kept across launches: whether the user opened or
+  // closed it (otherwise it opens by itself once a task has changed files),
+  // its tiles and their open files.
+  @AppStorage("paneMemory") private var paneMemoryData = Data()
+  @State private var memories: [PaneMemory] = []
   @State private var pane = PaneLayout()
+  @State private var restoring: [Int: PaneMemory.File] = [:]
+  @State private var layoutSave: Task<Void, Never>?
   @State private var tileSizes: [Int: CGSize] = [:]
   @AppStorage("paneWidth") private var paneWidth = Double(ReviewPane.defaultWidth)
   // First run is shown while no provider was connected and the user has not
@@ -111,7 +114,7 @@ struct WorkspaceView: View {
       } else {
         sidebarHidden = false
         // Showing it in a narrow window makes room by closing the pane.
-        if width < Self.roomy, let id = model.selected { paneChoice[id] = false }
+        if width < Self.roomy, let id = model.selected { remember(id) { $0.open = false } }
       }
     }
   }
@@ -133,8 +136,32 @@ struct WorkspaceView: View {
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
       .onChange(of: proxy.size.width) { _, value in width = value }
-      // Another task has its own files, so the panel goes back to one tile.
-      .onChange(of: model.selected) { _, _ in pane = PaneLayout(tab: pane.focusedTab) }
+      .onAppear {
+        memories = (try? JSONDecoder().decode([PaneMemory].self, from: paneMemoryData)) ?? []
+        model.previewsChosen = { id, previews in
+          remember(id) { memory in
+            memory.files = previews.compactMapValues { preview in
+              if case .failed = preview { return nil }
+              return PaneMemory.File(path: preview.path, name: preview.name)
+            }
+          }
+        }
+        recall(model.selected)
+      }
+      .onChange(of: model.selected) { _, id in recall(id) }
+      // The task's row, which tells it apart, can arrive after the task opens.
+      .onChange(of: model.selected.flatMap(stamp) == nil) { _, missing in if !missing { recall(model.selected) } }
+      .onChange(of: model.control?.session) { _, _ in reopenFiles() }
+      // Resizing tiles changes the layout on every step; save once it settles.
+      .onChange(of: pane) { _, layout in
+        guard let id = model.selected else { return }
+        layoutSave?.cancel()
+        layoutSave = Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(400))
+          guard !Task.isCancelled else { return }
+          remember(id) { $0.layout = layout }
+        }
+      }
     }
   }
   // The button and ⌘N share this path: always a fresh draft.
@@ -264,8 +291,43 @@ struct WorkspaceView: View {
     Binding(
       // In a narrow window the pane waits for the user, so opening a task
       // does not take the sidebar away.
-      get: { paneChoice[id] ?? (!(model.changes?.files.isEmpty ?? true) && width >= Self.roomy) },
-      set: { paneChoice[id] = $0 })
+      get: {
+        saved(id)?.open ?? (!(model.changes?.files.isEmpty ?? true) && width >= Self.roomy)
+      },
+      set: { value in remember(id) { $0.open = value } })
+  }
+  private func stamp(_ id: Int64) -> UInt64? {
+    model.taskRows.first { $0.id == id }.map { PaneMemory.stamp(request: $0.request, workspace: $0.workspace) }
+  }
+  private func saved(_ id: Int64) -> PaneMemory? {
+    guard let stamp = stamp(id) else { return nil }
+    return memories.first { $0.task == id && $0.stamp == stamp }
+  }
+  private func remember(_ id: Int64, _ change: (inout PaneMemory) -> Void) {
+    guard let stamp = stamp(id) else { return }
+    var entry = saved(id) ?? PaneMemory(task: id, stamp: stamp)
+    change(&entry)
+    memories.removeAll { $0.task == id }
+    memories.insert(entry, at: 0)
+    memories = Array(memories.prefix(PaneMemory.limit))
+    if let data = try? JSONEncoder().encode(memories) { paneMemoryData = data }
+  }
+  // Another task has its own tiles and files.
+  private func recall(_ id: Int64?) {
+    let memory = id.flatMap(saved)
+    layoutSave?.cancel()
+    pane = memory?.layout ?? PaneLayout(tab: pane.focusedTab)
+    restoring = memory?.files ?? [:]
+    reopenFiles()
+  }
+  // Files reopen once the task's session is there to read them.
+  private func reopenFiles() {
+    guard !restoring.isEmpty, model.control != nil else { return }
+    let files = restoring
+    restoring = [:]
+    for (tile, file) in files where pane.tiles.contains(where: { $0.id == tile }) {
+      model.openFile(file.path, name: file.name, tile: tile)
+    }
   }
 }
 

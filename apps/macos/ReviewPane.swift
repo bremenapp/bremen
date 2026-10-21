@@ -5,7 +5,7 @@ import SwiftUI
 // workspace's files. The B in the window's top right corner opens it, and tabs
 // across its top pick what it shows.
 
-enum PaneTab: String, CaseIterable { case changes, checks, files }
+enum PaneTab: String, CaseIterable, Codable { case changes, checks, files }
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280

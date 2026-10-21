@@ -60,6 +60,8 @@ final class AppModel: ObservableObject {
   }
   // Each panel tile that shows a file has its own preview, by tile id.
   @Published private(set) var previews: [Int: FilePreview] = [:]
+  // Told when the user opens or closes a file, so the panel can remember it.
+  var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
   // The Lead's member ID from the task's pinned execution; nil until loaded.
   private var leadRole: String?
   @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
@@ -563,7 +565,10 @@ final class AppModel: ObservableObject {
   }
   func openFile(_ path: [UInt8], name: String, tile: Int, quietly: Bool = false) {
     guard let selected, let control else { return }
-    if !quietly { previews[tile] = .loading(path: path, name: name) }
+    if !quietly {
+      previews[tile] = .loading(path: path, name: name)
+      previewsChosen?(selected, previews)
+    }
     let epoch = generation
     native.call(NativeRequests.ReadFile(task_id: selected, session: control.session, path: path)) {
       [weak self] result in
@@ -574,7 +579,10 @@ final class AppModel: ObservableObject {
       }
     }
   }
-  func closeFile(tile: Int) { previews[tile] = nil }
+  func closeFile(tile: Int) {
+    previews[tile] = nil
+    if let selected { previewsChosen?(selected, previews) }
+  }
   // A file dragged or split into a panel tile.
   func open(_ item: PaneDrag, tile: Int) {
     switch item {

@@ -8,15 +8,18 @@ import UniformTypeIdentifiers
 // that tile; dropping on its middle shows the file there. A split needs room
 // for two tiles of the minimum size, which is what bounds how many there are.
 
-struct PaneTile: Equatable, Identifiable {
+struct PaneTile: Equatable, Identifiable, Codable {
   let id: Int
   var tab: PaneTab
 }
 
-indirect enum PaneNode: Equatable {
+// Side by side or stacked; saved with the layout, so not SwiftUI's Axis.
+enum PaneAxis: String, Codable { case horizontal, vertical }
+
+indirect enum PaneNode: Equatable, Codable {
   case tile(PaneTile)
   // The first child takes `fraction` of the length along the axis.
-  case split(Axis, fraction: Double, PaneNode, PaneNode)
+  case split(PaneAxis, fraction: Double, PaneNode, PaneNode)
 }
 
 extension PaneTab {
@@ -31,11 +34,11 @@ extension PaneTab {
 
 enum PaneEdge: CaseIterable {
   case left, right, top, bottom
-  var axis: Axis { self == .left || self == .right ? .horizontal : .vertical }
+  var axis: PaneAxis { self == .left || self == .right ? .horizontal : .vertical }
   var leading: Bool { self == .left || self == .top }
 }
 
-struct PaneLayout: Equatable {
+struct PaneLayout: Equatable, Codable {
   static let minTile = CGSize(width: 200, height: 140)
   static let gap: CGFloat = 8
 
@@ -176,6 +179,29 @@ struct PaneLayout: Equatable {
   }
 }
 
+// The panel as it was in one task: open or closed, its tiles and their open
+// files. Kept per task across launches, most recent first; the oldest past
+// `limit` are let go, since it is display state, not the task's record.
+struct PaneMemory: Codable, Equatable {
+  static let limit = 200
+  struct File: Codable, Equatable {
+    let path: [UInt8]
+    let name: String
+  }
+  var task: Int64
+  // A task id alone can return in a store made again; the request and folder
+  // tell that task apart from an earlier one with the same id.
+  var stamp: UInt64
+  var open: Bool?
+  var layout = PaneLayout()
+  var files: [Int: File] = [:]
+
+  // FNV-1a over the task's request and folder: stable across launches.
+  static func stamp(request: String, workspace: String) -> UInt64 {
+    (request + "\u{0}" + workspace).utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+  }
+}
+
 // MARK: Dragging
 
 // What can be dragged onto a tile. It travels as a private type so a drop
@@ -305,7 +331,7 @@ struct PaneNodeView<Tile: View>: View {
   }
 
   // The gap between two tiles drags to resize them.
-  private func divider(_ axis: Axis, at offset: CGFloat, length: CGFloat, fraction: Double) -> some View {
+  private func divider(_ axis: PaneAxis, at offset: CGFloat, length: CGFloat, fraction: Double) -> some View {
     let horizontal = axis == .horizontal
     let minimum = horizontal ? PaneLayout.minTile.width : PaneLayout.minTile.height
     return ZStack {
