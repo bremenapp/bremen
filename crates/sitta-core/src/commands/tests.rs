@@ -414,40 +414,30 @@ fn terminal_output_can_close_shortly_after_the_leader_exits() {
 
 #[test]
 fn new_command_receipts_cover_owned_processes() {
-    for external_stopped in [true, false] {
-        let _observation = supervisor::WriterObservationFixture::install(external_stopped);
-        let mut p = Project::new();
-        let mut running = p.start("print('finished')");
-        until(|| {
-            running
-                .poll(&mut p.store, Duration::from_millis(10))
-                .unwrap()
-        });
-        let stopped = running.settle(&mut p.store).unwrap();
-        let observed = running.observed_stop(&mut p.store, &stopped).unwrap();
-        assert!(observed.is_some());
-        assert_eq!(observed.as_ref().unwrap().scope, StopScope::OwnedProcesses);
-        assert!(!observed.as_ref().unwrap().external_writers_stopped);
-        if let Some(receipt) = observed {
-            assert!(running
-                .finish(&mut p.store, receipt)
-                .unwrap()
-                .stop
-                .unwrap()
-                .confirmed());
-        } else {
-            let run = running
-                .finish(&mut p.store, CommandStop::default())
-                .unwrap();
-            assert!(!run.stop.unwrap().confirmed());
-            assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
-        }
-    }
+    let mut p = Project::new();
+    let mut running = p.start("print('finished')");
+    until(|| {
+        running
+            .poll(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+    });
+    let stopped = running.settle(&mut p.store).unwrap();
+    let receipt = running
+        .observed_stop(&mut p.store, &stopped)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.scope, StopScope::OwnedProcesses);
+    assert!(!receipt.external_writers_stopped);
+    assert!(running
+        .finish(&mut p.store, receipt)
+        .unwrap()
+        .stop
+        .unwrap()
+        .confirmed());
 }
 
 #[test]
 fn observed_cleanup_stops_owned_children_before_allowing_later_writes() {
-    let _observation = supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     let mut running = p.start(
         r#"
@@ -519,7 +509,6 @@ while not Path('escaped-pid').exists(): time.sleep(.01)
 
 #[test]
 fn observed_cleanup_accepts_git_paths_and_literal_execution_names() {
-    let _observation = supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     p.run("import subprocess\nfrom pathlib import Path\nsubprocess.run(['/usr/bin/git', 'init', '-q'], check=True)\nPath('docs').mkdir()\nPath('docs/screen.md').write_text('screen')\nPath('docs/ssh.md').write_text('ssh')");
     for (program, args) in [

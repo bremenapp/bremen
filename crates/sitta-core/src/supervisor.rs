@@ -1,13 +1,13 @@
 //! macOS ownership and bounded cleanup for local process groups.
 //!
-//! Local endpoint observations can detect surviving escapes; existing daemons
-//! and remote work remain outside this boundary. This is not a sandbox. PID/start-time
+//! Processes that leave the owned group, existing daemons and remote work
+//! remain outside this boundary. This is not a sandbox. PID/start-time
 //! checks reduce accidental signalling after PID reuse; macOS has no pidfd here,
 //! so recovered-process lookup and signalling are not one atomic kernel operation.
 use crate::*;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -146,7 +146,6 @@ impl Claim {
 struct Observed {
     identity: ProcessIdentity,
     pgid: i32,
-    parent: i32,
     zombie: bool,
 }
 fn observe(pid: i32) -> Result<Option<Observed>> {
@@ -186,7 +185,6 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
             started_microseconds: info.pbi_start_tvusec,
         },
         pgid: info.pbi_pgid as i32,
-        parent: info.pbi_ppid as i32,
         zombie: info.pbi_status == libc::SZOMB,
     }))
 }
@@ -237,131 +235,6 @@ fn list_pids(kind: u32, value: u32) -> Result<Vec<i32>> {
         }
         return Ok(pids);
     }
-}
-// Endpoint snapshots detect surviving local escapes, including orphaned double
-// forks. They cannot observe work sent to an existing daemon or remote machine.
-fn user_processes() -> Result<Vec<Observed>> {
-    #[cfg(test)]
-    if tests::writer_observation_result().is_some() {
-        return Ok(Vec::new());
-    }
-    let mut observed = Vec::new();
-    for pid in list_pids(4, unsafe { libc::getuid() })? {
-        if let Some(process) = observe(pid)? {
-            observed.push(process);
-        }
-    }
-    ensure!(
-        observed
-            .iter()
-            .any(|p| p.identity.pid == std::process::id() as i32),
-        "process enumeration omitted the supervisor"
-    );
-    Ok(observed)
-}
-fn baseline_origin(
-    baseline: &[Observed],
-    mut process: Observed,
-    mut inspect_parent: impl FnMut(i32) -> Result<Option<Observed>>,
-) -> Result<bool> {
-    let mut visited = HashSet::new();
-    loop {
-        if baseline.iter().any(|p| p.identity == process.identity) {
-            return Ok(true);
-        }
-        // Reparenting to launchd loses ancestry. Missing parents, PID reuse
-        // and inconsistent/cyclic observations cannot establish provenance.
-        if process.parent <= 1 || !visited.insert(process.identity.pid) {
-            return Ok(false);
-        }
-        let Some(parent) = inspect_parent(process.parent)? else {
-            return Ok(false);
-        };
-        if parent.zombie
-            || (
-                parent.identity.started_seconds,
-                parent.identity.started_microseconds,
-            ) > (
-                process.identity.started_seconds,
-                process.identity.started_microseconds,
-            )
-        {
-            return Ok(false);
-        }
-        process = parent;
-    }
-}
-
-fn unexplained_processes(baseline: &[Observed], current: &[Observed]) -> Result<bool> {
-    for process in current.iter().filter(|p| !p.zombie) {
-        if !baseline_origin(baseline, process.clone(), |pid| {
-            Ok(current.iter().find(|p| p.identity.pid == pid).cloned())
-        })? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn final_user_snapshot(
-    baseline: &[Observed],
-    current: &[Observed],
-    pids: &[i32],
-    mut inspect: impl FnMut(i32) -> Result<Option<Observed>>,
-) -> Result<bool> {
-    for &pid in pids {
-        let Some(process) = inspect(pid)? else {
-            return Ok(false);
-        };
-        if let Some(previous) = current.iter().find(|p| p.identity.pid == pid) {
-            if process.identity != previous.identity
-                || process.parent != previous.parent
-                || process.pgid != previous.pgid
-                || previous.zombie && !process.zombie
-            {
-                return Ok(false);
-            }
-        } else if !baseline_origin(baseline, process, &mut inspect)? {
-            // Another app may fork between observations. Trace the new PID's
-            // live ancestry to an identity recorded before our execution;
-            // never replace the baseline or infer safety from disappearance.
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Startup Git transfers have no task attempt yet, but use the same local
-/// writer observations before permitting a current-folder fallback.
-pub(crate) struct WriterObservation(Vec<Observed>);
-impl WriterObservation {
-    pub(crate) fn capture() -> Result<Self> {
-        Ok(Self(user_processes()?))
-    }
-    pub(crate) fn stopped(&self) -> Result<bool> {
-        writers_stopped(&self.0)
-    }
-}
-
-fn writers_stopped(baseline: &[Observed]) -> Result<bool> {
-    #[cfg(test)]
-    if let Some(stopped) = tests::writer_observation_result() {
-        return Ok(stopped);
-    }
-    let current = user_processes()?;
-    if unexplained_processes(baseline, &current)? {
-        return Ok(false);
-    }
-    // As with group_stopped, a second enumerate-then-inspect loop can miss
-    // successive fork/exit generations. Every PID in this later raw list
-    // must have stable observations or freshly established provenance;
-    // disappearance remains uncertain.
-    let final_pids = list_pids(4, unsafe { libc::getuid() })?;
-    ensure!(
-        final_pids.contains(&(std::process::id() as i32)),
-        "process enumeration omitted the supervisor"
-    );
-    final_user_snapshot(baseline, &current, &final_pids, observe)
 }
 
 /// Confirm that an unreaped utility child and its owned process group stopped.
@@ -1212,4 +1085,4 @@ pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<Sto
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::WriterObservationFixture;
+pub(crate) use tests::ObservationFailure;

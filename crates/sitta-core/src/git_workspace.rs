@@ -408,11 +408,6 @@ fn git_in(
     } else {
         None
     };
-    let writers = if matches!(context, GitContext::Fetch) {
-        Some(crate::supervisor::WriterObservation::capture()?)
-    } else {
-        None
-    };
     let mut child = command.spawn().context("cannot launch system Git")?;
     lock.child_running.set(true);
     let (out, err, status) = if let Some((out, err)) = capture_files {
@@ -438,25 +433,14 @@ fn git_in(
             )
         })
     };
-    let confirmation = (|| -> Result<()> {
-        if let Err(error) = &status {
-            bail!("Git termination confirmation failed: {error}");
-        }
-        if let Some(writers) = &writers {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            loop {
-                if writers.stopped()? {
-                    break;
-                }
-                ensure!(
-                    std::time::Instant::now() < deadline,
-                    "Processes of unknown origin remain after the Git transfer"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-        Ok(())
-    })();
+    // A fetch runs in its own process group and inherits the operation lock;
+    // wait_git reaps it only after that whole group has stopped.
+    let confirmation = match &status {
+        Err(error) => Err(anyhow::anyhow!(
+            "Git termination confirmation failed: {error}"
+        )),
+        Ok(_) => Ok(()),
+    };
     if confirmation.is_ok() {
         lock.child_running.set(false);
     } else if let Some(control) = &lock.creation {
