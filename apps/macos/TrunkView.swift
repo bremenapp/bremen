@@ -444,9 +444,8 @@ private struct BlockList: View {
     case .prose(_, let text, let streaming, let interrupted, let author):
       VStack(alignment: .leading, spacing: 6) {
         // The caret follows the last streamed character.
-        (Text(text) + Text(streaming && live ? " ▍" : "").foregroundColor(Palette.black))
-          .font(Typeface.text(14)).lineSpacing(5).foregroundStyle(Palette.ink)
-          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        MarkdownText(text: streaming && live ? text + " ▍" : text, size: 14, lineSpacing: 5, keepLines: true)
+          .textSelection(.enabled)
         if let author { AuthorLine(author: author) }
         if interrupted { CutTag(text: "Cut off") }
       }

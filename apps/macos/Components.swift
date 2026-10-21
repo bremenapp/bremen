@@ -1000,3 +1000,100 @@ struct UsageRefreshButton: View {
     .accessibilityLabel(reading ? "Checking usage" : "Check usage now")
   }
 }
+
+// Headings, lists, quotes, code fences and paragraphs with inline styling.
+// Model replies keep their line breaks; documents join wrapped lines.
+struct MarkdownText: View {
+  let text: String
+  var size: CGFloat = 13
+  var lineSpacing: CGFloat = 3
+  var keepLines = false
+
+  private enum Block: Hashable {
+    case heading(Int, String), item(String, String), quote(String), code(String), paragraph(String)
+  }
+
+  private var blocks: [Block] {
+    var out: [Block] = []
+    var paragraph: [String] = []
+    var code: [String]?
+    func endParagraph() {
+      if !paragraph.isEmpty { out.append(.paragraph(paragraph.joined(separator: keepLines ? "\n" : " "))) }
+      paragraph = []
+    }
+    for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      let line = String(raw)
+      if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+        if let lines = code {
+          out.append(.code(lines.joined(separator: "\n")))
+          code = nil
+        } else {
+          endParagraph()
+          code = []
+        }
+        continue
+      }
+      if code != nil { code!.append(line); continue }
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty { endParagraph(); continue }
+      let number = trimmed.prefix { $0.isASCII && $0.isNumber }
+      if let level = trimmed.firstIndex(where: { $0 != "#" }).map({ trimmed.distance(from: trimmed.startIndex, to: $0) }),
+        (1...6).contains(level), trimmed.dropFirst(level).hasPrefix(" ")
+      {
+        endParagraph()
+        out.append(.heading(level, String(trimmed.dropFirst(level + 1))))
+      } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+        endParagraph()
+        out.append(.item("•", String(trimmed.dropFirst(2))))
+      } else if !number.isEmpty, trimmed.dropFirst(number.count).hasPrefix(". ") {
+        endParagraph()
+        out.append(.item(number + ".", String(trimmed.dropFirst(number.count + 2))))
+      } else if trimmed.hasPrefix("> ") {
+        endParagraph()
+        out.append(.quote(String(trimmed.dropFirst(2))))
+      } else {
+        paragraph.append(trimmed)
+      }
+    }
+    if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
+    endParagraph()
+    return out
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in view(block) }
+    }
+    .lineSpacing(lineSpacing)
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func inline(_ text: String) -> Text {
+    let styled = try? AttributedString(
+      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    return Text(styled ?? AttributedString(text))
+  }
+
+  @ViewBuilder private func view(_ block: Block) -> some View {
+    switch block {
+    case .heading(let level, let text):
+      inline(text).font(Typeface.text(size + (level == 1 ? 5 : level == 2 ? 2 : 0.5), .semibold))
+        .foregroundStyle(Palette.black).padding(.top, level == 1 ? 0 : 4)
+    case .item(let marker, let text):
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(marker).foregroundStyle(Palette.fog).monospacedDigit()
+        inline(text)
+      }
+      .font(Typeface.text(size)).foregroundStyle(Palette.ink)
+    case .quote(let text):
+      inline(text).font(Typeface.text(size)).foregroundStyle(Palette.fog)
+        .padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(Palette.rule).frame(width: 3) }
+    case .code(let text):
+      Text(text).font(Typeface.mono(size - 1.5)).foregroundStyle(Palette.ink).lineSpacing(2)
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
+    case .paragraph(let text):
+      inline(text).font(Typeface.text(size)).foregroundStyle(Palette.ink)
+    }
+  }
+}
