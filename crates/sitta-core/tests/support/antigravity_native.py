@@ -111,6 +111,7 @@ def tool(name, args):
     if allowed:
         try:
             if name == 'mcp_sitta_decisions_sitta_decide':
+                (base / 'decision-spec').write_text(json.dumps(mcp('tools/list')['tools'][0]))
                 result = mcp('tools/call', {'name':'sitta_decide','arguments':args})
                 with (base/'decision-results').open('a') as log: log.write(json.dumps(result)+'\n')
                 if result.get('isError'): error = json.dumps(result)

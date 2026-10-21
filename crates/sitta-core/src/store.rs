@@ -1338,12 +1338,12 @@ impl Store {
         Ok(true)
     }
 
-    /// Drop an estimate that a provider's reported total replaces. Final
-    /// usage is never removed.
-    pub(crate) fn discard_usage(&mut self, id: i64, meter: &str) -> Result<()> {
+    /// Drop the attempt's estimates covered by a reported cumulative total.
+    /// The prefix identifies that model's turn meters; final usage is retained.
+    pub(crate) fn discard_usage_estimates(&mut self, id: i64, prefix: &str) -> Result<()> {
         self.db.execute(
-            "DELETE FROM usage WHERE attempt_id=?1 AND meter=?2 AND json_extract(data,'$.is_final')=0",
-            params![id, meter],
+            "DELETE FROM usage WHERE attempt_id=?1 AND substr(meter,1,length(?2))=?2 AND json_extract(data,'$.is_final')=0",
+            params![id, prefix],
         )?;
         Ok(())
     }

@@ -106,6 +106,7 @@ pub(crate) fn spec() -> Value {
     let schema = object(
         json!({
             "response":nullable(string.clone()),
+            "title":nullable(string.clone()),
             "progress":object(json!({"completed":strings,"remaining":strings,"constraints":strings}), &["completed","remaining","constraints"]),
             "plan":nullable(plan),"contribution":nullable(assessment),"action":action,
             "notes":array(note),"next_instruction":nullable(string.clone()),"pull_request":nullable(string)

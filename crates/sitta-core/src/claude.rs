@@ -683,7 +683,11 @@ impl ClaudeDiscovery {
                 crate::decision_tool::CAPABILITY,
                 mcp.as_ref()
                     .context("Claude MCP status is unavailable")
-                    .and_then(wire::decision_available),
+                    .and_then(|status| {
+                        wire::wait_decision(status, || {
+                            wire.call("mcp_status", json!({}), wire::metadata)
+                        })
+                    }),
             )
             .is_some();
         if let Some(mut mcp) = mcp {
@@ -1608,18 +1612,7 @@ impl ClaudeAttempt {
             .and_then(Value::as_bool)
             .context("The Claude exit status is missing")?;
         let totals = protocol::usage(&self.state.session_id, v)?;
-        // The result's totals replace the turn's per-request sum.
-        let models: std::collections::BTreeSet<String> = self
-            .requests
-            .values()
-            .map(|(model, _)| model.clone())
-            .collect();
-        for model in models {
-            if let Some(meter) = self.request_meter(&model) {
-                store.discard_usage(self.state.attempt_id, &meter)?;
-            }
-        }
-        self.requests.clear();
+
         let mut usages = Vec::new();
         for total in &totals {
             if failed && total.input_tokens == Some(0) && total.output_tokens == Some(0) {
@@ -1629,9 +1622,17 @@ impl ClaudeAttempt {
             usage.context_tokens = self.prompt_of(&usage.model);
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;
+            // A valid cumulative total replaces this model's estimates from
+            // every turn in this attempt. Empty or failed-zero reports leave
+            // the observed requests intact, including across continuations.
+            store.discard_usage_estimates(
+                self.state.attempt_id,
+                &format!("{}:turn:", usage.meter),
+            )?;
             self.emit(ClaudeEvent::Usage(usage.clone()))?;
             usages.push(usage);
         }
+        self.requests.clear();
         if !usages.is_empty() && !failed {
             self.state.conversation_usage = totals;
             self.state.usage = usages;

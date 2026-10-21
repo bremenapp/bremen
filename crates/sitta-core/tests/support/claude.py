@@ -94,8 +94,8 @@ def complete(error=False):
    return
  active=False
  if persistent:saved.write_text(str(turn))
- usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
- if mode()=='zero-error':
+ usage={} if mode() in ['no-usage','hold','cancel-file','request-usage-empty','request-usage-later'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
+ if mode() in ['zero-error','request-usage-zero-error']:
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
  if mode()=='fast-fallback-no-retry':
@@ -105,7 +105,7 @@ def complete(error=False):
   if mode()=='fast-fallback':send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
   message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
   send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':workflow().get('body','Public progress only; the decision was submitted with the tool.') if decision_sent else final_answer})
+ send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode() in ['zero-error','request-usage-zero-error'],'modelUsage':usage,'result':workflow().get('body','Public progress only; the decision was submitted with the tool.') if decision_sent else final_answer})
 def native_tool(name,args):
  global native_name,native_args
  native_name,native_args=name,args
@@ -199,7 +199,7 @@ for line in sys.stdin:
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)
    sys.exit(0)
-  if mode() in ['request-usage','request-usage-eof']:
+  if mode().startswith('request-usage'):
    for block in range(2):
     send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'id':'request-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':3,'cache_read_input_tokens':400,'cache_creation_input_tokens':50,'output_tokens':7+block}}})
    if mode()=='request-usage-eof':sys.exit(0)
@@ -273,7 +273,7 @@ for line in sys.stdin:
  elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':
   decision_status_reads+=1
-  if decision_tools and session!='metadata' and (root.parent/'decision-pending').exists() and decision_status_reads<3:
+  if decision_tools and (root.parent/'decision-pending').exists() and decision_status_reads<3:
    reply(i,{'mcpServers':[{'name':'sitta_decisions','source':'sdk','status':'pending'}]})
    continue
   servers=[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]

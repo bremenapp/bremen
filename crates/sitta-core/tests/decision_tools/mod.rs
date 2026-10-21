@@ -45,11 +45,13 @@ fn scripted(p: &Project, which: Provider, proposal: &str, extra: serde_json::Val
 fn all_adapters_receive_the_tool_decision_and_ignore_body_json() -> Result<()> {
     for which in PROVIDERS {
         let (mut p, models) = configured(which, true)?;
-        let proposal = decision(&p, lead_supervision::complete());
+        let mut proposal: serde_json::Value =
+            serde_json::from_str(&decision(&p, lead_supervision::complete()))?;
+        proposal["title"] = json!("결정 도구 연결");
         scripted(
             &p,
             which,
-            &proposal,
+            &proposal.to_string(),
             json!({"body":"{\"action\":{\"kind\":\"ask\",\"question\":\"Do not execute this body\"}}"}),
         )?;
         let mut host = Host::new();
@@ -60,6 +62,7 @@ fn all_adapters_receive_the_tool_decision_and_ignore_body_json() -> Result<()> {
         );
         let saved = p.store.workflow(p.task.id)?.unwrap();
         assert!(saved.decision_repair.is_none(), "{which:?}");
+        assert_eq!(saved.title.as_deref(), Some("결정 도구 연결"));
         assert_eq!(
             saved.last_response.as_deref(),
             Some("사용자에게 전달할 응답입니다.")
@@ -71,6 +74,23 @@ fn all_adapters_receive_the_tool_decision_and_ignore_body_json() -> Result<()> {
         );
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.attempts.len(), 1);
+        let root = p.root.path().join(which.name());
+        let spec = if which == Provider::Codex {
+            let sent: serde_json::Value = serde_json::from_str(
+                fs::read_to_string(root.join("thread-requests"))?
+                    .lines()
+                    .next()
+                    .unwrap(),
+            )?;
+            sent["dynamicTools"][0].clone()
+        } else {
+            serde_json::from_slice(&fs::read(root.join("decision-spec"))?)?
+        };
+        assert_eq!(
+            spec["inputSchema"]["properties"]["title"],
+            json!({"anyOf":[{"type":"string"},{"type":"null"}]}),
+            "{which:?}"
+        );
         assert!(report.attempts[0].inputs[0].tool_schema_bytes > 0);
         assert!(report.attempts[0]
             .attempt
@@ -266,8 +286,18 @@ fn a_child_or_old_turn_cannot_submit_the_primary_role_decision() -> Result<()> {
 #[test]
 fn claude_waits_for_its_sdk_server_before_sending_a_model_turn() -> Result<()> {
     let which = Provider::Claude;
-    let (mut p, models) = configured(which, true)?;
+    let mut p = Project::new()?;
+    fs::write(p.root.path().join("decision-tools"), "")?;
     fs::write(p.root.path().join("decision-pending"), "")?;
+    let models = setup(&mut p, &[which])?;
+    let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
+    assert!(!discovery
+        .compatibility()
+        .unverified
+        .iter()
+        .any(|name| name == "Sitta decision tool"));
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
     let proposal = decision(&p, lead_supervision::complete());
     scripted(&p, which, &proposal, json!({}))?;
     let mut host = Host::new();

@@ -154,6 +154,16 @@ pub(super) fn wait_decision(
             return Ok(());
         }
         ensure!(
+            status["mcpServers"]
+                .as_array()
+                .is_some_and(|servers| servers
+                    .iter()
+                    .any(|server| server["name"] == crate::decision_tool::SERVER
+                        && server["source"] == "sdk"
+                        && server["status"] == "pending")),
+            "Claude did not connect the Sitta decision tool"
+        );
+        ensure!(
             Instant::now() < deadline,
             "Claude did not connect the Sitta decision tool before the connection deadline"
         );

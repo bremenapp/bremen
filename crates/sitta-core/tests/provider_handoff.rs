@@ -594,24 +594,33 @@ fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> 
 
 #[test]
 fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<()> {
-    for lost in [false, true] {
+    for mode in [
+        "request-usage",
+        "request-usage-eof",
+        "request-usage-empty",
+        "request-usage-zero-error",
+        "request-usage-later",
+    ] {
+        let lost = mode == "request-usage-eof";
         let mut p = Project::new()?;
         let client = p.fixture(Provider::Claude)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let a = d.admit(&mut p.store, p.task.id, &client)?;
         let mut session = d.connect(&mut p.store, a.id)?;
-        p.mode(
-            Provider::Claude,
-            if lost {
-                "request-usage-eof"
-            } else {
-                "request-usage"
-            },
-        )?;
+        p.mode(Provider::Claude, mode)?;
         let result = session
             .start(&mut p.store, "Report usage per request")
             .and_then(|_| session.wait(&mut p.store, LOCAL_WAIT));
         assert_eq!(result.is_err(), lost, "{result:?}");
+        if mode == "request-usage-later" {
+            assert!(p.store.report(p.task.id)?.attempts[0]
+                .usage
+                .iter()
+                .any(|u| u.meter.contains(":turn:") && u.input_tokens == Some(453)));
+            p.mode(Provider::Claude, "request-usage")?;
+            session.start(&mut p.store, "Report the cumulative total on a later turn")?;
+            assert_eq!(session.wait(&mut p.store, LOCAL_WAIT)?, Terminal::Completed);
+        }
         if lost {
             session.abort(&mut p.store)?;
         } else {
@@ -624,7 +633,7 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
             .iter()
             .filter(|u| u.meter.contains(":turn:"))
             .collect();
-        if lost {
+        if lost || matches!(mode, "request-usage-empty" | "request-usage-zero-error") {
             // One request seen twice counts once, with its largest output.
             assert_eq!(estimates.len(), 1, "{usage:?}");
             assert_eq!(estimates[0].input_tokens, Some(453));
@@ -634,7 +643,15 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
             assert!(!estimates[0].is_final);
         } else {
             assert!(estimates.is_empty(), "{usage:?}");
-            assert!(!usage.is_empty());
+            assert_eq!(usage.len(), 1);
+            assert_eq!(
+                usage[0].input_tokens,
+                Some(if mode == "request-usage-later" {
+                    120
+                } else {
+                    60
+                })
+            );
         }
     }
     Ok(())
