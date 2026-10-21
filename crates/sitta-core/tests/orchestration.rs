@@ -20,6 +20,8 @@ mod accounts;
 mod conversational_publication;
 #[path = "decision_repair/mod.rs"]
 mod decision_repair;
+#[path = "decision_tools/mod.rs"]
+mod decision_tools;
 #[path = "lead_conversation/mod.rs"]
 mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]

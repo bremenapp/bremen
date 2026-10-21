@@ -332,6 +332,20 @@ impl ClaudeAttempt {
                 && self.native.approvals.len() < 64,
             "The Claude approval request changed or was duplicated"
         );
+        if self.decision.is_some() && tool.name == "mcp__sitta_decisions__sitta_decide" {
+            let allow = tool.parent.is_none()
+                && store
+                    .attempt(self.state.attempt_id)?
+                    .stop_requested
+                    .is_none();
+            let response = if allow {
+                json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
+            } else {
+                json!({"behavior":"deny","message":"Only the active primary role may submit its decision","toolUseID":key})
+            };
+            self.native.tools.get_mut(key).unwrap().permission = Some(allow);
+            return self.wire.reply(id, response);
+        }
         let request = ClaudeApproval {
             identity: crate::identity::fresh()?,
             request_id: id.into(),

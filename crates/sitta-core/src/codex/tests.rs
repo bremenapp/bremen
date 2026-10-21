@@ -152,9 +152,15 @@ thread_id = 'fixture-thread'"#,
 fn schema_without_hidden_threads_connects_and_starts_visible_threads() -> Result<()> {
     let mut p = Project::new("missing-hidden-protocol");
     assert!(!p.discovery.hidden_threads);
-    assert_eq!(p.discovery.unverified, ["durable hidden threads"]);
+    assert_eq!(
+        p.discovery.unverified,
+        ["durable hidden threads", "Sitta decision tool"]
+    );
     let compatibility = crate::providers::Discovery::Codex(p.discovery.clone()).compatibility();
-    assert_eq!(compatibility.unverified, ["durable hidden threads"]);
+    assert_eq!(
+        compatibility.unverified,
+        ["durable hidden threads", "Sitta decision tool"]
+    );
     let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
     assert!(!session.state.hidden_thread);
     let params: Value = serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
@@ -184,8 +190,11 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
         // The thread's developer instructions keep the configured text in
         // front of Sitta's task rules.
-        let rules =
-            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
+        let rules = crate::orchestration::session_instructions(
+            &p.store,
+            &p.store.attempt(p.attempt.id)?,
+            false,
+        )?;
         assert!(rules.starts_with("Execute the Sitta task"));
         assert_eq!(session.session_instruction_bytes(), rules.len() as u64);
         assert_eq!(

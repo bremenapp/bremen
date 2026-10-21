@@ -13,6 +13,10 @@ pub(super) struct Session {
     waiting_for_message_boundary: bool,
 }
 impl Session {
+    pub fn decision_arguments(&self) -> Option<Option<serde_json::Value>> {
+        self.run.decision_arguments()
+    }
+
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
         Ok(Self {
             run: discovery.connect(store, id)?,
@@ -23,6 +27,9 @@ impl Session {
             pending_terminal: None,
             waiting_for_message_boundary: false,
         })
+    }
+    pub fn tool_schema_bytes(&self) -> u64 {
+        self.run.tool_schema_bytes()
     }
     pub fn turns_started(&self) -> u64 {
         self.run.turns_started()

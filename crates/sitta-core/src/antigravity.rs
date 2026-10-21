@@ -148,6 +148,7 @@ pub struct AntigravityDiscovery {
     /// account, so this stays empty; the field keeps the connection evidence
     /// shape identical across providers.
     pub(crate) unverified: Vec<String>,
+    pub(crate) decision_tool: bool,
     pub account: String,
     pub models: Vec<String>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -268,7 +269,18 @@ impl AntigravityDiscovery {
             "stream initialization and process exit",
             profile.verify_stream(&models[0], &account),
         )?;
+        let decision_tool = check
+            .prefer(
+                crate::decision_tool::CAPABILITY,
+                (|| {
+                    let server = crate::decision_tool::http::Server::bind()?;
+                    profile.decision_server(&server)?;
+                    profile.verify_decision_server(&server, &account)
+                })(),
+            )
+            .is_some();
         Ok(Self {
+            decision_tool,
             unverified: check.unverified(),
             cli_version: check.version,
             executable: executable.canonicalize()?,
@@ -290,6 +302,7 @@ pub struct AntigravityAttempt {
     native: native::NativeState,
     usage_baseline: Option<Usage>,
     session_instruction_bytes: u64,
+    pub(crate) decision: Option<crate::decision_tool::http::Server>,
 }
 impl AntigravityAttempt {
     pub fn state(&self) -> &AntigravityState {
@@ -308,8 +321,12 @@ impl AntigravityAttempt {
     ) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = session::previous(store, &attempt, &discovery.cli_version)?;
+        let decision_tool = discovery.decision_tool
+            && !crate::orchestration::conversation::is_assignment(&attempt.assignment);
         let rules = isolation::rule_file(&crate::orchestration::session_instructions(
-            store, &attempt,
+            store,
+            &attempt,
+            decision_tool,
         )?);
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
@@ -355,6 +372,14 @@ impl AntigravityAttempt {
             &discovery.account,
             Some(&rules),
         )?;
+        let decision = if decision_tool {
+            let server = crate::decision_tool::http::Server::bind()?;
+            profile.decision_server(&server)?;
+            profile.verify_decision_server(&server, &discovery.account)?;
+            Some(server)
+        } else {
+            None
+        };
         profile.protect_other_profiles(&session::directory(store))?;
         let mut native = native::NativeState::new(bridge);
         native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
@@ -424,6 +449,7 @@ impl AntigravityAttempt {
             usage_baseline: previous.as_ref().and_then(|s| s.conversation_usage.clone()),
             native,
             session_instruction_bytes: rules.len() as u64,
+            decision,
         };
         store.save_provider_state(id, &this.state)?;
         let deadline = Instant::now() + RPC_WAIT;
@@ -530,6 +556,9 @@ impl AntigravityAttempt {
         if let Err(error) = self.refresh(store) {
             self.native.stop_seen = stop_seen;
             return Err(error);
+        }
+        if let Some(server) = &self.decision {
+            server.clear();
         }
         let previous = self.state.clone();
         self.state.turns_started = self

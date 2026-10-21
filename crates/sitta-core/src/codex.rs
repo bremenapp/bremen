@@ -238,6 +238,7 @@ pub struct CodexDiscovery {
     pub(crate) unverified: Vec<String>,
     /// New threads carry the hidden desktop source only when the schema declares it.
     pub(crate) hidden_threads: bool,
+    pub(crate) decision_tool: bool,
     executable: PathBuf,
     codex_home: runtime::Home,
     profile: Option<PathBuf>,
@@ -546,6 +547,7 @@ impl CodexDiscovery {
             cli_version,
             unverified: Vec::new(),
             hidden_threads: schema.hidden_threads,
+            decision_tool: schema.decision_tool,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
@@ -593,6 +595,7 @@ pub struct CodexAttempt {
     message_background_items: HashSet<String>,
     commentary_items: HashSet<String>,
     session_instruction_bytes: u64,
+    pub(crate) decision: Option<crate::decision_tool::Inbox>,
 }
 
 impl CodexAttempt {
@@ -611,7 +614,10 @@ impl CodexAttempt {
     /// a fresh AgentStop receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let mut previous_thread = native::previous_thread(store, &attempt)?;
+        let decision_tool = discovery.decision_tool
+            && !crate::orchestration::conversation::is_assignment(&attempt.assignment);
+        let mut previous_thread =
+            native::previous_thread(store, &attempt)?.filter(|s| s.decision_tool == decision_tool);
         ensure!(
             attempt.assignment.model.provider == "openai"
                 && attempt.assignment.model.account == discovery.account,
@@ -644,7 +650,7 @@ impl CodexAttempt {
             .transpose()?;
         // Sitta's fixed task rules go to the thread's developer instructions,
         // which Codex renders ahead of the conversation as a developer message.
-        let rules = crate::orchestration::session_instructions(store, &attempt)?;
+        let rules = crate::orchestration::session_instructions(store, &attempt, decision_tool)?;
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::new(
             running.take_stdin().context("missing Codex input")?,
@@ -655,6 +661,7 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
+                decision_tool,
                 hidden_thread: discovery.hidden_threads
                     && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
@@ -695,6 +702,7 @@ impl CodexAttempt {
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
             session_instruction_bytes: 0,
+            decision: decision_tool.then(Default::default),
         };
         store.save_provider_state(id, &this.state)?;
         let initialized = initialize(&mut this.wire)?;
@@ -818,6 +826,9 @@ impl CodexAttempt {
         params["allowProviderModelFallback"] = json!(false);
         params["environments"] =
             json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
+        if self.decision.is_some() {
+            params["dynamicTools"] = json!([crate::decision_tool::spec()]);
+        }
         if self.state.hidden_thread {
             params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
         }
@@ -923,6 +934,9 @@ impl CodexAttempt {
             "attempt cannot accept another turn"
         );
         self.refresh_quota(store)?;
+        if let Some(inbox) = &mut self.decision {
+            inbox.clear();
+        }
         let previous = self.state.clone();
         self.state.turn_id = None;
         self.state.plan.clear();
@@ -1054,10 +1068,32 @@ impl CodexAttempt {
             return self.native_approval(store, value);
         }
         if value.get("method").and_then(Value::as_str) == Some("item/tool/call") {
-            self.wire.send(&json!({"id":value["id"],"result":{"success":false,"contentItems":[{"type":"inputText","text":"This client-provided tool has no handler in the Sitta connection. Other platform tools remain available."}]}}))?;
-            return self.emit(CodexEvent::RequestDenied {
-                method: "item/tool/call".into(),
-            });
+            let params = &value["params"];
+            let result = (|| -> Result<()> {
+                ensure!(
+                    params["tool"] == crate::decision_tool::NAME,
+                    "Unknown Sitta tool"
+                );
+                ensure!(
+                    params["threadId"].as_str() == self.state.thread_id.as_deref()
+                        && params["turnId"].as_str() == self.state.turn_id.as_deref()
+                        && self.state.turn_status == Some(TurnStatus::Running)
+                        && self.state.isolation_verified
+                        && !self.state.protocol_failed
+                        && store
+                            .attempt(self.state.attempt_id)?
+                            .stop_requested
+                            .is_none(),
+                    "The decision does not belong to the active role turn"
+                );
+                self.decision
+                    .as_mut()
+                    .context("The decision tool is unavailable")?
+                    .submit(&params["arguments"])
+            })();
+            let success = result.is_ok();
+            let result = crate::decision_tool::result(result);
+            return self.wire.send(&json!({"id":value["id"],"result":{"success":success,"contentItems":[{"type":"inputText","text":result["content"][0]["text"]}]}}));
         }
         if value["method"] == "serverRequest/resolved" {
             let params = &value["params"];

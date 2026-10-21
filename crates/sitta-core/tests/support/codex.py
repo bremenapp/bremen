@@ -2,6 +2,7 @@
 import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re
 from pathlib import Path
 root = Path(__file__).parent
+decision_tools = (root.parent/'decision-tools').exists()
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
 fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
 fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
@@ -20,6 +21,9 @@ if 'generate-json-schema' in sys.argv:
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
  requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
+ if decision_tools:
+  requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array','items':{'type':'object'}}
+  approvals['oneOf'].append({'properties':{'method':{'enum':['item/tool/call']}}})
  events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
  if fixture_mode=='missing-approval-protocol': approvals['oneOf'].pop()
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
@@ -178,6 +182,28 @@ def native_permission(plan, item, method):
         return False
     return True
 
+def publish_answer(plan):
+    body = plan.get('text')
+    if decision_tools and not plan.get('no_decision'):
+        try: arguments = json.loads(body) if isinstance(body, str) else body
+        except (ValueError, TypeError): arguments = None
+        if arguments is not None:
+            calls = plan.get('decision_calls', [arguments])
+            for index, args in enumerate(calls):
+                item = {'type':'dynamicToolCall','id':'decision-'+str(index),'tool':'sitta_decide','arguments':args,'status':'inProgress'}
+                notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
+                send({'id':item['id'],'method':'item/tool/call','params':{'threadId':plan.get('decision_thread',thread_id),'turnId':plan.get('decision_turn',turn),'callId':item['id'],'tool':'sitta_decide','arguments':args}})
+                while True:
+                    response = json.loads(next(sys.stdin))
+                    if not metadata(response.get('method'), response.get('id')): break
+                assert response['id'] == item['id'], response
+                with (root/'decision-results').open('a') as log: log.write(json.dumps(response)+'\n')
+                item['status'] = 'completed' if response.get('result',{}).get('success') else 'failed'
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+            body = plan.get('body', 'Public progress only; the decision was submitted with the tool.')
+    if body is not None:
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':body,'phase':'final_answer'}})
+
 def native_work(plan):
     for item in plan.get('platform_items', []):
         if item.get('tool') == 'spawnAgent':
@@ -269,8 +295,7 @@ def native_work(plan):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
     if mode() != 'no-usage': usage(count*100)
-    if plan.get('text') is not None:
-        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
+    publish_answer(plan)
     complete('completed')
     if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
 
@@ -384,7 +409,7 @@ for line in sys.stdin:
         (root/'effective-developer-instructions').write_text(json.dumps(instructions))
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
-        native = 'dynamicTools' not in p
+        native = 'dynamicTools' not in p or decision_tools
         if native:
             ledger = root/'native-threads.json'
             threads = json.loads(ledger.read_text()) if ledger.exists() else {}
@@ -398,7 +423,7 @@ for line in sys.stdin:
                 sources[thread_id] = p.get('threadSource')
                 sources_file.write_text(json.dumps(sources))
             with (root/'thread-requests').open('a') as log:
-                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
+                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions'), 'dynamicTools':p.get('dynamicTools')})+'\n')
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.2')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}

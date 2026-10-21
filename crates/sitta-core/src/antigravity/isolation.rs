@@ -97,6 +97,61 @@ pub(super) fn native_sandbox(
     ))
 }
 impl Profile {
+    /// Overlay only the MCP document in the private profile; never write
+    /// through the inherited symlink into the user's configuration.
+    pub fn decision_server(&self, server: &crate::decision_tool::http::Server) -> Result<()> {
+        let path = self.root.join("config/mcp_config.json");
+        let mut config: Value = match fs::read(&path) {
+            Ok(bytes) => {
+                ensure!(
+                    bytes.len() <= 1024 * 1024,
+                    "Antigravity MCP configuration is too large"
+                );
+                if bytes.iter().all(u8::is_ascii_whitespace) {
+                    json!({})
+                } else {
+                    serde_json::from_slice(&bytes)?
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({"mcpServers":{}}),
+            Err(error) => return Err(error.into()),
+        };
+        config
+            .as_object_mut()
+            .context("Invalid Antigravity MCP configuration")?
+            .entry("mcpServers")
+            .or_insert_with(|| json!({}));
+        let servers = config
+            .get_mut("mcpServers")
+            .and_then(Value::as_object_mut)
+            .context("Invalid Antigravity MCP configuration")?;
+        ensure!(
+            !servers.contains_key(crate::decision_tool::SERVER),
+            "A user MCP server conflicts with Sitta's decision server name"
+        );
+        servers.insert(
+            crate::decision_tool::SERVER.into(),
+            json!({"serverUrl":server.url()}),
+        );
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path)?;
+        }
+        fs::write(path, serde_json::to_vec(&config)?)?;
+        Ok(())
+    }
+    pub fn verify_decision_server(
+        &self,
+        server: &crate::decision_tool::http::Server,
+        expected_account: &str,
+    ) -> Result<()> {
+        let (account, _) = self.metadata("mcp")?;
+        ensure!(
+            account == expected_account && server.listed(),
+            "Antigravity did not list the Sitta decision tool"
+        );
+        Ok(())
+    }
+
     pub fn protect_other_profiles(&mut self, storage: &Path) -> Result<()> {
         self.sandbox.push_str(&format!(
             "(deny file-write* (require-all (subpath {}) (require-not (subpath {}))))\n",
@@ -108,6 +163,7 @@ impl Profile {
             quoted(&self.root)?,
             quoted(&self.root.join("antigravity-cli"))?
         ));
+
         Ok(())
     }
     /// Native execution inherits user configuration and adds a lifecycle observer.

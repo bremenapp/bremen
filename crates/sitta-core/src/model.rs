@@ -318,6 +318,10 @@ pub struct PromptInput {
     /// process hand over nothing more.
     #[serde(default)]
     pub session_bytes: u64,
+    /// Bytes of Sitta's decision tool definition supplied for this connection.
+    /// Provider tokenization, wrappers and repeated context are not inferred.
+    #[serde(default)]
+    pub tool_schema_bytes: u64,
     /// JSON-encoded bytes of each sent piece; the remainder is the envelope.
     pub pieces: BTreeMap<String, u64>,
     /// Pieces the resumed conversation already held, so this turn left them out.

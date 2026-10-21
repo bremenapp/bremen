@@ -680,6 +680,10 @@ pub(super) fn turn_status(value: &str) -> Result<TurnStatus> {
 /// Small durable provider state; credentials, raw prompts and output streams are excluded.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexState {
+    /// Host tool definitions persist with the thread. Do not resume a thread
+    /// with a different decision transport.
+    #[serde(default)]
+    pub decision_tool: bool,
     pub attempt_id: i64,
     pub cli_version: String,
     pub account: String,

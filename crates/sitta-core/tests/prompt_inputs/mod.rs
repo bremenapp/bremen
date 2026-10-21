@@ -17,6 +17,7 @@ struct Call<'a> {
 #[test]
 fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
     let mut p = Project::new()?;
+    fs::write(p.root.path().join("decision-tools"), "")?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let lead = request(
         &models.catalog,
@@ -119,12 +120,18 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         "native_tool_context_is_partial",
     ];
     let mut lines = vec![
-        "| call | role | conversation | shape | message bytes | session instruction bytes | bytes held by the conversation |"
+        "| call | role | conversation | shape | message bytes | session instruction bytes | tool definition bytes | bytes held by the conversation |"
             .to_owned(),
-        "|---|---|---|---|---|---|---|".to_owned(),
+        "|---|---|---|---|---|---|---|---|".to_owned(),
     ];
-    let (mut total, mut session_total, mut resumed_total, mut resumed_held, mut lead_calls) =
-        (0, 0, 0, 0, 0);
+    let (
+        mut total,
+        mut session_total,
+        mut schema_total,
+        mut resumed_total,
+        mut resumed_held,
+        mut lead_calls,
+    ) = (0, 0, 0, 0, 0, 0);
     for (index, call) in calls.iter().enumerate() {
         let first = calls[..index].iter().find(|c| c.role == call.role);
         assert_eq!(call.input.resumed, first.is_some(), "call {index}");
@@ -187,22 +194,30 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
         }
         total += call.input.total_bytes;
         session_total += call.input.session_bytes;
+        schema_total += call.input.tool_schema_bytes;
+        let expected_schema = if first.is_none() {
+            serde_json::to_vec(&starts[index]["dynamicTools"][0])?.len() as u64
+        } else {
+            0
+        };
+        assert_eq!(call.input.tool_schema_bytes, expected_schema);
         lead_calls += usize::from(call.input.lead);
         lines.push(format!(
-            "| {} | {} | {} | {:?} | {} | {} | {} |",
+            "| {} | {} | {} | {:?} | {} | {} | {} | {} |",
             index + 1,
             call.role,
             if call.input.resumed { "resumed" } else { "new" },
             call.input.shape,
             call.input.total_bytes,
             call.input.session_bytes,
+            call.input.tool_schema_bytes,
             held,
         ));
     }
     assert_eq!(lead_calls, 5);
     eprintln!("{}", lines.join("\n"));
     eprintln!(
-        "calls {} (lead {lead_calls}, workers {}) · messages {total} bytes · mean {} bytes/call · session instructions {session_total} bytes handed to the CLI · resumed calls sent {} bytes and kept {} bytes in the conversation",
+        "calls {} (lead {lead_calls}, workers {}) · messages {total} bytes · mean {} bytes/call · tool definitions {schema_total} bytes · session instructions {session_total} bytes handed to the CLI · resumed calls sent {} bytes and kept {} bytes in the conversation",
         calls.len(),
         calls.len() - lead_calls,
         total / calls.len() as u64,

@@ -453,6 +453,28 @@ impl Event {
     }
 }
 impl NativeSession {
+    /// None denotes the explicitly unsupported legacy transport. Some(None)
+    /// denotes a supported tool that the current turn did not call.
+    pub fn decision_arguments(&self) -> Option<Option<serde_json::Value>> {
+        match self {
+            Self::Codex(s) => s.decision.as_ref().map(|inbox| inbox.arguments()),
+            Self::Claude(s) => s.decision.as_ref().map(|inbox| inbox.arguments()),
+            Self::Antigravity(s) => s.decision.as_ref().map(|server| server.arguments()),
+        }
+    }
+
+    pub fn tool_schema_bytes(&self) -> u64 {
+        let supplied = match self {
+            Self::Codex(s) => s.decision.is_some() && !s.state().resumed,
+            Self::Claude(s) => s.decision.is_some(),
+            Self::Antigravity(s) => s.decision.is_some(),
+        };
+        if supplied {
+            crate::decision_tool::spec().to_string().len() as u64
+        } else {
+            0
+        }
+    }
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {

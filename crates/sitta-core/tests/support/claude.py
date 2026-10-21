@@ -3,6 +3,10 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+decision_tools=(root.parent/'decision-tools').exists()
+sdk_servers=[]
+decision_sent=False
+decision_status_reads=0
 state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
@@ -80,7 +84,14 @@ def models():
  return rows
 def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
- global active
+ global active,decision_sent
+ if decision_tools and not decision_sent and mode()=='workflow' and not workflow().get('no_decision'):
+  try: arguments=json.loads(final_answer)
+  except (ValueError,TypeError):arguments=None
+  if arguments is not None:
+   decision_sent=True
+   native_tool('mcp__sitta_decisions__sitta_decide',arguments)
+   return
  active=False
  if persistent:saved.write_text(str(turn))
  usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
@@ -94,7 +105,7 @@ def complete(error=False):
   if mode()=='fast-fallback':send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
   message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
   send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
+ send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':workflow().get('body','Public progress only; the decision was submitted with the tool.') if decision_sent else final_answer})
 def native_tool(name,args):
  global native_name,native_args
  native_name,native_args=name,args
@@ -113,6 +124,9 @@ def native_result(allowed):
  import subprocess
  failed=not allowed;output='denied';structured={}
  if allowed:
+  if native_name=='mcp__sitta_decisions__sitta_decide':
+   send({'type':'control_request','request_id':'decision-call-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta_decisions','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_decide','arguments':native_args}}}})
+   return
   if native_name=='Write':
    Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
   elif native_name=='Bash':
@@ -159,6 +173,12 @@ def tool():
 for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
+  if m['response']['request_id'].startswith('decision-call-'):
+   result=m['response']['response']['mcp_response']['result']
+   with (state/'decision-results').open('a') as log:log.write(json.dumps(result)+'\n')
+   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':result.get('isError',False),'content':json.dumps(result)}]}})
+   complete()
+   continue
   if m['response']['request_id'].startswith('native-request-'):
    (state/'native-reply.pending').write_text(json.dumps(m))
    (state/'native-reply.pending').replace(state/'native-reply')
@@ -174,6 +194,7 @@ for line in sys.stdin:
   continue
  if m['type']=='user':
   with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
+  decision_sent=False
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)
@@ -223,6 +244,7 @@ for line in sys.stdin:
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
+  sdk_servers=r.get('sdkMcpServers',[])
   (state/'initialize').write_text(json.dumps(r))
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
@@ -249,7 +271,20 @@ for line in sys.stdin:
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
- elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
+ elif name=='mcp_status':
+  decision_status_reads+=1
+  if decision_tools and session!='metadata' and (root.parent/'decision-pending').exists() and decision_status_reads<3:
+   reply(i,{'mcpServers':[{'name':'sitta_decisions','source':'sdk','status':'pending'}]})
+   continue
+  servers=[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]
+  if decision_tools and 'sitta_decisions' in sdk_servers:
+   send({'type':'control_request','request_id':'decision-list-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta_decisions','message':{'jsonrpc':'2.0','id':999,'method':'tools/list'}}})
+   response=json.loads(next(sys.stdin))
+   spec=response['response']['response']['mcp_response']['result']['tools'][0]
+   assert spec['name']=='sitta_decide' and spec['inputSchema']['properties']['action']
+   (state/'decision-spec').write_text(json.dumps(spec))
+   servers.append({'name':'sitta_decisions','source':'sdk','status':'connected','tools':[{'name':'sitta_decide'}]})
+  reply(i,{'mcpServers':servers})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if mode()=='native-child-background-late-tool':

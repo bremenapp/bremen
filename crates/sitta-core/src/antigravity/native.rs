@@ -334,6 +334,13 @@ impl AntigravityAttempt {
                 "The Antigravity hook does not belong to the active turn"
             );
             if session != self.state.session_id {
+                if self.decision.is_some()
+                    && hook["toolCall"]["name"].as_str() == Some("mcp_sitta_decisions_sitta_decide")
+                    && post.is_none()
+                {
+                    self.native.bridge.reply(channel, bridge::DENY)?;
+                    continue;
+                }
                 if !self.child_hook(store, channel, hook, post.is_some())? {
                     self.native.waiting.push((channel, value));
                 }
@@ -397,6 +404,9 @@ impl AntigravityAttempt {
                     store.record_agent_tool(child.run)?;
                 }
                 native.stop_seen = true;
+                if let Some(server) = &self.decision {
+                    server.disarm();
+                }
                 self.state.fully_idle = value["fullyIdle"] == true;
                 native.bridge.reply(channel, bridge::STOP)?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -431,6 +441,22 @@ impl AntigravityAttempt {
                 "Antigravity tool and approval arguments differ or are duplicated"
             );
             tool.input = Some(input.clone());
+            if name == "mcp_sitta_decisions_sitta_decide" {
+                if let Some(server) = &self.decision {
+                    let stopped = store
+                        .attempt(self.state.attempt_id)?
+                        .stop_requested
+                        .is_some();
+                    if !stopped {
+                        server.permit(input);
+                    }
+                    tool.permission = Some(!stopped);
+                    native
+                        .bridge
+                        .reply(channel, if stopped { bridge::DENY } else { bridge::ALLOW })?;
+                    continue;
+                }
+            }
             if name == "finish" {
                 // No filesystem or process effect. The same gate still has to
                 // be present, matched to this step, and return a valid response.

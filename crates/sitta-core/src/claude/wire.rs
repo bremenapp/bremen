@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     ops::{Deref, DerefMut},
     process::{ChildStderr, ChildStdin, ChildStdout},
-    time::Instant,
+    time::{Duration, Instant},
 };
 pub(super) struct Wire {
     lines: JsonLines,
@@ -89,6 +89,75 @@ pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
         value.get("type").and_then(Value::as_str) == Some("control_request"),
         "An unexpected event arrived on the Claude metadata connection"
     );
+    if decision_metadata(wire, &value)? {
+        return Ok(());
+    }
     wire.deny(super::protocol::text(&value, "request_id")?)?;
     anyhow::bail!("Claude requested tool execution during metadata discovery");
+}
+
+/// SDK MCP is served by the existing control connection; no child server.
+pub(super) fn decision_reply(wire: &mut Wire, value: &Value, result: Value) -> Result<()> {
+    let id = super::protocol::text(value, "request_id")?;
+    let message = &value["request"]["message"];
+    wire.reply(
+        id,
+        if let Some(id) = message.get("id") {
+            json!({"mcp_response":{"jsonrpc":"2.0","id":id,"result":result}})
+        } else {
+            json!({})
+        },
+    )
+}
+pub(super) fn decision_metadata(wire: &mut Wire, value: &Value) -> Result<bool> {
+    let request = &value["request"];
+    if request["subtype"] != "mcp_message" || request["server_name"] != crate::decision_tool::SERVER
+    {
+        return Ok(false);
+    }
+    let message = &request["message"];
+    let result = match message["method"].as_str() {
+        Some("initialize") => {
+            json!({"protocolVersion":message["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":crate::decision_tool::SERVER,"version":env!("CARGO_PKG_VERSION")}})
+        }
+        Some("tools/list") => json!({"tools":[crate::decision_tool::spec()]}),
+        Some("notifications/initialized" | "notifications/cancelled" | "ping") => json!({}),
+        _ => return Ok(false),
+    };
+    decision_reply(wire, value, result)?;
+    Ok(true)
+}
+pub(super) fn decision_available(value: &Value) -> Result<()> {
+    ensure!(
+        value["mcpServers"]
+            .as_array()
+            .is_some_and(|servers| servers.iter().any(|server| {
+                server["name"] == crate::decision_tool::SERVER
+                    && server["source"] == "sdk"
+                    && server["status"] == "connected"
+            })),
+        "Claude did not connect the Sitta decision tool"
+    );
+    Ok(())
+}
+
+/// SDK servers connect asynchronously after initialize, including on resume.
+/// Keep servicing their MCP requests before admitting the first model turn.
+pub(super) fn wait_decision(
+    initial: &Value,
+    mut refresh: impl FnMut() -> Result<Value>,
+) -> Result<()> {
+    let deadline = Instant::now() + RPC_WAIT;
+    let mut status = initial.clone();
+    loop {
+        if decision_available(&status).is_ok() {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Claude did not connect the Sitta decision tool before the connection deadline"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        status = refresh()?;
+    }
 }

@@ -1719,6 +1719,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     // Rules handed to the CLI's session-level instructions when the attempt
     // opened its conversation; absent for records before they were measured.
     var session_bytes: UInt64? = nil
+    // Decision tool definition supplied with this connection, excluding the
+    // provider envelope; a resumed Codex thread keeps its earlier definition.
+    var tool_schema_bytes: UInt64? = nil
     let pieces: [String: UInt64]
     let resumed: Bool
     let lead: Bool

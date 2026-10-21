@@ -53,6 +53,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = AntigravityDiscovery {
+        decision_tool: false,
         unverified: Vec::new(),
         model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
         cli_version: CLI_VERSION.into(),
@@ -88,6 +89,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = AntigravityDiscovery {
+            decision_tool: false,
             unverified: Vec::new(),
             model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
             cli_version: CLI_VERSION.into(),
@@ -412,6 +414,7 @@ impl SessionFixture {
             .unwrap();
         let socket = root.path().join("g");
         let session = AntigravityAttempt {
+            decision: None,
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
@@ -1294,5 +1297,33 @@ fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<(
         );
         assert!(p.store.process(attempt.id)?.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn decision_mcp_overlay_preserves_inherited_servers_and_original_file() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let original = source.path().join("mcp.json");
+    let bytes = br#"{"mcpServers":{"existing":{"command":"custom-server","args":["--keep"]}},"other":"keep"}"#;
+    fs::write(&original, bytes)?;
+    let profile = Profile::new(Path::new("/bin/bash"))?;
+    let path = profile.root.join("config/mcp_config.json");
+    if fs::symlink_metadata(&path).is_ok() {
+        fs::remove_file(&path)?;
+    }
+    std::os::unix::fs::symlink(&original, &path)?;
+    let server = crate::decision_tool::http::Server::bind()?;
+    profile.decision_server(&server)?;
+    assert_eq!(fs::read(&original)?, bytes);
+    assert!(!fs::symlink_metadata(&path)?.file_type().is_symlink());
+    let config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(config["mcpServers"]["existing"]["command"], "custom-server");
+    assert_eq!(config["other"], "keep");
+    assert_eq!(
+        config["mcpServers"][crate::decision_tool::SERVER]["serverUrl"],
+        server.url()
+    );
+    assert!(profile.decision_server(&server).is_err());
+    assert_eq!(fs::read(&original)?, bytes);
     Ok(())
 }

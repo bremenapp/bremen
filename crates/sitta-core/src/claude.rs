@@ -477,6 +477,7 @@ fn probe_fast_model(
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     pub(crate) cli_version: String,
+    pub(crate) decision_tool: bool,
     /// Optional checks this connection could not confirm; see `CLICompatibility`.
     pub(crate) unverified: Vec<String>,
     executable: PathBuf,
@@ -603,7 +604,7 @@ impl ClaudeDiscovery {
             "subscription account and control initialization",
             wire.call(
                 "initialize",
-                json!({"sdkMcpServers":[],"hooks":{}}),
+                json!({"sdkMcpServers":[crate::decision_tool::SERVER],"hooks":{}}),
                 wire::metadata,
             ),
         )?;
@@ -673,10 +674,22 @@ impl ClaudeDiscovery {
         // Whether the probe's empty MCP configuration was honoured and whether
         // the skill catalog is readable inform the screen; execution keeps the
         // user's integrations and verifies its own MCP state when it connects.
-        if let Some(mcp) = check.prefer(
+        let mcp = check.prefer(
             "external tool isolation",
             wire.call("mcp_status", json!({}), wire::metadata),
-        ) {
+        );
+        let decision_tool = check
+            .prefer(
+                crate::decision_tool::CAPABILITY,
+                mcp.as_ref()
+                    .context("Claude MCP status is unavailable")
+                    .and_then(wire::decision_available),
+            )
+            .is_some();
+        if let Some(mut mcp) = mcp {
+            if let Some(servers) = mcp["mcpServers"].as_array_mut() {
+                servers.retain(|server| server["name"] != crate::decision_tool::SERVER);
+            }
             check.prefer("external tool isolation", validate_mcp(&mcp));
         }
         if let Some(skills) = check.prefer(
@@ -763,6 +776,7 @@ impl ClaudeDiscovery {
         }
         let mut discovery = Self {
             cli_version: check.version.clone(),
+            decision_tool,
             unverified: Vec::new(),
             fast_models,
             allow_credits,
@@ -812,6 +826,7 @@ pub struct ClaudeAttempt {
     /// The latest request's model and prompt size, cache included.
     last_prompt: Option<(String, i64)>,
     session_instruction_bytes: u64,
+    pub(crate) decision: Option<crate::decision_tool::Inbox>,
 }
 impl ClaudeAttempt {
     pub fn session_instruction_bytes(&self) -> u64 {
@@ -827,6 +842,8 @@ impl ClaudeAttempt {
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let previous = session::previous(store, &attempt, &d.cli_version)?;
+        let decision_tool = d.decision_tool
+            && !crate::orchestration::conversation::is_assignment(&attempt.assignment);
         let a = &attempt.assignment;
         ensure!(
             a.model.provider == "anthropic" && a.model.account == d.account,
@@ -873,7 +890,9 @@ impl ClaudeAttempt {
         apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
         let addition = native::system_prompt_addition(&crate::orchestration::session_instructions(
-            store, &attempt,
+            store,
+            &attempt,
+            decision_tool,
         )?);
         native::configure(&mut spec, &addition)?;
         let runtime = if a.writes_workspace {
@@ -943,11 +962,15 @@ impl ClaudeAttempt {
             requests: Default::default(),
             last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
+            decision: decision_tool.then(Default::default),
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
         let m = this.rpc(store, "mcp_status", json!({}))?;
         native::validate_mcp(&m)?;
+        if this.decision.is_some() {
+            wire::wait_decision(&m, || this.rpc(store, "mcp_status", json!({})))?;
+        }
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
         Ok(this)
@@ -993,7 +1016,7 @@ impl ClaudeAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
-        let params = json!({"sdkMcpServers":[],"hooks":{}});
+        let params = json!({"sdkMcpServers":if self.decision.is_some() { vec![crate::decision_tool::SERVER] } else { vec![] },"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
@@ -1066,6 +1089,9 @@ impl ClaudeAttempt {
         );
         self.refresh(store)?;
         self.native = native::NativeState::default();
+        if let Some(inbox) = &mut self.decision {
+            inbox.clear();
+        }
         self.display = display::DisplayState::default();
         let previous = self.state.clone();
         self.state.turns_started = self
@@ -1510,6 +1536,45 @@ impl ClaudeAttempt {
         let r = v
             .get("request")
             .context("The Claude control request is missing")?;
+        if self.decision.is_some()
+            && r["subtype"] == "mcp_message"
+            && r["server_name"] == crate::decision_tool::SERVER
+        {
+            if wire::decision_metadata(&mut self.wire, &v)? {
+                return Ok(());
+            }
+            ensure!(
+                r["message"]["method"] == "tools/call",
+                "Unknown Sitta MCP request"
+            );
+            let params = &r["message"]["params"];
+            let result = (|| -> Result<()> {
+                ensure!(
+                    params["name"] == crate::decision_tool::NAME,
+                    "Unknown Sitta tool"
+                );
+                ensure!(
+                    self.state.turn_status == Some(TurnStatus::Running)
+                        && self.state.isolation_verified
+                        && !self.state.protocol_failed
+                        && store
+                            .attempt(self.state.attempt_id)?
+                            .stop_requested
+                            .is_none(),
+                    "The decision turn is no longer active"
+                );
+                ensure!(
+                    self.native.tools.values().any(|tool| tool.name
+                        == "mcp__sitta_decisions__sitta_decide"
+                        && tool.parent.is_none()
+                        && tool.permission != Some(false)
+                        && tool.input == params["arguments"]),
+                    "The decision call has no matching primary-role tool request"
+                );
+                self.decision.as_mut().unwrap().submit(&params["arguments"])
+            })();
+            return wire::decision_reply(&mut self.wire, &v, crate::decision_tool::result(result));
+        }
         if r.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
             return self.native_permission(store, &id, r);
         }

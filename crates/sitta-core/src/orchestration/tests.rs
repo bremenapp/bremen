@@ -1861,7 +1861,8 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
             prompt::session_rules(
                 Provider::for_model(&request.model).unwrap(),
                 &request.role,
-                &crew.config
+                &crew.config,
+                false
             )
             .as_bytes()
         )

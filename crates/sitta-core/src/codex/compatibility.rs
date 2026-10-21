@@ -10,6 +10,7 @@ pub(super) struct Schema {
     /// Without it new threads start without `threadSource` and may appear in
     /// the Codex desktop's conversation list.
     pub hidden_threads: bool,
+    pub decision_tool: bool,
 }
 
 pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<Schema> {
@@ -383,7 +384,25 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
         .iter()
         .all(|m| method(events, m)),
     )?;
-    Ok(Schema { hidden_threads })
+    let decision_tool = check
+        .prefer(
+            crate::decision_tool::CAPABILITY,
+            (|| {
+                ensure!(
+                    requests
+                        .pointer("/definitions/ThreadStartParams/properties/dynamicTools")
+                        .is_some()
+                        && method(approvals, "item/tool/call"),
+                    "Host tool calls are unavailable"
+                );
+                Ok(())
+            })(),
+        )
+        .is_some();
+    Ok(Schema {
+        hidden_threads,
+        decision_tool,
+    })
 }
 
 #[cfg(test)]

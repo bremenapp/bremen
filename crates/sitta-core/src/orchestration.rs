@@ -644,13 +644,18 @@ impl Decision {
             text.len() <= DECISION_LIMIT,
             "model decision exceeds the transport limit"
         );
+        let value = serde_json::from_str(text).map_err(|error| {
+            Rejected::new(
+                Issue::Format,
+                format!("expected one complete decision JSON object: {error}"),
+            )
+        })?;
+        Self::from_arguments(value, crew)
+    }
+
+    fn from_arguments(value: serde_json::Value, crew: &CrewRevision) -> Result<Self> {
         let proposal: DecisionData<IncomingRequest> =
-            serde_json::from_str(text).map_err(|error| {
-                Rejected::new(
-                    Issue::Format,
-                    format!("expected one complete decision JSON object: {error}"),
-                )
-            })?;
+            serde_json::from_value(value).map_err(|error| Rejected::new(Issue::Format, error))?;
         let decision = proposal.resolve(crew)?;
         if let Some(response) = &decision.response {
             if response.len() > 32 * 1024 || response.trim().is_empty() {
@@ -849,7 +854,7 @@ fn model_step(
         };
         let policy = &current_policy;
         let is_conversation = candidate.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION);
-        let (build, input_command, mut message_ids) = if is_conversation {
+        let (mut build, input_command, mut message_ids) = if is_conversation {
             (None, None, vec![])
         } else {
             let (build, input_command, message_ids) = prompt(store, flow, &candidate)?;
@@ -912,6 +917,14 @@ fn model_step(
                 ));
             }
         };
+        if let Some(build) = &mut build {
+            build.rules.fixed = prompt::session_rules(
+                Provider::for_model(&candidate.model).context("Unsupported provider")?,
+                &candidate.role,
+                &crew.config,
+                session.decision_arguments().is_some(),
+            );
+        }
         // Whether the provider reopened an earlier conversation is known only
         // after the connection, so the text is rendered here.
         let mut prompt = match &build {
@@ -1045,10 +1058,24 @@ fn model_step(
                 };
                 return conversation::finish(store, flow, Some(attempt.id), prose);
             }
+            let arguments = session.decision_arguments();
+            let rejected_response = match &arguments {
+                Some(Some(arguments)) => serde_json::to_string(arguments)?,
+                Some(None) => String::new(),
+                None => text.clone(),
+            };
             let decision = if terminal == Terminal::Completed
                 && store.attempt(attempt.id)?.stop_requested.is_none()
             {
-                Decision::parse(&text, &crew)
+                match arguments {
+                    Some(Some(arguments)) => Decision::from_arguments(arguments, &crew),
+                    Some(None) => Err(Rejected::new(
+                        Issue::Format,
+                        "The turn ended without calling sitta_decide",
+                    )
+                    .into()),
+                    None => Decision::parse(&text, &crew),
+                }
             } else {
                 Err(store
                     .quota_stop(attempt.id)?
@@ -1125,7 +1152,7 @@ fn model_step(
                             flow,
                             attempt.id,
                             input_command,
-                            &text,
+                            &rejected_response,
                             error,
                         );
                     }
@@ -1187,7 +1214,7 @@ fn model_step(
                             flow,
                             attempt.id,
                             input_command,
-                            &text,
+                            &rejected_response,
                             error,
                         );
                     }
@@ -1207,7 +1234,14 @@ fn model_step(
             if let Err(error) =
                 store.accept_workflow_decision(flow, attempt.id, input_command, decision)
             {
-                return repair::reject(store, flow, attempt.id, input_command, &text, error);
+                return repair::reject(
+                    store,
+                    flow,
+                    attempt.id,
+                    input_command,
+                    &rejected_response,
+                    error,
+                );
             }
             observe(
                 store,
@@ -1268,6 +1302,11 @@ fn run_model(
     input.resumed = session.resumed();
     input.session_bytes = if input.turn == 1 {
         session.session_instruction_bytes()
+    } else {
+        0
+    };
+    input.tool_schema_bytes = if input.turn == 1 {
+        session.tool_schema_bytes()
     } else {
         0
     };
@@ -1493,6 +1532,7 @@ impl Prompt {
                 shape,
                 total_bytes: text.len() as u64,
                 session_bytes: 0,
+                tool_schema_bytes: 0,
                 pieces,
                 omitted: vec![],
                 held: Default::default(),
@@ -1531,7 +1571,11 @@ fn digest(bytes: &[u8]) -> String {
 /// it opens or resumes the conversation of this attempt. They depend only on
 /// the provider, the role and the task's pinned crew, so every attempt of one
 /// execution hands over the same text.
-pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+pub(crate) fn session_instructions(
+    store: &Store,
+    attempt: &Attempt,
+    decision_tool: bool,
+) -> Result<String> {
     let provider = Provider::for_model(&attempt.assignment.model)
         .context("selected provider product is unsupported")?;
     let crew = store.task_crew_revision(attempt.task_id)?;
@@ -1539,6 +1583,7 @@ pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<S
         provider,
         &attempt.assignment.role,
         &crew.config,
+        decision_tool,
     ))
 }
 

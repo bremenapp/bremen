@@ -15,6 +15,20 @@ root = Path(next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--gemini_
 def emit(value): print(json.dumps(value), flush=True)
 def arg(name): return sys.argv[sys.argv.index(name) + 1]
 def mode(): return (base / 'mode').read_text().strip()
+decision_tools = (base.parent / 'decision-tools').exists()
+def mcp(method, params=None):
+    import urllib.request
+    server = json.loads((root / 'config/mcp_config.json').read_text())['mcpServers']['sitta_decisions']
+    request = urllib.request.Request(server['serverUrl'], json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params or {}}).encode(), {'Content-Type':'application/json','Accept':'application/json, text/event-stream'})
+    with urllib.request.urlopen(request, timeout=5) as response: return json.load(response)['result']
+if '-p' in sys.argv and arg('-p') == '/mcp':
+    if decision_tools:
+        assert mcp('initialize', {'protocolVersion':'2025-11-25'})['capabilities']['tools'] == {}
+        spec = mcp('tools/list')['tools'][0]
+        assert spec['name'] == 'sitta_decide' and spec['inputSchema']['properties']['action']
+    emit({'status':'SUCCESS','num_turns':0,'command':{'name':'mcp','data':{}}})
+    sys.exit(0)
+
 if '-p' in sys.argv and arg('-p') == '/hooks':
     config = json.loads((root / 'config/hooks.json').read_text())
     hooks = []
@@ -96,7 +110,11 @@ def tool(name, args):
     output = ''
     if allowed:
         try:
-            if name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
+            if name == 'mcp_sitta_decisions_sitta_decide':
+                result = mcp('tools/call', {'name':'sitta_decide','arguments':args})
+                with (base/'decision-results').open('a') as log: log.write(json.dumps(result)+'\n')
+                if result.get('isError'): error = json.dumps(result)
+            elif name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
             elif name == 'view_file': output = Path(args['AbsolutePath']).read_text()
             elif name == 'read_url_content':
                 import urllib.request
@@ -228,6 +246,12 @@ for line in sys.stdin:
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
     if m in ('native-path', 'native-read-path'): summary = path_result
+    if m == 'workflow' and decision_tools and not (row or {}).get('no_decision'):
+        try: arguments = json.loads(summary)
+        except (ValueError, TypeError): arguments = None
+        if arguments is not None:
+            tool('mcp_sitta_decisions_sitta_decide', arguments)
+            summary = (row or {}).get('body', 'Public progress only; the decision was submitted with the tool.')
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.

@@ -33,6 +33,8 @@ mod command_store;
 pub mod commands;
 pub mod content;
 mod crews;
+#[cfg(target_os = "macos")]
+mod decision_tool;
 pub mod diagnostics;
 pub mod folder_access;
 #[cfg(target_os = "macos")]

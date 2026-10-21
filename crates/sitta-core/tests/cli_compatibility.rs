@@ -120,7 +120,10 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             discovery.compatibility().status,
             CompatibilityStatus::CapabilitiesVerified
         );
-        assert!(discovery.compatibility().unverified.is_empty());
+        assert_eq!(
+            discovery.compatibility().unverified,
+            ["Sitta decision tool"]
+        );
         // An optional capability connects and is named, with the status and
         // every required check unchanged.
         for (mode, feature) in optional {
@@ -130,7 +133,11 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("{mode}: {error:#}"))?;
             let compatibility = discovery.compatibility();
             assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
-            assert_eq!(compatibility.unverified, [feature], "{mode}");
+            let mut actual = compatibility.unverified;
+            actual.sort();
+            let mut expected = vec![feature.to_string(), "Sitta decision tool".into()];
+            expected.sort();
+            assert_eq!(actual, expected, "{mode}");
         }
         for (mode, missing) in failures {
             project.mode(fixture, mode)?;
