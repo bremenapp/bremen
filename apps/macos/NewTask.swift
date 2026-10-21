@@ -1,6 +1,7 @@
 import SwiftUI
 
-// New task (canvas board 1) and the crew chip and picker (board 60).
+// New task and the crew chip and picker (the canvas's New task and Crew in the
+// composer boards).
 
 extension AppModel {
   // The Lead role: the default crew's orchestrator member. Role names are user
@@ -218,7 +219,7 @@ struct NewTaskScreen: View {
   private var branchName: String? { selectedBranch?.name }
 
   // The chip names the crew and its size; resting on it lists every role with
-  // its model, so nobody has to read the role marks (canvas board 60).
+  // its model, so nobody has to read the role marks.
   private var crewChip: some View {
     Button {
       peeking = false
@@ -324,9 +325,9 @@ struct NewTaskScreen: View {
 
 // MARK: Creation
 
-// While the host prepares the task's own workspace (canvas board 1b): the
-// request, the two steps, and a way out. Running in the project folder is a
-// per-task exception, offered only while creation can still stop.
+// While the host prepares the task's own workspace (the Creating a worktree
+// board): the request, the two steps, and a way out. Running in the project
+// folder is a per-task exception, offered only while creation can still stop.
 // The task's conversation while its workspace is made: the request as the
 // first message, then the steps as quiet activity lines, as the task screen
 // will show it once the workspace is ready.
@@ -556,8 +557,9 @@ private struct MemberLines: View {
   }
 }
 
-// The crew picker (canvas board 60): saved crews with their roles spelled out,
-// then a way to pick roles for this task alone and save that pick as a crew.
+// The crew picker (the Crew in the composer board): saved crews with their
+// roles spelled out, then a way to pick roles for this task alone and save that
+// pick as a crew.
 private struct CrewPicker: View {
   @ObservedObject var model: AppModel
   let choice: CrewChoice?
@@ -813,8 +815,8 @@ private struct LeadHint: ViewModifier {
   }
 }
 
-// A role made from the picker (canvas board 2): a mark, a name, its model and
-// effort, and instructions. It joins this task's choice; crews stay as they are.
+// A role made from the picker: a mark, a name, its model and effort, and
+// instructions. It joins this task's choice; crews stay as they are.
 private struct NewRoleForm: View {
   @ObservedObject var model: AppModel
   let created: (RoleRevision) -> Void
@@ -874,7 +876,7 @@ private struct NewRoleForm: View {
   }
 }
 
-// The Lead is the trunk node; checked roles join it as branches (canvas board 2).
+// The Lead is the trunk node; checked roles join it as branches.
 private struct TrunkLane: View {
   let lead: Bool
   var trunkDown = false

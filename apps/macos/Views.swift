@@ -32,6 +32,8 @@ struct WorkspaceView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
   @Namespace private var flights
+  @State private var tileFrames: [Int: CGRect] = [:]
+  @State private var fileFlight: FileFlight?
 
   var body: some View {
     Group {
@@ -132,6 +134,20 @@ struct WorkspaceView: View {
       }
       // The paper above the sheets still moves the window.
       .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
+      .onPreferenceChange(TileFrames.self) { tileFrames = $0 }
+      .onChange(of: tileFrames) { _, _ in aim() }
+      .overlay(alignment: .topLeading) {
+        if let fileFlight {
+          let origin = proxy.frame(in: .global).origin
+          let rect = fileFlight.to ?? fileFlight.from
+          FileChip(file: fileFlight.file)
+            .elevation(.floating)
+            .scaleEffect(fileFlight.to == nil ? 1 : 0.95)
+            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+            .opacity(fileFlight.landed ? 0 : 1)
+            .allowsHitTesting(false)
+        }
+      }
       .environment(\.flights, flights)
       // Measure the window's offered width, before pane minimums affect layout.
       .onAppear { width = proxy.size.width }
@@ -226,12 +242,13 @@ struct WorkspaceView: View {
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id))
             .id(id)
-            .environment(\.openFile) { path in
+            .environment(\.openFile) { file, from in
               withAnimation(reduceMotion ? nil : Motion.ease) {
                 pane.focusedTab = .files
                 paneBinding(id).wrappedValue = true
               }
-              model.openFile(atPath: path, tile: pane.focused)
+              model.openFile(atPath: file.path, tile: pane.focused)
+              if let from, !reduceMotion { fly(file, from: from, to: pane.focused) }
             }
             .environment(\.paneSplit) { item, edge in
               withAnimation(reduceMotion ? nil : Motion.ease) { paneBinding(id).wrappedValue = true }
@@ -312,6 +329,35 @@ struct WorkspaceView: View {
     memories = Array(memories.prefix(PaneMemory.limit))
     if let data = try? JSONEncoder().encode(memories) { paneMemoryData = data }
   }
+  // The clicked chip lifts and flies to the tile its file opens in, then fades
+  // as the file arrives. A panel that is still opening is aimed at once it has
+  // laid the tile out, and a tile that moves as the panel widens is followed.
+  private func fly(_ file: FileTouch, from: CGRect, to tile: Int) {
+    let flight = FileFlight(file: file, from: from, tile: tile)
+    fileFlight = flight
+    aim()
+    Task { @MainActor in
+      try? await Task.sleep(for: .seconds(1))
+      if fileFlight?.id == flight.id && fileFlight?.to == nil { fileFlight = nil }
+    }
+  }
+  private func aim() {
+    guard let flight = fileFlight, !flight.landed, let frame = tileFrames[flight.tile] else { return }
+    // It lands on the file's header, where its path appears.
+    let landing = CGRect(
+      x: frame.minX + 56, y: frame.minY + 10, width: flight.from.width, height: flight.from.height)
+    guard flight.to != landing else { return }
+    withAnimation(Motion.spring) { fileFlight?.to = landing }
+    guard flight.to == nil else { return }
+    Task { @MainActor in
+      try? await Task.sleep(for: .seconds(Motion.slow))
+      guard fileFlight?.id == flight.id else { return }
+      withAnimation(Motion.ease) { fileFlight?.landed = true }
+      try? await Task.sleep(for: .seconds(Motion.standard))
+      if fileFlight?.id == flight.id { fileFlight = nil }
+    }
+  }
+
   // Another task has its own tiles and files.
   private func recall(_ id: Int64?) {
     let memory = id.flatMap(saved)
@@ -452,4 +498,14 @@ private struct UsageRow: View {
   let toggleSidebar = PassthroughSubject<Void, Never>()
   let togglePane = PassthroughSubject<Void, Never>()
   let openSettings = PassthroughSubject<Void, Never>()
+}
+
+// A chip on its way from the thread to the panel.
+private struct FileFlight {
+  let id = UUID()
+  let file: FileTouch
+  let from: CGRect
+  let tile: Int
+  var to: CGRect?
+  var landed = false
 }

@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-// Settings in the main window (canvas boards 26–29): one Providers page where
-// each account carries its connection, usage caps and its own extra
+// Settings in the main window (the canvas's settings boards): one Providers
+// page where each account carries its connection, usage caps and its own extra
 // credits, then how task notifications arrive. First run shows the same
 // provider list. Crews and roles live on the crew screen.
 // The settings list in the sidebar, in order: providers first, since roles

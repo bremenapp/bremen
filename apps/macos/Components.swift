@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-// Modal cards and segmented choices drawn in the canvas style (board 13)
-// instead of the system dialogs and segmented control.
+// Modal cards and segmented choices drawn in the canvas style instead of the
+// system dialogs and segmented control.
 
 // One modal card at a time, drawn over the whole window by the root view.
 // Any screen presents through the environment, so a card is never clipped to
@@ -182,9 +182,9 @@ struct SlidingSegments<Value: Hashable>: View {
   }
 }
 
-// A usage cap as a booster gauge (canvas board 28): the filled part runs with
-// brand chevrons and the value sits in the knob. At 100% the cap is gone and the
-// knob burns. Drags stretch the knob; reaching the end ignites it once.
+// A usage cap as a booster gauge (the Cap slider board): the filled part runs
+// with brand chevrons and the value sits in the knob. At 100% the cap is gone
+// and the knob burns. Drags stretch the knob; reaching the end ignites it once.
 struct CapSlider: View {
   @Binding var value: Double
   var range: ClosedRange<Double> = 1...100

@@ -11,10 +11,10 @@ let pickerSymbols: [RoleSymbol] = [
   .nodes, .magnifyingGlass, .sparkles, .flask, .book, .bug,
 ]
 
-// Roles as rows and crews as columns (canvas board 55). A role's model, effort
-// and speed change here for every crew using it; a crew is the roles checked in
-// its column. The Lead belongs to every crew. The role columns stay put and the
-// crew columns scroll sideways once they outgrow the page.
+// Roles as rows and crews as columns (the Roles & crews board). A role's model,
+// effort and speed change here for every crew using it; a crew is the roles
+// checked in its column. The Lead belongs to every crew. The role columns stay
+// put and the crew columns scroll sideways once they outgrow the page.
 struct RolesCrewsScreen: View {
   @ObservedObject var model: AppModel
   @EnvironmentObject private var modal: ModalCenter
@@ -1190,11 +1190,11 @@ private extension View {
   }
 }
 
-// Each role's candidates in rank order (canvas board 57). The outlined one is
-// what Apply sets; the filled one with Now is what the role uses, or a last chip
-// when that model isn't a candidate; one chip can be both. A faded one this
-// Mac's CLIs do not offer, with why on hover. Apply changes one role in every
-// crew using it; Apply all takes the rest.
+// Each role's candidates in rank order (the Recommended models board). The
+// outlined one is what Apply sets; the filled one with Now is what the role
+// uses, or a last chip when that model isn't a candidate; one chip can be both.
+// A faded one this Mac's CLIs do not offer, with why on hover. Apply changes
+// one role in every crew using it; Apply all takes the rest.
 // The marks Sitta gives its default roles, for a row whose role the user lacks.
 enum StarterSymbol {
   static func symbol(_ key: String) -> RoleSymbol {
@@ -1214,8 +1214,9 @@ enum StarterSymbol {
 private struct RecommendationsCard: View {
   @ObservedObject var model: AppModel
   let close: () -> Void
-  // Every role the table recommends, in its order (canvas board 57). A default
-  // role the user doesn't have shows too, with Add in place of Apply.
+  // Every role the table recommends, in its order (the Recommended models
+  // board). A default role the user doesn't have shows too, with Add in place
+  // of Apply.
   private var rows: [(role: RoleRevision?, recommendation: RoleRecommendation)] {
     (model.recommendations?.roles ?? []).filter { !$0.candidates.isEmpty }.map { recommendation in
       (model.roleList.first { $0.definition.name == recommendation.name }, recommendation)

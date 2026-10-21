@@ -3,11 +3,11 @@ import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
 
-// The panel's Files tab (canvas 43–47): the workspace as a tree, and a
-// read-only preview of one file. Changed files are bold with their +/−. Text
-// shows with line numbers and muted highlighting; anything else goes to Quick
-// Look. Opening a file slides it in from the right, going back brings the tree
-// in from the left.
+// The panel's Files tab (the canvas's Files boards): the workspace as a tree,
+// and a read-only preview of one file. Changed files are bold with their +/−.
+// Text shows with line numbers and muted highlighting; anything else goes to
+// Quick Look. Opening a file slides it in from the right, going back brings the
+// tree in from the left.
 struct FilesPane: View {
   @ObservedObject var model: AppModel
   // The panel tile this tab is in; each tile keeps its own open file.
@@ -24,6 +24,8 @@ struct FilesPane: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    // The tree and the file slide within the tile, never over the conversation.
+    .clipped()
     .animation(reduceMotion ? nil : Motion.ease, value: model.previews[tile] == nil)
   }
 
@@ -291,7 +293,9 @@ private struct FilePreviewView: View {
         if let text = content.text, kind.markdown && !source {
           MarkdownPreview(text: text)
         } else if let text = content.text {
-          CodeView(text: text, ext: kind.markdown ? "" : kind.ext, changed: addedLines(change?.patch))
+          CodeView(
+            text: text, ext: kind.markdown ? "" : kind.ext, changed: addedLines(change?.patch),
+            arrive: model.arriving.contains(tile))
         } else {
           QuickLookView(url: URL(fileURLWithPath: content.absolute_path))
         }
@@ -381,7 +385,11 @@ private struct CodeView: View {
   let text: String
   let ext: String
   let changed: Set<Int>
+  // Opened from the thread: the first lines come in one by one, a beat after the chip lands.
+  var arrive = false
   @State private var lines: [AttributedString] = []
+  @State private var shown = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let count = lines.count
@@ -401,6 +409,8 @@ private struct CodeView: View {
             .overlay(alignment: .leading) {
               if changed.contains(index + 1) { Rectangle().fill(Palette.added).frame(width: 3) }
             }
+            .opacity(shown ? 1 : 0).offset(y: shown ? 0 : 6)
+            .animation(arrival(index), value: shown)
           }
         }
         .padding(.vertical, 8)
@@ -411,8 +421,21 @@ private struct CodeView: View {
     .textSelection(.enabled)
     .task(id: text) {
       let (text, ext) = (text, ext)
+      let first = lines.isEmpty
       lines = await Task.detached(priority: .userInitiated) { Highlighter.lines(text, ext: ext) }.value
+      // Only the first read arrives; a reread of a changed file just updates.
+      guard first && arrive && !reduceMotion else {
+        shown = true
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(120))
+      shown = true
     }
+  }
+  // Lines below the first screen come in together with the last of it.
+  private func arrival(_ index: Int) -> Animation? {
+    guard arrive && !reduceMotion else { return nil }
+    return Motion.ease.delay(Double(min(index, 40)) * 0.018)
   }
 }
 

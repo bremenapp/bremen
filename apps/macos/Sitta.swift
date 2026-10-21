@@ -30,8 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       self.model.openNotificationTask(task)
       self.showWindow()
     }
-    // The Dock badge counts tasks waiting for the user (canvas board 12), and a
-    // task that starts waiting, finishes or fails posts a notification.
+    // The Dock badge counts tasks waiting for the user, and a task that starts
+    // waiting, finishes or fails posts a notification.
     badge = model.$home.sink { [weak self] home in
       let count = home?.response_needed ?? 0
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil

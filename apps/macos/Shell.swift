@@ -1180,8 +1180,8 @@ struct Composer: View {
   }
 }
 
-// The Lead's question with its choices, on the message box (canvas board 30).
-// A choice answers at once with its label; the box below stays the free answer.
+// The Lead's question with its choices, on the message box. A choice answers at
+// once with its label; the box below stays the free answer.
 private struct QuestionCard: View {
   @ObservedObject var model: AppModel
   let question: String

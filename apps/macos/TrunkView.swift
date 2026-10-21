@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Center panel: the Lead is a thick ink trunk at x = 12; other roles branch out
-// at x = 43 and return. Geometry follows the canvas (board 3, kit board 5).
+// at x = 43 and return. Geometry follows the canvas.
 private enum Geometry {
   static let trunkX: CGFloat = 12
   static let leadInset: CGFloat = 36
@@ -615,12 +615,13 @@ private struct ToolChip: View {
   }
 }
 
-// A file a role touched opens in the panel's Files tab when clicked.
+// A file a role touched opens in the panel's Files tab when clicked; the chip's
+// place in the window lets it fly there.
 struct OpenFileKey: EnvironmentKey {
-  static let defaultValue: (@MainActor (String) -> Void)? = nil
+  static let defaultValue: (@MainActor (FileTouch, CGRect?) -> Void)? = nil
 }
 extension EnvironmentValues {
-  var openFile: (@MainActor (String) -> Void)? {
+  var openFile: (@MainActor (FileTouch, CGRect?) -> Void)? {
     get { self[OpenFileKey.self] }
     set { self[OpenFileKey.self] = newValue }
   }
@@ -630,11 +631,15 @@ private struct FlowChips: View {
   let files: [FileTouch]
   @Environment(\.openFile) private var openFile
   @Environment(\.paneSplit) private var split
+  @State private var frames: [String: CGRect] = [:]
   var body: some View {
     // Wrap with a simple flow: macOS 14 has no built-in flow layout.
     FlowLayout(spacing: 6) {
       ForEach(files, id: \.path) { file in
-        Button { openFile?(file.path) } label: { chip(file) }
+        Button { openFile?(file, frames[file.path]) } label: {
+          FileChip(file: file)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[file.path] = $0 }
+        }
           .buttonStyle(.tactile(.row, radius: 7)).disabled(openFile == nil)
           .help(file.path)
           .onDrag { PaneDrag.threadFile(file.path).provider() }
@@ -642,7 +647,11 @@ private struct FlowChips: View {
       }
     }
   }
-  private func chip(_ file: FileTouch) -> some View {
+}
+
+struct FileChip: View {
+  let file: FileTouch
+  var body: some View {
     HStack(spacing: 6) {
       Text(file.name).font(Typeface.mono(11.5)).foregroundStyle(Palette.black)
       if let add = file.additions, add > 0 {
