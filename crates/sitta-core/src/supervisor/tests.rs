@@ -7,6 +7,8 @@ use tempfile::TempDir;
 
 thread_local! {
     static DENIED_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    // 0 denies every observation; N denies the next N, then the PID is readable.
+    static DENIED_TIMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
     static WRITER_OBSERVATION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -32,6 +34,13 @@ pub(super) fn writer_observation_result() -> Option<bool> {
 
 pub(super) fn check_observation(pid: i32) -> Result<()> {
     if DENIED_PID.get() == Some(pid) {
+        let left = DENIED_TIMES.get();
+        if left == 1 {
+            DENIED_PID.set(None);
+        }
+        if left > 0 {
+            DENIED_TIMES.set(left - 1);
+        }
         return Err(io::Error::from_raw_os_error(libc::EPERM)).context("process inspection denied");
     }
     Ok(())
@@ -39,6 +48,12 @@ pub(super) fn check_observation(pid: i32) -> Result<()> {
 struct ObservationFailure;
 impl ObservationFailure {
     fn install(pid: i32) -> Self {
+        DENIED_TIMES.set(0);
+        DENIED_PID.set(Some(pid));
+        Self
+    }
+    fn install_transient(pid: i32, times: u32) -> Self {
+        DENIED_TIMES.set(times);
         DENIED_PID.set(Some(pid));
         Self
     }
@@ -46,6 +61,7 @@ impl ObservationFailure {
 impl Drop for ObservationFailure {
     fn drop(&mut self) {
         DENIED_PID.set(None);
+        DENIED_TIMES.set(0);
     }
 }
 pub(super) fn after_group_snapshot() {
@@ -1020,6 +1036,37 @@ fn cleanup_failure_to_save_checkpoint_keeps_lease_until_repaired() {
     assert_eq!(
         p.store.task(p.task.id).unwrap().state,
         TaskState::Interrupted
+    );
+}
+
+#[test]
+fn momentary_inspection_refusal_during_cleanup_is_retried() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(30)"),
+    )
+    .unwrap();
+    let leader = p
+        .store
+        .process(p.attempt.id)
+        .unwrap()
+        .unwrap()
+        .leader
+        .unwrap();
+    let _denied = ObservationFailure::install_transient(leader.pid, 3);
+    let proof = running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .unwrap();
+    assert!(proof.confirmed());
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
+    assert_eq!(
+        p.store.process(p.attempt.id).unwrap().unwrap().phase,
+        ProcessPhase::GroupStopped
     );
 }
 

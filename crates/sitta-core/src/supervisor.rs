@@ -558,6 +558,27 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
     }
     Err(error).context("cannot signal owned process group")
 }
+fn denied_inspection(error: &anyhow::Error) -> bool {
+    error
+        .root_cause()
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::raw_os_error)
+        == Some(libc::EPERM)
+}
+/// XNU answers EPERM for a group member that is between exec and exit or is
+/// changing credentials (seen on every Claude Code 2.1.303 cleanup, 2026-10-21).
+/// Keep observing until the deadline instead of taking a momentary refusal as
+/// a failed cleanup; a refusal that outlasts the deadline still fails it.
+fn retry_denied<T>(deadline: Instant, mut observe: impl FnMut() -> Result<T>) -> Result<T> {
+    loop {
+        match observe() {
+            Err(error) if denied_inspection(&error) && Instant::now() < deadline => {
+                thread::sleep(STOP_POLL)
+            }
+            result => return result,
+        }
+    }
+}
 fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStatus) -> Result<()> {
     crate::diagnostic!(
         "process",
@@ -658,15 +679,15 @@ fn cleanup_group(
         return Ok(true);
     }
     for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
-        refresh(store, record, child.as_deref())?;
+        let deadline = Instant::now() + wait;
+        retry_denied(deadline, || refresh(store, record, child.as_deref()))?;
         signal_group(record, signal, child.as_deref())?;
         // A stopped process cannot handle SIGTERM until resumed.
         if signal == libc::SIGTERM {
             signal_group(record, libc::SIGCONT, child.as_deref())?;
         }
-        let deadline = Instant::now() + wait;
         loop {
-            let members = refresh(store, record, child.as_deref())?;
+            let members = retry_denied(deadline, || refresh(store, record, child.as_deref()))?;
             let mut leader_finished = child.is_none();
             if let Some(child) = child.as_deref_mut() {
                 if let Some(status) = peek_exit(child)? {
@@ -678,7 +699,9 @@ fn cleanup_group(
             }
             let leader = record.leader.as_ref().context("missing group identity")?;
             if leader_finished
-                && group_stopped(leader.pid, &members, child.as_ref().map(|_| leader.pid))?
+                && retry_denied(deadline, || {
+                    group_stopped(leader.pid, &members, child.as_ref().map(|_| leader.pid))
+                })?
             {
                 let mut stopped = record.clone();
                 stopped.phase = ProcessPhase::GroupStopped;
@@ -1008,7 +1031,9 @@ impl RunningProcess {
                 .or_else(|| self.record.exit_signal.map(ExitStatus::from_raw)));
         }
         let observed = (|| {
-            refresh(store, &mut self.record, self.child.as_ref())?;
+            retry_denied(Instant::now() + TERM_WAIT, || {
+                refresh(store, &mut self.record, self.child.as_ref())
+            })?;
             peek_exit(self.child.as_ref().context("missing process handle")?)
         })();
         let status = match observed {

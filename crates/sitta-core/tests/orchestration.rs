@@ -1207,6 +1207,212 @@ fn cancelled_command_with_owned_cleanup_releases_the_workspace() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an explicitly selected Claude subscription; consumes model usage"]
+fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
+    // Measures Sitta's share of each model call next to the provider's token
+    // and cache report on a real subscription. Fixture bounds only.
+    use std::time::{Duration, Instant};
+    struct LiveHost {
+        workspace: std::path::PathBuf,
+        deadline: Instant,
+    }
+    impl flow::Host for LiveHost {
+        fn claude_approval(
+            &mut self,
+            request: &claude::ClaudeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            Ok(Some(match request.params["tool_name"].as_str() {
+                Some("Read" | "Edit" | "Write" | "MultiEdit" | "Glob" | "Grep") => {
+                    codex::ApprovalDecision::Approve
+                }
+                _ => codex::ApprovalDecision::Decline,
+            }))
+        }
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
+            let output = Command::new("/usr/bin/python3").args(["-B", "-c",
+                "import ast,pathlib,sys; assert ast.dump(ast.parse(pathlib.Path(sys.argv[1]).read_text())) == ast.dump(ast.parse(sys.argv[2]))"])
+                .arg(self.workspace.join("api.py")).arg(GOOD).output()?;
+            ensure!(
+                output.status.success(),
+                "generated API exceeded the fixture's allowed syntax"
+            );
+            Host::new().command_permission(request)
+        }
+        fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+            Host::new().command_stop(command)
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(Instant::now() >= self.deadline)
+        }
+    }
+    let mut p = Project::new()?;
+    fs::write(p.workspace.join("api.py"), BAD)?;
+    git(&p, &["init", "-q"])?;
+    git(&p, &["add", "api.py"])?;
+    git(&p, &["commit", "-qm", "fixture"])?;
+    let instructions = format!("Assign implementation and verification responsibilities. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run shell commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and propose exactly this command; no other command is authorized. No clarification is needed.", serde_json::to_string(&check())?);
+    p.task = p.store.create_git_task(&instructions, &p.workspace)?;
+    p.workspace = p.task.workspace.clone();
+    let live = support::Client::live(Provider::Claude)?;
+    let discovery = live.discover(&mut p.store, &p.workspace)?;
+    let caps = match &discovery {
+        support::Discovery::Claude(d) => d.capabilities(),
+        _ => unreachable!(),
+    };
+    let available: Vec<_> = caps.iter().map(|c| c.model.model.clone()).collect();
+    let selected = caps
+        .into_iter()
+        .find(|c| c.model.model == live.model)
+        .ok_or_else(|| {
+            anyhow::anyhow!("explicit live model is not discovered; available: {available:?}")
+        })?;
+    let policy = Policy {
+        account_credits: Default::default(),
+        revision: "orchestration-live-claude-fixture".into(),
+        models: vec![ModelPolicy {
+            model: selected.model.clone(),
+            allow_workspace_write: true,
+            // No Sitta cap for the measurement: the subscription's own limit
+            // still applies, and the observed usage is printed for the record.
+            limits: discovery
+                .observations()
+                .iter()
+                .map(|o| QuotaLimit {
+                    continue_until_reset: None,
+                    window: o.bucket.window.clone(),
+                    max_percent: 100.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    };
+    for o in discovery.observations() {
+        eprintln!(
+            "LIVE_QUOTA window={} used_percent={} resets_ms={}",
+            o.bucket.window, o.used_percent, o.resets_ms
+        );
+    }
+    let catalog = vec![selected];
+    let mut first = request(
+        &catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    first.effort = Effort::Level("low".into());
+    first.instructions = instructions;
+    first.reason = "explicit live fixture bootstrap; subsequent roles are model proposals".into();
+    let mut implementation = first.clone();
+    implementation.role = "implementation".into();
+    let mut review = first.clone();
+    review.role = "verification".into();
+    review.purpose = flow::Purpose::Review;
+    start(&mut p, first, &[implementation, review])?;
+    let clients = vec![flow::Client::new(flow::Provider::Claude, live.executable)];
+    let mut host = LiveHost {
+        workspace: p.workspace.clone(),
+        deadline: Instant::now() + Duration::from_secs(600),
+    };
+    let mut outcome = None;
+    // Fixture-only step bound, never a product task limit.
+    for _ in 0..10 {
+        match flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host,
+        )? {
+            flow::Status::Advanced => p.reopen()?,
+            status => {
+                outcome = Some(format!("{status:?}"));
+                break;
+            }
+        }
+    }
+    let report = p.store.report(p.task.id)?;
+    eprintln!(
+        "LIVE_MEASUREMENT outcome={outcome:?} state={:?}",
+        report.task.state
+    );
+    eprintln!("attempt\trole\tpurpose\tturn\tshape\tresumed\tmsg_bytes\tsession_bytes\tomitted\tmodel\tinput\tcached\tcache_created\toutput\treasoning");
+    for a in &report.attempts {
+        for input in &a.inputs {
+            eprintln!(
+                "{}\t{}\t{:?}\t{}\t{:?}\t{}\t{}\t{}\t{}\t-\t-\t-\t-\t-\t-",
+                a.attempt.id,
+                a.attempt.assignment.role,
+                input.purpose,
+                input.turn,
+                input.shape,
+                input.resumed,
+                input.total_bytes,
+                input.session_bytes,
+                input.omitted.join("+")
+            );
+        }
+        for u in &a.usage {
+            eprintln!(
+                "{}\t{}\t-\t-\t-\t-\t-\t-\t-\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}",
+                a.attempt.id,
+                a.attempt.assignment.role,
+                u.model,
+                u.input_tokens,
+                u.cached_input_tokens,
+                u.cache_creation_input_tokens,
+                u.output_tokens,
+                u.reasoning_output_tokens
+            );
+        }
+    }
+    // Diagnostics for a stalled run: every native tool run with its status and
+    // the task timeline, plus a copy of the database when SITTA_LIVE_KEEP names
+    // a directory, so a failure can be read after the fixture is gone.
+    for run in p.store.agent_tools(p.task.id, 0, 200)? {
+        eprintln!(
+            "LIVE_TOOL attempt={} turn={} status={:?} tool={}",
+            run.attempt_id,
+            run.turn_id,
+            run.status,
+            serde_json::to_string(&run.tool)?
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+    }
+    let timeline = sitta_core::timeline::TimelineReader::open(&p.db)?;
+    for entry in timeline.history(p.task.id, None, 200)?.entries {
+        eprintln!(
+            "LIVE_EVENT seq={} kind={:?} text={} detail={}",
+            entry.seq,
+            entry.kind,
+            entry.text.chars().take(200).collect::<String>(),
+            entry.detail.chars().take(300).collect::<String>()
+        );
+    }
+    if let Some(keep) = std::env::var_os("SITTA_LIVE_KEEP") {
+        let keep = std::path::PathBuf::from(keep);
+        fs::create_dir_all(&keep)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let source = std::path::PathBuf::from(format!("{}{suffix}", p.db.display()));
+            if source.exists() {
+                fs::copy(&source, keep.join(format!("tasks.sqlite{suffix}")))?;
+            }
+        }
+        eprintln!("LIVE_KEEP {}", keep.display());
+    }
+    ensure!(
+        report.task.state == TaskState::Completed,
+        "live workflow did not complete: {outcome:?}"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an explicitly selected Codex subscription; consumes model usage"]
 fn live_codex_orchestration_edits_reviews_and_verifies() -> Result<()> {
     use std::time::{Duration, Instant};
