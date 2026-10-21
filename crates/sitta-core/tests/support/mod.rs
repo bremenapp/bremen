@@ -476,6 +476,7 @@ impl Project {
                     );
                 }
             }
+            fs::write(root.join("cli_update.py"), include_str!("cli_update.py"))?;
             fs::write(root.join("mode"), "handoff")?;
         }
         Ok(Client {

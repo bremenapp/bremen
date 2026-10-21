@@ -7,7 +7,10 @@ state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
 fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.286'
+if sys.argv[1:] == ['update']:
+ os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if '--version' in sys.argv:
+ with (root/'version-reads').open('a') as log: log.write('version\n')
  print(fixture_version+' (Claude Code)');sys.exit(0)
 if '--help' in sys.argv:
  print('auth login --claudeai');sys.exit(0)

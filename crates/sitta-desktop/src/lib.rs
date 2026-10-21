@@ -17,6 +17,9 @@ mod storage;
 mod connections;
 
 #[cfg(target_os = "macos")]
+mod cli_updates;
+
+#[cfg(target_os = "macos")]
 mod usage_refresh;
 
 #[cfg(target_os = "macos")]

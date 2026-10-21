@@ -20,6 +20,34 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
+    pub fn ensure_provider_idle(&self, provider: flow::Provider) -> Result<()> {
+        let clients = self
+            .config
+            .clients
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        for client in clients.iter().filter(|client| client.provider == provider) {
+            if let Some(account) = &client.account {
+                self.ensure_account_idle(provider.identity().0, account)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The desktop serializes admission with starting maintenance. Existing
+    /// controllers share this gate, including detached views and pending input.
+    pub fn set_cli_updating(&mut self, provider: Option<flow::Provider>) -> Result<()> {
+        if let Some(provider) = provider {
+            self.ensure_provider_idle(provider)?;
+        }
+        *self
+            .config
+            .updating
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = provider;
+        Ok(())
+    }
+
     /// Includes detached workers and cancellation writes still awaiting retry.
     /// Hosts must not replace the runtime while either responsibility remains.
     pub fn has_active_work(&self) -> bool {

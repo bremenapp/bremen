@@ -406,6 +406,28 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       JSONEncoder().encode(changing(fixtures["home_connected"]!["connection"], "model_catalog", to: nil)))
     precondition(legacyCatalog.model_catalog == nil)
 
+    precondition(fixtures["cli_updates"]!.items.count == 3)
+    for item in fixtures["cli_updates"]!.items {
+      let detected = try NativeResponse<HomeReply>.decode(responseData(item["detected"]))
+      let health = detected.cli_health!.first!
+      precondition(health.status == .updateAvailable && health.checked_at > 0)
+      let plan = try NativeResponse<CLIUpdatePlan>.decode(responseData(item["plan"]))
+      precondition(plan.recovery.executable != nil && plan.blocked_reason == nil)
+      precondition(["claude update", "codex update", "agy update"].contains(plan.recovery.command))
+      let updating = try NativeResponse<HomeReply>.decode(responseData(item["updating"]))
+      precondition(updating.cli_update!.running && updating.cli_update!.stage == .updating)
+      precondition(updating.cli_updates_blocked?[plan.recovery.provider] != nil)
+      let done = try NativeResponse<HomeReply>.decode(responseData(item["done"]))
+      precondition(done.cli_update!.stage == .connected && done.cli_update!.exit_code == 0)
+      precondition(done.cli_update!.output.contains("Update complete."))
+      precondition(done.connection!.stage == .connected)
+      precondition(done.cli_update!.recovery.account == done.connection!.account)
+      for field in ["confirmation", "recovery"] { try rejects(CLIUpdatePlan.self, changing(item["plan"], field, to: nil)) }
+      try rejects(CLIUpdateProgress.self, changing(item["done"]["cli_update"], "stage", to: .string("unknown")))
+    }
+    precondition(incompatibleHome.connection?.cli_recovery?.command == "codex update")
+    precondition(incompatibleHome.cli_health?.contains { $0.status == .requiredCheckFailed } == true)
+
     let recommendationsHome = try decode(HomeReply.self, "recommendations_home")
     let recommendations = recommendationsHome.recommendations!
     precondition(recommendations.version == "2026-10-18.1")
@@ -457,6 +479,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
         preconditionFailure("Rejected catalog was accepted")
       } catch let failure as NativeFailure {
         precondition(!failure.invalidResponse && !failure.staleQuestion)
+        precondition(failure.cliRecovery?.command == "codex update")
+        precondition(failure.cliRecovery?.installation_url.hasPrefix("https://") == true)
         precondition(failure.modelCatalog?.source == "codex_model_list")
         precondition(failure.modelCatalog?.observed == true)
         precondition(failure.modelCatalog?.excluded.map(\.reason) == [reason])
@@ -763,6 +787,10 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.RemoveAccount(provider: "codex", account: "fixture")),
       requestJSON(NativeRequests.RemoveAccount(provider: "codex", account: "fixture", confirmed_uses: accountPreview.uses)),
       requestJSON(NativeRequests.RemoveAccount(provider: "claude", profile: "/tmp/account", confirmed_uses: [])),
+      requestJSON(NativeRequests.CheckCLIVersions()),
+      requestJSON(NativeRequests.PrepareCLIUpdate(provider: "codex", account: "fixture")),
+      requestJSON(NativeRequests.ConfirmCLIUpdate(confirmation: "reviewed-command")),
+      requestJSON(NativeRequests.CancelCLIUpdate()),
       requestJSON(NativeRequests.CancelConnection()),
       requestJSON(NativeRequests.BeginConnection(provider: "codex", account: "second", max_percent: 90)),
       requestJSON(NativeRequests.SetLimits(provider: "codex", account: "second", limits: ["300m": 70])),

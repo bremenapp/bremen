@@ -6,7 +6,10 @@ profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else No
 fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
 fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
 fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '0.159.2'
+if sys.argv[1:] == ['update']:
+ os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if '--version' in sys.argv:
+ with (root/'version-reads').open('a') as log: log.write('version\n')
  print('codex-cli '+fixture_version);sys.exit(0)
 if '--help' in sys.argv:
  print('login --config');sys.exit(0)
