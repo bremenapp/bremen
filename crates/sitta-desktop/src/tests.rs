@@ -3645,38 +3645,6 @@ fn shutdown_joins_pending_creation_and_keeps_it_out_of_execution() -> Result<()>
 }
 
 #[test]
-fn unconfirmed_creation_termination_blocks_fallback_new_creation_and_shutdown_confirmation(
-) -> Result<()> {
-    let (p, mut host) = fixture()?;
-    init_creation_project(&p)?;
-    let id = begin_creation(&mut host, &p.workspace, None)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.creation.as_ref().unwrap().finished() {
-        ensure!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    // Inject a failed termination observation at the trusted worker boundary.
-    host.creation
-        .as_ref()
-        .unwrap()
-        .control
-        .mark_termination_uncertain();
-    let response = host.dispatch(Request::ContinueWithoutWorktree {
-        operation_id: id.clone(),
-    })?;
-    assert_eq!(response["state"], "failed");
-    assert_eq!(response["stop_confirmed"], false);
-    assert!(!host.runtime.has_active_work());
-    assert!(begin_creation(&mut host, &p.workspace, None).is_err());
-    assert!(host.dispatch(Request::Shutdown {}).is_err());
-    assert_eq!(
-        fs::read_to_string(p.workspace.join("tracked.txt"))?,
-        "dirty\n"
-    );
-    Ok(())
-}
-
-#[test]
 fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() -> Result<()> {
     let (p, mut host) = fixture()?;
     for git in [false, true] {

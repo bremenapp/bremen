@@ -167,10 +167,21 @@ fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_s
     p.git(&["checkout", "-q", "main"]);
     let refreshed = start(&p, "main");
     assert_eq!(refreshed.source, "refreshed", "{:?}", refreshed.fetch_error);
-    assert_eq!(refreshed.commit, String::from_utf8(latest).unwrap().trim());
+    assert_eq!(
+        refreshed.commit,
+        String::from_utf8(latest.clone()).unwrap().trim()
+    );
     assert_eq!(p.git(&["rev-parse", "main"]), local);
-    assert!(p.git(&["for-each-ref", "refs/sitta/fetch"]).is_empty());
+    // The refresh moves only the remote-tracking ref, as `git fetch` would.
+    assert_eq!(p.git(&["rev-parse", "origin/main"]), latest);
     let task = create(&mut p, &refreshed, &control()).unwrap();
+    assert!(p
+        .store
+        .git_workspace(task.id)
+        .unwrap()
+        .unwrap()
+        .fetch_error
+        .is_none());
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "remote update\n"
@@ -190,31 +201,19 @@ fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_s
     // not an older or different cached origin/HEAD commit.
     assert_eq!(start(&p, "").commit, fallback.commit);
     let offline_task = create(&mut p, &fallback, &control()).unwrap();
+    // Lead hears about a stale start through the saved workspace record.
+    assert_eq!(
+        p.store
+            .git_workspace(offline_task.id)
+            .unwrap()
+            .unwrap()
+            .fetch_error,
+        fallback.fetch_error
+    );
     assert_eq!(
         fs::read_to_string(offline_task.workspace.join("tracked.txt")).unwrap(),
         "base\n"
     );
-}
-
-#[test]
-fn uncertain_fetch_stop_never_selects_a_local_fallback() {
-    // The fetch group cannot be inspected, so its termination stays unconfirmed.
-    let _denied = crate::supervisor::ObservationFailure::install_any();
-    let p = Project::new();
-    p.git(&[
-        "remote",
-        "add",
-        "origin",
-        p.root.path().join("offline.git").to_str().unwrap(),
-    ]);
-    let progress = control();
-    assert!(p
-        .store
-        .git_task_start(&p.source, "main", &progress)
-        .is_err());
-    let state = progress.snapshot();
-    assert!(state.termination_uncertain);
-    assert!(state.task_id.is_none());
 }
 
 #[test]
@@ -295,7 +294,6 @@ fn cancellation_before_creation_and_during_checkout_never_activates_or_touches_s
     CANCEL_CHECKOUT.with_borrow_mut(|c| *c = None);
     let snapshot = control.snapshot();
     assert_eq!(snapshot.phase, GitCreationPhase::CheckingOut);
-    assert!(!snapshot.termination_uncertain);
     let id = snapshot.task_id.unwrap();
     assert_eq!(p.store.task(id).unwrap().state, TaskState::Blocked);
     assert!(p.store.workflow(id).unwrap().is_none());
@@ -325,7 +323,7 @@ fn cancellation_before_creation_and_during_checkout_never_activates_or_touches_s
 }
 
 #[test]
-fn cancel_hanging_fetch_confirms_transport_exit_and_does_not_start_locally() {
+fn cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally() {
     use std::net::TcpListener;
     use std::sync::mpsc;
     let p = Project::new();
@@ -361,7 +359,6 @@ fn cancel_hanging_fetch_confirms_transport_exit_and_does_not_start_locally() {
     assert!(p.store.git_source_summary(&p.source).unwrap().is_some());
     control.cancel();
     assert!(worker.join().unwrap().is_err());
-    assert!(!control.snapshot().termination_uncertain);
     stop_tx.send(()).unwrap();
     server_worker.join().unwrap();
     assert_eq!(
@@ -371,5 +368,4 @@ fn cancel_hanging_fetch_confirms_transport_exit_and_does_not_start_locally() {
             .count(),
         1
     );
-    assert!(p.git(&["for-each-ref", "refs/sitta/fetch"]).is_empty());
 }

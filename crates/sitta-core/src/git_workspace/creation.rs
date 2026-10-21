@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,7 +22,6 @@ pub struct GitCreationSnapshot {
     pub phase: GitCreationPhase,
     pub task_id: Option<i64>,
     pub stop_requested: bool,
-    pub termination_uncertain: bool,
 }
 
 /// Shared only with a creation worker. Cancellation is acknowledged after Git
@@ -31,7 +30,6 @@ pub struct GitCreationSnapshot {
 pub struct GitCreationControl {
     state: Arc<Mutex<GitCreationSnapshot>>,
     cancelled: Arc<AtomicBool>,
-    pub(super) uncertain: Arc<AtomicBool>,
     notify: fn(),
 }
 impl GitCreationControl {
@@ -41,26 +39,19 @@ impl GitCreationControl {
                 phase: GitCreationPhase::Preparing,
                 task_id: None,
                 stop_requested: false,
-                termination_uncertain: false,
             })),
             cancelled: Arc::new(AtomicBool::new(false)),
-            uncertain: Arc::new(AtomicBool::new(false)),
             notify,
         }
     }
     pub fn snapshot(&self) -> GitCreationSnapshot {
         let mut state = self.state.lock().unwrap().clone();
         state.stop_requested = self.cancelled.load(Ordering::SeqCst);
-        state.termination_uncertain = self.uncertain.load(Ordering::SeqCst);
         state
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         (self.notify)();
-    }
-    /// A worker panic or failed process observation must never enable fallback.
-    pub fn mark_termination_uncertain(&self) {
-        self.uncertain.store(true, Ordering::SeqCst);
     }
     pub fn check(&self) -> Result<()> {
         ensure!(
@@ -82,46 +73,30 @@ impl GitCreationControl {
     }
 }
 
+/// Wait for a fetch, or stop its process group on cancellation. A fetch only
+/// adds objects and moves one remote-tracking ref, and Git writes both
+/// atomically, so a stopped or straggling transfer cannot damage a worktree
+/// created afterwards; waiting for every member to exit adds nothing.
 pub(super) fn wait_git(child: &mut Child, lock: &Lock) -> std::io::Result<ExitStatus> {
-    // Checkout/registration finish before acknowledging a stop so their durable
-    // ownership record remains usable by the existing trash path.
-    let result = (|| -> Result<ExitStatus> {
-        let started = Instant::now();
-        let mut stopping = None;
-        loop {
-            if crate::supervisor::utility_group_stopped(child)? {
-                return Ok(child.wait()?);
-            }
-            if stopping.is_none()
-                && (crate::supervisor::peek_exit(child)?.is_some()
-                    || started.elapsed() > Duration::from_secs(30)
-                    || lock
-                        .creation
-                        .as_ref()
-                        .is_some_and(|c| c.cancelled.load(Ordering::SeqCst)))
-            {
-                // WNOWAIT keeps the leader PID allocated until its whole group stops.
-                let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                if result != 0
-                    && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                stopping = Some(Instant::now());
-            }
-            ensure!(
-                !stopping.is_some_and(|at| at.elapsed() > Duration::from_secs(2)),
-                "Could not confirm Git transfer process termination"
-            );
-            std::thread::sleep(Duration::from_millis(20));
+    let cancelled = || {
+        lock.creation
+            .as_ref()
+            .is_some_and(|c| c.cancelled.load(Ordering::SeqCst))
+    };
+    // WNOWAIT keeps the leader unreaped, so its PID still names this group
+    // when stragglers are signalled. A failed peek also stops the group, so
+    // the leader is always reaped. Signal errors only mean the group left.
+    let watched = loop {
+        match crate::supervisor::peek_exit(child) {
+            Ok(None) if !cancelled() => std::thread::sleep(Duration::from_millis(20)),
+            Ok(_) => break Ok(()),
+            Err(error) => break Err(error),
         }
-    })();
-    if result.is_err() {
-        if let Some(control) = &lock.creation {
-            control.uncertain.store(true, Ordering::SeqCst);
-        }
-    }
-    result.map_err(std::io::Error::other)
+    };
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let status = child.wait();
+    watched.map_err(std::io::Error::other)?;
+    status
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -131,6 +106,7 @@ pub struct GitStart {
     pub commit: String,
     /// refreshed, local_only, or local_fallback. A failed fetch never silently
     /// substitutes another branch. The local commit is pinned before fetching.
+    /// A refresh also moves the branch's remote-tracking ref, as `git fetch` does.
     pub source: String,
     pub fetch_error: Option<String>,
     pub uncommitted: usize,
@@ -253,56 +229,56 @@ impl Store {
             uncommitted: summary.uncommitted,
         };
         if metadata(&lock, source, false, &["remote", "get-url", &remote]).is_ok() {
-            // Private ref prevents parallel fetches from racing through FETCH_HEAD.
-            let temporary = tempfile::Builder::new()
-                .prefix("fetch-")
-                .tempfile_in(self.path.parent().context("missing store parent")?)?;
-            let reference = format!(
-                "refs/sitta/fetch/{}",
-                temporary.path().file_name().unwrap().to_string_lossy()
-            );
-            let refspec = format!("+{remote_branch}:{reference}");
-            // Only this private destination is written. Network waits must not
-            // hold the store-wide lock needed by already running workspaces.
-            drop(lock);
-            let mut lock = Lock::at(temporary.path())?;
-            lock.creation = Some(control.clone());
-            let fetched = git_in(
-                &lock,
-                source,
-                GitContext::Fetch,
-                &args(&[
-                    "fetch",
-                    "--no-tags",
-                    "--no-prune",
-                    "--no-prune-tags",
-                    "--no-recurse-submodules",
-                    "--no-write-fetch-head",
-                    "--refmap=",
-                    "--",
-                    &remote,
-                    &refspec,
-                ]),
-                None,
-                None,
-                1024,
-            );
-            // Cleanup queries must run even after cancellation, once the process stopped.
-            lock.creation = None;
-            if control.snapshot().termination_uncertain {
-                return Err(fetched.err().unwrap_or_else(|| {
-                    anyhow::anyhow!("Could not confirm Git transfer termination")
-                }))
-                .context("Confirm Git transfer termination before trying again");
-            }
-            match fetched {
-                Ok(_) => {
-                    start.commit = oid(&metadata(
+            let fetched = match remote_branch.strip_prefix("refs/heads/") {
+                Some(name) => {
+                    let tracking = format!("refs/remotes/{remote}/{name}");
+                    let refspec = format!("+{remote_branch}:{tracking}");
+                    // Network waits must not hold the store-wide lock needed by
+                    // already running workspaces; Git locks the ref it updates.
+                    drop(lock);
+                    let held = tempfile::NamedTempFile::new_in(
+                        self.path.parent().context("missing store parent")?,
+                    )?;
+                    let mut lock = Lock::at(held.path())?;
+                    lock.creation = Some(control.clone());
+                    git_in(
                         &lock,
                         source,
-                        false,
-                        &["rev-parse", "--verify", &reference],
-                    )?)?;
+                        GitContext::Fetch,
+                        &args(&[
+                            "fetch",
+                            "--no-tags",
+                            "--no-prune",
+                            "--no-prune-tags",
+                            "--no-recurse-submodules",
+                            "--no-write-fetch-head",
+                            "--refmap=",
+                            "--",
+                            &remote,
+                            &refspec,
+                        ]),
+                        None,
+                        None,
+                        1024,
+                    )
+                    .and_then(|_| {
+                        lock.creation = None;
+                        oid(&metadata(
+                            &lock,
+                            source,
+                            false,
+                            &["rev-parse", "--verify", &tracking],
+                        )?)
+                    })
+                }
+                None => Err(anyhow::anyhow!(
+                    "The upstream {remote_branch} is not a remote branch"
+                )),
+            };
+            control.check()?;
+            match fetched {
+                Ok(commit) => {
+                    start.commit = commit;
                     start.source = "refreshed".into();
                 }
                 Err(error) => {
@@ -310,7 +286,6 @@ impl Store {
                     start.fetch_error = Some(format!("{error:#}"));
                 }
             }
-            let _ = metadata(&lock, source, false, &["update-ref", "-d", &reference]);
         }
         control.check()?;
         Ok(Some(start))
@@ -336,6 +311,7 @@ impl Store {
             .context("missing created workspace")?;
         workspace.base_branch = Some(start.base_branch.clone());
         workspace.base_reference = Some(start.base_reference.clone());
+        workspace.fetch_error = start.fetch_error.clone();
         save(&self.db, &workspace)?;
         control.phase(GitCreationPhase::Ready)?;
         Ok(task)

@@ -14,11 +14,7 @@ thread_local! {
 }
 
 pub(super) fn check_observation(pid: i32) -> Result<()> {
-    // PID 0 is never enumerated, so it stands for every process.
-    if DENIED_PID
-        .get()
-        .is_some_and(|denied| denied == pid || denied == 0)
-    {
+    if DENIED_PID.get() == Some(pid) {
         let left = DENIED_TIMES.get();
         if left == 1 {
             DENIED_PID.set(None);
@@ -30,11 +26,8 @@ pub(super) fn check_observation(pid: i32) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) struct ObservationFailure;
+struct ObservationFailure;
 impl ObservationFailure {
-    pub(crate) fn install_any() -> Self {
-        Self::install(0)
-    }
     fn install(pid: i32) -> Self {
         DENIED_TIMES.set(0);
         DENIED_PID.set(Some(pid));

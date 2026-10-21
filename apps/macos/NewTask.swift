@@ -464,8 +464,7 @@ private struct CreationThread: View {
       }
       HStack(spacing: 14) {
         Spacer()
-        // An unconfirmed stop keeps the saved task locked; it cannot be opened yet.
-        if let id = creation.retained_task_id, creation.stop_confirmed != false {
+        if let id = creation.retained_task_id {
           Button("Open the saved task") {
             model.dismissCreation()
             model.openTask(id)

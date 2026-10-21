@@ -133,8 +133,10 @@ impl AppHost {
             !self.connection.busy(),
             "Finish or cancel the account connection before removing it."
         );
-        ensure!(self.creation.as_ref().is_none_or(|c| c.response.is_some() && !c.control.snapshot().termination_uncertain),
-            "Wait for workspace creation and stop confirmation before removing an account.");
+        ensure!(
+            self.creation.as_ref().is_none_or(|c| c.response.is_some()),
+            "Wait for workspace creation before removing an account."
+        );
         let client =
             self.settings.runtime.clients[self.account_index(provider, account, profile)?].clone();
         if let Some(account) = &client.account {

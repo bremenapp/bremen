@@ -1343,9 +1343,7 @@ impl AppHost {
         );
         ensure!(base.len() <= 1024, "The starting branch name is too long");
         ensure!(
-            self.creation
-                .as_ref()
-                .is_none_or(|c| c.response.is_some() && !c.control.snapshot().termination_uncertain),
+            self.creation.as_ref().is_none_or(|c| c.response.is_some()),
             "Workspace creation is in progress"
         );
         if let CrewSelection::Saved { crew } = &selection {
@@ -1484,10 +1482,6 @@ impl AppHost {
             .map(|(t, _)| t.id)
             .or(snapshot.task_id);
         let result = (|| -> Result<Value> {
-            ensure!(
-                !snapshot.termination_uncertain,
-                "Could not confirm creation process termination. Starting in the current folder is blocked."
-            );
             if creation.cancelled || creation.fallback {
                 let task_id = outcome
                     .as_ref()
@@ -1528,7 +1522,7 @@ impl AppHost {
         let response = match result {
             Ok(value) => value,
             Err(error) => {
-                json!({"operation_id": id, "state": "failed", "error": format!("{error:#}"), "retained_task_id": retained_task_id, "stop_confirmed": !snapshot.termination_uncertain})
+                json!({"operation_id": id, "state": "failed", "error": format!("{error:#}"), "retained_task_id": retained_task_id})
             }
         };
         creation.response = Some(response.clone());
@@ -1543,8 +1537,7 @@ impl AppHost {
         ensure!(
             self.creation.as_ref().is_none_or(|creation| {
                 let progress = creation.control.snapshot();
-                progress.task_id != Some(task_id)
-                    || (creation.response.is_some() && !progress.termination_uncertain)
+                progress.task_id != Some(task_id) || creation.response.is_some()
             }),
             "Check the workspace creation result first"
         );

@@ -1,5 +1,5 @@
 //! One short-lived worker prepares files; the host alone starts model execution.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use sitta_core::*;
 use std::{
     path::PathBuf,
@@ -100,10 +100,6 @@ impl Creation {
     }
     pub fn stop(&mut self) -> Result<Option<i64>> {
         if self.response.is_some() {
-            ensure!(
-                !self.control.snapshot().termination_uncertain,
-                "Could not confirm workspace creation process termination"
-            );
             return Ok(None);
         }
         self.control.cancel();
@@ -113,10 +109,6 @@ impl Creation {
             None
         }
         .or(self.control.snapshot().task_id);
-        ensure!(
-            !self.control.snapshot().termination_uncertain,
-            "Could not confirm workspace creation process termination"
-        );
         Ok(task_id)
     }
     pub fn join(&mut self) -> CreatedTask {
@@ -127,10 +119,7 @@ impl Creation {
             .join()
         {
             Ok(result) => result,
-            Err(_) => {
-                self.control.mark_termination_uncertain();
-                anyhow::bail!("The workspace creation worker stopped unexpectedly")
-            }
+            Err(_) => anyhow::bail!("The workspace creation worker stopped unexpectedly"),
         }
     }
 }

@@ -1084,5 +1084,3 @@ pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<Sto
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) use tests::ObservationFailure;

@@ -1455,12 +1455,13 @@ impl Prompt {
 /// hands them to the CLI's session-level instructions, and `held` records
 /// their digest under `rules` so a resumed conversation whose session holds
 /// other rules receives the current ones in the message.
-const STABLE_PIECES: [&str; 5] = [
+const STABLE_PIECES: [&str; 6] = [
     "handoff.task",
     "handoff.team",
     "workspace_root_entries",
     "root_listing_may_be_partial",
     "native_tool_context_is_partial",
+    "starting_commit",
 ];
 
 fn digest(bytes: &[u8]) -> String {
@@ -1673,6 +1674,16 @@ fn prompt(
         "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"pull_request":flow.pull_request,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
+    // Only a start that missed the remote needs context: the model decides
+    // whether newer remote commits matter, without an extra call otherwise.
+    if let Some(error) = store
+        .git_workspace(flow.task_id)?
+        .and_then(|git| git.fetch_error)
+    {
+        context["starting_commit"] = json!({"source":"local_fallback",
+            "meaning":"Refreshing the starting branch from its remote failed, so the worktree starts from the local commit; the remote may have newer commits.",
+            "fetch_error":error.chars().take(500).collect::<String>()});
+    }
     if request.purpose == Purpose::Review {
         context["previous_response"] = serde_json::Value::Null;
         context["feedback"] = serde_json::Value::Null;
