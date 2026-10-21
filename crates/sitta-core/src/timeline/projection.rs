@@ -225,7 +225,7 @@ pub(crate) fn audit(
                     TimelineKind::Error
                 },
                 if evidence.confirmed() {
-                    "Recheck termination"
+                    "Stop confirmed"
                 } else {
                     "Termination confirmation needed"
                 },

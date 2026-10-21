@@ -1338,6 +1338,16 @@ impl Store {
         Ok(true)
     }
 
+    /// Drop an estimate that a provider's reported total replaces. Final
+    /// usage is never removed.
+    pub(crate) fn discard_usage(&mut self, id: i64, meter: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM usage WHERE attempt_id=?1 AND meter=?2 AND json_extract(data,'$.is_final')=0",
+            params![id, meter],
+        )?;
+        Ok(())
+    }
+
     /// Save what one outer turn sent, after the provider accepted it. Only the
     /// live attempt that owns the workspace can add a turn; bytes are facts
     /// about Sitta's input, never usage or evidence.
