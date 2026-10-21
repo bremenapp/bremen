@@ -137,7 +137,7 @@ impl Profile {
         let hooks_object = hooks.as_object_mut().context("Invalid Antigravity hooks")?;
         ensure!(
             !hooks_object.contains_key("sitta-gate"),
-            "A user hook conflicts with Sitta's lifecycle observer name"
+            "A user hook conflicts with Bremen's lifecycle observer name"
         );
         hooks_object.insert(
             "sitta-gate".into(),

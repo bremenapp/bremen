@@ -439,7 +439,7 @@ pub(super) fn account(value: &Value) -> Result<(String, String)> {
         .context("Codex account is unavailable")?;
     ensure!(
         text(account, "type")? == "chatgpt",
-        "Sitta requires managed ChatGPT subscription authentication"
+        "Bremen requires ChatGPT sign-in for Codex"
     );
     let id = text(
         value
