@@ -1339,11 +1339,11 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
         "LIVE_MEASUREMENT outcome={outcome:?} state={:?}",
         report.task.state
     );
-    eprintln!("attempt\trole\tpurpose\tturn\tshape\tresumed\tmsg_bytes\tsession_bytes\tomitted\tmodel\tinput\tcached\tcache_created\toutput\treasoning");
+    eprintln!("attempt\trole\tpurpose\tturn\tshape\tresumed\tmsg_bytes\tsession_bytes\tomitted\tnotes_held\tnotes_selected\tnotes_sent\tnotes_bytes\tnotes_written\tmodel\tinput\tcached\tcache_created\toutput\treasoning");
     for a in &report.attempts {
         for input in &a.inputs {
             eprintln!(
-                "{}\t{}\t{:?}\t{}\t{:?}\t{}\t{}\t{}\t{}\t-\t-\t-\t-\t-\t-",
+                "{}\t{}\t{:?}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t-\t-\t-\t-\t-\t-",
                 a.attempt.id,
                 a.attempt.assignment.role,
                 input.purpose,
@@ -1352,12 +1352,22 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
                 input.resumed,
                 input.total_bytes,
                 input.session_bytes,
-                input.omitted.join("+")
+                input.omitted.join("+"),
+                input.notes.held,
+                input.notes.selected,
+                input.notes.sent,
+                input.notes.bytes,
+                // Written notes belong to the attempt, so only its first turn shows them.
+                if input.turn == 1 {
+                    a.notes_written.to_string()
+                } else {
+                    "-".into()
+                }
             );
         }
         for u in &a.usage {
             eprintln!(
-                "{}\t{}\t-\t-\t-\t-\t-\t-\t-\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}",
+                "{}\t{}\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}",
                 a.attempt.id,
                 a.attempt.assignment.role,
                 u.model,

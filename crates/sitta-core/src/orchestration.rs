@@ -1442,6 +1442,7 @@ impl Prompt {
                 lead,
                 purpose,
                 decision_repair,
+                notes: Default::default(),
             },
             text,
         })
@@ -1490,6 +1491,7 @@ pub(crate) struct PromptBuild {
     lead: bool,
     purpose: Purpose,
     decision_repair: bool,
+    notes: crate::NoteInput,
 }
 impl PromptBuild {
     /// Digest of each stable piece as this request would send it. The task's
@@ -1580,6 +1582,7 @@ impl PromptBuild {
         )?;
         prompt.input.omitted = omitted;
         prompt.input.held = digests;
+        prompt.input.notes = self.notes;
         Ok(prompt)
     }
 }
@@ -1630,6 +1633,7 @@ fn prompt(
     let (input_command, last_command) = store.last_workflow_command(flow.task_id)?;
     let responsibilities = store.task_plan(flow.task_id)?;
     let shared_notes = notes::context(&store.db, flow.task_id, request)?;
+    let notes = shared_notes.measure;
     let mut recent_native_tools = store.recent_agent_tools(flow.task_id)?;
     if request.purpose == Purpose::Review {
         // Native helpers also carry model prose. Their prompts and conclusions
@@ -1700,6 +1704,7 @@ fn prompt(
             lead: snapshot.config.orchestrator.as_deref() == Some(request.role.as_str()),
             purpose: request.purpose,
             decision_repair: flow.decision_repair.is_some(),
+            notes,
         },
         input_command,
         message_ids,
