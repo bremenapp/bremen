@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-// Design tokens from the canvas (direction A, "signal"; Bremen ink and brass,
-// board 64). The dark appearance is neutral graphite. Colors resolve per
-// appearance. Status marks differ by shape first: an arc turns while work moves,
-// an amber dot waits for the user, a red triangle marks a problem, and nothing
-// shows when there is nothing to look at. Ink marks actions, never a status. Provider colors appear only beside model names
-// and usage meters.
+// Design tokens from the canvas (direction A, "signal"; Bremen ink and brass).
+// The dark appearance is neutral graphite. Colors resolve per appearance.
+// Status marks differ by shape first: an arc turns while work moves, an amber
+// dot waits for the user, a red triangle marks a problem, and nothing shows
+// when there is nothing to look at. Ink marks actions, never a status. Provider
+// colors appear only beside model names and usage meters.
 enum Palette {
   // The window's frame under the sheets, the sidebar on it, and quiet fills.
   static let paper = dynamic(light: 0xF6F6F7, dark: 0x141517)
@@ -34,9 +34,9 @@ enum Palette {
   static let onBrass = rgb(0x1B1E23)
 
   // The user's turn. Amber stays apart from red and the provider colors for
-  // every kind of color blindness (canvas board 50); on a white sheet it needs
-  // its darker edge. It is always a dot, and brass never is, so the two stay
-  // apart by shape where their hues meet.
+  // every kind of color blindness (the Status marks board); on a white sheet it
+  // needs its darker edge. It is always a dot, and brass never is, so the two
+  // stay apart by shape where their hues meet.
   enum Turn {
     static let fill = Palette.dynamic(light: 0xFFC400, dark: 0xFFCC00)
     static let edge = Palette.dynamic(light: 0xA87F00, dark: 0xFFCC00)

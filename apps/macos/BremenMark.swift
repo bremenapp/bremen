@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Bremen's mark (canvas board 38): a B cut into four different parts, two
-// bars, a half circle and a rounded block, drawn in a 64-point box. The app
+// Bremen's mark (the canvas's Bremen board): a B cut into four different parts,
+// two bars, a half circle and a rounded block, drawn in a 64-point box. The app
 // shows it where an app shows its mark: first run, the new task screen and
 // dialogs, and small at a task's top right, where it opens the panel.
 struct BremenMark: Shape {
@@ -70,10 +70,10 @@ struct BremenBadge: View {
   }
 }
 
-// The new task screen's mark (canvas boards 41–42). Its parts come together,
-// 80ms apart, when the screen appears. A click throws them apart by different
-// amounts and they regroup in four beats. Nothing else moves it, and Reduce
-// Motion keeps it still.
+// The new task screen's mark (the canvas's assemble and scatter motion boards).
+// Its parts come together, 80ms apart, when the screen appears. A click throws
+// them apart by different amounts and they regroup in four beats. Nothing else
+// moves it, and Reduce Motion keeps it still.
 struct AssemblingMark: View {
   // Sending carries the mark to the corner of the conversation being made.
   static let flight = "new-task-mark"
