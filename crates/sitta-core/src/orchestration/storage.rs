@@ -302,7 +302,7 @@ impl Store {
             orchestration_request: Some(bootstrap),
             decision_repair: None,
             completed_followup: None,
-            pull_request: None,
+            pull_requests: Vec::new(),
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",

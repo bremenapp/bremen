@@ -72,6 +72,12 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
     })?;
     let first = host.home(None)?;
     assert_eq!(first["tasks"].as_array().unwrap().len(), 50);
+    // Rows always carry the PR list Swift decodes; the badge scan does not.
+    assert!(first["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["pull_requests"] == serde_json::json!([])));
     assert_eq!(first["notification_tasks"].as_array().unwrap().len(), 57);
     assert!(first["notification_tasks"]
         .as_array()

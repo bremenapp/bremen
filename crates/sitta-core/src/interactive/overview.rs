@@ -34,7 +34,6 @@ pub struct TaskStatus {
     pub reason: Option<TaskStatusReason>,
     pub detail: Option<String>,
     pub resets_ms: Option<i64>,
-    pub pull_request_url: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskListItem {
@@ -48,6 +47,9 @@ pub struct TaskListItem {
     pub prepared: bool,
     pub status: Option<TaskStatus>,
     pub last_activity_ms: Option<i64>,
+    /// Every PR the task opened, first observed first. Each state is the one last
+    /// observed at `observed_ms`; listing never asks GitHub again.
+    pub pull_requests: Vec<PullRequestObservation>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskOverview {
@@ -87,8 +89,8 @@ struct Saved {
     repair_reason: Option<String>,
     owner: bool,
     limit: bool,
-    pr_state: Option<String>,
-    pr_url: Option<String>,
+    /// Some PR was open when last observed.
+    pr_open: bool,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -141,7 +143,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     } else if saved.state == TaskState::Completed {
         (
             K::Done,
-            Some(if saved.pr_state.as_deref() == Some("open") {
+            Some(if saved.pr_open {
                 R::PullRequestOpen
             } else {
                 R::Completed
@@ -171,7 +173,6 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         } else {
             None
         },
-        pull_request_url: saved.pr_url.clone(),
     })
 }
 
@@ -225,7 +226,8 @@ impl TaskRuntime {
             coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180),
+            EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
+            json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
             CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request),?1)>0 END
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
@@ -243,9 +245,9 @@ impl TaskRuntime {
                     repair_reason: r.get(7)?,
                     owner: r.get(8)?,
                     limit: r.get(9)?,
-                    pr_state: r.get(10)?,
-                    pr_url: r.get(11)?,
+                    pr_open: r.get(10)?,
                 },
+                r.get::<_, Option<String>>(11)?,
                 r.get::<_, String>(12)?,
                 r.get::<_, bool>(13)?,
             ))
@@ -254,7 +256,7 @@ impl TaskRuntime {
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved, request, matches) = row?;
+            let (id, state, mut saved, pull_requests, request, matches) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
             response_needed += usize::from(
@@ -309,6 +311,11 @@ impl TaskRuntime {
                 last_activity_ms: journal
                     .max(audit)
                     .max(live.get(&id).and_then(|s| s.changed_ms)),
+                // Decoded only for the page; the badge scan reads the open flag.
+                pull_requests: pull_requests
+                    .map(|raw| serde_json::from_str(&raw))
+                    .transpose()?
+                    .unwrap_or_default(),
             });
         }
         Ok(TaskOverview {
@@ -417,8 +424,7 @@ mod tests {
             repair_reason: None,
             owner: false,
             limit: false,
-            pr_state: None,
-            pr_url: None,
+            pr_open: false,
         };
         assert!(status(&saved, None).is_none());
         let mut live = Live {
@@ -456,13 +462,12 @@ mod tests {
         saved.active = false;
         saved.state = TaskState::Completed;
         assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
-        saved.pr_state = Some("open".into());
-        saved.pr_url = Some("https://example.test/pr/1".into());
+        saved.pr_open = true;
         assert_eq!(
             status(&saved, None).unwrap().reason,
             Some(R::PullRequestOpen)
         );
-        saved.pr_state = Some("merged".into());
+        saved.pr_open = false;
         assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
     }
 

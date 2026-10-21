@@ -1047,6 +1047,31 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     replies.insert("home".into(), host.home(None)?);
+    // Seed stored observations, then read them through the host and Swift wire contract.
+    let prs = json!([
+        {"tool_id":1,"attempt_id":1,"observed_ms":1893456000000_i64,
+         "number":1,"url":"https://github.com/fixture/project/pull/1","state":"merged",
+         "head_commit":"a".repeat(40),"base":"main","title":null,"additions":null,"deletions":null},
+        {"tool_id":2,"attempt_id":1,"observed_ms":1893456000001_i64,
+         "number":2,"url":"https://github.com/fixture/project/pull/2","state":"open",
+         "head_commit":"b".repeat(40),"base":"main","title":"Follow-up","additions":12,"deletions":3}
+    ]);
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE orchestrations SET data=json_set(data,'$.pull_requests',json(?1)) WHERE task_id=?2",
+        rusqlite::params![prs.to_string(), p.task.id],
+    )?;
+    let home = host.home(None)?;
+    let row = home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == p.task.id)
+        .unwrap();
+    assert_eq!(row["pull_requests"], prs);
+    assert!(row["status"].get("pull_request_url").is_none());
+    replies.insert("home_pull_requests".into(), home);
+
     replies.insert(
         "notification_settings".into(),
         host.dispatch(Request::SetNotifications {

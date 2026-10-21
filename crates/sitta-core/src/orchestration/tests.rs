@@ -1263,7 +1263,14 @@ fn observed_pr_tool(
         display: None,
         attempt_id,
         turn_id: "observed".into(),
-        item_id: "pr".into(),
+        // Each observation is its own native command item.
+        item_id: format!(
+            "pr-{}",
+            f.store
+                .db
+                .query_row("SELECT count(*) FROM agent_tools", [], |r| r
+                    .get::<_, i64>(0))?
+        ),
         status,
         tool: AgentTool::Command {
             command: "gh pr view --json url,number,state,headRefOid,baseRefName".into(),
@@ -1360,16 +1367,70 @@ fn pr_observation_requires_complete_error_free_output_from_this_task() -> Result
             crate::publication::accept_observation(&f.store.db, &mut f.flow, selected, Some(url));
         if matches!(case, "valid" | "unknown_exit" | "earlier_attempt" | "role") {
             result?;
-            assert_eq!(f.flow.pull_request.as_ref().unwrap().tool_id, tool_id);
-            assert_eq!(f.flow.pull_request.as_ref().unwrap().pr.state, "open");
+            assert_eq!(f.flow.pull_requests.len(), 1);
+            assert_eq!(f.flow.pull_requests[0].tool_id, tool_id);
+            assert_eq!(f.flow.pull_requests[0].pr.state, "open");
+            assert_eq!(f.flow.pull_requests[0].pr.title, None);
             crate::publication::accept_observation(&f.store.db, &mut f.flow, selected, None)?;
-            assert!(
-                f.flow.pull_request.is_some(),
+            assert_eq!(
+                f.flow.pull_requests.len(),
+                1,
                 "omission preserves the last observation"
             );
+            if case == "valid" {
+                // A second PR joins the list; observing the first again updates it.
+                let second = "https://github.com/fixture/project/pull/43";
+                let raw = json!({"url":second,"number":43,"state":"OPEN","headRefOid":"b".repeat(40),"baseRefName":"main","title":"Follow-up","additions":12,"deletions":3});
+                observed_pr_tool(
+                    &f,
+                    attempt_id,
+                    AgentToolStatus::Completed,
+                    Some(0),
+                    false,
+                    &raw.to_string(),
+                )?;
+                crate::publication::accept_observation(
+                    &f.store.db,
+                    &mut f.flow,
+                    selected,
+                    Some(second),
+                )?;
+                observed["state"] = json!("MERGED");
+                let again = observed_pr_tool(
+                    &f,
+                    attempt_id,
+                    AgentToolStatus::Completed,
+                    Some(0),
+                    false,
+                    &observed.to_string(),
+                )?;
+                crate::publication::accept_observation(
+                    &f.store.db,
+                    &mut f.flow,
+                    selected,
+                    Some(url),
+                )?;
+                let saved: Vec<_> = f
+                    .flow
+                    .pull_requests
+                    .iter()
+                    .map(|p| (p.pr.number, p.pr.state.as_str(), p.tool_id))
+                    .collect();
+                assert_eq!(saved[0], (42, "merged", again));
+                assert_eq!((saved.len(), saved[1].0, saved[1].1), (2, 43, "open"));
+                let follow_up = &f.flow.pull_requests[1].pr;
+                assert_eq!(
+                    (
+                        follow_up.title.as_deref(),
+                        follow_up.additions,
+                        follow_up.deletions
+                    ),
+                    (Some("Follow-up"), Some(12), Some(3))
+                );
+            }
         } else {
             assert!(result.is_err(), "{case}");
-            assert!(f.flow.pull_request.is_none(), "{case}");
+            assert!(f.flow.pull_requests.is_empty(), "{case}");
         }
     }
     Ok(())
