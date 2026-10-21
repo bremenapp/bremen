@@ -602,7 +602,11 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
         let mut session = d.connect(&mut p.store, a.id)?;
         p.mode(
             Provider::Claude,
-            if lost { "request-usage-eof" } else { "request-usage" },
+            if lost {
+                "request-usage-eof"
+            } else {
+                "request-usage"
+            },
         )?;
         let result = session
             .start(&mut p.store, "Report usage per request")
@@ -616,7 +620,10 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
         drop(session);
         p.reopen()?;
         let usage = p.store.report(p.task.id)?.attempts[0].usage.clone();
-        let estimates: Vec<_> = usage.iter().filter(|u| u.meter.contains(":turn:")).collect();
+        let estimates: Vec<_> = usage
+            .iter()
+            .filter(|u| u.meter.contains(":turn:"))
+            .collect();
         if lost {
             // One request seen twice counts once, with its largest output.
             assert_eq!(estimates.len(), 1, "{usage:?}");
