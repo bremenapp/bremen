@@ -185,7 +185,8 @@ enum PaneDrag: Codable, Equatable {
   case threadFile(String)
   case tile(Int)
 
-  static let type = UTType(importedAs: "app.bremen.pane-item")
+  // Declared in Info.plist; an undeclared type is not offered to drop targets.
+  static let type = UTType(exportedAs: "app.bremen.pane-item")
 
   func provider() -> NSItemProvider {
     let provider = NSItemProvider()
@@ -370,6 +371,10 @@ struct PaneTileFrame<Content: View>: View {
         of: [PaneDrag.type],
         delegate: TileDrop(size: geo.size, allowed: PaneLayout.edges(for: geo.size), zone: $zone, drop: drop))
       .preference(key: TileFrames.self, value: [id: geo.frame(in: .global)])
+      // A drop that reshapes the tiles can leave a tile's zone behind; a
+      // tile that changes size or reappears starts without one.
+      .onChange(of: geo.size) { _, _ in zone = nil }
+      .onAppear { zone = nil }
     }
   }
 
@@ -403,10 +408,10 @@ struct PaneTileFrame<Content: View>: View {
           Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.fog)
           Text(title).font(Typeface.text(12, focused ? .medium : .regular))
             .foregroundStyle(focused ? Palette.black : Palette.fog).lineLimit(1).truncationMode(.head)
-          Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(Palette.fog)
         }
       }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      // A borderless menu drops extra label images, so the system indicator shows it opens.
+      .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
       .accessibilityLabel("\(title), change what this tile shows")
       Spacer(minLength: 4)
       if let fullDiff {
