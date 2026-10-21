@@ -298,6 +298,24 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
             json!(false),
         ),
     )?;
+    // Resume uses StartThreadOptions::new, whose provider-model fallback is
+    // false; it has no allowProviderModelFallback request member. Require the
+    // explicit overrides and verify the returned model/provider before a turn.
+    require(
+        check,
+        "explicit model selection on thread resume",
+        field(
+            requests,
+            "ThreadResumeParams",
+            "model",
+            json!("sitta-probe"),
+        ) && field(
+            requests,
+            "ThreadResumeParams",
+            "modelProvider",
+            json!("openai"),
+        ),
+    )?;
     require(
         check,
         "per-turn permissions and billing tier control",

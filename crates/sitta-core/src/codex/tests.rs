@@ -53,7 +53,13 @@ fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
 
 #[test]
 fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Result<()> {
-    for mode in ["normal", "missing-thread-source", "ephemeral-native"] {
+    for mode in [
+        "normal",
+        "missing-thread-source",
+        "ephemeral-native",
+        "changed-thread-model",
+        "changed-thread-provider",
+    ] {
         let mut p = Project::new(mode);
         let connected = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery);
         let params: Value =
@@ -68,11 +74,13 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
             assert!(session.state.hidden_thread);
             session.abort(&mut p.store, Outcome::Cancelled)?;
         } else {
-            assert!(connected
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("durable hidden execution thread"));
+            assert!(connected.err().unwrap().to_string().contains(
+                if mode.starts_with("changed-thread-") {
+                    "different model or provider"
+                } else {
+                    "durable hidden execution thread"
+                }
+            ));
         }
     }
     Ok(())
@@ -164,6 +172,8 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         "legacy",
         "missing-thread-source",
         "ephemeral-native",
+        "changed-thread-model",
+        "changed-thread-provider",
     ] {
         let mut p = Project::new("workflow");
         fs::write(p.root.path().join("workflow.json"), r#"{"text":"done"}"#)?;
@@ -227,6 +237,12 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;
         assert_eq!(last["method"], "thread/resume");
         assert_eq!(last["thread"], serde_json::to_value(&thread)?);
+        let params: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
+        assert!(params.get("allowProviderModelFallback").is_none());
+        assert!(params.get("environments").is_none());
+        assert_eq!(params["model"], p.attempt.assignment.model.model);
+        assert_eq!(params["modelProvider"], "openai");
         assert_eq!(
             fs::read_to_string(p.root.path().join("native-turns"))?
                 .lines()
@@ -240,11 +256,13 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
             assert_eq!(session.state.hidden_thread, mode == "normal");
             session.abort(&mut p.store, Outcome::Cancelled)?;
         } else {
-            assert!(connected
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("durable hidden execution thread"));
+            assert!(connected.err().unwrap().to_string().contains(
+                if mode.starts_with("changed-thread-") {
+                    "different model or provider"
+                } else {
+                    "durable hidden execution thread"
+                }
+            ));
             assert!(
                 !CodexAttempt::saved(&p.store, attempt.id)?
                     .unwrap()

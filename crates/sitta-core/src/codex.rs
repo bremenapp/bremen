@@ -733,7 +733,7 @@ impl CodexAttempt {
         let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
             "developerInstructions":developer_instructions,
-            "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace]});
+            "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
             params["permissions"] = json!(policy.name);
         }
@@ -746,6 +746,8 @@ impl CodexAttempt {
             params.remove("allowProviderModelFallback");
             "thread/resume"
         } else {
+            params["allowProviderModelFallback"] = json!(false);
+            params["environments"] = json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
             if this.state.hidden_thread {
                 params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
             }
