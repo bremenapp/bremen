@@ -650,7 +650,9 @@ pathlib.Path('signin-started').touch()
                 &worker_pending,
             )
         });
-        let until = Instant::now() + Duration::from_secs(5);
+        // Wait for the fixture, not a startup performance target. Cancellation
+        // still has its separate three-second bound below.
+        let until = Instant::now() + Duration::from_secs(60);
         while (!workspace.join("help-ready").exists() || !workspace.join("help-writes").exists())
             && Instant::now() < until
         {
